@@ -101,7 +101,7 @@ After stopping all writers and taking the rollback backup, run the 0.6.0 read-on
 against the populated 0.5.0 database before applying any migration. It shows stored node IDs,
 lock names and owners, signal keys and execution targets with invalid whitespace. Resolve each
 reported spelling and its references offline, preserving distinct owners when values collide.
-Then run the check again. [Preflight commands and repair procedure](../concepts/persistence.md#check-a-stopped-050-database).
+Then run the check again. [Preflight commands and repair procedure](../concepts/persistence.md#check-the-stopped-database-before-migration).
 
 The final SQL migration provisions the pending `strip-stored-keys-v1` checkpoint. Include all
 migrations after the 0.5.0 V008 ledger through MySQL V025 (17 migrations), SQL Server V023

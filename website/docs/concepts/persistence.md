@@ -15,7 +15,7 @@ signal keys. A supplied key must contain at least one
 non-whitespace character. An absent optional execution target still uses the default executor.
 Business keys, idempotency keys, resource names, partition keys and tags also trim their input.
 
-### Check a stopped 0.5.0 database
+### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database
 before running migrations. Use the application's runtime classpath with the 0.6.0 store and its
