@@ -13,13 +13,16 @@ a column that 0.5.0 maps when it reads scheduler nodes.
 
 1. Rehearse on a restored copy of your 0.5.0 database with workers isolated from production
    services. Record pending jobs, recurring definitions, workflow dependencies and retained
-   executions. Migrate the copy, run a controlled pending job and workflow on 0.6.0 and verify
-   their histories. Rehearse rollback against the recorded state.
+   executions on the copy. Migrate it, run a controlled pending job and workflow on 0.6.0, and
+   verify their histories. Rehearse rollback against the recorded state.
 2. Stop producers and prevent new claims and recurring submissions. Drain running bodies on every
-   worker, including bodies whose queue entry already says canceled or timed out. Confirm the
-   workers have exited and stop retention, administrative writers and any automatic restarts.
-3. Take a consistent backup of the stopped database, including the migration history, and retain
-   the matching 0.5.0 application, configuration and encryption keys. Verify the backup can be restored.
+   worker, including bodies whose queue entry already says canceled or timed out. Confirm pending
+   terminal outcome writes have finished before shutting down the workers. Stop retention,
+   administrative writers and automatic restarts, and confirm all production writers have exited.
+3. With production writes stopped, record the pending job IDs and states, recurring definitions,
+   workflow dependencies and retained execution histories in production. Immediately take a
+   consistent backup including migration history. Keep this production inventory with the backup
+   and the matching 0.5.0 application, configuration and encryption keys. Verify restore works.
 4. Reconcile stored keys against the values used by producers and workers, including
    [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
    [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
@@ -32,8 +35,8 @@ a column that 0.5.0 maps when it reads scheduler nodes.
    collection, data and index initialization, or apply the equivalent externally managed changes
    before validation-only startup. Allow for table copies and index rebuilds as described below.
 6. Keep all production workers and producers stopped while checking the migrated records against
-   the pre-upgrade inventory. Starting one worker enables polling and recurring scheduling and
-   can run any eligible work. After the production data checks and the isolated runtime rehearsal
+   the production inventory saved with the backup. Starting one worker enables polling and
+   recurring scheduling and can run any eligible work. After the production data checks and the isolated runtime rehearsal
    pass, start workers with matching 0.6.0 API, engine and store artifacts, then resume producers.
 
 ### Rolling back to 0.5.0
@@ -47,15 +50,15 @@ risk of repeating its effects before starting workers or replaying submissions. 
 post-backup submission missing after restore, record its disposition. Re-submit work that still
 needs to run and record its new job ID. For work already completed or intentionally discarded,
 record the evidence or reason. Verify pending jobs, recurring definitions, workflow state and
-retained history against the pre-upgrade inventory and disposition record, then resume the
-0.5.0 fleet.
+retained history against the production inventory saved with the backup and the disposition
+record, then resume the 0.5.0 fleet.
 
 ### Storage changes
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
-mechanism, or use the updated canonical schema for new installations. MongoDB needs no change;
-existing node documents may still carry an empty `node_info` field, which Ratchet ignores.
+mechanism, or use the updated canonical schema for new installations. MongoDB needs no migration
+for this field. Ratchet ignores any empty `node_info` fields on existing node documents.
 
 MySQL also gains `V010__widen_text_columns.sql`, which changes ten `TEXT` columns to `MEDIUMTEXT`.
 Values over 64 KB, such as large signal payloads, extension state, encrypted values and long error
