@@ -9,7 +9,7 @@ Use Java 17+, Bash, Maven and the database setup from the relevant [deployment g
 | postgresql | `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Cold volume copy |
 | mysql | Same JDBC variables | Logical dump |
 | oracle | Same JDBC variables, pointing to the application schema in the PDB | Cold volume copy |
-| sqlserver | Same JDBC variables, pointing to the rehearsal database | Cold volume copy |
+| sqlserver | Same JDBC variables, pointing to the rehearsal database | Native database backup with checksums |
 | mongodb | `SPRING_DATA_MONGODB_URI`, including database name and replica set | Logical archive |
 
 ## Seed and back up
@@ -30,7 +30,8 @@ Take the backup after the seed process exits. Keep credentials in your existing 
 
 - **MySQL** — run `mysqldump --single-transaction --routines --triggers "$database" > "$dump"` on the stopped-writer fixture. For a restore, provision an empty database with the same name on a separate server and run `mysql "$database" < "$dump"` against it.
 - **MongoDB** — with writers stopped, run `mongodump --uri="$source_uri" --archive="$dump"` for the fixture database. To restore into a fresh replica set, run `mongorestore --uri="$restore_uri" --archive="$dump"`. Use the same database name in both connection settings.
-- **PostgreSQL, Oracle and SQL Server** — for the single-volume Docker fixture, stop the database cleanly and wait for shutdown. Archive the whole data volume, including hidden files, and restore into a newly allocated volume. Start a separate database container using the same image, settings and data mount point, and wait for database readiness. For installations spread across multiple volumes or tablespaces use a database-native consistent backup instead.
+- **SQL Server** — stop writers and run `BACKUP DATABASE [ratchet] TO DISK = N'/backup/ratchet.bak' WITH COPY_ONLY, CHECKSUM;` followed by `RESTORE VERIFYONLY FROM DISK = N'/backup/ratchet.bak' WITH CHECKSUM;`. Use a fresh backup path accessible to SQL Server. On each independent destination, attach or transfer that verified backup to the server, issue `RESTORE DATABASE [ratchet] FROM DISK = N'/backup/ratchet.bak' WITH CHECKSUM;`, then `DBCC CHECKDB ([ratchet]) WITH NO_INFOMSGS;`. Use `RESTORE FILELISTONLY` and `WITH MOVE` if the destination paths differ.
+- **PostgreSQL and Oracle** — for the single-volume Docker fixture, stop the database cleanly and wait for shutdown. Archive the whole data volume, including hidden files, and restore into a newly allocated volume. Start a separate database container using the same image, settings and data mount point, and wait for database readiness. For installations spread across multiple volumes or tablespaces use a database-native consistent backup instead.
 
 ```bash
 # source_volume is the named volume from the stopped database container.
