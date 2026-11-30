@@ -522,7 +522,8 @@ public interface JobSchedulerService
    *
    * <p><b>Transaction attribute:</b> {@code REQUIRED}.
    *
-   * @param businessKey the business key identifying the recurring job to cancel
+   * @param businessKey the business key identifying the recurring job to cancel. Surrounding
+   *     whitespace is trimmed as on submission.
    * @return the number of jobs canceled (0 or 1, since business keys are active-unique)
    */
   int cancelRecurringJobByBusinessKey(String businessKey);

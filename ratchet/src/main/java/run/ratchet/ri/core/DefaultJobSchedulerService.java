@@ -862,7 +862,10 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       // No RecurringJobStore capability: there are no recurring jobs to cancel.
       return 0;
     }
-    return recurringJobStore.cancelRecurringJobByBusinessKey(businessKey) ? 1 : 0;
+    return recurringJobStore.cancelRecurringJobByBusinessKey(
+            StringKeyNormalizer.trimForLookup(businessKey))
+        ? 1
+        : 0;
   }
 
   /**
