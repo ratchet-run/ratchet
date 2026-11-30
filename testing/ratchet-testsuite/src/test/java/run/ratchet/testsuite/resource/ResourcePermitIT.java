@@ -52,6 +52,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.event.JobStartedEvent;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
+import run.ratchet.ri.core.internal.OrphanRecoveryTimer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -70,6 +71,8 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
 /** Validates resource permit concurrency limiting for jobs tagged with a shared resource. */
 class ResourcePermitIT extends BaseRatchetIT {
+
+  @Inject private OrphanRecoveryTimer recovery;
 
   @Inject private TestJobService jobService;
 
@@ -167,6 +170,61 @@ class ResourcePermitIT extends BaseRatchetIT {
     // Waiting for a permit is not an attempt: each job records one execution and one start.
     for (JobHandle handle : handles) {
       assertOneSucceededAttempt(handle);
+    }
+  }
+
+  @Test
+  void canceledBodyKeepsItsPermitAcrossRecovery() {
+    assertRunningBodyKeepsPermit(true);
+  }
+
+  @Test
+  void timedOutBodyKeepsItsPermitAcrossRecovery() {
+    assertRunningBodyKeepsPermit(false);
+  }
+
+  private void assertRunningBodyKeepsPermit(boolean cancel) {
+    String resource = cancel ? "canceled-body" : "timed-out-body";
+    setLimit(resource, 1, 200);
+    ResourceTestJob.closeGate();
+    try {
+      JobHandle holder =
+          jobService
+              .enqueue(ResourceTestJob::ignoreInterruptUntilReleased)
+              .withResource(resource)
+              .withTimeout(Duration.ofSeconds(cancel ? 60 : 3))
+              .withMaxRetries(0)
+              .submit();
+      awaitGatedRunning();
+      if (cancel) assertTrue(scheduler.cancelJob(holder.id()));
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .until(
+              () ->
+                  jobStore.getJobStatus(holder.id())
+                      == (cancel ? JobStatus.CANCELED : JobStatus.FAILED));
+
+      recovery.recoverNow();
+      JobHandle next = jobService.enqueue(ResourceTestJob::execute).withResource(resource).submit();
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .until(
+              () ->
+                  ResourceTestJob.getCompletedCount() > 0
+                      || ("Waiting for resource: " + resource)
+                          .equals(jobCrudStore.findById(next.id()).orElseThrow().getLastError()));
+      assertEquals(1, ResourceTestJob.getGatedRunning());
+      assertEquals(
+          0,
+          ResourceTestJob.getCompletedCount(),
+          "second body ran while holder was still executing");
+
+      ResourceTestJob.openGate();
+      JobAssertions.assertJobCompleted(jobCrudStore, next);
+      assertEquals(2, ResourceTestJob.getCompletedCount());
+      assertEquals(1, ResourceTestJob.getMaxConcurrentSeen(), "protected bodies overlapped");
+    } finally {
+      ResourceTestJob.openGate();
     }
   }
 

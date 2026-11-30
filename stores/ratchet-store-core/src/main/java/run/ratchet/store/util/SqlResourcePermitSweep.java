@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.spi.ResourcePermitStore.PermitSweepPage;
@@ -31,23 +32,31 @@ public final class SqlResourcePermitSweep {
   private SqlResourcePermitSweep() {}
 
   public static PermitSweepPage sweep(
-      EntityManager em, @Nullable UUID after, int limit, Function<UUID, ?> bindId) {
+      EntityManager em,
+      String nodeId,
+      @Nullable UUID after,
+      int limit,
+      Predicate<UUID> workerUsesPermit,
+      Function<UUID, ?> bindId) {
     if (limit < 1) throw new IllegalArgumentException("limit must be positive");
     String sql =
         """
         SELECT p.id, p.resource_name, p.job_id, q.claim_seq
         FROM scheduler_resource_permit p
         LEFT JOIN scheduler_job_queue q ON q.job_id = p.job_id AND q.status = 'RUNNING'
+        WHERE p.node_id = ?
         """;
     Query page =
-        em.createNativeQuery(sql + (after == null ? "" : "WHERE p.id > ?\n") + "ORDER BY p.id");
-    if (after != null) page.setParameter(1, bindId.apply(after));
+        em.createNativeQuery(sql + (after == null ? "" : "AND p.id > ?\n") + "ORDER BY p.id");
+    page.setParameter(1, nodeId);
+    if (after != null) page.setParameter(2, bindId.apply(after));
     List<?> permits = page.setMaxResults(limit).getResultList();
     Set<String> freed = new LinkedHashSet<>();
     UUID last = null;
     for (Object permit : permits) {
       Object[] row = (Object[]) permit;
       last = RowValues.uuidOrNull(row[0]);
+      if (workerUsesPermit.test(last)) continue;
       String resource = (String) row[1];
       UUID job = RowValues.uuidOrNull(row[2]);
       if (row[3] instanceof Number claim

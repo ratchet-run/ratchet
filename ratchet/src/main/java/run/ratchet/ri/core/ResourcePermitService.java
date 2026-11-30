@@ -46,6 +46,14 @@ public interface ResourcePermitService {
    */
   AcquireResult tryAcquire(String resourceName, UUID jobId, long claimSeq, String nodeId);
 
+  /** Registers an about-to-acquire worker until its body and completion handling have exited. */
+  PermitUse trackPermitUse(String resourceName, UUID jobId, long claimSeq);
+
+  interface PermitUse extends AutoCloseable {
+    @Override
+    void close();
+  }
+
   /** Releases a permit held by the supplied claim. Safe to call even if the job holds no permit. */
   void release(String resourceName, UUID jobId, long claimSeq);
 
@@ -78,7 +86,7 @@ public interface ResourcePermitService {
   void sweepWaiters();
 
   /** Frees abandoned permits and wakes waiters after committing the sweep. */
-  void sweepUnownedPermits();
+  void sweepUnownedPermits(String nodeId);
 
   /** Call periodically, e.g. during node heartbeat. */
   int cleanupOrphanedPermits(List<String> staleNodeIds);
