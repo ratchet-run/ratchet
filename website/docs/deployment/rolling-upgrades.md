@@ -43,9 +43,12 @@ submission and execution since the backup, including attempts on jobs that were 
 in the backup. Restore the pre-upgrade backup with the matching 0.5.0 binaries and configuration
 and keep workers stopped. Reconcile those submissions and executions against external side effects
 and idempotency records. A job that ran on 0.6.0 can be pending again after restore. Resolve any
-risk of repeating its effects before starting workers or replaying submissions. Verify pending
-jobs, recurring definitions, workflow state and retained history against the pre-upgrade inventory
-and the reconciled changes, then resume the 0.5.0 fleet.
+risk of repeating its effects before starting workers or replaying submissions. For each
+post-backup submission missing after restore, record its disposition. Re-submit work that still
+needs to run and record its new job ID. For work already completed or intentionally discarded,
+record the evidence or reason. Verify pending jobs, recurring definitions, workflow state and
+retained history against the pre-upgrade inventory and disposition record, then resume the
+0.5.0 fleet.
 
 ### Storage changes
 
