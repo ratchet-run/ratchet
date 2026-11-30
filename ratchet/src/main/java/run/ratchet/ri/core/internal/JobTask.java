@@ -510,7 +510,11 @@ public class JobTask implements Callable<Void> {
     // after the bind so a throw from the startup observability calls (metrics, execution recording)
     // cannot leak this job's identity onto the pooled worker thread. The inner try owns
     // execution-failure handling; this outer try only guarantees the bound context is cleared.
-    try {
+    try (var use =
+        jobEntity.getResourceName() == null
+            ? null
+            : resourcePermitService.trackPermitUse(
+                jobEntity.getResourceName(), jobId, expectedClaimSeq())) {
       continuation = ContinuationBindings.continuationOf(JobContext.current());
       if (continuation != null) {
         continuation.supported(jobStore.capability(JobStateStore.class).isPresent());

@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Predicate;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
@@ -605,9 +606,11 @@ final class MysqlAuxiliaryOperations
   }
 
   @Override
-  public PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
+  public PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     try {
-      return SqlResourcePermitSweep.sweep(ctx.em(), after, limit, UuidByteArrayConverter::toBytes);
+      return SqlResourcePermitSweep.sweep(
+          ctx.em(), nodeId, after, limit, workerUsesPermit, UuidByteArrayConverter::toBytes);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }

@@ -46,6 +46,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bson.BsonBinaryWriter;
 import org.bson.codecs.Codec;
@@ -932,8 +933,10 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
-    return auxiliary.sweepUnownedPermits(after, limit);
+  public PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
+    return auxiliary.sweepUnownedPermits(
+        StringKeyNormalizer.required(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override

@@ -59,6 +59,28 @@ public class ResourceTestJob {
     }
   }
 
+  public static void ignoreInterruptUntilReleased() {
+    MAX_CONCURRENT.accumulateAndGet(CONCURRENT.incrementAndGet(), Math::max);
+    GATED_RUNNING.incrementAndGet();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+    try {
+      while (true) {
+        try {
+          if (!gate.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+            throw new IllegalStateException("Gate was not opened within 60 seconds");
+          }
+          COMPLETED.incrementAndGet();
+          return;
+        } catch (InterruptedException ignored) {
+          // Deliberately keep executing after a hard timeout, like non-interruptible user code.
+        }
+      }
+    } finally {
+      GATED_RUNNING.decrementAndGet();
+      CONCURRENT.decrementAndGet();
+    }
+  }
+
   /** {@link #executeGated()} inside the job's transaction, completed by the store in it. */
   @TransactionalJob
   public static void executeGatedTransactional() throws InterruptedException {

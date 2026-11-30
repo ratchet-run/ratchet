@@ -17,8 +17,14 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -36,6 +42,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
@@ -44,6 +51,7 @@ import run.ratchet.ri.core.internal.DefaultResourcePermitService;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.AfterCommitRegistrar.Result;
+import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourcePermitStore.WokenWaiter;
@@ -70,6 +78,26 @@ class ResourcePermitServiceTest {
     void commit() {
       callbacks.forEach(Runnable::run);
     }
+  }
+
+  @Test
+  void sweepSeesAWorkerThatAcquiresWhileTheStoreReadsThePage() {
+    var service =
+        new DefaultResourcePermitService(
+            store, wakeup, new Registrar(Result.NO_ACTIVE_TRANSACTION));
+    UUID id = ResourcePermitEntity.idFor("api", jobId, 7);
+    when(store.sweepUnownedPermits(eq("node"), isNull(), anyInt(), any()))
+        .thenAnswer(
+            invocation -> {
+              Predicate<UUID> workerUsesPermit = invocation.getArgument(3);
+              try (var use = service.trackPermitUse("api", jobId, 7)) {
+                assertTrue(workerUsesPermit.test(id));
+              }
+              assertFalse(workerUsesPermit.test(id));
+              return new ResourcePermitStore.PermitSweepPage(null, List.of());
+            });
+    service.sweepUnownedPermits("node");
+    verify(store).sweepUnownedPermits(eq("node"), isNull(), anyInt(), any());
   }
 
   @Test
