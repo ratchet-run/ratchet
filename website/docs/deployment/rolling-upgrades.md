@@ -110,6 +110,21 @@ Replace the versioned SQL resource in your migration plan with a Java migration 
 `run.ratchet.store.migration.JobTagMigration.migrate(connection)` from the 0.6.0 store-core JAR
 on your migration tool's JDBC connection, with auto-commit disabled. Commit on success and roll
 back on failure. Executing the raw SQL resource stops with an error that names the Java migration.
+For Flyway, add a class named for the vendor version (for example,
+`V020__NormalizeJobTags extends BaseJavaMigration` on PostgreSQL) to a scanned Flyway location.
+Implement `migrate(Context context)` by calling `JobTagMigration.migrate(context.getConnection())`.
+Let Flyway manage the transaction. For Liquibase, add a transactional changeSet in version order
+with `<customChange class="your.package.NormalizeJobTags"/>`. Implement `CustomTaskChange.execute`
+by passing `((JdbcConnection) database.getConnection()).getUnderlyingConnection()` to the same
+method and propagating any `SQLException` as `CustomChangeException`. Keep subsequent changes
+after this step. The [Spring consumer fixture](https://github.com/ratchet-run/ratchet/tree/main/integrations/ratchet-spring-boot/consumer-tests/sql/src/runtime/java/example/runtime/sql)
+contains both complete adapters.
+
+For a **new empty SQL database**, plain SQL initialization can load the vendor's canonical
+`ddl/<vendor>-schema.sql` resource directly. For a **populated upgrade**, a plain SQL script
+cannot execute the Java migration. Apply earlier versions, run the JDBC migration and record
+its successful version in the same transaction, then apply later versions.
+
 Use the Java migration for populated stores because native SQL case conversion differs by database
 and language. If a normalized tag does not fit its column (for example, Oracle treats an empty
 string as null, or lowercasing expands a tag beyond the column width), keep writers stopped.

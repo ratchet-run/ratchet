@@ -3,7 +3,7 @@
     "DatabaseFailuresRuntimeIT": 2,
     "DeferredBeansRuntimeIT": 3,
     "EncryptionRotationRuntimeIT": 2,
-    "ExternalMigrationsRuntimeIT": 6,
+    "ExternalMigrationsRuntimeIT": 9,
     "MultiplePersistenceUnitsRuntimeIT": 4,
     "SecurityOverridesRuntimeIT": 1,
     "WebAndClusterRuntimeIT": 2
@@ -13,8 +13,8 @@
     "MongoProcessesRuntimeIT": 2
   },
   "totals": {
-    "sql": 20,
+    "sql": 23,
     "mongodb": 4,
-    "all": 24
+    "all": 27
   }
 }
