@@ -110,6 +110,13 @@ public abstract class StoreCallGateDecorator implements JobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return delegate.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,

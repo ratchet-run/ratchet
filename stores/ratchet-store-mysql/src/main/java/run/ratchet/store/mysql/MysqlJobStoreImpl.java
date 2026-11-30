@@ -541,6 +541,13 @@ class MysqlJobStoreImpl implements MysqlJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }

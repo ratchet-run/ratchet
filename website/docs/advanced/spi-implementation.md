@@ -860,6 +860,16 @@ Preserve validation and encryption behavior, and increment only the state versio
 
 ### Attempt-fenced retry charge
 
+`SignalStore.findTimedOutSignalJobs` must return each WAITING job's queue version
+(`JobEntity.getVersion()`) from the same read as its deadline. The timeout scanner rechecks this
+version and the deadline before planning an outcome. Implement
+`JobRetryStore.retryWaitingAfterSignalTimeout(id, error, scheduledTime, expectedAttempts, expectedVersion)`
+as one conditional update: match WAITING, the queue version and the previous attempt count,
+charge one retry and reschedule using the same paused-parent routing as other retries. If signal
+delivery, pickup or a newer wait wins, leave the job, attempts and worker ownership untouched.
+For an exhausted wait, `commitCompletion` must match `JobCompletionPlan.expectedWaitingVersion()`
+and `expectedAttempts()` together with WAITING status before applying terminal effects.
+
 `JobRetryStore.incrementRetryAttempt(id, expectedClaimSeq, expectedAttempts)` adds one to the
 attempt count and returns the new count. Atomically require RUNNING or WAITING status, the
 claim sequence when given, and `attempts == expectedAttempts` when given. A miss returns -1

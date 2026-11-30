@@ -119,6 +119,28 @@ class InMemoryJobStoreTest {
   }
 
   @Test
+  void signalTimeoutScanRetainsItsOriginalWaitAfterDeliveryAndAnotherWait() {
+    var store = new InMemoryJobStore(Clock.fixed(NOW, ZoneOffset.UTC));
+    var saved = store.save(waitingJob(NOW.minusSeconds(3)));
+    var scanned = store.findTimedOutSignalJobs(NOW, 1).get(0);
+    assertEquals(
+        1, store.deliverSignalById(saved.getId(), null, null, null, null, null, NOW, "delivery"));
+    Assertions.assertTrue(
+        store.compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.WAITING, null));
+
+    assertEquals(0, scanned.getVersion());
+    Assertions.assertFalse(
+        store.retryWaitingAfterSignalTimeout(
+            scanned.getId(),
+            "old signal timeout",
+            NOW,
+            scanned.getAttempts(),
+            scanned.getVersion()));
+    assertEquals(JobStatus.WAITING, store.getJobStatus(saved.getId()));
+    assertEquals(0, store.findById(saved.getId()).orElseThrow().getAttempts());
+  }
+
+  @Test
   void completionRejectsStaleDependencyBeforeChangingParent() {
     InMemoryJobStore store = new InMemoryJobStore(Clock.fixed(NOW, ZoneOffset.UTC));
     JobEntity parent = new JobEntity();

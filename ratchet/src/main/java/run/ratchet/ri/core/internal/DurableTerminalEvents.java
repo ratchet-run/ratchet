@@ -194,7 +194,9 @@ public class DurableTerminalEvents {
         plan.dependencies(),
         plan.expectedClaimSeq(),
         plan.expectedAttempts(),
-        rows);
+        rows,
+        plan.commitToken(),
+        plan.expectedWaitingVersion());
   }
 
   public void publishAfterCommit(List<AbstractJobSchedulerEvent> events) {

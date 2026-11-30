@@ -203,7 +203,12 @@ final class SqlserverJobTerminalOperations {
       Instant newScheduledTime,
       int attempts,
       @Nullable Long expectedClaimSeq) {
-    return reschedule(id, error, newScheduledTime, attempts, expectedClaimSeq, false);
+    return reschedule(id, error, newScheduledTime, attempts, expectedClaimSeq, false, null);
+  }
+
+  boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return reschedule(id, error, scheduledTime, expectedAttempts + 1, null, false, expectedVersion);
   }
 
   boolean releaseClaim(
@@ -212,7 +217,7 @@ final class SqlserverJobTerminalOperations {
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
-    return reschedule(id, reason, scheduledTime, expectedAttempts, claimSeq, true);
+    return reschedule(id, reason, scheduledTime, expectedAttempts, claimSeq, true, null);
   }
 
   private boolean reschedule(
@@ -221,7 +226,8 @@ final class SqlserverJobTerminalOperations {
       Instant newScheduledTime,
       int attempts,
       @Nullable Long expectedClaimSeq,
-      boolean release) {
+      boolean release,
+      @Nullable Integer waitingVersion) {
     boolean paused = retryIntoPausedBatch(ctx, id);
     // language=SQL Server
     String sql =
@@ -236,14 +242,16 @@ final class SqlserverJobTerminalOperations {
                 paused ? "PAUSED" : "PENDING",
                 paused ? "'PENDING'" : "NULL",
                 release ? "" : ", attempts = ?",
-                release ? "status = 'RUNNING'" : "status IN ('RUNNING', 'WAITING')",
+                waitingVersion != null
+                    ? "status = 'WAITING' AND attempts = ? AND version = ?"
+                    : release ? "status = 'RUNNING'" : "status IN ('RUNNING', 'WAITING')",
                 release
                     ? " AND claim_seq = ? AND attempts = ?"
                     : expectedClaimSeq == null ? "" : " AND claim_seq = ?");
     return ctx.timedStoreOperation(
             release ? "release_claim" : "schedule_retry",
             () ->
-                bindReschedule(sql, release, attempts, expectedClaimSeq)
+                bindReschedule(sql, release, attempts, expectedClaimSeq, waitingVersion)
                     .setParameter(1, error)
                     .setParameter(2, Timestamp.from(newScheduledTime))
                     .setParameter(release ? 3 : 4, UuidByteArrayConverter.toBytes(id))
@@ -253,8 +261,18 @@ final class SqlserverJobTerminalOperations {
   }
 
   private Query bindReschedule(
-      String sql, boolean release, int attempts, @Nullable Long expectedClaimSeq) {
+      String sql,
+      boolean release,
+      int attempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Integer waitingVersion) {
     Query query = ctx.em().createNativeQuery(sql);
+    if (waitingVersion != null) {
+      return query
+          .setParameter(3, attempts)
+          .setParameter(5, attempts - 1)
+          .setParameter(6, waitingVersion);
+    }
     if (release) {
       return query.setParameter(4, expectedClaimSeq).setParameter(5, attempts);
     }

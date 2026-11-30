@@ -43,6 +43,7 @@ class SqlserverSignalOperationsTest {
 
     assertEquals(timeout.toInstant(), jobs.get(0).getSignalTimeout());
     assertEquals(4, jobs.get(0).getRowVersion());
+    assertEquals(7, jobs.get(0).getVersion());
   }
 
   @Test
@@ -102,7 +103,8 @@ class SqlserverSignalOperationsTest {
       timeout,
       "tester",
       "delivery-1",
-      4
+      4,
+      7
     };
   }
 }
