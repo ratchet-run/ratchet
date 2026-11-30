@@ -56,7 +56,6 @@ import run.ratchet.ri.core.internal.PollerWakeupListener;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobWakeupHint;
-import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.SchedulerLifecycleHook;
 
 // Verifies drain is engaged before poller.stop() during shutdown.
@@ -141,7 +140,7 @@ class DefaultRatchetLifecycleShutdownTest {
             mock(LogPurgeTimer.class),
             mock(PollerWakeupListener.class),
             executorProviderWithScheduler(),
-            mock(NodeIdentityProvider.class),
+            () -> "test-node",
             mock(NodeLiveness.class),
             mock(DrainController.class),
             quietOptions(),
@@ -175,7 +174,7 @@ class DefaultRatchetLifecycleShutdownTest {
             mock(LogPurgeTimer.class),
             mock(PollerWakeupListener.class),
             executorProviderWithScheduler(),
-            mock(NodeIdentityProvider.class),
+            () -> "test-node",
             mock(NodeLiveness.class),
             mock(DrainController.class),
             quietOptions(),
@@ -337,7 +336,7 @@ class DefaultRatchetLifecycleShutdownTest {
               logPurgeTimer,
               mock(PollerWakeupListener.class),
               executorProviderWithScheduler(),
-              mock(NodeIdentityProvider.class),
+              () -> "test-node",
               mock(NodeLiveness.class),
               drainController,
               options,

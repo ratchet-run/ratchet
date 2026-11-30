@@ -38,6 +38,20 @@ import run.ratchet.spi.RatchetConfigSource;
 
 class RatchetOptionsFactoryTest {
   @Test
+  void nodeIdLimitCountsStrippedUtf16Units() {
+    String max = "🐈".repeat(32);
+    var options =
+        optionsFrom(
+            new MapRatchetConfigSource(Map.of("ratchet.node.id", " " + max + " "), Map.of()));
+    assertEquals(Optional.of(max), options.node().explicitNodeId());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            optionsFrom(
+                new MapRatchetConfigSource(Map.of("ratchet.node.id", max + "x"), Map.of())));
+  }
+
+  @Test
   void releaseThreadsBindsPropertyAndEnvironmentAndDefaultsNonPositive() {
     assertEquals(
         2,

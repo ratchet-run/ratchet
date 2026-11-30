@@ -37,6 +37,7 @@ import run.ratchet.ri.core.SchedulerUtils;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
+import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /**
@@ -219,7 +220,9 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
                 TimeUnit.SECONDS);
 
         int processedCount =
-            recurringJobExecutor.process(config.batchLimit(), nodeIdentityProvider.getNodeId());
+            recurringJobExecutor.process(
+                config.batchLimit(),
+                StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
 
         if (!leaseValid.get()) {
           // A renewal failed mid-scan (e.g. a transient lock-store error): abandon this lease but
