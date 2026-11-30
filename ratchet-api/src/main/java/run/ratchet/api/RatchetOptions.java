@@ -24,8 +24,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
-import run.ratchet.api.internal.TagNormalizer;
 import run.ratchet.spi.CallerPrincipalResolver;
+import run.ratchet.spi.internal.TagNormalizer;
 
 /**
  * Immutable CDI-producible runtime options for Ratchet.

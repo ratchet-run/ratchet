@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.api.internal;
+package run.ratchet.spi.internal;
 
 import java.util.HashSet;
 import java.util.List;
