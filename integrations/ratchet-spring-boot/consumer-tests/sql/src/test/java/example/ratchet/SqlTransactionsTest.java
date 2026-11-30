@@ -17,9 +17,13 @@ package example.ratchet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,6 +48,8 @@ import run.ratchet.consumer.sql.SqlDatabase;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.JobWakeupHint;
+import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.RecurringJobStore;
 
 class SqlTransactionsTest {
   private static SqlDatabase database;
@@ -56,6 +62,64 @@ class SqlTransactionsTest {
   @AfterAll
   static void stopDatabase() {
     if (database != null) database.close();
+  }
+
+  @Test
+  void mixedSpellingRecurringCancellationRollsBackBothArchives() {
+    try (var context = application()) {
+      var scheduler = context.getBean(JobSchedulerService.class);
+      var jobs = context.getBean(ConsumerJobs.class);
+      var store = context.getBean(JobStore.class);
+      var recurring = store.capability(RecurringJobStore.class).orElseThrow();
+      var jdbc = context.getBean(JdbcTemplate.class);
+      String supplied = "TAG-" + UUID.randomUUID();
+      String normalized = supplied.toLowerCase(Locale.ROOT);
+      var legacy =
+          scheduler
+              .scheduleRecurring("0 0 0 1 1 ?", ZoneOffset.UTC, () -> jobs.complete("legacy"))
+              .submit();
+      var canonical =
+          scheduler
+              .scheduleRecurring("0 0 0 1 1 ?", ZoneOffset.UTC, () -> jobs.complete("canonical"))
+              .withBusinessKey("reject-canonical-archive")
+              .withTags(List.of(normalized))
+              .submit();
+      store.insertTags(legacy.id(), List.of(supplied));
+
+      boolean mysql = database.store().equals("mysql");
+      jdbc.execute(
+          mysql
+              ? "create trigger reject_tag_archive before insert on scheduler_recurring_job_archive "
+                  + "for each row begin if NEW.business_key = 'reject-canonical-archive' then "
+                  + "signal sqlstate '45000' set message_text = 'reject_tag_archive'; end if; end"
+              : "alter table scheduler_recurring_job_archive add constraint reject_tag_archive "
+                  + "check (business_key <> 'reject-canonical-archive')");
+      try {
+        Throwable failure =
+            catchThrowable(
+                () ->
+                    recurring.cancelRecurringJobsByApplicationTag(
+                        supplied, tag -> tag.toLowerCase(Locale.ROOT)));
+        assertThat(failure).rootCause().message().containsIgnoringCase("reject_tag_archive");
+        for (var job : List.of(legacy, canonical)) {
+          assertThat(recurring.getRecurring(job.id())).as("live master %s", job.id()).isPresent();
+          assertThat(recurring.findArchivedRecurring(job.id()))
+              .as("archive %s", job.id())
+              .isEmpty();
+        }
+      } finally {
+        jdbc.execute(
+            mysql
+                ? "drop trigger reject_tag_archive"
+                : "alter table scheduler_recurring_job_archive drop constraint reject_tag_archive");
+      }
+
+      assertThat(scheduler.cancelRecurringJobsByTag(supplied)).isEqualTo(2);
+      for (var job : List.of(legacy, canonical)) {
+        assertThat(recurring.getRecurring(job.id())).isEmpty();
+        assertThat(recurring.findArchivedRecurring(job.id())).isPresent();
+      }
+    }
   }
 
   @Test
