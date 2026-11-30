@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static run.ratchet.store.util.SqlJobCompletion.Dialect.POSTGRESQL;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -71,7 +72,7 @@ class SqlJobCompletionTest {
             null);
 
     var result =
-        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, false, uuid -> uuid);
+        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid);
     assertFalse(result.committed());
     assertFalse(result.durable());
     verify(em, never()).createNativeQuery(startsWith("UPDATE "));
@@ -126,7 +127,7 @@ class SqlJobCompletionTest {
         store,
         mock(BatchStore.class),
         plan,
-        false,
+        POSTGRESQL,
         uuid -> {
           lockOrder.add(uuid);
           return uuid;
@@ -212,12 +213,12 @@ class SqlJobCompletionTest {
           RatchetTransientStoreException.class,
           () ->
               SqlJobCompletion.commit(
-                  em, store, mock(BatchStore.class), plan, false, uuid -> uuid, writer));
+                  em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid, writer));
       verify(writer, never()).accept(any());
     } else {
       assertTrue(
           SqlJobCompletion.commit(
-                  em, store, mock(BatchStore.class), plan, false, uuid -> uuid, writer)
+                  em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid, writer)
               .committed());
       verify(writer).accept(dependency);
       verify(em)
@@ -265,7 +266,7 @@ class SqlJobCompletionTest {
             null);
 
     var result =
-        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, false, uuid -> uuid);
+        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid);
     assertTrue(result.committed());
     assertFalse(result.durable());
 

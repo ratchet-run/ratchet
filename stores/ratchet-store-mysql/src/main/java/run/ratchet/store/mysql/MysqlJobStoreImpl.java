@@ -463,7 +463,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.MYSQL,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
