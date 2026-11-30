@@ -36,14 +36,22 @@ a column that 0.5.0 maps when it reads scheduler nodes.
    before validation-only startup. Allow for table copies and index rebuilds as described below.
 6. Keep all production workers and producers stopped while checking the migrated records against
    the production inventory saved with the backup. Starting one worker enables polling and
-   recurring scheduling and can run any eligible work. After the production data checks and the isolated runtime rehearsal
-   pass, start workers with matching 0.6.0 API, engine and store artifacts, then resume producers.
+   recurring scheduling and can run any eligible work.
+7. Before restarting any writer, start an independent record of every submission and execution
+   attempt, including outcomes, external effects and the idempotency keys used to correlate them.
+   Keep the record outside the database being upgraded and capture activity as it occurs through
+   the end of the rollback window. Archival, purge and administrative deletion can remove details
+   before a later inventory. Once this record is in place and both the production data checks and
+   isolated rehearsal pass, start workers with matching 0.6.0 artifacts, then resume producers.
 
 ### Rolling back to 0.5.0
 
-Stop submissions, drain the new workers and stop every writer. Before restoring, record every
-submission and execution since the backup, including attempts on jobs that were already pending
-in the backup. Restore the pre-upgrade backup with the matching 0.5.0 binaries and configuration
+Stop submissions, drain the new workers and stop every writer. Before restoring, verify that
+the independent record covers every submission, attempt and external effect from the backup
+through shutdown, including work already pending in the backup. If an attempt or effect is
+uncertain, keep workers and producers offline and check producer records and downstream systems.
+If you cannot resolve the gap, preserve the upgraded store and plan a forward repair. Once the
+record is complete, restore the pre-upgrade backup with the matching 0.5.0 binaries and configuration
 and keep workers stopped. Reconcile those submissions and executions against external side effects
 and idempotency records. A job that ran on 0.6.0 can be pending again after restore. Resolve any
 risk of repeating its effects before starting workers or replaying submissions. For each
