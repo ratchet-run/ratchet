@@ -1,16 +1,77 @@
 ---
 title: Upgrading
-description: Upgrade steps between Ratchet releases, including the coordinated 0.3.1 to 0.4.0 storage-contract upgrade.
+description: Coordinated upgrade and rollback procedures for Ratchet, including the move from 0.5.0 to 0.6.0.
 ---
 
 # Upgrading
 
-## Upgrade from 0.5.0 to 0.5.1
+## Upgrade from 0.5.0 to 0.6.0
+
+**Schedule downtime for every store, including MongoDB.** A 0.5.0 worker can still be executing
+under a permit whose identifier predates claim-based ownership. On MongoDB, 0.5.0 releases a
+permit by resource and job ID. A delayed release from an older attempt can therefore remove a
+newer attempt’s permit for the same job and admit another worker early. SQL migration V009 also
+drops a column that 0.5.0 maps when it reads scheduler nodes.
+
+1. Rehearse on a restored copy of your 0.5.0 database with workers isolated from production
+   services. Record pending jobs, recurring definitions, workflow dependencies and retained
+   executions on the copy. Migrate it, run a controlled pending job and workflow on 0.6.0, and
+   verify their histories. Rehearse rollback against the recorded state.
+2. Stop producers and prevent new claims and recurring submissions. Drain running bodies on every
+   worker, including bodies whose queue entry already says canceled or timed out. Confirm pending
+   terminal outcome writes have finished before shutting down the workers. Stop retention,
+   administrative writers and automatic restarts, and confirm all production writers have exited.
+3. With production writes stopped, record the pending job IDs and states, recurring definitions,
+   workflow dependencies and retained execution histories in production. Immediately take a
+   consistent backup including migration history. Keep this production inventory with the backup
+   and the matching 0.5.0 application, configuration and encryption keys. Verify restore works.
+4. Reconcile stored keys against the values used by producers and workers, including
+   [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
+   [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
+   [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
+5. Run the production migration separately from worker startup. Use your external migration tool
+   or a migration-only process that initializes the store without starting the Ratchet runtime.
+   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the complete
+   chain after V008 through the [release endpoints](#storage-changes). Follow the
+   [stored job tag migration](#migrate-stored-job-tags) for the Java step in a populated SQL
+   upgrade, plain SQL bootstrap on a new database, and MongoDB initialization before
+   validation-only startup. Allow time for the table copies and index rebuilds described below.
+6. Keep all production workers and producers stopped while checking the migrated records against
+   the production inventory saved with the backup. Starting one worker enables polling and
+   recurring scheduling and can run any eligible work.
+7. Before restarting writers, ensure that records of submissions, execution attempts and
+   outcomes, external effects and available idempotency keys will survive the rollback window.
+   Keep existing records complete by configuring retention and archival and preventing destructive
+   administrative cleanup, or export the records as work occurs. Once the production checks and
+   isolated rehearsal pass, start workers with matching 0.6.0 artifacts, then resume producers.
+
+### Rolling back to 0.5.0
+
+Stop submissions, drain the new workers and stop every writer. Before restoring, verify that
+the records cover every submission, attempt and external effect from the backup through
+shutdown, including work already pending in the backup. Save this evidence outside the store
+being restored. If an attempt or effect is uncertain, keep workers and producers offline and
+check producer records and downstream systems.
+If you cannot resolve the gap, preserve the upgraded store and plan a forward repair. Once the
+evidence is complete, restore the pre-upgrade backup with the matching 0.5.0 binaries and
+configuration and keep workers stopped. Reconcile those submissions and executions against external side effects
+and idempotency records. A job that ran on 0.6.0 can be pending again after restore. Resolve any
+risk of repeating its effects before starting workers or replaying submissions. For each
+post-backup submission missing after restore, record its disposition. Re-submit work that still
+needs to run and record its new job ID. For work already completed or intentionally discarded,
+record the evidence or reason. Verify pending jobs, recurring definitions, workflow state and
+retained history against the production inventory saved with the backup and the disposition
+record, then resume the 0.5.0 fleet.
+
+### Storage changes
+
+The final SQL migrations for 0.6.0 are **V023 on MySQL, V021 on SQL Server, and V020 on
+PostgreSQL and Oracle**.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
-mechanism, or use the updated canonical schema for new installations. MongoDB needs no change;
-existing node documents may still carry an empty `node_info` field, which Ratchet ignores.
+mechanism, or use the updated canonical schema for new installations. MongoDB needs no migration
+for this field. Ratchet ignores any empty `node_info` fields on existing node documents.
 
 MySQL also gains `V010__widen_text_columns.sql`, which changes ten `TEXT` columns to `MEDIUMTEXT`.
 Values over 64 KB, such as large signal payloads, extension state, encrypted values and long error
@@ -56,8 +117,7 @@ released permit wakes them on any node. MongoDB creates the collection and its i
 starts. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, a MongoDB node only
 validates the schema, so create the `scheduler_resource_waiter` collection and its
 `idx_resource_waiter_order` index before you start it. The store JAR's `ddl/mongodb-init.js` creates
-both. During a rolling upgrade, nodes still on the older version ignore the waiting line, so the
-order holds only once every node runs the new version.
+both.
 
 Every SQL store also gains `scheduler_job.row_version`, in `V016__job_row_version.sql` on
 PostgreSQL, Oracle and SQL Server and in `V018__job_row_version.sql` on MySQL. Every write to a job
@@ -65,9 +125,7 @@ row advances it, and `save()` uses it to reject a stale entity, for terminal job
 ones. The column is `NOT NULL` with a default of 0. MySQL, PostgreSQL and Oracle add such a column
 by changing only table metadata, so the migration is quick. SQL Server does the same on Enterprise
 edition; other editions write every row of `scheduler_job`, so run it in a quiet window on a large
-installation. Nodes from before this release do not advance `row_version`, so while old and new
-nodes run together, a save on an upgraded node cannot detect a concurrent change made by an old
-node. MongoDB needs no change.
+installation. Only upgraded writers advance `row_version`. MongoDB needs no change for this counter.
 
 SQL stores also gain a migration that adds three nullable columns and the `idx_bk_held_until` index
 to `scheduler_business_key_reservation` (`V019__business_key_hold.sql` on MySQL,
@@ -80,15 +138,8 @@ quiet window. On Oracle the DDL fails with ORA-00054 if another transaction is w
 at that moment. Running the script again is safe. MySQL adds the columns and builds the index
 online, while writes continue. MongoDB creates the `idx_bk_held_until` index when the
 store starts. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, create it before
-you start the node; the store JAR's `ddl/mongodb-init.js` creates it. During a rolling upgrade, a
-node still on the older version releases the key at once when it cancels a running job, and a
-MongoDB node on the older version deletes every hold when it starts. When a new node cancels a job
-that runs on an older node, the body is not asked to stop and the older node does not release the
-hold when the body ends, so the key stays held until the hold's limit (the cancel time plus the
-job's timeout, plus `ratchet.node.orphan-grace-seconds`, plus
-`ratchet.node.orphan-scan-interval-seconds`). A cancelled job's key is held and released as
-described in [Cancelling a running job](../concepts/execution-model.md#cancelling-a-running-job)
-only once every node runs the new version. A custom store must also keep a hold through deletes,
+you start the node; the store JAR's `ddl/mongodb-init.js` creates it. See
+[Cancelling a running job](../concepts/execution-model.md#cancelling-a-running-job) for hold duration and release. A custom store must also keep a hold through deletes,
 archival and cancel by tag, as described in
 [Business-key holds after a running cancel](/conformance/adopting-the-tck#business-key-holds-after-a-running-cancel).
 
@@ -110,11 +161,31 @@ Replace the versioned SQL resource in your migration plan with a Java migration 
 `run.ratchet.store.migration.JobTagMigration.migrate(connection)` from the 0.6.0 store-core JAR
 on your migration tool's JDBC connection, with auto-commit disabled. Commit on success and roll
 back on failure. Executing the raw SQL resource stops with an error that names the Java migration.
+For Flyway, add a class named for the vendor version (for example,
+`V020__NormalizeJobTags extends BaseJavaMigration` on PostgreSQL) to a scanned Flyway location.
+Implement `migrate(Context context)` by calling `JobTagMigration.migrate(context.getConnection())`.
+Let Flyway manage the transaction. For Liquibase, add a transactional changeSet in version order
+with `<customChange class="your.package.NormalizeJobTags"/>`. Implement `CustomTaskChange.execute`
+by passing `((JdbcConnection) database.getConnection()).getUnderlyingConnection()` to the same
+method and propagating any `SQLException` as `CustomChangeException`. Keep subsequent changes
+after this step. The [Spring consumer fixture](https://github.com/ratchet-run/ratchet/tree/main/integrations/ratchet-spring-boot/consumer-tests/sql/src/runtime/java/example/runtime/sql)
+contains both complete adapters.
+
+For a **new empty SQL database**, plain SQL initialization can load the vendor's canonical
+`ddl/<vendor>-schema.sql` resource directly. For a **populated upgrade**, a plain SQL script
+cannot execute the Java migration. Apply earlier versions, run the JDBC migration and record
+its successful version in the same transaction, then apply later versions.
+
 Use the Java migration for populated stores because native SQL case conversion differs by database
 and language. If a normalized tag does not fit its column (for example, Oracle treats an empty
 string as null, or lowercasing expands a tag beyond the column width), keep writers stopped.
 Reconcile the job or master's tags and the corresponding worker filters to representable spellings
-and rerun the migration. For MongoDB, follow the [collection setup procedure](./mongodb.md#collection-setup).
+and rerun the migration.
+
+For MongoDB, the supplied bootstrap script provisions an empty database. On a populated 0.5.0
+database, run the store initializer with writers stopped so it migrates surviving one-off jobs
+and recurring masters before recording the tag marker. Check the migration markers and indexes
+before enabling validation-only startup. See the [collection setup procedure](./mongodb.md#collection-setup).
 
 ### Apply exact principal and extension comparisons
 

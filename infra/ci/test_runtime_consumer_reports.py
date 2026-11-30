@@ -47,11 +47,11 @@ class RuntimeConsumerReportGuardTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_valid_sql_and_mongodb_matrix_is_exactly_24(self):
+    def test_valid_sql_and_mongodb_matrix_is_exactly_27(self):
         populate(self.sql, self.mongo)
         result = validate(self.sql, self.mongo)
         self.assertEqual(result["status"], "passed")
-        self.assertEqual(sum(SQL_EXPECTED.values()), 20)
+        self.assertEqual(sum(SQL_EXPECTED.values()), 23)
         self.assertEqual(sum(MONGO_EXPECTED.values()), 4)
 
     def test_missing_class_fails(self):

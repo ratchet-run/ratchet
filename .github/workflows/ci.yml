@@ -201,6 +201,21 @@ jobs:
           mvn -B -ntp clean install -P github
           -pl :ratchet-quarkus-observability-integration-tests -am
           -DskipTests -Dspotbugs.skip=true
+      - name: Verify Micronaut Central Javadoc attachments
+        run: |
+          mvn -B -ntp -Pcentral -pl :ratchet-micronaut-processor,:ratchet-micronaut,:ratchet-micronaut-jpa,:ratchet-micronaut-mongodb -am clean install -DskipTests -Dspotbugs.skip=true
+          for entry in \
+            ratchet-micronaut-processor:processor/CircuitBreakerProtectedMapper \
+            ratchet-micronaut:RatchetAutoConfiguration \
+            ratchet-micronaut-jpa:jpa/RatchetJpaFactory \
+            ratchet-micronaut-mongodb:mongodb/RatchetMongoFactory; do
+            module=${entry%%:*}
+            page=run/ratchet/micronaut/${entry#*:}.html
+            jar=(integrations/ratchet-micronaut/"$module"/target/*-javadoc.jar)
+            test "${#jar[@]}" -eq 1
+            unzip -p "${jar[0]}" "$page" > "$RUNNER_TEMP/micronaut-javadoc.html"
+            test -s "$RUNNER_TEMP/micronaut-javadoc.html"
+          done
 
   # Never skipped: PRs test affected modules; the merge queue, main and release
   # runs execute the whole suite, keeping the queue's full Java test signal.
