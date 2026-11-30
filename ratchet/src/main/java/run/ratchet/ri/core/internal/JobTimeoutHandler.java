@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
@@ -383,12 +384,14 @@ public class JobTimeoutHandler {
     log.warnf(
         "Job %s stopped cooperatively after a cancellation request; handling as a timeout",
         attempt.jobId());
+    // A deferred retry runs after the worker's context and cancel handling have ended.
+    JobContext context = JobContext.currentOrNull();
     processHardTimeout(
         attempt.jobId(),
         attempt.timeoutSeconds(),
         elapsed,
         attempt.baselineAttempts(),
-        true,
+        context != null && context.jobId().equals(attempt.jobId()),
         attempt.claimSeq(),
         attempt.nodeId(),
         attempt);

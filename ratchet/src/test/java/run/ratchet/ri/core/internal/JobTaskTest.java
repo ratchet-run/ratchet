@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -4000,6 +4001,7 @@ class JobTaskTest {
       when(jobStore.incrementRetryAttempt(JOB_UUID, 0L, 0)).thenReturn(1);
     }
     if (handlingFails) {
+      if (retryFails) recordOutcomeRetries();
       if (saveFails) {
         AtomicInteger saves = new AtomicInteger();
         doAnswer(
@@ -4013,7 +4015,7 @@ class JobTaskTest {
                     }
                     throw new IllegalStateException("execution store down");
                   }
-                  if (!watchdogPassed || retryFails) {
+                  if (!watchdogPassed || (retryFails && saves.get() == 2)) {
                     throw new IllegalStateException("execution store still down");
                   }
                   return null;
@@ -4033,7 +4035,7 @@ class JobTaskTest {
                     }
                     throw new IllegalStateException("timeout store down");
                   }
-                  if (retryFails) {
+                  if (retryFails && calls.get() == 2) {
                     throw new IllegalStateException("timeout store still down");
                   }
                   return null;
@@ -4071,6 +4073,12 @@ class JobTaskTest {
             ArgumentCaptor.forClass(JobExecutionEntity.class);
         verify(observabilityFacade, times(saveFails && watchdogPassed ? 2 : 1))
             .saveExecution(execution.capture());
+        if (retryFails) {
+          Assertions.assertEquals(1, outcomePending.size());
+          runOutcomeRetryOffWorker();
+          verify(timeoutHandler, times(saveFails ? 1 : 3)).processCooperativeTimeout(attempt);
+          Assertions.assertTrue(outcomePending.isEmpty());
+        }
         for (JobExecutionEntity saved : execution.getAllValues()) {
           Assertions.assertEquals(ExecutionStatus.FAILED, saved.getStatus());
           // The mock sanitizer returns null, so history falls back to the class, never raw text.
@@ -4151,6 +4159,55 @@ class JobTaskTest {
 
   public static void captureCustomArgument(CustomArgument argument) {
     OBSERVED_CUSTOM_ARGUMENT.set(argument);
+  }
+
+  @Test
+  void lostSuccessReplyStillCompletesHistoryAndInvokesCallback() throws Exception {
+    JobEntity job = createTestJob();
+    SerializableConsumer<JobContext> callback = CallbackRecorder::success;
+    job.setOnSuccessPayload(JobPayloadFactory.fromLambda(callback));
+    initJobTaskWithDefaultStubs(job);
+    jobTask.attach(
+        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"));
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
+    when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    succeedBody();
+    WorkflowScheduler workflow = mock(WorkflowScheduler.class);
+    when(workflow.planCompletion(any(), eq(false))).thenReturn(WorkflowCompletionPlan.empty());
+    PostExecutionHandler completions =
+        new PostExecutionHandler(null, workflow, null, null, jobStore);
+    when(lifecycleFacade.completeSuccess(
+            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), any()))
+        .thenAnswer(delegatesTo(completions));
+    AtomicReference<UUID> token = new AtomicReference<>();
+    when(jobStore.commitCompletion(any()))
+        .thenAnswer(
+            call -> {
+              if (token.compareAndSet(null, call.<JobCompletionPlan>getArgument(0).commitToken())) {
+                throw new RatchetTransientStoreException("lost commit acknowledgement");
+              }
+              return JobCompletionResult.notCommitted();
+            });
+    AtomicInteger reads = new AtomicInteger();
+    when(jobStore.wasCompletionCommitted(eq(JOB_UUID), eq(JobStatus.SUCCEEDED), eq(0L), any()))
+        .thenAnswer(
+            call -> {
+              Assertions.assertEquals(token.get(), call.getArgument(3));
+              if (reads.incrementAndGet() <= 3)
+                throw new RatchetTransientStoreException("store unavailable");
+              return true;
+            });
+
+    jobTask.call();
+
+    verify(jobStore).commitCompletion(any());
+    ArgumentCaptor<JobExecutionEntity> execution =
+        ArgumentCaptor.forClass(JobExecutionEntity.class);
+    verify(observabilityFacade).saveExecution(execution.capture());
+    Assertions.assertEquals(ExecutionStatus.SUCCEEDED, execution.getValue().getStatus());
+    Assertions.assertEquals(JobStatus.SUCCEEDED, job.getStatus());
+    Assertions.assertEquals(JOB_UUID, CallbackRecorder.context.jobId());
+    verify(observabilityFacade).recordJobSuccess(eq(job), anyLong());
   }
 
   @Test
@@ -8985,6 +9042,47 @@ class JobTaskTest {
     Assertions.assertEquals(List.of(ExecutionStatus.CANCELED, ExecutionStatus.CANCELED), saved);
     verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+  }
+
+  @Test
+  void cooperativeTimeoutRecoversAfterWorkerExitsWithoutChargingTwice() throws Exception {
+    jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler());
+    cancelScenario(false);
+    JobAttemptControl attempt = cancelAttempt();
+    jobTask.attach(attempt);
+    attempt.requestCancellation();
+    failBody(() -> new CancellationRequestedException("grace stop"));
+    recordOutcomeRetries();
+    var row = storedRow(JobStatus.RUNNING);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> row.getStatus());
+    when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(jobStore.incrementRetryAttempt(JOB_UUID, 7L, 0))
+        .thenAnswer(
+            call -> {
+              row.setAttempts(1);
+              return 1;
+            });
+    AtomicInteger writes = new AtomicInteger();
+    when(jobStore.scheduleJobRetry(eq(JOB_UUID), any(), any(), eq(1), eq(7L)))
+        .thenAnswer(
+            call -> {
+              int write = writes.incrementAndGet();
+              if (write == 1) Assertions.assertFalse(attempt.claimTimeoutForWatchdog());
+              if (write <= 2) throw new RatchetTransientStoreException("store unavailable");
+              row.setStatus(JobStatus.PENDING);
+              return true;
+            });
+
+    jobTask.call();
+
+    Assertions.assertEquals(JobStatus.RUNNING, row.getStatus());
+    Assertions.assertEquals(1, outcomePending.size());
+    runOutcomeRetryOffWorker();
+    Assertions.assertEquals(JobStatus.PENDING, row.getStatus());
+    verify(jobStore).incrementRetryAttempt(JOB_UUID, 7L, 0);
+    Assertions.assertEquals(3, writes.get());
+    Assertions.assertTrue(outcomePending.isEmpty());
   }
 
   @Test

@@ -1689,20 +1689,23 @@ public class JobTask implements Callable<Void> {
           if (attempt.handBackTimeoutToWatchdog()) {
             return;
           }
-          try {
-            if (currentExecution != null && !executionSaved) {
-              // Already FAILED; stores save by id (SQL JPA merge, Mongo replaceOne upsert), so
-              // retry rewrites the same row. Skip after a successful save to avoid a duplicate
-              // write.
-              observabilityFacade.saveExecution(currentExecution);
+          Runnable finish =
+              cooperativeTimeoutFinisher(
+                  timeoutHandler,
+                  attempt,
+                  observabilityFacade,
+                  executionSaved ? null : currentExecution);
+          if (outcomeRetries != null) {
+            outcomeRetries.run("cooperative timeout for job " + job.getId(), finish);
+          } else {
+            try {
+              finish.run();
+            } catch (RuntimeException retryFailure) {
+              log.errorf(
+                  retryFailure,
+                  "Job %s cooperative timeout handling failed without a retry scheduler",
+                  job.getId());
             }
-            timeoutHandler.processCooperativeTimeout(attempt);
-          } catch (RuntimeException retryFailure) {
-            log.errorf(
-                retryFailure,
-                "Job %s cooperative timeout handling failed again; left RUNNING until orphan"
-                    + " recovery, which resets it only after this node stops heartbeating",
-                job.getId());
           }
         }
         // A cancel that committed after the check above made the timeout transition miss.
@@ -1730,6 +1733,25 @@ public class JobTask implements Callable<Void> {
 
     handleHeldFailure(ex, sanitized);
     leaveUnconfirmedCancelToWatchdog();
+  }
+
+  private static Runnable cooperativeTimeoutFinisher(
+      JobTimeoutHandler handler,
+      JobAttemptControl control,
+      ExecutionObserver observer,
+      @Nullable JobExecutionEntity unsavedExecution) {
+    return new Runnable() {
+      private JobExecutionEntity pendingHistory = unsavedExecution;
+
+      @Override
+      public void run() {
+        if (pendingHistory != null) {
+          observer.saveExecution(pendingHistory);
+          pendingHistory = null;
+        }
+        handler.processCooperativeTimeout(control);
+      }
+    };
   }
 
   /**
@@ -2844,9 +2866,18 @@ public class JobTask implements Callable<Void> {
     String resultJson = serializedResult.json();
     String resultType = serializedResult.type();
 
+    var pending = new JobSuccessFinalizer.PendingSuccess();
     JobSuccessFinalizer.Outcome finalizationState =
         successFinalizer.finalizeSuccess(
-            job, resultJson, resultType, start, endTime, executionMs, queueMs, expectedAttempts);
+            job,
+            resultJson,
+            resultType,
+            start,
+            endTime,
+            executionMs,
+            queueMs,
+            expectedAttempts,
+            pending);
     if (finalizationState == JobSuccessFinalizer.Outcome.INTERRUPTED) {
       workerInterrupted = true;
       finalizationState =
@@ -2859,7 +2890,8 @@ public class JobTask implements Callable<Void> {
               executionMs,
               queueMs,
               true,
-              expectedAttempts);
+              expectedAttempts,
+              pending);
     }
     if (finalizationState == JobSuccessFinalizer.Outcome.STUCK && attempt != null) {
       log.warnf(
@@ -2883,7 +2915,8 @@ public class JobTask implements Callable<Void> {
                   endTime,
                   executionMs,
                   queueMs,
-                  expectedAttempts);
+                  expectedAttempts,
+                  pending);
           if (finalizationState == JobSuccessFinalizer.Outcome.STUCK) {
             interrupted |= Thread.interrupted();
             if (terminalRetryRevoked()) return;
