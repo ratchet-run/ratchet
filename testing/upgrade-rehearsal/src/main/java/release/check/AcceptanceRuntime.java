@@ -41,6 +41,7 @@ import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
+import run.ratchet.api.ExecutionHistorySummary;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobQueryService;
@@ -257,12 +258,17 @@ public class AcceptanceRuntime {
     check(
         status == JobStatus.SUCCEEDED,
         "expected successful terminal status for " + job + ", found " + status);
-    var history = query.getExecutionHistory(job);
+    return successfulHistory(job, query.getExecutionHistory(job));
+  }
+
+  static boolean successfulHistory(UUID job, List<ExecutionHistorySummary> history) {
+    // The terminal commit can precede both publication and completion of the execution row.
+    if (history.isEmpty()) return false;
     check(history.size() == 1, "one terminal history for " + job);
     var attempt = history.get(0);
-    check(
-        attempt.succeeded() && GPU_NODE.equals(attempt.nodeId()),
-        "one successful GPU-node execution for " + job);
+    check(GPU_NODE.equals(attempt.nodeId()), "execution must belong to the GPU node for " + job);
+    if (attempt.endedAt() == null) return false;
+    check(attempt.succeeded(), "execution must have succeeded for " + job);
     return true;
   }
 }

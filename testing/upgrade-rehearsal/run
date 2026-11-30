@@ -78,6 +78,10 @@ if [[ "$phase" == accept-* || "$phase" == key-* ]]; then
   src="$here/src/main/java/release/check"
   if [[ "$phase" == accept-seed || "$phase" == accept-claim ]]; then
     javac --release 17 -proc:none -cp "$classpath" -d "$build" "$src/KeyFixture.java" "$src/AdditionalFixture.java" "$src/AcceptanceRuntime.java"
+    if [[ "$phase" == accept-claim ]]; then
+      javac --release 17 -proc:none -cp "$build:$classpath" -d "$build" "$here/src/test/java/release/check/AcceptanceHistoryCheck.java"
+      java -cp "$build:$classpath" release.check.AcceptanceHistoryCheck
+    fi
     java -cp "$build:$classpath" release.check.AcceptanceRuntime "$phase" "$store" \
       "--rehearsal.phase=$phase" --spring.main.web-application-type=none --spring.jpa.hibernate.ddl-auto=validate \
       --spring.jpa.open-in-view=false --spring.data.mongodb.uuid-representation=standard --ratchet.allowed-packages=release.check
