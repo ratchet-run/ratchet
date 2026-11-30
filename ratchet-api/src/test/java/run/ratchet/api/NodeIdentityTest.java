@@ -16,6 +16,7 @@
 package run.ratchet.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,18 @@ class NodeIdentityTest {
   void exposesWrappedValue() {
     NodeIdentity identity = new NodeIdentity("node-42");
     assertEquals("node-42", identity.value());
+  }
+
+  @Test
+  void convertsProviderIdsWithoutChangingTheMeaningOfWireValues() {
+    assertEquals(new NodeIdentity("fe80::1"), NodeIdentity.fromProviderId("fe80::1"));
+    var converted = NodeIdentity.fromProviderId("a@😀");
+    assertEquals(":u:00610040d83dde00", converted.value());
+    assertEquals(converted, new NodeIdentity(converted.value()));
+    var literal = NodeIdentity.fromProviderId(converted.value());
+    assertNotEquals(converted, literal);
+    assertEquals(literal, new NodeIdentity(literal.value()));
+    assertEquals(515, NodeIdentity.fromProviderId("😀".repeat(64)).value().length());
   }
 
   @Test

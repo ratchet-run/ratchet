@@ -115,7 +115,7 @@ public abstract class AbstractPushCoordinator {
   protected final void deliverDecodedPayload(NotifyPayload payload) {
     NodeIdentity local;
     try {
-      local = new NodeIdentity(identityProvider.getNodeId());
+      local = NodeIdentity.fromProviderId(identityProvider.getNodeId());
     } catch (RuntimeException e) {
       onNodeIdentityProviderError(e);
       clusterWakeupReceived("ignored_provider_error");
