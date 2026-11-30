@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
@@ -383,12 +384,14 @@ public class JobTimeoutHandler {
     log.warnf(
         "Job %s stopped cooperatively after a cancellation request; handling as a timeout",
         attempt.jobId());
+    // A deferred retry runs after the worker's context and cancel handling have ended.
+    JobContext context = JobContext.currentOrNull();
     processHardTimeout(
         attempt.jobId(),
         attempt.timeoutSeconds(),
         elapsed,
         attempt.baselineAttempts(),
-        true,
+        context != null && context.jobId().equals(attempt.jobId()),
         attempt.claimSeq(),
         attempt.nodeId(),
         attempt);
@@ -649,7 +652,7 @@ public class JobTimeoutHandler {
    * Finishes a cancel that beat this hard timeout. It runs after the timeout transaction, so the
    * re-read after a missed write sees a cancel that committed in the meantime. The interrupt is
    * cleared for the store calls, since some drivers close the connection of an interrupted thread.
-   * Never throws.
+   * A failed cancel lookup must reach the outcome retry drain.
    */
   private void finishCanceledAttempt(
       @Nullable JobAttemptControl attempt, @Nullable TimeoutMiss miss) {
@@ -661,11 +664,6 @@ public class JobTimeoutHandler {
           || jobCrudStore.wasCanceledUnderClaim(attempt.jobId(), attempt.claimSeq())) {
         attempt.finishCancelFoundByTimeout();
       }
-    } catch (RuntimeException failure) {
-      log.warnf(
-          failure,
-          "Job %s could not check for a cancel that beat its hard timeout",
-          attempt.jobId());
     } finally {
       if (interrupted) Thread.currentThread().interrupt();
     }

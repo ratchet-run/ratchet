@@ -413,6 +413,81 @@ class PostExecutionHandlerTest {
     verify(workflowScheduler).publishCompletion(any());
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {3, 7, 8})
+  void outerSuccessRetryConfirmsOriginalCommitAfterReadFailures(int failedReads) {
+    JobEntity child = job(JobExecutionType.BATCH_CHILD);
+    child.setClaimSeq(7L);
+    useCompletionTransaction();
+    stubSuccessfulCommit(new AtomicBoolean());
+    AtomicReference<JobCompletionPlan> submitted = new AtomicReference<>();
+    when(jobTerminalStore.commitCompletion(any()))
+        .thenAnswer(
+            call -> {
+              if (submitted.compareAndSet(null, call.getArgument(0)))
+                throw new RatchetTransientStoreException("commit reply lost");
+              return JobCompletionResult.notCommitted();
+            });
+    AtomicInteger reads = new AtomicInteger();
+    when(jobTerminalStore.wasCompletionCommitted(
+            eq(child.getId()), eq(JobStatus.SUCCEEDED), eq(7L), any()))
+        .thenAnswer(
+            call -> {
+              assertEquals(submitted.get().commitToken(), call.getArgument(3));
+              if (reads.incrementAndGet() <= failedReads)
+                throw new RatchetTransientStoreException("connection lost");
+              return true;
+            });
+    JobSuccessFinalizer finalizer =
+        new JobSuccessFinalizer(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
+    var pending = new JobSuccessFinalizer.PendingSuccess();
+    var outcome =
+        finalizer.finalizeSuccess(
+            child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
+    if (failedReads == 8) {
+      assertEquals(JobSuccessFinalizer.Outcome.STUCK, outcome);
+      outcome =
+          finalizer.finalizeMinimalSuccess(
+              child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
+    }
+    assertEquals(JobSuccessFinalizer.Outcome.COMPLETED_FULL, outcome);
+    verify(jobTerminalStore).commitCompletion(any());
+    verify(workflowScheduler).publishTerminalEvent(any(JobCompletedEvent.class));
+    verify(workflowScheduler).publishCompletion(any());
+  }
+
+  @Test
+  void lostReplyFromSupersededClaimDoesNotPublishCompletion() {
+    JobEntity child = job(JobExecutionType.BATCH_CHILD);
+    child.setClaimSeq(7L);
+    useCompletionTransaction();
+    stubSuccessfulCommit(new AtomicBoolean());
+    when(jobTerminalStore.commitCompletion(any()))
+        .thenThrow(new RatchetTransientStoreException("commit reply lost"))
+        .thenReturn(JobCompletionResult.notCommitted());
+    var readFailure = new RatchetTransientStoreException("confirmation connection lost");
+    when(jobTerminalStore.wasCompletionCommitted(
+            eq(child.getId()), eq(JobStatus.SUCCEEDED), eq(7L), any()))
+        .thenThrow(readFailure, readFailure, readFailure)
+        .thenReturn(false);
+    var finalizer =
+        new JobSuccessFinalizer(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
+    var outcome =
+        finalizer.finalizeSuccess(
+            child,
+            "7",
+            "java.lang.Long",
+            Instant.EPOCH,
+            Instant.EPOCH,
+            0,
+            0,
+            null,
+            new JobSuccessFinalizer.PendingSuccess());
+    assertEquals(JobSuccessFinalizer.Outcome.TERMINAL_SKIPPED, outcome);
+    verify(workflowScheduler, never()).publishTerminalEvent(any());
+    verify(workflowScheduler, never()).publishCompletion(any());
+  }
+
   @Test
   void reportsAnUnresolvedCommitWhenConfirmationStaysUnavailable() {
     JobEntity child = job(JobExecutionType.BATCH_CHILD);
