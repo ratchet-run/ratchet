@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+  echo "usage: $0 STORE seed|upgrade|rollback|reconcile VERSION EVIDENCE_DIRECTORY" >&2
+  exit 2
+fi
+store=$1
+phase=$2
+version=$3
+dir=$4
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+case "$phase:$version" in
+  seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
+  upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
+  *) echo 'Seed and rollback require the published 0.5.0 version.' >&2; exit 2 ;;
+esac
+[[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[[:alnum:].-]+)?$ ]] || exit 2
+starter=ratchet-spring-boot-starter
+driver=()
+case "$store" in
+  mysql) driver=(-Ddriver.group=com.mysql -Ddriver.artifact=mysql-connector-j) ;;
+  postgresql) driver=(-Ddriver.group=org.postgresql -Ddriver.artifact=postgresql) ;;
+  oracle) driver=(-Ddriver.group=com.oracle.database.jdbc -Ddriver.artifact=ojdbc11) ;;
+  sqlserver) driver=(-Ddriver.group=com.microsoft.sqlserver -Ddriver.artifact=mssql-jdbc) ;;
+  mongodb) starter=ratchet-spring-boot-starter-mongodb ;;
+  *) echo "unsupported store: $store" >&2; exit 2 ;;
+esac
+if [[ "$store" == mongodb ]]; then
+  : "${SPRING_DATA_MONGODB_URI:?set to an isolated replica set with the rehearsal database name}"
+else
+  : "${SPRING_DATASOURCE_URL:?set to the isolated rehearsal database JDBC URL}"
+fi
+
+mkdir -p "$dir"
+dir=$(cd "$dir" && pwd)
+export IDS="$dir/ids.properties"
+export EFFECTS="$dir/$phase.effects"
+export ATTEMPTS="$dir/$phase.attempts"
+if [[ -e "$ATTEMPTS" || -e "$EFFECTS" || ( "$phase" == seed && -e "$IDS" ) ]]; then
+  echo 'Existing phase evidence. Use a fresh rehearsal directory.' >&2
+  exit 1
+fi
+if [[ "$phase" != seed && ! -s "$IDS" ]]; then
+  echo "Missing seed inventory: $IDS" >&2
+  exit 1
+fi
+
+if [[ "$phase" == reconcile ]]; then
+  export EFFECTS="$dir/upgrade.effects"
+  if [[ ! -s "$EFFECTS" ]]; then
+    echo "Reconciliation requires the original upgraded worker's effect journal." >&2
+    exit 1
+  fi
+fi
+
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+maven=(flock /tmp/ratchet-matrix.lock mvn)
+if [[ -x "$repo/mvnw" ]]; then maven=("$repo/mvnw"); fi
+"${maven[@]}" -B -ntp -f "$here/pom.xml" -Dratchet.version="$version" \
+  -Dratchet.store="ratchet-store-$store" -Dratchet.starter="$starter" "${driver[@]}" \
+  org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+  -Dmdep.outputFile="$build/classpath"
+classpath=$(cat "$build/classpath")
+javac --release 17 -proc:none -cp "$classpath" -d "$build" "$here/src/main/java/release/check/Verify.java"
+java -cp "$build:$classpath" release.check.Verify "$phase" \
+  --spring.main.web-application-type=none --spring.jpa.hibernate.ddl-auto=validate \
+  --spring.jpa.open-in-view=false --spring.data.mongodb.uuid-representation=standard \
+  --ratchet.allowed-packages=release.check \
+  --ratchet.poller.min-delay-ms=100 --ratchet.poller.max-delay-ms=500
