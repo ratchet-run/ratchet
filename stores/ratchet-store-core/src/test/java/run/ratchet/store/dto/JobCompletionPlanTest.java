@@ -26,28 +26,37 @@ import run.ratchet.store.entity.JobExecutionType;
 
 class JobCompletionPlanTest {
   @Test
-  void attemptsFenceRequiresClaimSequence() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new JobCompletionPlan(
-                UUID.randomUUID(),
-                JobStatus.RUNNING,
-                JobStatus.SUCCEEDED,
-                null,
-                null,
-                null,
-                0,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                List.of(),
-                null,
-                0,
-                List.of()));
+  void attemptsFenceRequiresTheClaimOrTheWaitGeneration() {
+    assertDoesNotThrow(() -> plan(JobStatus.RUNNING, 7L, 1, null));
+    assertDoesNotThrow(() -> plan(JobStatus.WAITING, null, 1, 9));
+    assertThrows(IllegalArgumentException.class, () -> plan(JobStatus.RUNNING, null, 1, null));
+    assertThrows(IllegalArgumentException.class, () -> plan(JobStatus.WAITING, null, 1, null));
+    assertThrows(IllegalArgumentException.class, () -> plan(JobStatus.RUNNING, 7L, 1, 9));
+    assertThrows(IllegalArgumentException.class, () -> plan(JobStatus.WAITING, null, null, 9));
+  }
+
+  private JobCompletionPlan plan(
+      JobStatus status, Long claim, Integer attempts, Integer waitVersion) {
+    return new JobCompletionPlan(
+        UUID.randomUUID(),
+        status,
+        JobStatus.FAILED,
+        null,
+        null,
+        null,
+        1,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        List.of(),
+        claim,
+        attempts,
+        List.of(),
+        null,
+        waitVersion);
   }
 
   @Test

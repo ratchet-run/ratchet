@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
@@ -474,7 +475,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
         this,
         this,
         plan,
-        true,
+        SqlJobCompletion.Dialect.SQLSERVER,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -552,6 +553,13 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }
@@ -581,6 +589,11 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   @Override
   public int cancelRecurringJobsByTag(String tag) {
     return recurringJobs.cancelRecurringJobsByTag(tag);
+  }
+
+  @Override
+  public int cancelRecurringJobsByApplicationTag(String tag, UnaryOperator<String> normalize) {
+    return recurringJobs.cancelRecurringJobsByApplicationTag(tag, normalize);
   }
 
   @Override

@@ -196,7 +196,7 @@ public class JmsClusterCoordinator extends AbstractPushCoordinator
           new JmsConnectionLifecycle(
               cf, topic, config, this::onJmsMessage, this::onConnectionTransportFailure, threading);
     }
-    localIdentity = new NodeIdentity(identityProvider.getNodeId());
+    localIdentity = NodeIdentity.fromProviderId(identityProvider.getNodeId());
   }
 
   @Override

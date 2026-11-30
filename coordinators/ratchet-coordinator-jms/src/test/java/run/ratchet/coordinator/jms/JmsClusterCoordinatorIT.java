@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.jms.Topic;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,11 +46,11 @@ import run.ratchet.spi.NodeIdentityProvider;
  * terms — the {@code brokerSideSelfFilter} toggle has no analog on PG, Infinispan, or Hazelcast.
  *
  * <p>Cross-coordinator behavior runs in {@link
- * run.ratchet.coordinator.jms.tck.JmsCoordinatorContractIT}. The only scenarios in this class are
- * the two halves of the JMS-specific selector configuration: with the broker-side selector on, the
- * broker drops self-broadcasts before they reach the receiver (so the receive-side {@code
- * ignored_self} counter stays zero); with it off, the receive-side defense-in-depth filter does the
- * work and {@code ignored_self} increments per self-send.
+ * run.ratchet.coordinator.jms.tck.JmsCoordinatorContractIT}. This class exercises the JMS-specific
+ * selector configuration: with the broker-side selector on, the broker drops self-broadcasts before
+ * they reach the receiver (so the receive-side {@code ignored_self} counter stays zero); with it
+ * off, the receive-side defense-in-depth filter does the work and {@code ignored_self} increments
+ * per self-send.
  */
 class JmsClusterCoordinatorIT {
 
@@ -126,6 +127,32 @@ class JmsClusterCoordinatorIT {
       assertTrue(seen.isEmpty(), "receive-side filter must still keep the listener silent");
     } finally {
       c.close();
+    }
+  }
+
+  @Test
+  void selectorDeliversBetweenUnicodeIdAndLiteralEncodedId() {
+    String raw = "worker@host-ā中😀";
+    NodeIdentity source = NodeIdentity.fromProviderId(raw);
+    NodeIdentity peer = NodeIdentity.fromProviderId(source.value());
+    var config = configWithBrokerSideFilter(true);
+    try (var first = newCoordinator(raw, config, new RecordingMetrics());
+        var second = newCoordinator(source.value(), config, new RecordingMetrics())) {
+      var firstSeen = new CopyOnWriteArrayList<NodeIdentity>();
+      var secondSeen = new CopyOnWriteArrayList<NodeIdentity>();
+      first.registerWakeupListener(hint -> firstSeen.add(hint.source()));
+      second.registerWakeupListener(hint -> secondSeen.add(hint.source()));
+      awaitReady(first);
+      awaitReady(second);
+      first.notifyNewWork(JobPriority.HIGH, source, null);
+      second.notifyNewWork(JobPriority.NORMAL, peer, null);
+      await()
+          .atMost(Duration.ofSeconds(5))
+          .untilAsserted(
+              () -> {
+                assertEquals(List.of(peer), firstSeen);
+                assertEquals(List.of(source), secondSeen);
+              });
     }
   }
 

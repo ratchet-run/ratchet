@@ -15,15 +15,60 @@
  */
 package run.ratchet.store.mongodb;
 
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.combine;
+import static com.mongodb.client.model.Updates.unset;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.SignalStore;
 import run.ratchet.tck.store.AbstractJobRetryStoreContract;
 
 /** MongoDB contract test for {@code JobRetryStore} operations. */
 class MongoJobRetryStoreContractTest extends AbstractJobRetryStoreContract {
 
   private static final MongoTestFixture fixture = new MongoTestFixture();
+
+  @Test
+  void signalTimeoutRetryMaterializesMissingCountersOnLegacyWaitingJob() {
+    var job = newPendingJob();
+    job.setStatus(JobStatus.WAITING);
+    job.setSignalKey("approval");
+    job.setSignalTimeout(Instant.now().minusSeconds(60));
+    var saved = persist(job);
+    fixture
+        .database()
+        .getCollection("scheduler_job")
+        .updateOne(eq("_id", saved.getId()), combine(unset("attempts"), unset("version")));
+
+    var scanned =
+        store()
+            .capability(SignalStore.class)
+            .orElseThrow()
+            .findTimedOutSignalJobs(Instant.now(), 1)
+            .get(0);
+    assertEquals(0, scanned.getAttempts());
+    assertEquals(0, scanned.getVersion());
+    assertTrue(
+        store()
+            .retryWaitingAfterSignalTimeout(
+                scanned.getId(),
+                "signal timeout",
+                Instant.now(),
+                scanned.getAttempts(),
+                scanned.getVersion()));
+
+    var reloaded = store().findById(saved.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, reloaded.getStatus());
+    assertEquals(1, reloaded.getAttempts());
+    assertEquals(1, reloaded.getVersion());
+  }
 
   @AfterAll
   static void closeFixture() {

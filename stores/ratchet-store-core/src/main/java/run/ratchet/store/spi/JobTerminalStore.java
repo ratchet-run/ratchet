@@ -43,7 +43,8 @@ public interface JobTerminalStore {
    * Commits a terminal transition, dependency mutations, and optional batch accounting atomically.
    * A lost primary status, claim-sequence, or non-null expected-attempts guard returns notCommitted
    * without applying any effects. The stored attempt count must equal plan.expectedAttempts() when
-   * non-null; null omits that comparison. A stale dependency or batch guard throws
+   * non-null. A non-null expectedWaitingVersion requires WAITING and the matching live queue
+   * version. A wait fence applies without a worker claim. A stale dependency or batch guard throws
    * RatchetTransientStoreException and rolls back the entire operation, so the caller can rebuild
    * its plan. Implementations must use one actual backing-store transaction (including one Mongo
    * ClientSession); composing independently committed calls is invalid. Batch child counters and
