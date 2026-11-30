@@ -62,11 +62,24 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
     db.getCollection("scheduler_store_migration")
         .deleteOne(Filters.eq("_id", "strip-stored-keys-v1"));
     var secondary = db.withReadPreference(ReadPreference.secondary());
-    var reads = new ArrayList<BsonDocument>();
+    record Find(String collection, String mode, String concern) {}
+    var reads = new ArrayList<Find>();
     var primaryChecks = new AtomicInteger();
     fixture.observeCommandEvents(
         event -> {
-          if ("find".equals(event.getCommandName())) reads.add(event.getCommand());
+          if ("find".equals(event.getCommandName())) {
+            var cmd = event.getCommand();
+            // CommandStartedEvent's raw BSON is backed by a driver buffer reused after this
+            // callback.
+            reads.add(
+                new Find(
+                    cmd.getString("find").getValue(),
+                    cmd.getDocument(
+                            "$readPreference", new BsonDocument("mode", new BsonString("primary")))
+                        .getString("mode")
+                        .getValue(),
+                    cmd.getDocument("readConcern").getString("level").getValue()));
+          }
           if ("hello".equals(event.getCommandName())) primaryChecks.incrementAndGet();
         },
         () -> {
@@ -76,20 +89,13 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
         });
     assertTrue(primaryChecks.get() >= 4);
     assertTrue(
-        reads.stream()
-            .anyMatch(cmd -> "scheduler_store_migration".equals(cmd.getString("find").getValue())));
+        reads.stream().anyMatch(find -> find.collection().equals("scheduler_store_migration")));
     assertTrue(
-        reads.stream()
-                .filter(cmd -> "scheduler_lock".equals(cmd.getString("find").getValue()))
-                .count()
-            >= 2);
-    for (var cmd : reads) {
-      var mode =
-          cmd.getDocument("$readPreference", new BsonDocument("mode", new BsonString("primary")))
-              .getString("mode")
-              .getValue();
-      assertTrue(mode.equals("primary") || mode.equals("primaryPreferred"), mode);
-      assertEquals("local", cmd.getDocument("readConcern").getString("level").getValue());
+        reads.stream().filter(find -> find.collection().equals("scheduler_lock")).count() >= 2);
+    for (var find : reads) {
+      assertTrue(
+          find.mode().equals("primary") || find.mode().equals("primaryPreferred"), find.mode());
+      assertEquals("local", find.concern());
     }
   }
 
