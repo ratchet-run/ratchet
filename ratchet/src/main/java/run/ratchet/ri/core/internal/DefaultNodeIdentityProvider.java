@@ -15,16 +15,15 @@
  */
 package run.ratchet.ri.core.internal;
 
-import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.jboss.logging.Logger;
+import run.ratchet.api.internal.NodeIdNormalizer;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * Resolves the node ID: explicit ID, then hostname-PID-UUID, then a random UUID fallback. The
@@ -42,7 +41,8 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
 
   public DefaultNodeIdentityProvider(ExecutorProvider executorProvider, String explicitNodeId) {
     this.executorProvider = executorProvider;
-    this.explicitNodeId = StringKeyNormalizer.optional(explicitNodeId, "node id");
+    this.explicitNodeId =
+        explicitNodeId == null ? null : NodeIdNormalizer.normalize(explicitNodeId);
   }
 
   @Override
@@ -65,8 +65,13 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
     }
     try {
       String host = resolveHostnameWithTimeout();
-      String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-      return host + "-" + pid + "-" + UUID.randomUUID().toString().substring(0, 8);
+      String suffix =
+          "-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID().toString().substring(0, 8);
+      int hostLength = Math.min(host.length(), NodeIdNormalizer.MAX_LENGTH - suffix.length());
+      if (hostLength > 0 && Character.isHighSurrogate(host.charAt(hostLength - 1))) {
+        hostLength--;
+      }
+      return host.substring(0, hostLength) + suffix;
     } catch (Exception e) {
       log.warnf(e, "Hostname resolution error, using UUID fallback: %s", e.getMessage());
       return UUID.randomUUID().toString();

@@ -117,6 +117,12 @@ final class SqlserverJobLifecycleOperations
     return terminals.scheduleJobRetry(id, error, newScheduledTime, attempts, expectedClaimSeq);
   }
 
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return terminals.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
   public boolean markJobFailedTerminal(
       UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
     return terminals.markJobFailedTerminal(id, terminalError, totalAttempts, expectedClaimSeq);

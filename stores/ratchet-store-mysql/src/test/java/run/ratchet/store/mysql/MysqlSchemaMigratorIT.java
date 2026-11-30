@@ -142,6 +142,22 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertTrue(columnExists("scheduler_job_archive", "extension_state"));
   }
 
+  private void assertWaiterIndexOrder() throws SQLException {
+    try (Connection c = newJdbcConnection();
+        Statement statement = c.createStatement();
+        ResultSet rows =
+            statement.executeQuery(
+                """
+            SELECT GROUP_CONCAT(CONCAT(column_name, ':', collation) ORDER BY seq_in_index)
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'scheduler_resource_waiter'
+              AND index_name = 'idx_resource_waiter_order'
+            """)) {
+      assertTrue(rows.next());
+      assertEquals("resource_name:A,priority:D,wait_since:A,job_id:A", rows.getString(1));
+    }
+  }
+
   private static List<String> versions(List<SchemaMigrator.MigrationScript> scripts) {
     return scripts.stream().map(SchemaMigrator.MigrationScript::version).toList();
   }
@@ -279,6 +295,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       rows.next();
       assertEquals(1, rows.getInt(1));
     }
+    installConsolidatedSchema();
+    assertWaiterIndexOrder();
     assertExtensionSchemaExists();
     assertMediumtextColumns();
     assertSchemaVersionRowsMatch(migrator.discoverMigrations());
@@ -288,6 +306,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   void migratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
     resetDatabase();
     installConsolidatedSchema();
+    installConsolidatedSchema();
+    assertWaiterIndexOrder();
     assertPriorityColumns("int");
     SchemaMigrator migrator = newMigrator();
 

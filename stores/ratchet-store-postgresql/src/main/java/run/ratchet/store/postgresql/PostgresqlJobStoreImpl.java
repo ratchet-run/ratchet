@@ -29,6 +29,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
@@ -465,7 +467,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.POSTGRESQL,
         id -> id,
         dependency ->
             em.createNativeQuery(
@@ -543,6 +545,13 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }
@@ -572,6 +581,11 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   @Override
   public int cancelRecurringJobsByTag(String tag) {
     return recurringJobs.cancelRecurringJobsByTag(tag);
+  }
+
+  @Override
+  public int cancelRecurringJobsByApplicationTag(String tag, UnaryOperator<String> normalize) {
+    return recurringJobs.cancelRecurringJobsByApplicationTag(tag, normalize);
   }
 
   @Override
@@ -932,8 +946,10 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
-  public PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
-    return auxiliary.sweepUnownedPermits(after, limit);
+  public PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
+    return auxiliary.sweepUnownedPermits(
+        StringKeyNormalizer.required(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override

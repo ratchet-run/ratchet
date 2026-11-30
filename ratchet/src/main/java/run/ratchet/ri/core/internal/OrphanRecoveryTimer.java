@@ -83,6 +83,7 @@ public class OrphanRecoveryTimer {
   private final Object scanMonitor = new Object();
 
   private volatile ScheduledFuture<?> handle;
+  private volatile String localNodeId;
   private final Duration leaseTtl;
 
   protected OrphanRecoveryTimer() {
@@ -170,6 +171,7 @@ public class OrphanRecoveryTimer {
     for (int attempt = 1; ; attempt++) {
       try {
         int deleted = resourcePermitService.cleanupOrphanedPermits(List.of(nodeId));
+        localNodeId = nodeId;
         if (deleted > 0) {
           log.infof("Deleted %s permit(s) left under node %s by an earlier run", deleted, nodeId);
         }
@@ -243,6 +245,15 @@ public class OrphanRecoveryTimer {
    */
   public void recoverNow() {
     synchronized (scanMonitor) {
+      // Only the owner knows which of its worker bodies are still running. Every live node
+      // sweeps its own permits, including nodes that did not win the orphan-recovery lease.
+      if (localNodeId != null) {
+        try {
+          resourcePermitService.sweepUnownedPermits(localNodeId);
+        } catch (RuntimeException e) {
+          log.warn("Local resource permit sweep failed; the next scan will retry", e);
+        }
+      }
       try {
         if (singletonLeaseService != null) {
           Optional<SingletonLease> lease = singletonLeaseService.tryAcquire(LEASE_NAME, leaseTtl);
@@ -305,11 +316,6 @@ public class OrphanRecoveryTimer {
     try {
       recoverOrphans(cutoff, deadline);
     } finally {
-      try {
-        resourcePermitService.sweepUnownedPermits();
-      } catch (RuntimeException e) {
-        log.warn("Unowned resource permit sweep failed; the next scan will retry", e);
-      }
       try {
         resourcePermitService.sweepWaiters();
       } catch (RuntimeException e) {

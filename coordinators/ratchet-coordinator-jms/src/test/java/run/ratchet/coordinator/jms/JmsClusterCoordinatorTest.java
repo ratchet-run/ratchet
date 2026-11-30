@@ -33,13 +33,17 @@ import jakarta.jms.JMSRuntimeException;
 import jakarta.jms.Message;
 import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 import run.ratchet.api.NodeIdentity;
@@ -130,6 +134,31 @@ class JmsClusterCoordinatorTest {
     c.close();
     assertDoesNotThrow(() -> c.notifyNewWork(JobPriority.HIGH, new NodeIdentity("nodeA"), null));
     verify(lifecycle, never()).sendTextMessage(anyString(), anyString(), anyString());
+  }
+
+  @Test
+  void unicodeProviderReceivesRemoteWakeupAndSuppressesItsOwnWireIdentity() throws Exception {
+    identityProvider = () -> "worker@host-ā中😀";
+    var coordinator = newCoordinator();
+    try {
+      coordinator.init();
+      coordinator.afterStart();
+      var local = ArgumentCaptor.forClass(NodeIdentity.class);
+      verify(lifecycle).start(local.capture());
+      var delivered = new LinkedBlockingQueue<NodeIdentity>();
+      coordinator.registerWakeupListener(hint -> delivered.add(hint.source()));
+      NodeIdentity peer = NodeIdentity.fromProviderId(local.getValue().value());
+      for (NodeIdentity source : List.of(local.getValue(), peer)) {
+        TextMessage incoming = mock(TextMessage.class);
+        when(incoming.getText())
+            .thenReturn(codec.encode(NotifyPayload.current(source, JobPriority.HIGH)));
+        coordinator.onJmsMessage(incoming);
+      }
+      assertEquals(1, metrics.received("ignored_self"));
+      assertEquals(peer, delivered.poll(5, TimeUnit.SECONDS));
+    } finally {
+      coordinator.close();
+    }
   }
 
   @Test

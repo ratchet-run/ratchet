@@ -108,6 +108,25 @@ class JobWakeupServiceTest {
   }
 
   @Test
+  void configuredUnicodeNodePublishesClusterWakeups() {
+    String configured = "worker@host-ā中😀";
+    var provider = new DefaultNodeIdentityProvider(null, configured);
+    var service =
+        new JobWakeupService(
+            clusterCoordinator,
+            pollerSchedulerInstance,
+            metricsCollector,
+            provider,
+            new JakartaAfterCommitRegistrar());
+
+    service.notify(JobPriority.HIGH, true, null);
+
+    assertEquals(configured, provider.getNodeId());
+    verify(clusterCoordinator)
+        .notifyNewWork(JobPriority.HIGH, NodeIdentity.fromProviderId(configured), null);
+  }
+
+  @Test
   void notify_registersAfterCommitWhenTransactionActive() {
     when(nodeIdentityProvider.getNodeId()).thenReturn(NODE_ID);
     when(pollerSchedulerInstance.isResolvable()).thenReturn(true);

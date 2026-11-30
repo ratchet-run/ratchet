@@ -62,8 +62,10 @@ import org.bson.types.Decimal128;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.mongodb.MongoDBContainer;
+import org.testcontainers.utility.MountableFile;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
@@ -106,6 +108,36 @@ class MongoIndexConformanceTest {
   void tearDown() {
     database.drop();
     client.close();
+  }
+
+  @Test
+  void manualBootstrapSupportsRepeatedValidateOnlyStartup() throws Exception {
+    database.drop();
+    var first = runManualBootstrap();
+    assertEquals(0, first.getExitCode(), first::getStderr);
+    new MongoCollectionInitializer(database, client).validate();
+
+    var second = runManualBootstrap();
+    assertEquals(0, second.getExitCode(), second::getStderr);
+    new MongoCollectionInitializer(database, client).validate();
+  }
+
+  @Test
+  void manualBootstrapRejectsPopulatedDatabaseMissingDataMigration() throws Exception {
+    database.drop();
+    database.getCollection("scheduler_job").insertOne(new Document("_id", UUID.randomUUID()));
+    var result = runManualBootstrap();
+    assertTrue(result.getExitCode() != 0);
+    assertTrue(
+        result.getStderr().contains("requires the permanent-idempotency-v1 data migration"),
+        result::getStderr);
+    assertEquals(0, database.getCollection("scheduler_store_migration").countDocuments());
+  }
+
+  private ExecResult runManualBootstrap() throws Exception {
+    String path = "/tmp/ratchet-mongodb-init.js";
+    MONGO.copyFileToContainer(MountableFile.forClasspathResource("ddl/mongodb-init.js"), path);
+    return MONGO.execInContainer("mongosh", "--quiet", database.getName(), "--file", path);
   }
 
   @Test

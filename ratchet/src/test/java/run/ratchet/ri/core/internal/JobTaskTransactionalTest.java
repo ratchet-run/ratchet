@@ -318,7 +318,15 @@ class JobTaskTransactionalTest {
     FutureTask<Void> future = new FutureTask<>(task);
     AtomicBoolean wrote = new AtomicBoolean();
     when(finalizer.finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
         .thenAnswer(
             inv -> {
               assertTrue(attempt.cancelExecution(future));
@@ -383,7 +391,15 @@ class JobTaskTransactionalTest {
               return JobStatus.RUNNING;
             });
     when(finalizer.finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
         .thenAnswer(
             inv -> {
               flags.add(Thread.currentThread().isInterrupted());
@@ -488,7 +504,15 @@ class JobTaskTransactionalTest {
   void interruptedFinalizerReportsBeforeMinimalStoreWrite() {
     job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
     when(finalizer.finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
         .thenReturn(JobSuccessFinalizer.Outcome.INTERRUPTED);
     List<Boolean> flags = new ArrayList<>();
     when(finalizer.finalizeMinimalSuccess(
@@ -500,7 +524,8 @@ class JobTaskTransactionalTest {
             anyLong(),
             anyLong(),
             eq(true),
-            nullable(Integer.class)))
+            nullable(Integer.class),
+            any()))
         .thenAnswer(
             inv -> {
               flags.add(Thread.currentThread().isInterrupted());
@@ -1455,7 +1480,15 @@ class JobTaskTransactionalTest {
 
   private void stubSuccessFinalizer() {
     when(finalizer.finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
         .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
   }
 
@@ -1471,7 +1504,15 @@ class JobTaskTransactionalTest {
     verify(transactions, never()).terminalOutcome(any(), anyLong());
     verify(finalizer, never())
         .finalizeSuccess(
-            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any());
   }
 
   @Test
@@ -1490,12 +1531,28 @@ class JobTaskTransactionalTest {
   void nonTransactionalJobUsesExistingFinalizerAndNeverCarrier() {
     job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
     when(finalizer.finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
         .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
     task.call();
     verify(finalizer)
         .finalizeSuccess(
-            eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any());
     verifyNoInteractions(carrier);
     verify(lifecycle, never())
         .completeSuccessInCurrentTransaction(

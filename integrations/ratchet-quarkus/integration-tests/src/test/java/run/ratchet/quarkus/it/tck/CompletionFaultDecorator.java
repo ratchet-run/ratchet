@@ -77,7 +77,9 @@ public abstract class CompletionFaultDecorator implements JobTerminalStore {
               plan.dependencies(),
               plan.expectedClaimSeq(),
               plan.expectedAttempts(),
-              List.of());
+              List.of(),
+              plan.commitToken(),
+              plan.expectedWaitingVersion());
       try {
         delegate.commitCompletion(invalid);
         throw new AssertionError("Missing batch must reject completion");

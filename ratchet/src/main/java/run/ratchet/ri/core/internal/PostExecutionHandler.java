@@ -19,12 +19,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.transaction.Transactional.TxType;
+import java.io.Serial;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -347,6 +349,10 @@ public class PostExecutionHandler {
         expectedAttempts);
   }
 
+  /**
+   * The timeout source includes the attempt this failure would charge. For a signal wait, commit
+   * only if its prior attempt count and scanned queue generation still match.
+   */
   @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
   public boolean completeTimeoutFailure(
       JobEntity source,
@@ -360,7 +366,7 @@ public class PostExecutionHandler {
         cancelChain,
         cause,
         eventsBeforeDlq,
-        null);
+        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null);
   }
 
   private boolean complete(
@@ -536,7 +542,7 @@ public class PostExecutionHandler {
               ? completionTransaction.complete(recordedWork)
               : recordedWork.get();
     } catch (RuntimeException failure) {
-      if (!context.durable && !resolveCommit(context.pendingWrite, failure)) throw failure;
+      if (!context.durable && !resolveCommit(context, failure)) throw failure;
       if (context.pendingNotifications != null) context.pendingNotifications.run();
       context.result = true;
       Logger.getLogger(PostExecutionHandler.class)
@@ -548,6 +554,10 @@ public class PostExecutionHandler {
       if (previous == null) COMPLETION_CONTEXT.remove();
       else COMPLETION_CONTEXT.set(previous);
     }
+    return runDeferredSteps(context);
+  }
+
+  private boolean runDeferredSteps(CompletionContext context) {
     for (Runnable step : context.steps) {
       try {
         step.run();
@@ -565,7 +575,8 @@ public class PostExecutionHandler {
     return context.result;
   }
 
-  private boolean resolveCommit(@Nullable JobCompletionPlan plan, RuntimeException writeFailure) {
+  private boolean resolveCommit(CompletionContext context, RuntimeException writeFailure) {
+    JobCompletionPlan plan = context.pendingWrite;
     if (plan == null) return false;
     boolean interrupted = Thread.interrupted();
     try {
@@ -591,13 +602,52 @@ public class PostExecutionHandler {
           "Unresolved terminal commit for job %s, claim %s, status %s, token %s"
               .formatted(
                   plan.jobId(), plan.expectedClaimSeq(), plan.terminalStatus(), plan.commitToken());
-      var unresolved = new RatchetTransientStoreException(message, writeFailure);
+      var unresolved =
+          new UnconfirmedCompletion(message, writeFailure, () -> confirmLater(context));
       // Record the uncertainty even when the caller subsequently retries the fenced transition.
       Logger.getLogger(PostExecutionHandler.class).error(message, unresolved);
       throw unresolved;
     } finally {
       if (interrupted) Thread.currentThread().interrupt();
     }
+  }
+
+  /** Retains the exact write and its deferred steps while the worker retries its success. */
+  static final class UnconfirmedCompletion extends RatchetTransientStoreException {
+    @Serial private static final long serialVersionUID = 1L;
+    private final transient BooleanSupplier confirm;
+
+    private UnconfirmedCompletion(String message, RuntimeException cause, BooleanSupplier confirm) {
+      super(message, cause);
+      this.confirm = confirm;
+    }
+
+    boolean confirm() {
+      return confirm.getAsBoolean();
+    }
+  }
+
+  private boolean confirmLater(CompletionContext context) {
+    JobCompletionPlan plan = context.pendingWrite;
+    try {
+      if (!jobTerminalStore.wasCompletionCommitted(
+          plan.jobId(), plan.terminalStatus(), plan.expectedClaimSeq(), plan.commitToken())) {
+        return false;
+      }
+    } catch (RuntimeException unavailable) {
+      throw new RatchetTransientStoreException(
+          "Cannot confirm terminal write for " + plan.jobId(), unavailable);
+    }
+    CompletionContext previous = COMPLETION_CONTEXT.get();
+    COMPLETION_CONTEXT.set(context);
+    try {
+      if (context.pendingNotifications != null) context.pendingNotifications.run();
+      context.result = true;
+    } finally {
+      if (previous == null) COMPLETION_CONTEXT.remove();
+      else COMPLETION_CONTEXT.set(previous);
+    }
+    return runDeferredSteps(context);
   }
 
   private void runBatchFollowup(BatchProgress progress) {
@@ -641,13 +691,18 @@ public class PostExecutionHandler {
         workflow.dependencies(),
         expectedClaimSeq,
         expectedAttempts,
-        List.of());
+        List.of(),
+        null,
+        expectedStatus == JobStatus.WAITING && expectedAttempts != null
+            ? completed.getVersion()
+            : null);
   }
 
   static JobEntity completionSnapshot(JobEntity source, JobStatus status) {
     JobEntity snapshot = new JobEntity();
     snapshot.setId(source.getId());
     snapshot.setClaimSeq(source.getClaimSeq());
+    snapshot.setVersion(source.getVersion());
     snapshot.setStatus(status);
     snapshot.setJobType(source.getJobType());
     snapshot.setPriority(source.getPriority());

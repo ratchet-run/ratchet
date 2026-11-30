@@ -1053,7 +1053,13 @@ final class MongoJobCrudOperations {
             .updateMany(
                 session,
                 and(in(ID, exhaustedIds), orphan),
-                combine(set(PICKED_AT, now), set(UPDATED_AT, now), inc(VERSION, 1)));
+                // A 0.5.0 orphan has no claim sequence. Materialize its zero fence in the
+                // recovery transaction so terminal completion and confirmation can match it.
+                combine(
+                    set(PICKED_AT, now),
+                    set(UPDATED_AT, now),
+                    inc(VERSION, 1),
+                    inc(CLAIM_SEQ, 0L)));
         // The read stays unsorted: no index supports sorting this MongoDB predicate by age.
         exhaustedDocs.sort(
             Comparator.comparing(

@@ -590,8 +590,6 @@ CREATE TABLE IF NOT EXISTS scheduler_resource_waiter
     priority      INT NOT NULL,
     wait_since    DATETIME(6) NOT NULL,
     lease_until   DATETIME(6) NOT NULL,
-    PRIMARY KEY (job_id)
+    PRIMARY KEY (job_id),
+    INDEX idx_resource_waiter_order (resource_name, priority DESC, wait_since ASC, job_id ASC)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
-
-CREATE INDEX idx_resource_waiter_order ON scheduler_resource_waiter
-    (resource_name, priority DESC, wait_since ASC, job_id ASC);

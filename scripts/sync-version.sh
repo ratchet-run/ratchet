@@ -117,10 +117,11 @@ if [[ -n "$PUBLIC_VERSION" ]]; then
     's{(<ratchet\.version>)$ENV{VER_RE}(</ratchet\.version>)}{$1$ENV{PUBLIC_VERSION}$2}g'
 fi
 
-# The independent Spring consumers verify artifacts built from this checkout.
-# Their Ratchet version is not inherited from the root Maven reactor.
-apply "integrations/ratchet-spring-boot/consumer-tests/pom.xml" "consumer-version" \
-  's{(<ratchet\.version>)$ENV{VER_RE}(</ratchet\.version>)}{$1$ENV{VERSION}$2}g'
+# Both independent consumer reactors resolve the version staged from this checkout.
+for integration in ratchet-spring-boot ratchet-micronaut; do
+  apply "integrations/$integration/consumer-tests/pom.xml" "consumer-version" \
+    's{(<ratchet\.version>)$ENV{VER_RE}(</ratchet\.version>)}{$1$ENV{VERSION}$2}g'
+done
 # Before the first starter release, the guide uses locally staged artifacts.
 # The existing release transition removes that prerequisite; later development
 # bumps retain the last published coordinate just like the other public guides.

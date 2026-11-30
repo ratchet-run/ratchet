@@ -422,7 +422,7 @@ class OrphanRecoveryTimerTest {
   }
 
   @Test
-  void noStaleNodesSkipsWithoutRelease() {
+  void nonLeaseHolderSweepsItsOwnPermitsAndLeavesClusterRecoveryToLeaseHolder() {
     SingletonLeaseService leases = mock(SingletonLeaseService.class);
     when(leases.tryAcquire("orphanRecovery", Duration.ofSeconds(120))).thenReturn(Optional.empty());
     when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60))).thenReturn(List.of());
@@ -441,7 +441,10 @@ class OrphanRecoveryTimerTest {
             120,
             FIXED_CLOCK);
 
+    configured.cleanupOwnPermitsAtStartup("node-2");
     configured.recoverNow();
+
+    verify(resourcePermitService).sweepUnownedPermits("node-2");
 
     verify(leases, never()).releaseHeldBy(any(String.class), any(String.class));
     verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));

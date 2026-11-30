@@ -23,12 +23,15 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.spi.AfterCommitRegistrar;
+import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 
@@ -58,7 +61,8 @@ public class DefaultResourcePermitService implements ResourcePermitService {
 
   private final JobWakeupService jobWakeupService;
   private final AfterCommitRegistrar afterCommitRegistrar;
-  // Advance across sweeps so persistent waiters cannot starve later resource names.
+  private final Set<UUID> workerPermits = ConcurrentHashMap.newKeySet();
+  // Advance across sweeps so active permits and persistent waiters cannot starve later entries.
   private UUID permitSweepCursor;
   private volatile String waiterSweepCursor;
 
@@ -173,9 +177,18 @@ public class DefaultResourcePermitService implements ResourcePermitService {
   }
 
   @Override
-  public void sweepUnownedPermits() {
+  public PermitUse trackPermitUse(String resourceName, UUID jobId, long claimSeq) {
+    UUID id = ResourcePermitEntity.idFor(resourceName, jobId, claimSeq);
+    workerPermits.add(id);
+    return () -> workerPermits.remove(id);
+  }
+
+  @Override
+  public void sweepUnownedPermits(String nodeId) {
     if (resourcePermitStore == null) return;
-    var page = resourcePermitStore.sweepUnownedPermits(permitSweepCursor, PERMIT_SWEEP_LIMIT);
+    var page =
+        resourcePermitStore.sweepUnownedPermits(
+            nodeId, permitSweepCursor, PERMIT_SWEEP_LIMIT, workerPermits::contains);
     permitSweepCursor = page.nextCursor();
     page.freedResources().forEach(this::wake);
   }

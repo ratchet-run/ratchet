@@ -60,6 +60,18 @@ class StoreBackedStartupCoordinatorTest {
   }
 
   @Test
+  void usesTheNormalizedCustomNodeIdWhenAcquiringAndReleasing() {
+    String accepted = "n".repeat(64);
+    when(nodeIdentityProvider.getNodeId()).thenReturn(" " + accepted + " ");
+    var ttl = Duration.ofMinutes(5);
+    when(lockStore.tryLock("startup:cleanup", ttl, accepted)).thenReturn(true);
+
+    assertTrue(coordinator.tryAcquire("cleanup", ttl));
+    coordinator.release("cleanup");
+    verify(lockStore).unlock("startup:cleanup", accepted);
+  }
+
+  @Test
   void tryAcquire_returnsFalseWhenStoreLeaseIsUnavailable() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
     when(lockStore.tryLock(

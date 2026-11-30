@@ -94,6 +94,8 @@ class OutboxEventTest {
         List.of(),
         null,
         null,
-        events);
+        events,
+        null,
+        null);
   }
 }
