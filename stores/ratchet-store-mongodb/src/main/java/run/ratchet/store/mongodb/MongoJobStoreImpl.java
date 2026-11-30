@@ -746,7 +746,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public void validateStoredKeys() {
-    MongoStoredKeyCheck.validateOnce(database);
+    MongoStoredKeyCheck.validateOnce(database, ctx::startSession);
   }
 
   @Override
