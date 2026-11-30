@@ -303,11 +303,11 @@ db.createUser({
 
 Direct CDI/Jakarta EE and Quarkus initialize MongoDB when the store starts. Spring Boot and Micronaut also initialize the store by default. To use `ratchet.schema.auto-migrate=false`, stop all Ratchet writers and provision the database before starting the application in validation-only mode.
 
-For a fresh database, extract the bootstrap script from the current MongoDB store JAR and run it against the target database:
+For a fresh database, extract the bootstrap script from the current MongoDB store JAR and run it against the same database the application will use. The following command targets the `ratchet` database and prompts for the password of the user created above. If your account belongs to another database, change `authSource` to that database.
 
 ```bash
 jar xf "$RATCHET_MONGODB_STORE_JAR" ddl/mongodb-init.js
-mongosh "$MONGODB_URI" --file ddl/mongodb-init.js
+mongosh "mongodb://localhost:27017/ratchet?authSource=ratchet" --username ratchet --file ddl/mongodb-init.js
 ```
 
 The script creates the required collections and indexes and records `permanent-idempotency-v1` in `scheduler_store_migration`. Validation-only startup requires this marker. For a populated Ratchet database missing the marker, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and records completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
@@ -320,7 +320,7 @@ Ratchet does not define its own MongoDB URI property. Configure the connection t
 @Produces
 @ApplicationScoped
 public MongoDatabase mongoDatabase() {
-    return MongoClients.create("mongodb://ratchet:password@localhost:27017")
+    return MongoClients.create("mongodb://ratchet:password@localhost:27017/ratchet?authSource=ratchet")
         .getDatabase("ratchet");
 }
 ```
