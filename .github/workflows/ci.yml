@@ -339,6 +339,7 @@ jobs:
           key: m2-ee11-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             m2-ee11-
+            m2-shared-
             m2-
       - name: Compile + unit tests under Jakarta EE 11 profile
         env:
