@@ -179,6 +179,9 @@ jobs:
                    ratchet-spring-boot-starter-mongodb; do
             JAR_PATHS="$JAR_PATHS integrations/ratchet-spring-boot/${m}:${m}"
           done
+          for m in ratchet-micronaut ratchet-micronaut-jpa ratchet-micronaut-mongodb ratchet-micronaut-processor; do
+            JAR_PATHS="$JAR_PATHS integrations/ratchet-micronaut/${m}:${m}"
+          done
           for m in util store api jakarta coordinator; do
             JAR_PATHS="$JAR_PATHS testing/ratchet-tck/${m}:ratchet-tck-${m}"
           done

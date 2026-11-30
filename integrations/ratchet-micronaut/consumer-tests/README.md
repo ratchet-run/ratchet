@@ -24,8 +24,8 @@ The Testcontainers BOM (`testcontainers.version=2.0.5`) is imported **before** t
 Micronaut 4.10 manages Testcontainers 1.x, which cannot communicate with Docker 29. MongoDB driver
 components are explicitly managed at `mongodb-driver.version=5.11.1`: `ratchet-store-mongodb`
 uses that version through the root POM, whereas Micronaut 4.10 manages 4.11.5. This keeps BSON,
-core, sync, record codecs, and reactive driver components aligned. `ratchet.version` defaults to
-`0.5.1-SNAPSHOT`, the current Ratchet project version, and can be overridden for staged releases.
+core, sync, record codecs, and reactive driver components aligned. `ratchet.version` defaults to the
+current Ratchet project version and can be overridden for staged releases.
 
 ## Stage artifacts
 
