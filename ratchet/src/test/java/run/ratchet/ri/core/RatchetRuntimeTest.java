@@ -42,6 +42,33 @@ import run.ratchet.store.spi.OrphanRecovery;
 
 class RatchetRuntimeTest {
   @Test
+  void rejectsOversizedCustomNodeIdBeforeStartingRuntimeServices() {
+    NodeIdentityProvider node = () -> "🐈".repeat(32) + "x";
+    var nodes = mock(NodeStore.class);
+    var jobs = mock(JobBulkStore.class);
+    var liveness =
+        new NodeLiveness(
+            node,
+            nodes,
+            jobs,
+            mock(DynamicHeartbeatCalculator.class),
+            10,
+            60,
+            3,
+            false,
+            Clock.systemUTC());
+    var recovery = mock(OrphanRecoveryTimer.class);
+    var poller = mock(Poller.class);
+    var executors = mock(ExecutorProvider.class);
+    var runtime =
+        runtimeWithNode(
+            node, liveness, recovery, poller, mock(JobExecutionCoordinator.class), executors);
+    assertTrue(
+        assertThrows(IllegalArgumentException.class, runtime::start).getMessage().contains("64"));
+    verifyNoInteractions(nodes, jobs, executors, recovery, poller);
+  }
+
+  @Test
   void rejectsReleaseExecutorSharedWithScheduler() {
     ExecutorProvider executors = mock(ExecutorProvider.class);
     ScheduledExecutorService shared = mock(ScheduledExecutorService.class);
@@ -324,7 +351,7 @@ class RatchetRuntimeTest {
             mock(LogPurgeTimer.class),
             mock(PollerWakeupListener.class),
             executors,
-            mock(NodeIdentityProvider.class),
+            () -> "node",
             mock(NodeLiveness.class),
             drain,
             RatchetOptions.defaults(),
@@ -413,7 +440,7 @@ class RatchetRuntimeTest {
         mock(LogPurgeTimer.class),
         mock(PollerWakeupListener.class),
         executors,
-        mock(NodeIdentityProvider.class),
+        () -> "node",
         mock(NodeLiveness.class),
         mock(DrainController.class),
         RatchetOptions.defaults(),

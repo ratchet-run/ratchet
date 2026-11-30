@@ -767,7 +767,9 @@ public class JobTask implements Callable<Void> {
     markAttemptSuperseded();
     log.warnf(
         "Rejected owner write for job %s, stale claimSeq %s, node %s",
-        getJobId(), expectedClaimSeq(), nodeIdProvider.getNodeId());
+        getJobId(),
+        expectedClaimSeq(),
+        StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id"));
   }
 
   private UUID getJobId() {
@@ -1168,7 +1170,10 @@ public class JobTask implements Callable<Void> {
     return retryTransientStoreOperation(
         () ->
             resourcePermitService.tryAcquire(
-                resourceName, job.getId(), claimSeq, nodeIdProvider.getNodeId()));
+                resourceName,
+                job.getId(),
+                claimSeq,
+                StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id")));
   }
 
   private <T> T retryTransientStoreOperation(Supplier<T> operation) {
