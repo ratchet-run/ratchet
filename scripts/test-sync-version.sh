@@ -18,6 +18,7 @@ done < <(
     examples/quarkus/pom.xml \
     integrations/ratchet-quarkus/README.md \
     integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+    integrations/ratchet-micronaut/consumer-tests/pom.xml \
     website/docs \
     infra/loadtest/Dockerfile \
     .github/ISSUE_TEMPLATE/bug_report.yml
@@ -93,6 +94,7 @@ assert_count integrations/ratchet-quarkus/README.md "<version>$initial_quarkus_v
 assert_contains README.md 'Ratchet is in **9.8.7-SNAPSHOT**.'
 assert_contains infra/loadtest/Dockerfile 'ratchet-loadtest-9.8.7-SNAPSHOT.war'
 assert_contains integrations/ratchet-spring-boot/consumer-tests/pom.xml '<ratchet.version>9.8.7-SNAPSHOT</ratchet.version>'
+assert_contains integrations/ratchet-micronaut/consumer-tests/pom.xml '<ratchet.version>9.8.7-SNAPSHOT</ratchet.version>'
 if [[ -n "$initial_spring_version" ]]; then
   assert_contains website/docs/deployment/spring-boot.md "<ratchet.version>$initial_spring_version</ratchet.version>"
 else
@@ -120,6 +122,7 @@ assert_contains website/docs/deployment/sqlserver.md 'ratchet-store-sqlserver-9.
 assert_count website/docs/deployment/quarkus.md '<version>9.8.7</version>' 5
 assert_count integrations/ratchet-quarkus/README.md '<version>9.8.7</version>' 2
 assert_contains integrations/ratchet-spring-boot/consumer-tests/pom.xml '<ratchet.version>9.8.7</ratchet.version>'
+assert_contains integrations/ratchet-micronaut/consumer-tests/pom.xml '<ratchet.version>9.8.7</ratchet.version>'
 assert_contains website/docs/deployment/spring-boot.md '<ratchet.version>9.8.7</ratchet.version>'
 
 # The following development bump keeps public snippets on the release while
@@ -137,6 +140,7 @@ assert_count website/docs/deployment/quarkus.md '<version>9.8.7</version>' 5
 assert_count integrations/ratchet-quarkus/README.md '<version>9.8.7</version>' 2
 assert_contains infra/loadtest/Dockerfile 'ratchet-loadtest-9.8.8-SNAPSHOT.war'
 assert_contains integrations/ratchet-spring-boot/consumer-tests/pom.xml '<ratchet.version>9.8.8-SNAPSHOT</ratchet.version>'
+assert_contains integrations/ratchet-micronaut/consumer-tests/pom.xml '<ratchet.version>9.8.8-SNAPSHOT</ratchet.version>'
 assert_contains website/docs/deployment/spring-boot.md '<ratchet.version>9.8.7</ratchet.version>'
 assert_count website/docs/deployment/spring-boot.md 'starters are unreleased' 0
 assert_count website/docs/deployment/spring-boot.md 'staged_repo' 0
