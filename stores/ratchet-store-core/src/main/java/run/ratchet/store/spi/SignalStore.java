@@ -36,6 +36,10 @@ public interface SignalStore {
    * now}. Implementations should return a deterministic oldest-first slice when the store can order
    * efficiently.
    *
+   * <p>Every snapshot must carry the live queue version ({@link JobEntity#getVersion()}) from the
+   * same read as its status and deadline. The scanner compares it to the reloaded job and uses it
+   * to fence its retry or terminal write.
+   *
    * @param now current time used for deadline comparison
    * @param limit maximum number of jobs to return; must be positive
    * @return expired WAITING jobs, never null

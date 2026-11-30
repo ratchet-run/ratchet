@@ -93,6 +93,9 @@ public final class SqlJobCompletion {
     Object[] primary = locked.get(plan.jobId());
     if (primary == null || !plan.expectedStatus().name().equals(primary[0]))
       return JobCompletionResult.notCommitted();
+    if (plan.expectedWaitingVersion() != null
+        && ((Number) primary[1]).intValue() != plan.expectedWaitingVersion())
+      return JobCompletionResult.notCommitted();
     if (plan.expectedClaimSeq() != null
         && ((Number) primary[4]).longValue() != plan.expectedClaimSeq())
       return JobCompletionResult.notCommitted();

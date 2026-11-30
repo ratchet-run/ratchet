@@ -66,7 +66,7 @@ final class SqlserverSignalOperations implements SignalStore {
                  c.backoff_policy, c.backoff_param_ms,
                  q.signal_payload, q.signal_payload_type, q.signal_outcome,
                  q.signal_rejection_reason, q.signal_delivered_at,
-                 q.signal_delivered_by, q.signal_delivery_id, c.row_version
+                 q.signal_delivered_by, q.signal_delivery_id, c.row_version, q.version
           FROM scheduler_job_queue q
           JOIN scheduler_job c ON c.job_id = q.job_id
           WHERE q.status = 'WAITING'
@@ -106,6 +106,7 @@ final class SqlserverSignalOperations implements SignalStore {
         job.setSignalDeliveredBy((String) row[15]);
         job.setSignalDeliveryId((String) row[16]);
         job.setRowVersion(((Number) row[17]).intValue());
+        job.setVersion(((Number) row[18]).intValue());
         result.add(job);
       }
       return result;

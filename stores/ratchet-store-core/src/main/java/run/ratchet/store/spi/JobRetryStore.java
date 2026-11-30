@@ -77,6 +77,15 @@ public interface JobRetryStore {
       @Nullable Long expectedClaimSeq);
 
   /**
+   * Atomically charges one retry and reschedules an expired signal wait. Match WAITING, the
+   * observed queue version and attempt count in the same write. A miss returns false without
+   * changing attempts, scheduling or ownership. Use the same PAUSED-parent routing and queue
+   * version advance as {@link #scheduleJobRetry}. Transaction attribute: REQUIRED.
+   */
+  boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion);
+
+  /**
    * Returns a claimed job to PENDING without charging an attempt, when a worker gives its claim
    * back before running the payload or when a finished run asks to continue later. Applies only to
    * a RUNNING job whose claim sequence and attempt count match. Does not write attempts: a charge

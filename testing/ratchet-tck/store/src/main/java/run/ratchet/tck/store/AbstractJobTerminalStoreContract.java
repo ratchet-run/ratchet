@@ -86,7 +86,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
         dependencies,
         null,
         null,
-        events);
+        events,
+        null,
+        null);
   }
 
   private JobEntity attributionClaim() {
@@ -127,7 +129,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
                   List.of(),
                   claim.getClaimSeq(),
                   null,
-                  List.of())
+                  List.of(),
+                  null,
+                  null)
               .withCommitToken(token);
       assertFalse(
           store().wasCompletionCommitted(claim.getId(), status, claim.getClaimSeq(), token));
@@ -233,7 +237,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             claim.getClaimSeq(),
             claim.getAttempts(),
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(plan).committed());
     assertExactCancel(claim);
   }
@@ -311,7 +317,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             claim.getClaimSeq(),
             claim.getAttempts(),
-            List.of());
+            List.of(),
+            null,
+            null);
 
     assertTrue(store().commitCompletion(plan).committed());
     var completed = store().findById(job.getId()).orElseThrow();
@@ -357,7 +365,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             claim.getClaimSeq(),
             baseline,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     assertFalse(store().commitCompletion(plan).committed());
     var untouched = store().findById(job.getId()).orElseThrow();
@@ -418,7 +428,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(transition),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertFalse(store().commitCompletion(wrongParent).committed());
     assertEquals(original.getPayload(), store().findById(child.getId()).orElseThrow().getPayload());
     var correct =
@@ -439,7 +451,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(transition),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(correct).committed());
     assertEquals(rewritten, store().findById(child.getId()).orElseThrow().getPayload());
   }
@@ -496,7 +510,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(transition),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     var bothInTransaction = new CountDownLatch(2);
     var executor = Executors.newFixedThreadPool(2);
     try {
@@ -561,7 +577,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
                 List.of(),
                 null,
                 null,
-                List.of());
+                List.of(),
+                null,
+                null);
 
         assertTrue(store().commitCompletion(plan).committed());
 
@@ -611,7 +629,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(transition),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(plan).committed());
     assertEquals(JobStatus.SUCCEEDED, store().findById(parent.getId()).orElseThrow().getStatus());
     assertEquals(
@@ -643,7 +663,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     Assertions.assertThrows(RuntimeException.class, () -> store().commitCompletion(plan));
     assertEquals(
         JobStatus.RUNNING,
@@ -714,7 +736,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             claimed.getClaimSeq(),
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     var stale =
         new JobCompletionPlan(
             plan.jobId(),
@@ -733,7 +757,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             claimed.getClaimSeq() - 1,
             null,
-            List.of());
+            List.of(),
+            plan.commitToken(),
+            plan.expectedWaitingVersion());
     assertFalse(store().commitCompletion(stale).committed());
     assertEquals(JobStatus.RUNNING, store().getJobStatus(child.getId()));
     assertTrue(store().findBusinessKeyHolder(child.getBusinessKey()).isPresent());
@@ -778,7 +804,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     var completed = store().commitCompletion(childPlan);
     assertTrue(completed.committed());
     assertEquals(1, completed.batchProgress().completedItems());
@@ -802,7 +830,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(parentPlan).committed());
     assertEquals(JobStatus.SUCCEEDED, store().findById(parent.getId()).orElseThrow().getStatus());
     assertTrue(batchStore().findBatchById(parent.getId()).orElseThrow().getCompletionProcessed());
@@ -967,7 +997,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(dependency),
             first.claimSeq(),
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertFalse(store().commitCompletion(stale).committed());
     var untouched = store().findById(parent.getId()).orElseThrow();
     assertEquals(JobStatus.RUNNING, untouched.getStatus());
@@ -1006,7 +1038,9 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             List.of(dependency),
             current.claimSeq(),
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(valid).committed());
     assertEquals(JobStatus.SUCCEEDED, store().findById(parent.getId()).orElseThrow().getStatus());
     assertEquals(JobStatus.PENDING, store().findById(child.getId()).orElseThrow().getStatus());
