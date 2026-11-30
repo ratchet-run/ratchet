@@ -31,11 +31,11 @@ drops a column that 0.5.0 maps when it reads scheduler nodes.
    [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
 5. Run the production migration separately from worker startup. Use your external migration tool
    or a migration-only process that initializes the store without starting the Ratchet runtime.
-   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the bundled
-   migrations after V008 through V022 on
-   MySQL, V020 on SQL Server, or V019 on PostgreSQL and Oracle. For MongoDB run the store's
-   collection, data and index initialization, or apply the equivalent externally managed changes
-   before validation-only startup. Allow for table copies and index rebuilds as described below.
+   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the complete
+   chain after V008 through the [release endpoints](#storage-changes). Follow the
+   [stored job tag migration](#migrate-stored-job-tags) for the Java step in a populated SQL
+   upgrade, plain SQL bootstrap on a new database, and MongoDB initialization before
+   validation-only startup. Allow time for the table copies and index rebuilds described below.
 6. Keep all production workers and producers stopped while checking the migrated records against
    the production inventory saved with the backup. Starting one worker enables polling and
    recurring scheduling and can run any eligible work.
@@ -64,6 +64,9 @@ retained history against the production inventory saved with the backup and the 
 record, then resume the 0.5.0 fleet.
 
 ### Storage changes
+
+The final SQL migrations for 0.6.0 are **V023 on MySQL, V021 on SQL Server, and V020 on
+PostgreSQL and Oracle**.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
@@ -177,7 +180,12 @@ Use the Java migration for populated stores because native SQL case conversion d
 and language. If a normalized tag does not fit its column (for example, Oracle treats an empty
 string as null, or lowercasing expands a tag beyond the column width), keep writers stopped.
 Reconcile the job or master's tags and the corresponding worker filters to representable spellings
-and rerun the migration. For MongoDB, follow the [collection setup procedure](./mongodb.md#collection-setup).
+and rerun the migration.
+
+For MongoDB, the supplied bootstrap script provisions an empty database. On a populated 0.5.0
+database, run the store initializer with writers stopped so it migrates surviving one-off jobs
+and recurring masters before recording the tag marker. Check the migration markers and indexes
+before enabling validation-only startup. See the [collection setup procedure](./mongodb.md#collection-setup).
 
 ## Upgrade from 0.4.0 to 0.5.0
 
