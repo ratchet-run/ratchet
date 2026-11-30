@@ -308,7 +308,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
-            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024"),
+            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -342,7 +342,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
-            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024"),
+            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
+            "025"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
@@ -394,7 +395,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
               + ", 'node', NOW())");
     }
 
-    assertEquals(List.of("021", "022", "023", "024"), versions(migrator.migrate().applied()));
+    assertEquals(
+        List.of("021", "022", "023", "024", "025"), versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
       for (String table :

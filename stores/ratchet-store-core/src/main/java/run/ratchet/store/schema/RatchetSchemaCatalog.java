@@ -54,12 +54,13 @@ public final class RatchetSchemaCatalog {
    * Revision of this catalog's conformance contract. It is independent of the bundled SQL migration
    * ledger versions.
    */
-  public static final int CURRENT_VERSION = 26;
+  public static final int CURRENT_VERSION = 27;
 
   public static final SchemaSpec CURRENT =
       new SchemaSpec(
           CURRENT_VERSION,
           List.of(
+              storedKeyUpgradeCheck(),
               schedulerJob(),
               schedulerJobQueue(),
               schedulerNode(),
@@ -86,6 +87,14 @@ public final class RatchetSchemaCatalog {
           deprecatedArtifacts());
 
   private RatchetSchemaCatalog() {}
+
+  private static Table storedKeyUpgradeCheck() {
+    return Table.builder("ratchet_upgrade_check")
+        .column(required("check_name", TEXT))
+        .column(required("completed", INT32))
+        .primaryKey("check_name")
+        .build();
+  }
 
   private static Table schedulerEventOutbox() {
     return Table.builder("scheduler_event_outbox")

@@ -15,7 +15,17 @@
  */
 package run.ratchet.store.mongodb;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mongodb.ReadPreference;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
+import java.util.ArrayList;
+import org.bson.BsonDocument;
+import org.bson.BsonString;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
@@ -28,6 +38,55 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
   @AfterAll
   static void closeFixture() {
     fixture.close();
+  }
+
+  @Test
+  void checksLegacyKeysBeforeStartup() {
+    fixture
+        .database()
+        .getCollection("scheduler_store_migration")
+        .deleteOne(Filters.eq("_id", "strip-stored-keys-v1"));
+    verifyStoredKeyPreflight(
+        value ->
+            fixture
+                .database()
+                .getCollection("scheduler_lock")
+                .updateOne(Filters.eq("_id", "gate"), Updates.set("owner_node", value)),
+        () -> MongoStoredKeyCheck.validate(fixture.database()));
+  }
+
+  @Test
+  void bothChecksReadFromThePrimaryWithASecondaryConfigured() {
+    var db = fixture.database();
+    db.getCollection("scheduler_store_migration")
+        .deleteOne(Filters.eq("_id", "strip-stored-keys-v1"));
+    var secondary = db.withReadPreference(ReadPreference.secondary());
+    var reads = new ArrayList<BsonDocument>();
+    fixture.observeCommandEvents(
+        event -> {
+          if ("find".equals(event.getCommandName())) reads.add(event.getCommand());
+        },
+        () -> {
+          MongoStoredKeyCheck.validate(secondary);
+          MongoStoredKeyCheck.validateOnce(secondary);
+          return null;
+        });
+    assertTrue(
+        reads.stream()
+            .anyMatch(cmd -> "scheduler_store_migration".equals(cmd.getString("find").getValue())));
+    assertTrue(
+        reads.stream()
+                .filter(cmd -> "scheduler_lock".equals(cmd.getString("find").getValue()))
+                .count()
+            >= 2);
+    for (var cmd : reads) {
+      var mode =
+          cmd.getDocument("$readPreference", new BsonDocument("mode", new BsonString("primary")))
+              .getString("mode")
+              .getValue();
+      assertTrue(mode.equals("primary") || mode.equals("primaryPreferred"), mode);
+      assertEquals("linearizable", cmd.getDocument("readConcern").getString("level").getValue());
+    }
   }
 
   @Override

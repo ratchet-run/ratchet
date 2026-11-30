@@ -7,6 +7,12 @@ description: Run Ratchet on Oracle Database 23ai. Covers prerequisites, schema s
 
 Ratchet on Oracle Database 23ai.
 
+Non-ASCII scheduler keys require an `AL32UTF8` database character set. The bundled
+`VARCHAR2(n)` key columns use the length semantics in effect when the table was created,
+usually `BYTE`. With byte semantics, multibyte keys can reach the limit with fewer than `n`
+characters. Check the `NLS_CHARACTERSET` entry in `NLS_DATABASE_PARAMETERS` and `USER_TAB_COLUMNS.CHAR_USED`
+(`B` for bytes, `C` for characters) on an existing installation.
+
 ## Prerequisites
 
 - Oracle Database 23ai or later. The schema uses the native `BOOLEAN` type and `CREATE TABLE IF NOT EXISTS`, both of which arrived in 23ai.

@@ -579,3 +579,12 @@ CREATE TABLE scheduler_resource_waiter
 
 CREATE INDEX idx_resource_waiter_order ON scheduler_resource_waiter
     (resource_name, priority DESC, wait_since ASC, job_id ASC);
+
+IF OBJECT_ID('ratchet_upgrade_check', 'U') IS NULL
+    CREATE TABLE ratchet_upgrade_check (
+    check_name VARCHAR(64) PRIMARY KEY,
+    completed INTEGER NOT NULL
+);
+
+IF NOT EXISTS (SELECT 1 FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1')
+    INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0);

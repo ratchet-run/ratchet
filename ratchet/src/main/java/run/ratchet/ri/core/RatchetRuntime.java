@@ -157,6 +157,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
         throw new IllegalStateException("Durable events require a scheduled executor");
     }
     started = true;
+    boolean verifiedStore = false;
     try {
       ClassLoader loader = Thread.currentThread().getContextClassLoader();
       executorProvider.initializeApplicationClassLoader(
@@ -166,6 +167,8 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
           notifyHooks(
               "beforeStart", hooks(), SchedulerLifecycleHook::beforeStart, true, ignored -> {});
 
+      nodeLiveness.validateStoredKeys();
+      verifiedStore = true;
       beforeWorkers.run();
 
       // Liveness writes scheduler_node for every provider after beforeStart hooks, including
@@ -227,7 +230,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
           succeeded -> startedHooks = List.copyOf(succeeded));
       log.info("Ratchet started");
     } catch (RuntimeException | Error failure) {
-      onShutdown();
+      shutdown(verifiedStore);
       throw failure;
     }
   }
@@ -279,6 +282,10 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
 
   @Override
   public void onShutdown() {
+    shutdown(true);
+  }
+
+  private void shutdown(boolean canReleaseClaims) {
     List<SchedulerLifecycleHook> hooksToStop;
     synchronized (this) {
       if (shutdownComplete) {
@@ -303,8 +310,11 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     stopService("job archiving service", jobArchivingService::stop);
     stopService("log purge timer", logPurgeTimer::stop);
     // Stop background resubmission before resetting RUNNING jobs to PENDING.
-    stopService(
-        "job execution coordinator", () -> jobExecutionCoordinator.shutdown(shutdownTimeout));
+    // A failed store preflight must leave the previous node's persisted claims untouched.
+    if (canReleaseClaims) {
+      stopService(
+          "job execution coordinator", () -> jobExecutionCoordinator.shutdown(shutdownTimeout));
+    }
     // The relay keeps passing cancels from other nodes to bodies that run during the drain.
     if (cancelRequestRelay != null) stopService("cancel request relay", cancelRequestRelay::stop);
     stopService("checkpoint flusher", jobStateFlusher::stop);

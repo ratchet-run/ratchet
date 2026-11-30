@@ -593,3 +593,10 @@ CREATE TABLE IF NOT EXISTS scheduler_resource_waiter
     PRIMARY KEY (job_id),
     INDEX idx_resource_waiter_order (resource_name, priority DESC, wait_since ASC, job_id ASC)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ratchet_upgrade_check (
+    check_name VARCHAR(64) PRIMARY KEY,
+    completed INTEGER NOT NULL
+);
+
+INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0) ON DUPLICATE KEY UPDATE completed = completed;
