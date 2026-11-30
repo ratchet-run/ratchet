@@ -38,11 +38,14 @@ a column that 0.5.0 maps when it reads scheduler nodes.
 
 ### Rolling back to 0.5.0
 
-Stop submissions, drain the new workers and stop every writer. Restore the pre-upgrade backup
-and the matching 0.5.0 binaries and configuration together. Work accepted after the backup
-requires reconciliation. Check external side effects and idempotency records before replaying
-any submission. Verify the original pending jobs, recurring definitions, workflow state and
-retained history against the pre-upgrade records, then resume the 0.5.0 fleet.
+Stop submissions, drain the new workers and stop every writer. Before restoring, record every
+submission and execution since the backup, including attempts on jobs that were already pending
+in the backup. Restore the pre-upgrade backup with the matching 0.5.0 binaries and configuration
+and keep workers stopped. Reconcile those submissions and executions against external side effects
+and idempotency records. A job that ran on 0.6.0 can be pending again after restore. Resolve any
+risk of repeating its effects before starting workers or replaying submissions. Verify pending
+jobs, recurring definitions, workflow state and retained history against the pre-upgrade inventory
+and the reconciled changes, then resume the 0.5.0 fleet.
 
 ### Storage changes
 
