@@ -1,11 +1,44 @@
 ---
 title: Upgrading
-description: Upgrade steps between Ratchet releases, including the coordinated 0.3.1 to 0.4.0 storage-contract upgrade.
+description: Coordinated upgrade and rollback procedures for Ratchet, including the move from 0.5.0 to 0.6.0.
 ---
 
 # Upgrading
 
-## Upgrade from 0.5.0 to 0.5.1
+## Upgrade from 0.5.0 to 0.6.0
+
+**Schedule downtime for every store, including MongoDB.** A 0.5.0 worker can still be executing
+under a permit whose identifier predates claim-based ownership. SQL migration V009 also drops
+a column that 0.5.0 maps when it reads scheduler nodes.
+
+1. Rehearse on a restored copy of your 0.5.0 database. Record pending jobs, recurring definitions,
+   workflow dependencies and retained executions so you can check them after migration and rollback.
+2. Stop producers and prevent new claims and recurring submissions. Drain running bodies on every
+   worker, including bodies whose queue entry already says canceled or timed out. Confirm the
+   workers have exited and stop retention, administrative writers and any automatic restarts.
+3. Take a consistent backup of the stopped database, including the migration history, and retain
+   the matching 0.5.0 application, configuration and encryption keys. Verify the backup can be restored.
+4. Reconcile stored keys against the values used by producers and workers, including
+   [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
+   [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
+   [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
+5. Use one migration owner. For SQL, apply the bundled migrations after V008 through V022 on
+   MySQL, V020 on SQL Server, or V019 on PostgreSQL and Oracle. For MongoDB run the store's
+   collection, data and index initialization, or apply the equivalent externally managed changes
+   before validation-only startup. Allow for table copies and index rebuilds as described below.
+6. Deploy matching 0.6.0 API, engine and store artifacts. Verify the retained records, allow a
+   controlled pending job and workflow to finish, and check their execution histories. Resume the
+   remaining workers, recurring schedules and producers after these checks pass.
+
+### Rolling back to 0.5.0
+
+Stop submissions, drain the new workers and stop every writer. Restore the pre-upgrade backup
+and the matching 0.5.0 binaries and configuration together. Work accepted after the backup
+requires reconciliation. Check external side effects and idempotency records before replaying
+any submission. Verify the original pending jobs, recurring definitions, workflow state and
+retained history against the pre-upgrade records, then resume the 0.5.0 fleet.
+
+### Storage changes
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
@@ -56,8 +89,7 @@ released permit wakes them on any node. MongoDB creates the collection and its i
 starts. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, a MongoDB node only
 validates the schema, so create the `scheduler_resource_waiter` collection and its
 `idx_resource_waiter_order` index before you start it. The store JAR's `ddl/mongodb-init.js` creates
-both. During a rolling upgrade, nodes still on the older version ignore the waiting line, so the
-order holds only once every node runs the new version.
+both.
 
 Every SQL store also gains `scheduler_job.row_version`, in `V016__job_row_version.sql` on
 PostgreSQL, Oracle and SQL Server and in `V018__job_row_version.sql` on MySQL. Every write to a job
@@ -65,9 +97,7 @@ row advances it, and `save()` uses it to reject a stale entity, for terminal job
 ones. The column is `NOT NULL` with a default of 0. MySQL, PostgreSQL and Oracle add such a column
 by changing only table metadata, so the migration is quick. SQL Server does the same on Enterprise
 edition; other editions write every row of `scheduler_job`, so run it in a quiet window on a large
-installation. Nodes from before this release do not advance `row_version`, so while old and new
-nodes run together, a save on an upgraded node cannot detect a concurrent change made by an old
-node. MongoDB needs no change.
+installation. Only upgraded writers advance `row_version`. MongoDB needs no change for this counter.
 
 SQL stores also gain a migration that adds three nullable columns and the `idx_bk_held_until` index
 to `scheduler_business_key_reservation` (`V019__business_key_hold.sql` on MySQL,
@@ -80,15 +110,8 @@ quiet window. On Oracle the DDL fails with ORA-00054 if another transaction is w
 at that moment. Running the script again is safe. MySQL adds the columns and builds the index
 online, while writes continue. MongoDB creates the `idx_bk_held_until` index when the
 store starts. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, create it before
-you start the node; the store JAR's `ddl/mongodb-init.js` creates it. During a rolling upgrade, a
-node still on the older version releases the key at once when it cancels a running job, and a
-MongoDB node on the older version deletes every hold when it starts. When a new node cancels a job
-that runs on an older node, the body is not asked to stop and the older node does not release the
-hold when the body ends, so the key stays held until the hold's limit (the cancel time plus the
-job's timeout, plus `ratchet.node.orphan-grace-seconds`, plus
-`ratchet.node.orphan-scan-interval-seconds`). A cancelled job's key is held and released as
-described in [Cancelling a running job](../concepts/execution-model.md#cancelling-a-running-job)
-only once every node runs the new version. A custom store must also keep a hold through deletes,
+you start the node; the store JAR's `ddl/mongodb-init.js` creates it. See
+[Cancelling a running job](../concepts/execution-model.md#cancelling-a-running-job) for hold duration and release. A custom store must also keep a hold through deletes,
 archival and cancel by tag, as described in
 [Business-key holds after a running cancel](/conformance/adopting-the-tck#business-key-holds-after-a-running-cancel).
 
