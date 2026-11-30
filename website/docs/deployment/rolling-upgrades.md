@@ -65,7 +65,7 @@ record, then resume the 0.5.0 fleet.
 
 ### Storage changes
 
-The final SQL migrations for 0.6.0 are **V023 on MySQL, V021 on SQL Server, and V020 on
+The final SQL migrations for 0.6.0 are **V024 on MySQL, V022 on SQL Server, and V020 on
 PostgreSQL and Oracle**.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
