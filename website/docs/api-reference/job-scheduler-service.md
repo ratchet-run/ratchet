@@ -673,7 +673,10 @@ Configures execution options (retry, timeout, priority, backoff) for the recurri
 RecurringJobBuilder withTags(List<String> tags)
 ```
 
-Associates tags with the job for filtering and categorization.
+Each new occurrence inherits the master's stored tags when it is created, including each catch-up
+occurrence. Worker tag filters apply to those jobs. Existing occurrences retain their own stored
+tags during upgrades and later master edits. For a pre-upgrade backlog, inspect the queued jobs'
+own tags before resuming workers that require or exclude particular tags.
 
 ### withBusinessKey
 

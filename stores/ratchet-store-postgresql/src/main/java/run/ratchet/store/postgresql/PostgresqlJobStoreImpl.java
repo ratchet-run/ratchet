@@ -1106,7 +1106,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
     archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
     auxiliary = new PostgresqlAuxiliaryOperations(ctx);
     signals = new PostgresqlSignalOperations(ctx);
-    recurringJobs = new PostgresqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new PostgresqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new PostgresqlExtensionOperations(ctx);
   }
 

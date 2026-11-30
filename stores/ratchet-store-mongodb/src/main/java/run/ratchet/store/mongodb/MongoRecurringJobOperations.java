@@ -62,6 +62,7 @@ import com.mongodb.client.result.UpdateResult;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -185,6 +186,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     try (ClientSession session = ctx.startSession()) {
       session.withTransaction(
           () -> {
+            var tagsByMaster = new HashMap<UUID, List<String>>();
             for (RecurringExecutionPlan plan : plans) {
               RecurringClaim claim = plan.claim();
               Bson owned =
@@ -196,6 +198,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
               if (doc == null) {
                 throw new RatchetTransientStoreException("Recurring claim is stale");
               }
+              tagsByMaster.put(claim.definition().id(), doc.getList(TAGS, String.class, List.of()));
               if (plan.nextFire() == null) {
                 archive(session, doc, ArchiveReason.EXHAUSTED);
                 reservations.releaseByOwner(session, claim.definition().id());
@@ -215,8 +218,10 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                 throw new RatchetTransientStoreException("Recurring claim is stale");
               }
             }
-            crud.bulkInsert(
-                session, plans.stream().flatMap(plan -> plan.children().stream()).toList());
+            crud.insertRecurringChildren(
+                session,
+                plans.stream().flatMap(plan -> plan.children().stream()).toList(),
+                tagsByMaster);
             return true;
           },
           TRANSACTION_OPTIONS);

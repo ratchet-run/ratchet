@@ -1115,7 +1115,7 @@ class OracleJobStoreImpl implements OracleJobStore {
     archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new OracleAuxiliaryOperations(ctx);
     signals = new OracleSignalOperations(ctx);
-    recurringJobs = new OracleRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new OracleRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new OracleExtensionOperations(ctx);
   }
 

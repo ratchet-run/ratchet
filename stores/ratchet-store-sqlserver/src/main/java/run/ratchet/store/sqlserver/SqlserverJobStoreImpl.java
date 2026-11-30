@@ -1155,7 +1155,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
     archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     auxiliary = new SqlserverAuxiliaryOperations(ctx);
     signals = new SqlserverSignalOperations(ctx);
-    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new SqlserverExtensionOperations(ctx);
   }
 
