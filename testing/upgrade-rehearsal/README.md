@@ -62,3 +62,18 @@ docker run --rm -i --network none -v "$restored_volume:/restore" alpine \
 ```
 
 Save the database version, source tag, candidate SHA, backup checksum, all phase logs, attempt journals and effect journals. Redact connection details before sharing. Record each store's result and any missing coverage in the [0.6.0 rehearsal issue](https://github.com/ratchet-run/ratchet/issues/474).
+
+## Rehearse legacy keys and recurring tags
+
+Restore the original 0.5.0 backup to a separate disposable database, keep workers and other writers stopped, and use a fresh evidence directory with a copy of the original `ids.properties`. Set the same connection variables as for the workflow rehearsal. The following phases run in order against that single restore.
+
+```bash
+set -o pipefail
+./run "$store" key-seed 0.5.0 "$evidence" | tee "$evidence/key-seed.log"
+./run "$store" key-refusal "$candidate" "$evidence" | tee "$evidence/key-refusal.log"
+./run "$store" key-repair 0.5.0 "$evidence" | tee "$evidence/key-repair.log"
+./run "$store" key-clean "$candidate" "$evidence" | tee "$evidence/key-clean.log"
+./run "$store" key-migrate "$candidate" "$evidence" | tee "$evidence/key-migrate.log"
+```
+
+The seed adds two lock names with different owners whose spellings collide under Java `strip()`. The SQL Server fixture uses a leading ASCII space because its 0.5.0 lock column can use a non-Unicode code page. Other stores use U+3000 and U+2028. It also adds two spellings of a tag to the original recurring master. The candidate preflight must reject the padded lock and report its raw and normalized names. The fixture explicitly gives that owner's lock a distinct name and checks both owners survived the transaction. After clean preflight, the final phase runs the candidate's SQL migrations or MongoDB collection initialization without starting a worker. It reads the original master's stored tags and verifies exactly one `gpu` remains before recurring discovery can change it. Keep the original backup and workflow rehearsal journals for the independent upgrade and restore phases above.

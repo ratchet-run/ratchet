@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 4 ]]; then
-  echo "usage: $0 STORE seed|upgrade|rollback|reconcile VERSION EVIDENCE_DIRECTORY" >&2
+  echo "usage: $0 STORE PHASE VERSION EVIDENCE_DIRECTORY" >&2
   exit 2
 fi
 store=$1
@@ -12,8 +12,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 case "$phase:$version" in
-  seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
-  upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
+  key-seed:0.5.0|key-repair:0.5.0|seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
+  key-refusal:*|key-clean:*|key-migrate:*|upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
   *) echo 'Seed and rollback require the published 0.5.0 version.' >&2; exit 2 ;;
 esac
 [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[[:alnum:].-]+)?$ ]] || exit 2
@@ -64,6 +64,41 @@ if [[ -x "$repo/mvnw" ]]; then maven=("$repo/mvnw"); fi
   org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
   -Dmdep.outputFile="$build/classpath"
 classpath=$(cat "$build/classpath")
+if [[ "$phase" == key-* ]]; then
+  if [[ "$phase" == key-refusal || "$phase" == key-clean ]]; then
+    if [[ "$store" == mongodb ]]; then
+      export RATCHET_PREFLIGHT_MONGODB_URI="$SPRING_DATA_MONGODB_URI"
+      checker=(run.ratchet.store.mongodb.MongoStoredKeyCheck)
+      field=scheduler_lock._id
+    else
+      export RATCHET_PREFLIGHT_JDBC_URL="$SPRING_DATASOURCE_URL"
+      export RATCHET_PREFLIGHT_USER="${SPRING_DATASOURCE_USERNAME:?}"
+      export RATCHET_PREFLIGHT_PASSWORD="${SPRING_DATASOURCE_PASSWORD:?}"
+      checker=(run.ratchet.store.migration.SqlStoredKeyCheck "$store")
+      field=scheduler_lock.lock_name
+    fi
+    if [[ "$phase" == key-refusal ]]; then
+      if java -cp "$classpath" "${checker[@]}" > "$build/check.log" 2>&1; then
+        echo 'Stored-key check accepted the padded lock' >&2
+        exit 1
+      fi
+      cat "$build/check.log"
+      raw='"\u3000rehearsal-lock\u2028"'
+      if [[ "$store" == sqlserver ]]; then raw='"\u0020rehearsal-lock"'; fi
+      grep -F -- "$field $raw "'-> "rehearsal-lock"' "$build/check.log" >/dev/null
+      echo 'Verified refusal for the seeded colliding lock name'
+    else
+      java -cp "$classpath" "${checker[@]}"
+    fi
+  else
+    fixture=SqlKeyFixture
+    if [[ "$store" == mongodb ]]; then fixture=MongoKeyFixture; fi
+    src="$here/src/main/java/release/check"
+    javac --release 17 -proc:none -cp "$classpath" -d "$build" "$src/KeyFixture.java" "$src/$fixture.java"
+    java -cp "$build:$classpath" "release.check.$fixture" "$phase" "$store"
+  fi
+  exit
+fi
 javac --release 17 -proc:none -cp "$classpath" -d "$build" "$here/src/main/java/release/check/Verify.java"
 java -cp "$build:$classpath" release.check.Verify "$phase" \
   --spring.main.web-application-type=none --spring.jpa.hibernate.ddl-auto=validate \
