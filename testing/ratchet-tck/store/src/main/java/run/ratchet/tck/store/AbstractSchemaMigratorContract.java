@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -99,7 +100,7 @@ public abstract class AbstractSchemaMigratorContract {
         tags.add(rows.getString(1));
         assertEquals(257, rows.getInt(2));
       }
-      assertEquals(java.util.Set.of("gpu", "i\u0307", "ος", "keep"), tags);
+      assertEquals(Set.of("gpu", "i\u0307", "ος", "keep"), tags);
     }
   }
 
