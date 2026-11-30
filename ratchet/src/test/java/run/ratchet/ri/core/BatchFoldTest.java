@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -67,6 +68,7 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.dto.JobCompletionPlan;
@@ -236,14 +238,40 @@ class BatchFoldTest {
 
   @Test
   void missingNullAndTruncatedPartialsFail() {
-    for (String value : new String[] {null, "null", "{\"_truncated\":true}"}) {
+    for (ChildResult value :
+        List.of(
+            new ChildResult(child, null, "java.lang.Long"),
+            new ChildResult(child, "null", "java.lang.Long"),
+            new ChildResult(
+                child, "{\"_truncated\":true}", SerializedJobResult.TRUNCATED_RESULT_TYPE))) {
       parent.setStatus(JobStatus.PENDING);
-      when(batches.findSucceededChildResults(id, null, 500))
-          .thenReturn(List.of(new ChildResult(child, value, "java.lang.Long")));
+      when(batches.findSucceededChildResults(id, null, 500)).thenReturn(List.of(value));
       service.fold(id);
       assertEquals(JobStatus.FAILED, parent.getStatus());
       assertTrue(parent.getLastError().contains(child.toString()));
     }
+  }
+
+  @Test
+  void ordinaryTruncationShapedPartialReachesCombiner() {
+    String type = "java.util.Map<java.lang.String,java.lang.Boolean>";
+    SerializableBinaryOperator<Map<String, Boolean>> combiner = BatchFoldTest::takePartial;
+    batch.setReducer(
+        serializer.serialize(
+            new BatchReducer.Stored(JobPayloadFactory.fromLambda(combiner), Map.of(), type)));
+    when(policy.isAllowed(BatchFoldTest.class.getName())).thenReturn(true);
+    when(batches.findSucceededChildResults(id, null, 500))
+        .thenReturn(List.of(new ChildResult(child, "{\"_truncated\":true}", type)));
+    service.fold(id);
+    var completion = ArgumentCaptor.forClass(JobCompletionPlan.class);
+    verify(terminal).commitCompletion(completion.capture());
+    assertEquals(JobStatus.SUCCEEDED, completion.getValue().terminalStatus());
+    verify(workflow).planCompletion(parent, false, Map.of("_truncated", true));
+  }
+
+  public static Map<String, Boolean> takePartial(
+      Map<String, Boolean> acc, Map<String, Boolean> child) {
+    return child;
   }
 
   @Test
