@@ -21,6 +21,13 @@ import run.ratchet.api.Nullable;
 public final class StringKeyNormalizer {
   private StringKeyNormalizer() {}
 
+  /** Trims a lookup key as on submission, retaining blank filters and accepting legacy keys. */
+  public static @Nullable String trimForLookup(@Nullable String key) {
+    if (key == null || key.isBlank()) return key;
+    String trimmed = key.trim();
+    return trimmed.isEmpty() ? key : trimmed;
+  }
+
   /**
    * Strips surrounding whitespace from a required key.
    *
