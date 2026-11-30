@@ -226,6 +226,7 @@ counted with the `ignored_self` outcome.
 
 The provider's ID remains the key for heartbeats and job claims. For wakeups, use
 `NodeIdentity.fromProviderId` to get the same wire identity as the bundled coordinators.
+The conversion strips surrounding whitespace and rejects null or blank IDs. After this step,
 ASCII letters, digits and `_.-:` pass through unless the ID starts with the reserved prefix
 `:u:`. Other IDs, including ones beginning with that prefix, become `:u:` followed by
 four lowercase hex digits per UTF-16 code unit. For example, `a@b` becomes
