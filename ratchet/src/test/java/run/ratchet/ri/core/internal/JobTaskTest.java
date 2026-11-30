@@ -9044,17 +9044,27 @@ class JobTaskTest {
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
   }
 
-  @Test
-  void cooperativeTimeoutRecoversAfterWorkerExitsWithoutChargingTwice() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void cooperativeTimeoutRecoversAfterWorkerExitsWithoutChargingTwice(boolean cancelWins)
+      throws Exception {
     jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler());
-    cancelScenario(false);
+    JobEntity job = cancelScenario(cancelWins);
     JobAttemptControl attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
     recordOutcomeRetries();
     var row = storedRow(JobStatus.RUNNING);
-    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
+    AtomicInteger cancelReads = new AtomicInteger();
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L))
+        .thenAnswer(
+            call -> {
+              if (row.getStatus() != JobStatus.CANCELED) return false;
+              if (cancelReads.incrementAndGet() == 1)
+                throw new RatchetTransientStoreException("cancel lookup failed");
+              return true;
+            });
     when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> row.getStatus());
     when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(row));
     when(jobStore.incrementRetryAttempt(JOB_UUID, 7L, 0))
@@ -9070,8 +9080,8 @@ class JobTaskTest {
               int write = writes.incrementAndGet();
               if (write == 1) Assertions.assertFalse(attempt.claimTimeoutForWatchdog());
               if (write <= 2) throw new RatchetTransientStoreException("store unavailable");
-              row.setStatus(JobStatus.PENDING);
-              return true;
+              row.setStatus(cancelWins ? JobStatus.CANCELED : JobStatus.PENDING);
+              return !cancelWins;
             });
 
     jobTask.call();
@@ -9079,7 +9089,15 @@ class JobTaskTest {
     Assertions.assertEquals(JobStatus.RUNNING, row.getStatus());
     Assertions.assertEquals(1, outcomePending.size());
     runOutcomeRetryOffWorker();
-    Assertions.assertEquals(JobStatus.PENDING, row.getStatus());
+    if (cancelWins) {
+      verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
+      Assertions.assertEquals(1, outcomePending.size());
+      runOutcomeRetryOffWorker();
+      verify(observabilityFacade).recordJobCancellation(job);
+      verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
+      Assertions.assertEquals(2, cancelReads.get());
+    }
+    Assertions.assertEquals(cancelWins ? JobStatus.CANCELED : JobStatus.PENDING, row.getStatus());
     verify(jobStore).incrementRetryAttempt(JOB_UUID, 7L, 0);
     Assertions.assertEquals(3, writes.get());
     Assertions.assertTrue(outcomePending.isEmpty());
