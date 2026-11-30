@@ -16,6 +16,7 @@
 package run.ratchet.store.migration;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -30,7 +31,7 @@ public final class StoredKeyCheck {
 
   public static IntStream whitespace() {
     // Character.isWhitespace(int), which String.strip uses, only has BMP members.
-    return java.util.Arrays.stream(WHITESPACE);
+    return Arrays.stream(WHITESPACE);
   }
 
   public void inspect(String table, String field, String raw) {

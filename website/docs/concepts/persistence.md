@@ -53,8 +53,8 @@ On the first successful check the SQL stores update the `strip-stored-keys-v1` c
 `ratchet_upgrade_check`. Include the bundled table and pending checkpoint row when applying SQL
 migrations externally, and give the worker role read and update access to this table. MongoDB
 requires read and upsert access to `scheduler_store_migration` to record the checkpoint.
-MongoDB checks the primary. Each MongoDB operation uses the configured positive driver
-`timeoutMS`, or ten minutes when none is configured. Later starts read the checkpoint. A failed check leaves verification pending. Allow time to
+MongoDB checks the writable replica-set primary or uses a `mongos` router to read from shard
+primaries. A directly connected secondary rejects the preflight. Later starts read the checkpoint. A failed check leaves verification pending. Allow time to
 scan retained history during the upgrade. The offline command always scans the 0.5.0 data
 regardless of the checkpoint. Custom stores can implement this gate in `NodeStore.validateStoredKeys()`.
 

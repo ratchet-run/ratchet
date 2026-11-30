@@ -22,6 +22,7 @@ import com.mongodb.ReadPreference;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
 import org.junit.jupiter.api.AfterAll;
@@ -62,15 +63,18 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
         .deleteOne(Filters.eq("_id", "strip-stored-keys-v1"));
     var secondary = db.withReadPreference(ReadPreference.secondary());
     var reads = new ArrayList<BsonDocument>();
+    var primaryChecks = new AtomicInteger();
     fixture.observeCommandEvents(
         event -> {
           if ("find".equals(event.getCommandName())) reads.add(event.getCommand());
+          if ("hello".equals(event.getCommandName())) primaryChecks.incrementAndGet();
         },
         () -> {
           MongoStoredKeyCheck.validate(secondary);
           MongoStoredKeyCheck.validateOnce(secondary);
           return null;
         });
+    assertTrue(primaryChecks.get() >= 4);
     assertTrue(
         reads.stream()
             .anyMatch(cmd -> "scheduler_store_migration".equals(cmd.getString("find").getValue())));
@@ -85,7 +89,7 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
               .getString("mode")
               .getValue();
       assertTrue(mode.equals("primary") || mode.equals("primaryPreferred"), mode);
-      assertEquals("linearizable", cmd.getDocument("readConcern").getString("level").getValue());
+      assertEquals("local", cmd.getDocument("readConcern").getString("level").getValue());
     }
   }
 

@@ -26,9 +26,12 @@ import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.concurrent.TimeUnit;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.bson.Document;
+import org.bson.types.ObjectId;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.StoredKeyCheck;
 
 /** Checks stored keys and records successful startup verification in the migration collection. */
@@ -43,29 +46,42 @@ public final class MongoStoredKeyCheck {
   private static final String CHECK = "strip-stored-keys-v1";
 
   static void validateOnce(MongoDatabase database) {
-    var primary = primary(database);
-    var migrations = primary.getCollection("scheduler_store_migration");
-    var marker = Filters.eq("_id", CHECK);
-    if (migrations.find(marker).first() != null) return;
-    scan(primary);
-    migrations.updateOne(
-        marker, Updates.setOnInsert("completed_at", new Date()), new UpdateOptions().upsert(true));
+    verify(database, true);
   }
 
   public static void validate(MongoDatabase database) {
-    scan(primary(database));
+    verify(database, false);
   }
 
-  private static MongoDatabase primary(MongoDatabase database) {
-    // A direct connection can send primaryPreferred on the wire even for a primary read.
-    // Linearizable reads also make a directly connected secondary reject this check.
+  private static void verify(MongoDatabase database, boolean recordCompletion) {
     var primary =
-        database
-            .withReadPreference(ReadPreference.primary())
-            .withReadConcern(ReadConcern.LINEARIZABLE);
-    Long timeout = primary.getTimeout(TimeUnit.MILLISECONDS);
-    // Bound the wait for a writable majority while respecting a configured operation timeout.
-    return timeout == null || timeout == 0 ? primary.withTimeout(10, TimeUnit.MINUTES) : primary;
+        database.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.LOCAL);
+    ObjectId initialElection = requireWritablePrimary(primary);
+    var migrations = primary.getCollection("scheduler_store_migration");
+    var marker = Filters.eq("_id", CHECK);
+    boolean alreadyVerified = recordCompletion && migrations.find(marker).first() != null;
+    if (!alreadyVerified) scan(primary);
+    if (!Objects.equals(initialElection, requireWritablePrimary(primary))) {
+      throw new SchemaMigrationException(
+          "MongoDB primary changed during stored-key verification. Retry the check.");
+    }
+    if (recordCompletion && !alreadyVerified) {
+      migrations.updateOne(
+          marker,
+          Updates.setOnInsert("completed_at", new Date()),
+          new UpdateOptions().upsert(true));
+    }
+  }
+
+  private static ObjectId requireWritablePrimary(MongoDatabase primary) {
+    // The driver sends primaryPreferred for a direct connection, including to a secondary.
+    var hello = primary.runCommand(new Document("hello", 1), ReadPreference.primary());
+    if (!Boolean.TRUE.equals(hello.getBoolean("isWritablePrimary"))) {
+      throw new SchemaMigrationException(
+          "MongoDB stored-key verification requires the replica-set primary or a mongos router.");
+    }
+    // A mongos has no electionId. Its primary read preference routes finds to shard primaries.
+    return hello.getObjectId("electionId");
   }
 
   private static void scan(MongoDatabase database) {
