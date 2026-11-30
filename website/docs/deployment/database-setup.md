@@ -301,53 +301,16 @@ db.createUser({
 
 ### Initialize Collections and Indexes
 
-MongoDB does not require a DDL file. Direct CDI/Jakarta EE and Quarkus Mongo store construction creates collections and indexes automatically on startup. Spring Boot and Micronaut also create them by default; set `ratchet.schema.auto-migrate=false` there to validate a pre-provisioned schema without writing. You can pre-create the same collections and indexes for faster initial startup:
+Direct CDI/Jakarta EE and Quarkus initialize MongoDB when the store starts. Spring Boot and Micronaut also initialize the store by default. To use `ratchet.schema.auto-migrate=false`, stop all Ratchet writers and provision the database before starting the application in validation-only mode.
 
-```javascript
-// mongosh
-use ratchet;
+For a fresh database, extract the bootstrap script from the current MongoDB store JAR and run it against the target database:
 
-db.createCollection("scheduler_job");
-db.createCollection("scheduler_business_key_reservation");
-db.createCollection("scheduler_batch");
-db.createCollection("scheduler_batch_metrics");
-db.createCollection("scheduler_job_execution");
-db.createCollection("scheduler_job_log");
-db.createCollection("scheduler_job_archive");
-db.createCollection("scheduler_recurring_job");
-db.createCollection("scheduler_recurring_job_archive");
-db.createCollection("scheduler_node");
-db.createCollection("scheduler_lock");
-db.createCollection("scheduler_workflow_condition");
-db.createCollection("scheduler_resource_permit");
-db.createCollection("scheduler_resource_limit");
-db.createCollection("scheduler_resource_waiter");
-
-// Key indexes
-db.scheduler_job.createIndex({ status: 1, priority: -1, scheduled_time: 1 }, { name: "idx_job_poll_composite" });
-db.scheduler_job.createIndex({ status: 1, job_type: 1, priority: -1, scheduled_time: 1, _id: 1 }, { name: "idx_job_claim_exec" });
-db.scheduler_job.createIndex({ idempotency_key: 1 }, { name: "idx_job_idempotency_key", unique: true });
-db.scheduler_job.createIndex(
-  { business_key: 1 },
-  {
-    name: "idx_job_active_business_key",
-    unique: true,
-    partialFilterExpression: {
-      status: { $in: ["PENDING", "RUNNING", "PAUSED", "WAITING"] },
-      business_key: { $type: "string" }
-    }
-  }
-);
-db.scheduler_job.createIndex({ tags: 1 }, { name: "idx_job_tags" });
-db.scheduler_business_key_reservation.createIndex({ owner_job_id: 1 }, { name: "idx_bk_owner" });
-db.scheduler_job_archive.createIndex({ original_job_id: 1 }, { name: "idx_archive_original_job_id" });
-db.scheduler_job_execution.createIndex({ job_id: 1 }, { name: "idx_execution_job_id" });
-db.scheduler_job_execution.createIndex({ status: 1, started_at: 1 }, { name: "idx_execution_status_started" });
-db.scheduler_node.createIndex({ heartbeat_ts: 1 }, { name: "idx_node_heartbeat" });
-db.scheduler_lock.createIndex({ expires_at: 1 }, { name: "idx_lock_ttl", expireAfterSeconds: 0 });
-db.scheduler_job_log.createIndex({ job_id: 1, ts: 1 }, { name: "idx_log_job_ts" });
-db.scheduler_resource_waiter.createIndex({ resource_name: 1, priority: -1, wait_since: 1, _id: 1 }, { name: "idx_resource_waiter_order" });
+```bash
+jar xf "$RATCHET_MONGODB_STORE_JAR" ddl/mongodb-init.js
+mongosh "$MONGODB_URI" --file ddl/mongodb-init.js
 ```
+
+The script creates the required collections and indexes and records `permanent-idempotency-v1` in `scheduler_store_migration`. Validation-only startup requires this marker. For a populated Ratchet database missing the marker, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and records completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
 
 ### Connection Configuration
 
