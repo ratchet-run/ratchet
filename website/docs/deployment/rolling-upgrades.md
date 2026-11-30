@@ -11,8 +11,10 @@ description: Coordinated upgrade and rollback procedures for Ratchet, including 
 under a permit whose identifier predates claim-based ownership. SQL migration V009 also drops
 a column that 0.5.0 maps when it reads scheduler nodes.
 
-1. Rehearse on a restored copy of your 0.5.0 database. Record pending jobs, recurring definitions,
-   workflow dependencies and retained executions so you can check them after migration and rollback.
+1. Rehearse on a restored copy of your 0.5.0 database with workers isolated from production
+   services. Record pending jobs, recurring definitions, workflow dependencies and retained
+   executions. Migrate the copy, run a controlled pending job and workflow on 0.6.0 and verify
+   their histories. Rehearse rollback against the recorded state.
 2. Stop producers and prevent new claims and recurring submissions. Drain running bodies on every
    worker, including bodies whose queue entry already says canceled or timed out. Confirm the
    workers have exited and stop retention, administrative writers and any automatic restarts.
@@ -22,13 +24,17 @@ a column that 0.5.0 maps when it reads scheduler nodes.
    [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
    [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
    [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
-5. Use one migration owner. For SQL, apply the bundled migrations after V008 through V022 on
+5. Run the production migration separately from worker startup. Use your external migration tool
+   or a migration-only process that initializes the store without starting the Ratchet runtime.
+   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the bundled
+   migrations after V008 through V022 on
    MySQL, V020 on SQL Server, or V019 on PostgreSQL and Oracle. For MongoDB run the store's
    collection, data and index initialization, or apply the equivalent externally managed changes
    before validation-only startup. Allow for table copies and index rebuilds as described below.
-6. Deploy matching 0.6.0 API, engine and store artifacts. Verify the retained records, allow a
-   controlled pending job and workflow to finish, and check their execution histories. Resume the
-   remaining workers, recurring schedules and producers after these checks pass.
+6. Keep all production workers and producers stopped while checking the migrated records against
+   the pre-upgrade inventory. Starting one worker enables polling and recurring scheduling and
+   can run any eligible work. After the production data checks and the isolated runtime rehearsal
+   pass, start workers with matching 0.6.0 API, engine and store artifacts, then resume producers.
 
 ### Rolling back to 0.5.0
 
