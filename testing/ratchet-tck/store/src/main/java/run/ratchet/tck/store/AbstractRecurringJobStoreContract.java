@@ -677,13 +677,13 @@ public abstract class AbstractRecurringJobStoreContract {
     tagStore().insertTags(gpuMaster, List.of("gpu"));
     tagStore().insertTags(cpuMaster, List.of("cpu"));
 
-    NodeTagFilter requireGpu = new NodeTagFilter(List.of("gpu"), List.of());
+    NodeTagFilter requireGpu = new NodeTagFilter(List.of(" GPU "), List.of());
     List<RecurringJobDefinition> required =
         recurringStore().claimDueRecurring(10, "node-gpu", requireGpu);
     assertEquals(1, required.size(), "only the gpu master matches a gpu require-filter");
     assertEquals(gpuMaster, required.get(0).id());
 
-    NodeTagFilter excludeGpu = new NodeTagFilter(List.of(), List.of("gpu"));
+    NodeTagFilter excludeGpu = new NodeTagFilter(List.of(), List.of(" GPU "));
     List<RecurringJobDefinition> filtered =
         recurringStore().claimDueRecurring(10, "node-no-gpu", excludeGpu);
     assertEquals(1, filtered.size(), "only the cpu master remains when gpu is excluded");

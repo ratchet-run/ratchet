@@ -46,6 +46,7 @@ import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -132,6 +133,53 @@ class MongoIndexConformanceTest {
         result.getStderr().contains("requires the permanent-idempotency-v1 data migration"),
         result::getStderr);
     assertEquals(0, database.getCollection("scheduler_store_migration").countDocuments());
+  }
+
+  @Test
+  void legacyJobAndMasterTagsMustBeMigratedBeforeValidation() throws Exception {
+    var migrations = database.getCollection("scheduler_store_migration");
+    var marker = new Document("_id", "normalize-job-tags-v1");
+    migrations.deleteOne(marker);
+    List<String> collections = List.of("scheduler_job", "scheduler_recurring_job");
+    for (String name : collections) {
+      database
+          .getCollection(name)
+          .insertOne(
+              new Document("_id", UUID.randomUUID())
+                  .append("tags", List.of(" GPU ", "gpu", "İ", "ΟΣ")));
+    }
+    var initializer = new MongoCollectionInitializer(database, client);
+    var failure = assertThrows(IllegalStateException.class, initializer::validate);
+    assertTrue(failure.getMessage().contains("normalize-job-tags-v1"));
+    var manual = runManualBootstrap();
+    assertTrue(manual.getExitCode() != 0);
+    assertTrue(manual.getStderr().contains("normalize-job-tags-v1"));
+    assertEquals(0, migrations.countDocuments(marker));
+    initializer.initialize();
+    initializer.initialize();
+    assertEquals(1, migrations.countDocuments(marker));
+    initializer.validate();
+    for (String name : collections) {
+      assertEquals(
+          List.of("gpu", "i\u0307", "ος"),
+          database.getCollection(name).find().first().getList("tags", String.class));
+    }
+  }
+
+  @Test
+  void nullTagLeavesLegacyDocumentAndMigrationMarkerPending() {
+    var markers = database.getCollection("scheduler_store_migration");
+    var marker = new Document("_id", "normalize-job-tags-v1");
+    markers.deleteOne(marker);
+    var masters = database.getCollection("scheduler_recurring_job");
+    var id = new Document("_id", UUID.randomUUID());
+    var legacy = Arrays.asList(" GPU ", null);
+    masters.insertOne(new Document(id).append("tags", legacy));
+    var initializer = new MongoCollectionInitializer(database, client);
+    var failure = assertThrows(IllegalStateException.class, initializer::initialize);
+    assertTrue(failure.getMessage().contains("Reconcile"));
+    assertEquals(0, markers.countDocuments(marker));
+    assertEquals(legacy, masters.find(id).first().get("tags"));
   }
 
   private ExecResult runManualBootstrap() throws Exception {

@@ -95,6 +95,27 @@ archival and cancel by tag, as described in
 Extension state is now limited to 1 MiB of UTF-8 per namespace on every store. A store rejects
 larger state with `IllegalArgumentException`.
 
+### Migrate stored job tags
+
+With writers stopped, migrate one-off and recurring tags before registering recurring jobs or
+restarting workers. SQL uses `V023__normalize_job_tags.sql` on MySQL, V021 on SQL Server and
+V020 on PostgreSQL and Oracle. MongoDB records `normalize-job-tags-v1` in
+`scheduler_store_migration`. The migration trims tags with Java `String.trim()`, lowercases with
+`Locale.ROOT` and merges equivalent tags belonging to a single job or recurring master. A worker
+requiring or excluding `GPU` then matches a job tagged `gpu`, including masters written by 0.5.0.
+
+The bundled SQL migrator runs the Java data migration in the same transaction that records its
+checksum. If you use an external SQL migration manager, apply the preceding vendor scripts first.
+Replace the versioned SQL resource in your migration plan with a Java migration at that same version. Run
+`run.ratchet.store.migration.JobTagMigration.migrate(connection)` from the 0.6.0 store-core JAR
+on your migration tool's JDBC connection, with auto-commit disabled. Commit on success and roll
+back on failure. Executing the raw SQL resource stops with an error that names the Java migration.
+Use the Java migration for populated stores because native SQL case conversion differs by database
+and language. If a normalized tag does not fit its column (for example, Oracle treats an empty
+string as null, or lowercasing expands a tag beyond the column width), keep writers stopped.
+Reconcile the job or master's tags and the corresponding worker filters to representable spellings
+and rerun the migration. For MongoDB, follow the [collection setup procedure](./mongodb.md#collection-setup).
+
 ## Upgrade from 0.4.0 to 0.5.0
 
 0.5.0 adds no schema migrations. SQL stores stay at `V008`, and MongoDB needs no new

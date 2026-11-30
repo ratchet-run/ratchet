@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import run.ratchet.api.internal.TagNormalizer;
 import run.ratchet.spi.CallerPrincipalResolver;
 
 /**
@@ -682,8 +683,8 @@ public class RatchetOptions {
 
     public NodeOptions {
       atLeast("maxCrashRedeliveries", maxCrashRedeliveries, 0);
-      requireTags = List.copyOf(requireTags == null ? List.of() : requireTags);
-      excludeTags = List.copyOf(excludeTags == null ? List.of() : excludeTags);
+      requireTags = requireTags == null ? List.of() : TagNormalizer.normalizeTags(requireTags);
+      excludeTags = excludeTags == null ? List.of() : TagNormalizer.normalizeTags(excludeTags);
     }
 
     public Optional<String> explicitNodeId() {

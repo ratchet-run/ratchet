@@ -17,8 +17,10 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -28,6 +30,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -53,6 +56,98 @@ public abstract class AbstractSchemaMigratorContract {
   protected abstract void resetDatabase() throws Exception;
 
   protected abstract Connection newJdbcConnection() throws SQLException;
+
+  @Test
+  void normalizesAllLegacyTagOwnersAndMergesVariants() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "normalize_job_tags");
+    try (Connection connection = newJdbcConnection();
+        var insert =
+            connection.prepareStatement(
+                "INSERT INTO scheduler_job_tag (job_id, tag) VALUES (?, ?)");
+        var pending =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      pending.setString(1, version);
+      pending.executeUpdate();
+      // The table is shared by one-off jobs and recurring masters. Cross a migration page boundary.
+      for (int i = 1; i <= 257; i++) {
+        Object id =
+            dialect().id().equals("postgresql")
+                ? new UUID(0, i)
+                : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
+        insert.setObject(1, id);
+        for (String tag : List.of(" GPU ", "gpu", "İ", "ΟΣ", "Keep")) {
+          insert.setString(2, tag);
+          insert.addBatch();
+        }
+      }
+      insert.executeBatch();
+    }
+    assertEquals(
+        List.of(version),
+        migrator.migrate().applied().stream()
+            .map(SchemaMigrator.MigrationScript::version)
+            .toList());
+    assertEquals(0, migrator.migrate().appliedCount());
+    try (Connection connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery("SELECT tag, COUNT(*) FROM scheduler_job_tag GROUP BY tag")) {
+      var tags = new HashSet<String>();
+      while (rows.next()) {
+        tags.add(rows.getString(1));
+        assertEquals(257, rows.getInt(2));
+      }
+      assertEquals(java.util.Set.of("gpu", "i\u0307", "ος", "keep"), tags);
+    }
+  }
+
+  @Test
+  void unrepresentableLegacyTagRollsBackWithoutRecordingMigration() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "normalize_job_tags");
+    String legacy = dialect().id().equals("oracle") ? "   " : "İ".repeat(64);
+    Object owner = dialect().id().equals("postgresql") ? new UUID(0, 1) : new byte[16];
+    try (Connection connection = newJdbcConnection();
+        var insert =
+            connection.prepareStatement(
+                "INSERT INTO scheduler_job_tag (job_id, tag) VALUES (?, ?)");
+        var pending =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      pending.setString(1, version);
+      pending.executeUpdate();
+      insert.setObject(1, owner);
+      insert.setString(2, legacy);
+      insert.executeUpdate();
+    }
+    var failure = assertThrows(SQLException.class, migrator::migrate);
+    assertTrue(failure.getMessage().contains("reconcile"), failure::getMessage);
+    try (Connection connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows = statement.executeQuery("SELECT tag FROM scheduler_job_tag")) {
+      assertTrue(rows.next());
+      assertEquals(legacy, rows.getString(1));
+    }
+    assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+  }
+
+  @Test
+  void standaloneTagMigrationExplainsJavaHandoff() throws Exception {
+    var script =
+        newMigrator().discoverMigrations().stream()
+            .filter(m -> m.description().equals("normalize job tags"))
+            .findFirst()
+            .orElseThrow();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      var failure = assertThrows(SQLException.class, () -> statement.execute(script.sql()));
+      assertTrue(
+          failure.getMessage().contains("JobTagMigration.migrate(connection)"),
+          failure::getMessage);
+    }
+  }
 
   @Test
   void cancelClaimMigrationIsListedAndIdempotent() throws Exception {

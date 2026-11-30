@@ -24,6 +24,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.HELD_UNTIL;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
 import com.mongodb.MongoCommandException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -48,12 +49,15 @@ import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
+import run.ratchet.api.internal.TagNormalizer;
 import run.ratchet.store.util.BusinessKeyReservations;
 
 /** Creates MongoDB collections and indexes required by the Ratchet scheduler at startup. */
 class MongoCollectionInitializer {
 
   private static final Logger log = Logger.getLogger(MongoCollectionInitializer.class);
+
+  private static final String JOB_TAG_MIGRATION = "normalize-job-tags-v1";
 
   private final MongoDatabase database;
   private final Supplier<ClientSession> sessions;
@@ -164,6 +168,54 @@ class MongoCollectionInitializer {
         new UpdateOptions().upsert(true));
   }
 
+  private void normalizeJobTags() {
+    var primary = database.withReadPreference(ReadPreference.primary());
+    var migrations = primary.getCollection("scheduler_store_migration");
+    var marker = eq("_id", JOB_TAG_MIGRATION);
+    if (migrations.find(marker).first() != null) return;
+    for (String name : List.of("scheduler_job", "scheduler_recurring_job")) {
+      var collection = primary.getCollection(name);
+      try (var cursor =
+          collection
+              .find(new Document(TAGS + ".0", new Document("$exists", true)))
+              .projection(new Document(TAGS, 1))
+              .iterator()) {
+        while (cursor.hasNext()) {
+          var row = cursor.next();
+          var original = row.getList(TAGS, String.class);
+          if (original.contains(null)) {
+            throw new IllegalStateException(
+                "Null tag in "
+                    + name
+                    + " document "
+                    + row.get("_id")
+                    + ". Reconcile the stored tags and worker filters before retrying the"
+                    + " migration.");
+          }
+          var normalized = TagNormalizer.normalizeTags(original);
+          if (original.equals(normalized)) continue;
+          var id = eq("_id", row.get("_id"));
+          var result =
+              collection.updateOne(
+                  and(id, eq(TAGS, original)),
+                  new Document("$set", new Document(TAGS, normalized)));
+          if (result.getMatchedCount() == 0) {
+            // Another initializer may already have normalized the same document.
+            var current = collection.find(id).projection(new Document(TAGS, 1)).first();
+            if (current != null && !normalized.equals(current.get(TAGS))) {
+              throw new IllegalStateException(
+                  "Job tags changed during migration. Stop Ratchet writers and retry.");
+            }
+          }
+        }
+      }
+    }
+    migrations.updateOne(
+        marker,
+        new Document("$setOnInsert", new Document("completed_at", new Date())),
+        new UpdateOptions().upsert(true));
+  }
+
   void initialize() {
     initialize(true);
   }
@@ -184,6 +236,7 @@ class MongoCollectionInitializer {
     if (creating) {
       backfillBusinessKeyReservations();
       backfillIdempotencyKeys();
+      normalizeJobTags();
     } else {
       validateDataMigrations();
     }
@@ -224,14 +277,17 @@ class MongoCollectionInitializer {
   }
 
   private void validateDataMigrations() {
-    if (database
-            .getCollection("scheduler_store_migration")
-            .find(eq("_id", "permanent-idempotency-v1"))
-            .first()
-        == null) {
-      throw new IllegalStateException(
-          "MongoDB Ratchet schema validation requires completed data migration "
-              + "permanent-idempotency-v1 in scheduler_store_migration");
+    var migrations =
+        database
+            .withReadPreference(ReadPreference.primary())
+            .getCollection("scheduler_store_migration");
+    for (String id : List.of("permanent-idempotency-v1", JOB_TAG_MIGRATION)) {
+      if (migrations.find(eq("_id", id)).first() == null) {
+        throw new IllegalStateException(
+            "MongoDB Ratchet schema validation requires completed data migration "
+                + id
+                + " in scheduler_store_migration");
+      }
     }
   }
 

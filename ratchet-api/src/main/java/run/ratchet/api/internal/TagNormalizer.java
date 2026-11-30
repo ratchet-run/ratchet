@@ -16,7 +16,9 @@
 package run.ratchet.api.internal;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import run.ratchet.api.JobFilter;
 
@@ -32,6 +34,22 @@ public final class TagNormalizer {
    */
   public static String normalize(String tag) {
     return tag == null ? null : tag.trim().toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * Applies the tag rule used by the 0.6.0 data migration, preserving the encounter order of
+   * distinct tags. Keep the migration's trim and root-locale casing semantics when adding new
+   * rules.
+   *
+   * @param tags non-null tags supplied by a node or present in storage
+   * @return immutable list of normalized tags
+   */
+  public static List<String> normalizeTags(List<String> tags) {
+    return tags.stream()
+        .map(Objects::requireNonNull)
+        .map(TagNormalizer::normalize)
+        .distinct()
+        .toList();
   }
 
   /**

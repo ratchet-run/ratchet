@@ -16,6 +16,7 @@
 package run.ratchet.api;
 
 import java.util.List;
+import run.ratchet.api.internal.TagNormalizer;
 
 /**
  * Immutable tag affinity filter for a scheduler node.
@@ -27,6 +28,8 @@ import java.util.List;
  *       means no exclude-filter.
  * </ul>
  *
+ * <p>Tag spellings are trimmed and lowercased using the root locale, like job tags.
+ *
  * <p>Both lists empty ({@link #NONE}) means the node accepts all jobs.
  */
 @Incubating
@@ -35,8 +38,8 @@ public record NodeTagFilter(List<String> requireTags, List<String> excludeTags) 
   public static final NodeTagFilter NONE = new NodeTagFilter(List.of(), List.of());
 
   public NodeTagFilter {
-    requireTags = List.copyOf(requireTags);
-    excludeTags = List.copyOf(excludeTags);
+    requireTags = TagNormalizer.normalizeTags(requireTags);
+    excludeTags = TagNormalizer.normalizeTags(excludeTags);
   }
 
   /** Returns {@code true} when both lists are empty (no filtering at all). */
