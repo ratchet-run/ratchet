@@ -466,7 +466,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.POSTGRESQL,
         id -> id,
         dependency ->
             em.createNativeQuery(

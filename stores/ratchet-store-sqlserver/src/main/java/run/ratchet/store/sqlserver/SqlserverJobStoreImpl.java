@@ -474,7 +474,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
         this,
         this,
         plan,
-        true,
+        SqlJobCompletion.Dialect.SQLSERVER,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(

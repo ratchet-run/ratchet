@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -369,6 +370,58 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
     assertEquals(before.getLastError(), untouched.getLastError());
     assertEquals(before.getExecutionEndTime(), untouched.getExecutionEndTime());
     assertEquals(before.getTerminalStatus(), untouched.getTerminalStatus());
+  }
+
+  @Test
+  void releasedDependencyRecordsDatabaseTime() throws InterruptedException {
+    var parent = attributionClaim();
+    var child = newPendingJob();
+    child.setStatus(JobStatus.WAITING);
+    child.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    child.setDependsOn(parent.getId());
+    child.setScheduledTime(Instant.parse("2099-01-01T00:00:00Z"));
+    var saved = persist(child);
+    var snapshot = store().findById(saved.getId()).orElseThrow();
+    Instant releaseTime = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    var release =
+        new DependencyTransition(
+            snapshot.getId(),
+            JobStatus.WAITING,
+            snapshot.getVersion(),
+            snapshot.getScheduledTime(),
+            JobStatus.PENDING,
+            releaseTime,
+            snapshot.getJobType());
+    var plan =
+        completionPlan(
+            parent, JobStatus.RUNNING, JobStatus.SUCCEEDED, null, List.of(release), List.of());
+
+    // Separate insertion and release by at least one stored timestamp tick.
+    Instant readyBy = Instant.now().plusSeconds(5);
+    while (!store().getDatabaseTime().isAfter(snapshot.getUpdatedAt().plusMillis(1))) {
+      assertTrue(Instant.now().isBefore(readyBy), "Database clock did not advance past insertion");
+      Thread.sleep(2);
+    }
+    Instant before = store().getDatabaseTime();
+    assertTrue(store().commitCompletion(plan).committed());
+    Instant after = store().getDatabaseTime();
+    var released = store().findById(saved.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, released.getStatus());
+    assertEquals(releaseTime, released.getScheduledTime());
+    Instant updated = released.getUpdatedAt();
+    // Account for differing precision in the database clock query and updated_at column.
+    assertTrue(
+        !updated.isBefore(before.minusSeconds(1)) && !updated.isAfter(after.plusSeconds(1)),
+        () ->
+            "Released dependent updatedAt="
+                + updated
+                + ", database UTC interval=["
+                + before
+                + ", "
+                + after
+                + "]");
+    assertTrue(
+        updated.isAfter(snapshot.getUpdatedAt()), "Release must advance the dependent timestamp");
   }
 
   @Test

@@ -465,7 +465,7 @@ class OracleJobStoreImpl implements OracleJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.ORACLE,
         UuidRawConverter::toBytes,
         dependency ->
             em.createNativeQuery(

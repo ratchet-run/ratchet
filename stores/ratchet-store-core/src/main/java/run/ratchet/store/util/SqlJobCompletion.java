@@ -36,6 +36,20 @@ import run.ratchet.store.spi.TerminalOutcome;
 
 /** Applies a completion within the calling SQL store's REQUIRED transaction. */
 public final class SqlJobCompletion {
+  /** Database clock used for non-canceled dependency transitions. */
+  public enum Dialect {
+    MYSQL("NOW(3)"),
+    POSTGRESQL("statement_timestamp()"),
+    ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"),
+    SQLSERVER("SYSUTCDATETIME()");
+
+    private final String currentTimeSql;
+
+    Dialect(String currentTimeSql) {
+      this.currentTimeSql = currentTimeSql;
+    }
+  }
+
   private SqlJobCompletion() {}
 
   public static JobCompletionResult commit(
@@ -43,14 +57,14 @@ public final class SqlJobCompletion {
       JobStore store,
       BatchStore batches,
       JobCompletionPlan plan,
-      boolean sqlServer,
+      Dialect dialect,
       Function<UUID, Object> uuid) {
     return commit(
         em,
         store,
         batches,
         plan,
-        sqlServer,
+        dialect,
         uuid,
         dependency -> {
           if (dependency.payload() != null)
@@ -63,9 +77,10 @@ public final class SqlJobCompletion {
       JobStore store,
       BatchStore batches,
       JobCompletionPlan plan,
-      boolean sqlServer,
+      Dialect dialect,
       Function<UUID, Object> uuid,
       Consumer<JobCompletionPlan.DependencyTransition> payloadWriter) {
+    boolean sqlServer = dialect == Dialect.SQLSERVER;
     // Flush managed state before locking and reading native projections. Lock the queue rows in
     // job_id byte order, which is UUID string order and the order delete and tag cancel use, so
     // overlapping lock sets cannot invert. UUID.compareTo is signed and would not match.
@@ -182,7 +197,9 @@ public final class SqlJobCompletion {
         int changed =
             em.createNativeQuery(
                     "UPDATE scheduler_job_queue SET status = ?, scheduled_time = ?, job_type = ?,"
-                        + " version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE job_id = ?")
+                        + " version = version + 1, updated_at = "
+                        + dialect.currentTimeSql
+                        + " WHERE job_id = ?")
                 .setParameter(1, dependency.status().name())
                 .setParameter(
                     2,
