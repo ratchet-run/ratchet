@@ -433,7 +433,7 @@ int cancelRecurringJobByBusinessKey(String businessKey)
 Cancels the active recurring job with the specified business key. This is the primary mechanism for replacing a recurring job definition during redeployment. Only jobs in active states (PENDING, RUNNING, PAUSED) with a matching business key and recurring job type are affected.
 
 **Parameters:**
-- `businessKey` -- the business key identifying the recurring job to cancel.
+- `businessKey` -- the business key identifying the recurring job to cancel. Cancellation trims the key as on submission and preserves case. For example, `" daily-report "` matches `"daily-report"`.
 
 **Returns:** the number of jobs canceled (0 or 1, since business keys are active-unique).
 

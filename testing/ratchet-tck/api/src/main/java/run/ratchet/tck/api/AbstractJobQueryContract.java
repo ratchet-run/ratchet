@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -70,6 +71,32 @@ public abstract class AbstractJobQueryContract {
         queryService().findJobs(JobFilter.builder().build(), 100, 0).items().stream()
             .anyMatch(summary -> handle.id().equals(summary.id()));
     assertTrue(found, "findJobs must surface a submitted job under a permit-all policy");
+  }
+
+  @Test
+  void findsAndCancelsUsingThePaddedKeysAcceptedAtSubmission() {
+    String key = " " + UUID.randomUUID() + " ";
+    var job =
+        runtime()
+            .scheduler()
+            .schedule(Duration.ofDays(1), TckJobs::noop)
+            .withBusinessKey(key)
+            .withIdempotencyKey(key)
+            .submit();
+    runtime().probe().track(job);
+    var filter = JobFilter.builder().businessKey(key).idempotencyKey(key).build();
+    assertEquals(
+        List.of(job.id()),
+        queryService().findJobs(filter, 10, 0).items().stream().map(JobSummary::id).toList());
+    String recurringKey = " recurring-" + UUID.randomUUID() + " ";
+    var master =
+        runtime()
+            .scheduler()
+            .scheduleRecurringUtc("0 0 0 1 1 ?", TckJobs::noop)
+            .withBusinessKey(recurringKey)
+            .submit();
+    assertEquals(1, runtime().scheduler().cancelRecurringJobByBusinessKey(recurringKey));
+    assertTrue(recurringMaster(master.id()).isEmpty());
   }
 
   @Test

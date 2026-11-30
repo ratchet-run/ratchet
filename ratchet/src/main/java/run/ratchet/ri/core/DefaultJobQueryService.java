@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -55,6 +56,7 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
@@ -618,8 +620,7 @@ public class DefaultJobQueryService implements JobQueryService {
   }
 
   private JobFilter scopeFilter(JobFilter filter) {
-    JobFilter original =
-        filter != null ? TagNormalizer.normalizeFilter(filter) : JobFilter.builder().build();
+    JobFilter original = filter != null ? normalizeFilter(filter) : JobFilter.builder().build();
     requirePropertyCapability(original);
     if (authPolicy == null) {
       return original;
@@ -633,7 +634,26 @@ public class DefaultJobQueryService implements JobQueryService {
               + " (return the input unchanged for permit-all)");
     }
     requirePropertyCapability(scoped);
-    return scoped;
+    return scoped == original ? original : normalizeFilter(scoped);
+  }
+
+  private static JobFilter normalizeFilter(JobFilter filter) {
+    var tagged = TagNormalizer.normalizeFilter(filter);
+    String businessKey = StringKeyNormalizer.trimForLookup(filter.businessKey());
+    String idempotencyKey = StringKeyNormalizer.trimForLookup(filter.idempotencyKey());
+    String resource = StringKeyNormalizer.trimForLookup(filter.resourceName());
+    String node = filter.pickedBy();
+    if (node != null && !node.isBlank()) node = node.strip();
+    if (Objects.equals(businessKey, filter.businessKey())
+        && Objects.equals(idempotencyKey, filter.idempotencyKey())
+        && Objects.equals(resource, filter.resourceName())
+        && Objects.equals(node, filter.pickedBy())) return tagged;
+    return tagged.toBuilder()
+        .businessKey(businessKey)
+        .idempotencyKey(idempotencyKey)
+        .resourceName(resource)
+        .pickedBy(node)
+        .build();
   }
 
   private void requirePropertyCapability(JobFilter filter) {
