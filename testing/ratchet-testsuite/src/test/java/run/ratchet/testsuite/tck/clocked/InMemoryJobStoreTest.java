@@ -86,7 +86,9 @@ class InMemoryJobStoreTest {
               List.of(),
               claim.getClaimSeq(),
               baseline,
-              List.of());
+              List.of(),
+              null,
+              null);
       Assertions.assertFalse(store.commitCompletion(plan).committed());
       var untouched = store.findById(job.getId()).orElseThrow();
       assertEquals(JobStatus.RUNNING, untouched.getStatus());
@@ -176,7 +178,9 @@ class InMemoryJobStoreTest {
             List.of(dependency),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     assertThrows(RatchetTransientStoreException.class, () -> store.commitCompletion(plan));
     assertEquals(JobStatus.RUNNING, store.findById(parent.getId()).orElseThrow().getStatus());
@@ -207,7 +211,9 @@ class InMemoryJobStoreTest {
             List.of(),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     Assertions.assertTrue(store.commitCompletion(plan).committed());
     Assertions.assertFalse(store.commitCompletion(plan).committed());

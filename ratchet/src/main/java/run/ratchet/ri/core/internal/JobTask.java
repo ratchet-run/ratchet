@@ -375,7 +375,9 @@ public class JobTask implements Callable<Void> {
                     List.of(),
                     expectedClaimSeq(),
                     expectedAttempts,
-                    List.of()))
+                    List.of(),
+                    null,
+                    null))
             .committed()) {
           outcomeWritten = true;
         } else {

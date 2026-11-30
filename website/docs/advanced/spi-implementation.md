@@ -835,11 +835,11 @@ The orphan scan calls `releaseBusinessKeyHolds` and `deleteExpiredBusinessKeyHol
 
 ### Attempt-fenced terminal completion
 
-`JobTerminalStore.commitCompletion(JobCompletionPlan)` atomically checks the primary status,
-`expectedClaimSeq` when non-null, and `expectedAttempts` when non-null before applying any
-terminal, dependency, batch, reservation, or outbox effects. A non-null `expectedAttempts`
-requires a non-null `expectedClaimSeq`. A mismatch returns `JobCompletionResult.notCommitted()`
-with no writes. Null omits only the attempt-count comparison.
+`JobTerminalStore.commitCompletion(JobCompletionPlan)` atomically checks the primary status
+and each supplied guard before applying any terminal, dependency, batch, reservation, or outbox
+effects. For a claimed worker, compare `expectedClaimSeq` and, when supplied, `expectedAttempts`.
+For a signal-timeout completion, require WAITING status and compare both `expectedWaitingVersion`
+and `expectedAttempts`. A mismatch returns `JobCompletionResult.notCommitted()` with no writes.
 
 SQL stores compare the locked queue row's attempts after checking its claim sequence. MongoDB
 includes the expected attempts in the same update filter as status and claim sequence. Do not
@@ -847,7 +847,9 @@ merge the planned count with the stored count: a committed timeout charge under 
 must reject the worker's completion. Workers pass the claim-time count, or the count returned
 by their own successful increment. When the worker's own increment throws, its forced FAILED
 write has no attempt fence (`expectedAttempts` is null). It is fenced on the claim only and
-writes the count it re-reads from the store. Timeout owners and unclaimed completions pass null.
+writes the count it re-reads from the store. Hard-timeout completions and unclaimed completions outside
+the signal-timeout path pass null. A signal-timeout completion passes the previous attempt count
+and the queue version observed by the scanner.
 
 ### Claim-fenced job state
 
@@ -875,8 +877,9 @@ attempt count and returns the new count. Atomically require RUNNING or WAITING s
 claim sequence when given, and `attempts == expectedAttempts` when given. A miss returns -1
 and writes nothing. The worker passes the count it was claimed with and the hard-timeout watchdog
 passes the count it read, so when both charge the same attempt only the first increment
-commits. The signal timeout on WAITING jobs passes no count, so it has no attempt fence.
-Add one to the job version.
+commits. Each successful increment adds one to the job version. The signal-timeout scanner
+charges retries through `retryWaitingAfterSignalTimeout`, which compares WAITING status,
+the previous attempt count, and the observed queue version.
 
 ### No-charge claim release
 

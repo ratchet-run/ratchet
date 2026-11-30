@@ -66,7 +66,9 @@ class SqlJobCompletionTest {
             List.of(),
             7L,
             2,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     var result =
         SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, false, uuid -> uuid);
@@ -115,7 +117,9 @@ class SqlJobCompletionTest {
             List.of(dependency),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     List<UUID> lockOrder = new ArrayList<>();
     SqlJobCompletion.commit(
         em,
@@ -199,7 +203,9 @@ class SqlJobCompletionTest {
             List.of(dependency),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     Consumer<JobCompletionPlan.DependencyTransition> writer = mock(Consumer.class);
     if (stale) {
       assertThrows(
@@ -254,7 +260,9 @@ class SqlJobCompletionTest {
             List.of(),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     var result =
         SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, false, uuid -> uuid);

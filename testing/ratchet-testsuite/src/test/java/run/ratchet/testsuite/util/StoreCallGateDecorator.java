@@ -112,8 +112,19 @@ public abstract class StoreCallGateDecorator implements JobStore {
   @Override
   public boolean retryWaitingAfterSignalTimeout(
       UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
-    return delegate.retryWaitingAfterSignalTimeout(
-        id, error, scheduledTime, expectedAttempts, expectedVersion);
+    StoreCallGate.Pause fired = StoreCallGate.enter("retryWaitingAfterSignalTimeout", id);
+    boolean completed = false;
+    Object returned = null;
+    try {
+      boolean result =
+          delegate.retryWaitingAfterSignalTimeout(
+              id, error, scheduledTime, expectedAttempts, expectedVersion);
+      returned = result;
+      completed = true;
+      return result;
+    } finally {
+      StoreCallGate.exit("retryWaitingAfterSignalTimeout", id, fired, completed, returned);
+    }
   }
 
   @Override
