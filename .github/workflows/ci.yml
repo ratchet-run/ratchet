@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   merge_group:
-  # Lets release.yml and snapshot.yml reuse the full matrix as their verify gate.
+  # The Release workflow calls this matrix before publishing to Maven Central.
   workflow_call:
 
 # Ryuk, the Testcontainers resource reaper, is unnecessary on ephemeral GitHub runners — the VM is
