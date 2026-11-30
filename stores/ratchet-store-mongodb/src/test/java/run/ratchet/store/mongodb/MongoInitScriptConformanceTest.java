@@ -24,14 +24,8 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /**
- * Guards the {@code ddl/mongodb-init.js} bootstrap script against drift from {@link
- * MongoCollectionInitializer}, which is the source of truth. The runtime always creates indexes
- * through the Java initializer, so the script gets no container coverage; this string check keeps
- * an operator running it by hand from ending up with a different index set.
- *
- * <p>It asserts every index the initializer marks required (each {@code createRequiredIndex} call)
- * is named in the script, including the shared reservation owner lookup, plus the {@code unique}
- * flag on {@code uk_rec_business_key} that remains as a collection-local guard.
+ * Checks individual index declarations in the manual bootstrap. {@link MongoIndexConformanceTest}
+ * runs the complete script and verifies the result against the store validator.
  */
 class MongoInitScriptConformanceTest {
 
@@ -51,6 +45,8 @@ class MongoInitScriptConformanceTest {
     "uq_partition_index",
     "idx_partition_child",
     "idx_resource_waiter_order",
+    "uk_job_property",
+    "uk_job_extension_namespace",
   };
 
   private static String readInitScript() throws IOException {
