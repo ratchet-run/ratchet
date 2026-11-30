@@ -8,8 +8,10 @@ description: Coordinated upgrade and rollback procedures for Ratchet, including 
 ## Upgrade from 0.5.0 to 0.6.0
 
 **Schedule downtime for every store, including MongoDB.** A 0.5.0 worker can still be executing
-under a permit whose identifier predates claim-based ownership. SQL migration V009 also drops
-a column that 0.5.0 maps when it reads scheduler nodes.
+under a permit whose identifier predates claim-based ownership. On MongoDB, 0.5.0 releases a
+permit by resource and job ID. A delayed release from an older attempt can therefore remove a
+newer attempt’s permit for the same job and admit another worker early. SQL migration V009 also
+drops a column that 0.5.0 maps when it reads scheduler nodes.
 
 1. Rehearse on a restored copy of your 0.5.0 database with workers isolated from production
    services. Record pending jobs, recurring definitions, workflow dependencies and retained
