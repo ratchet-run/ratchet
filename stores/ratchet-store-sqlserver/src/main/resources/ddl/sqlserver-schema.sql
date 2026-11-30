@@ -481,9 +481,9 @@ DECLARE @ddl nvarchar(max) = REPLACE(N'CREATE TABLE scheduler_job_properties
     value        VARCHAR(1024) COLLATE {binary_collation},
     CONSTRAINT pk_scheduler_job_properties PRIMARY KEY (job_id, property_key),
     CONSTRAINT fk_job_properties_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
-);
+)
 
-CREATE INDEX idx_property_kv ON scheduler_job_properties (property_key, value);
+CREATE INDEX idx_property_kv ON scheduler_job_properties (property_key, value)
 
 CREATE TABLE scheduler_job_extension_state
 (
@@ -496,7 +496,7 @@ CREATE TABLE scheduler_job_extension_state
     updated_at        DATETIME2(6)  NOT NULL,
     CONSTRAINT pk_scheduler_job_extension_state PRIMARY KEY (job_id, namespace),
     CONSTRAINT fk_job_extension_state_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
-);', N'{binary_collation}', @binary)
+)', N'{binary_collation}', @binary)
 EXEC sys.sp_executesql @ddl;
 
 CREATE INDEX idx_extension_state_key_id ON scheduler_job_extension_state (encryption_key_id);
