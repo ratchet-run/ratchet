@@ -42,6 +42,13 @@ You normally do not need a separate bootstrap step. The MongoDB store initialize
 indexes from its own `@PostConstruct`, so they are created automatically when the store starts. The
 operation is idempotent and safe to run on every boot.
 
+For Spring Boot or Micronaut with `ratchet.schema.auto-migrate=false`, stop all Ratchet writers and run
+`mongosh <database> --file ddl/mongodb-init.js` using the script from the current store JAR. It
+provisions an empty database and can be rerun once the migration ledger exists. A populated
+Ratchet database missing the permanent idempotency migration must go through the store initializer
+with migration enabled during a coordinated upgrade. It backfills key reservations before recording
+completion. Resume validate-only startup after the migration succeeds.
+
 ## Collections
 
 | Collection | Purpose |

@@ -28,6 +28,7 @@ import java.util.HashMap;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.mongodb.MongoDBContainer;
+import org.testcontainers.utility.MountableFile;
 import run.ratchet.consumer.mongodb.MongoDatabase;
 
 class MongoConsumerTest {
@@ -60,10 +61,15 @@ class MongoConsumerTest {
   }
 
   @Test
-  void validationOnlyAcceptsExistingCollectionsAndIndexes() {
+  void validateOnlyStartsWithManuallyBootstrappedDatabase() throws Exception {
     try (var database = MongoDatabase.create()) {
       database.start();
-      try (var ignored = application(database)) {}
+      String script = "/tmp/mongodb-init.js";
+      database.copyFileToContainer(
+          MountableFile.forClasspathResource("ddl/mongodb-init.js"), script);
+      var result =
+          database.execInContainer("mongosh", "--quiet", "ratchet_consumer", "--file", script);
+      assertThat(result.getExitCode()).as(result.getStderr()).isZero();
       try (var context = application(database, "ratchet.schema.auto-migrate=false")) {
         var db = context.getBean(MongoClient.class).getDatabase("ratchet_consumer");
         assertThat(db.listCollectionNames().into(new ArrayList<>())).contains("scheduler_job");

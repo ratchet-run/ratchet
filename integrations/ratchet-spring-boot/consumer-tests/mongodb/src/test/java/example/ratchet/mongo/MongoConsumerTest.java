@@ -31,6 +31,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.testcontainers.mongodb.MongoDBContainer;
+import org.testcontainers.utility.MountableFile;
 import run.ratchet.api.JobHandle;
 import run.ratchet.consumer.mongodb.MongoDatabase;
 
@@ -67,12 +68,15 @@ class MongoConsumerTest {
   }
 
   @Test
-  void schemaAutoMigrateFalseValidatesExistingCollectionsWithoutCreatingThem() {
-    try (MongoDBContainer database = MongoDatabase.create()) {
+  void validateOnlyStartsWithManuallyBootstrappedDatabase() throws Exception {
+    try (var database = MongoDatabase.create()) {
       database.start();
-      try (var ignored = application(database)) {
-        // Establish the externally managed schema before starting validation-only mode.
-      }
+      String script = "/tmp/mongodb-init.js";
+      database.copyFileToContainer(
+          MountableFile.forClasspathResource("ddl/mongodb-init.js"), script);
+      var result =
+          database.execInContainer("mongosh", "--quiet", "ratchet_consumer", "--file", script);
+      assertThat(result.getExitCode()).as(result.getStderr()).isZero();
       try (var context = application(database, "ratchet.schema.auto-migrate=false")) {
         MongoTemplate mongoTemplate = context.getBean(MongoTemplate.class);
         assertThat(mongoTemplate.getDb().listCollectionNames().into(new ArrayList<>()))
