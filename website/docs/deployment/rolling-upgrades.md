@@ -25,8 +25,9 @@ drops a column that 0.5.0 maps when it reads scheduler nodes.
    workflow dependencies and retained execution histories in production. Immediately take a
    consistent backup including migration history. Keep this production inventory with the backup
    and the matching 0.5.0 application, configuration and encryption keys. Verify restore works.
-4. Reconcile stored keys against the values used by producers and workers, including
-   [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
+4. Run the [read-only stored-key check](../concepts/persistence.md#check-the-stopped-database-before-migration)
+   against the stopped 0.5.0 database. Reconcile affected values with producers and workers and
+   rerun the check until it passes. On MySQL follow the
    [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
    [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
 5. Run the production migration separately from worker startup. Use your external migration tool
@@ -65,8 +66,9 @@ record, then resume the 0.5.0 fleet.
 
 ### Storage changes
 
-The final SQL migrations for 0.6.0 are **V024 on MySQL, V022 on SQL Server, and V020 on
-PostgreSQL and Oracle**.
+The final SQL migrations for 0.6.0 are **V025 on MySQL, V023 on SQL Server, and V021 on
+PostgreSQL and Oracle**. From the 0.5.0 V008 ledger, this adds 17 migrations on MySQL,
+15 on SQL Server, and 13 each on PostgreSQL and Oracle.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
@@ -154,13 +156,10 @@ lock names and owners, signal keys and execution targets with invalid whitespace
 reported spelling and its references offline, preserving distinct owners when values collide.
 Then run the check again. [Preflight commands and repair procedure](../concepts/persistence.md#check-the-stopped-database-before-migration).
 
-The final SQL migration provisions the pending `strip-stored-keys-v1` checkpoint. Include all
-migrations after the 0.5.0 V008 ledger through MySQL V025 (17 migrations), SQL Server V023
-(15), or PostgreSQL and Oracle V021 (13 each). Apply the tag migration and any comparison
-migration described below in order, including when an external migration manager owns the ledger.
-The first worker records completion only after a clean scan. MongoDB records the same checkpoint
-in `scheduler_store_migration`. A failed startup leaves workers stopped and can leave schema
-changes applied.
+The final SQL migration provisions the pending `strip-stored-keys-v1` checkpoint after the tag
+migration and any comparison migration. The first worker records completion only after a clean
+scan. MongoDB records the same checkpoint in `scheduler_store_migration`. A failed startup
+leaves workers stopped and can leave schema changes applied.
 
 ### Migrate stored job tags
 
