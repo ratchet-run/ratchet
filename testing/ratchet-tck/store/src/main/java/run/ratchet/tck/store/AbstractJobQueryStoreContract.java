@@ -1003,6 +1003,26 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
   }
 
   @Test
+  void propertyFilterRequiresMatchingCaseAndAccents() {
+    var job = persist(newPendingJob());
+    propertyStore().putProperty(job.getId(), "Flavor", "Café");
+    assertEquals(
+        List.of(job.getId()),
+        queryStore()
+            .searchJobs(JobFilter.builder().propertyEquals("Flavor", "Café").build(), 100, 0)
+            .stream()
+            .map(JobEntity::getId)
+            .toList());
+    for (var filter :
+        List.of(
+            JobFilter.builder().propertyEquals("flavor", "Café").build(),
+            JobFilter.builder().propertyEquals("Flavor", "CAFÉ").build(),
+            JobFilter.builder().propertyEquals("Flavor", "Cafe").build())) {
+      assertTrue(queryStore().searchJobs(filter, 100, 0).isEmpty());
+    }
+  }
+
+  @Test
   void searchByPropertyIn_matchesAnyListedValue() {
     var first = persist(newPendingJob());
     var second = persist(newPendingJob());

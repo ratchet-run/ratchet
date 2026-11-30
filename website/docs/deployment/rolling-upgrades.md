@@ -116,6 +116,14 @@ string as null, or lowercasing expands a tag beyond the column width), keep writ
 Reconcile the job or master's tags and the corresponding worker filters to representable spellings
 and rerun the migration. For MongoDB, follow the [collection setup procedure](./mongodb.md#collection-setup).
 
+### Apply exact principal and extension comparisons
+
+After the tag migration, apply MySQL V024 or SQL Server V022 before restarting workers. These
+migrations make case and accents significant in caller principals, extension property keys and
+values, and extension state namespaces. Allow time to rebuild the affected tables or indexes.
+See the [MySQL migration details](./mysql.md#principal-and-extension-comparisons) and
+[SQL Server migration details](./sqlserver.md#principal-and-extension-comparisons).
+
 ## Upgrade from 0.4.0 to 0.5.0
 
 0.5.0 adds no schema migrations. SQL stores stay at `V008`, and MongoDB needs no new

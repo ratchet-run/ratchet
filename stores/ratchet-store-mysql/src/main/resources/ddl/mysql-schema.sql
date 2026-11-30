@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job
     target_class          VARCHAR(255) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.target'))) STORED,
     method_name           VARCHAR(128) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.method'))) STORED,
     created_at            DATETIME(6)                                                       NOT NULL,
-    caller_principal      VARCHAR(255)                                                      NULL,
+    caller_principal      VARCHAR(255) COLLATE utf8mb4_bin                                                      NULL,
     encrypted_payload     BOOLEAN                                                           NOT NULL DEFAULT FALSE,
     misfire_policy        ENUM ('SKIP','FIRE_ONCE','CATCH_UP')                              NOT NULL DEFAULT 'CATCH_UP',
     max_catch_up_executions INT                                                             NOT NULL DEFAULT 11,
@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job_archive
     business_key          VARCHAR(255) COLLATE utf8mb4_bin NULL,
     execution_target      VARCHAR(64) COLLATE utf8mb4_bin NULL,
     created_at            DATETIME(6)                           NOT NULL,
-    caller_principal      VARCHAR(255)                          NULL,
+    caller_principal      VARCHAR(255) COLLATE utf8mb4_bin                          NULL,
     archived_at           DATETIME(6)                           NOT NULL,
     archive_reason        ENUM ('CANCELED','EXHAUSTED')         NOT NULL,
     PRIMARY KEY (id),
@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job
     -- Captured at creation from jakarta.security.enterprise.SecurityContext when resolvable; null
     -- otherwise. No enforcement performed — downstream consumers read this field for audit or to
     -- build their own authorization layer. See JobSchedulerService Javadoc.
-    caller_principal      VARCHAR(255)                                                                                                        NULL,
+    caller_principal      VARCHAR(255) COLLATE utf8mb4_bin                                                                                                        NULL,
     -- Terminal fields — NULL while live; set exactly once at terminal transition; only
     -- cleared by resetFailedToPending. Archival / deleteDlqOlderThan use terminated_at.
     claim_seq BIGINT NOT NULL DEFAULT 0,
@@ -494,8 +494,8 @@ CREATE TABLE IF NOT EXISTS scheduler_resource_permit
 CREATE TABLE IF NOT EXISTS scheduler_job_properties
 (
     job_id       BINARY(16)    NOT NULL,
-    property_key VARCHAR(255)  NOT NULL,
-    value        VARCHAR(1024) NULL,
+    property_key VARCHAR(255) COLLATE utf8mb4_bin  NOT NULL,
+    value        VARCHAR(1024) COLLATE utf8mb4_bin NULL,
     PRIMARY KEY (job_id, property_key),
     INDEX idx_property_kv (property_key, value(255)),
     CONSTRAINT fk_job_properties_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
@@ -509,7 +509,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_properties
 CREATE TABLE IF NOT EXISTS scheduler_job_extension_state
 (
     job_id            BINARY(16)   NOT NULL,
-    namespace         VARCHAR(64)  NOT NULL,
+    namespace         VARCHAR(64) COLLATE utf8mb4_bin  NOT NULL,
     state             MEDIUMTEXT   NOT NULL,
     encrypted_state   BOOLEAN      NOT NULL DEFAULT FALSE,
     encryption_key_id VARCHAR(256) NULL,

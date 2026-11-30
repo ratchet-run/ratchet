@@ -69,6 +69,32 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     CONTAINER.stop();
   }
 
+  @Test
+  void migratedPrincipalAndExtensionColumnsHaveBinaryCollations() throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                """
+                SELECT collation_name FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND ((column_name = 'caller_principal'
+                           AND table_name IN ('scheduler_job', 'scheduler_recurring_job', 'scheduler_recurring_job_archive'))
+                    OR (table_name = 'scheduler_job_properties' AND column_name IN ('property_key', 'value'))
+                    OR (table_name = 'scheduler_job_extension_state' AND column_name = 'namespace'))
+                """)) {
+      int count = 0;
+      while (rows.next()) {
+        String collation = rows.getString(1);
+        assertEquals("utf8mb4_bin", collation);
+        count++;
+      }
+      assertEquals(6, count);
+    }
+  }
+
   @Override
   protected DataSource dataSource() {
     return new JdbcDriverDataSource(
@@ -282,7 +308,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
-            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023"),
+            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -316,7 +342,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
-            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023"),
+            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
@@ -368,7 +394,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
               + ", 'node', NOW())");
     }
 
-    assertEquals(List.of("021", "022", "023"), versions(migrator.migrate().applied()));
+    assertEquals(List.of("021", "022", "023", "024"), versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
       for (String table :
