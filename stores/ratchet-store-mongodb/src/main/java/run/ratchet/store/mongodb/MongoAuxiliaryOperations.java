@@ -597,27 +597,6 @@ final class MongoAuxiliaryOperations {
     }
   }
 
-  void releaseAllPermits(UUID jobId) {
-    try (ClientSession session = ctx.startSession()) {
-      session.withTransaction(
-          () -> {
-            Map<String, Integer> releasedByResource = new HashMap<>();
-            ctx.resourcePermits()
-                .find(session, eq(JOB_ID, jobId))
-                .forEach(
-                    doc -> releasedByResource.merge(doc.getString(RESOURCE_NAME), 1, Integer::sum));
-            DeleteResult dr = ctx.resourcePermits().deleteMany(session, eq(JOB_ID, jobId));
-            if (dr.getDeletedCount() > 0) {
-              decrementResourceCounts(session, releasedByResource);
-            }
-            return Boolean.TRUE;
-          },
-          TRANSACTION_OPTIONS);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("release all permits", e);
-    }
-  }
-
   int getPermitRetryDelay(String resource) {
     Document doc = ctx.resourceLimits().find(eq(ID, resource)).first();
     if (doc == null) {

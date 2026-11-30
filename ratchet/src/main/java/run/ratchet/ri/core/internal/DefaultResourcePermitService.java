@@ -138,19 +138,6 @@ public class DefaultResourcePermitService implements ResourcePermitService {
     wakeAfterCommit(() -> wake(resourceName));
   }
 
-  /**
-   * Releases all permits held by a job, then runs the waiter sweep once the caller's transaction
-   * commits, since the released resources are not known here.
-   */
-  @Override
-  public void releaseAll(UUID jobId) {
-    if (resourcePermitStore == null) {
-      return;
-    }
-    resourcePermitStore.releaseAllPermits(jobId);
-    wakeAfterCommit(this::sweepWaiters);
-  }
-
   private void wakeAfterCommit(Runnable wake) {
     AfterCommitActions.runOrWarn(
         afterCommitRegistrar,

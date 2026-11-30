@@ -769,11 +769,6 @@ public abstract class ThrowingJobStoreBase
   }
 
   @Override
-  public void releaseAllPermits(UUID jobId) {
-    fail("releaseAllPermits");
-  }
-
-  @Override
   public int getPermitRetryDelay(String resource) {
     return fail("getPermitRetryDelay");
   }

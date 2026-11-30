@@ -736,11 +736,6 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
   }
 
   @Override
-  public synchronized void releaseAllPermits(UUID jobId) {
-    // No-op
-  }
-
-  @Override
   public synchronized int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     return 0;
   }

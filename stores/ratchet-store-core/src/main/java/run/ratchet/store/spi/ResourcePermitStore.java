@@ -156,18 +156,6 @@ public interface ResourcePermitStore {
   void releasePermit(String resource, UUID jobId, long claimSeq);
 
   /**
-   * Releases all permits for one job. Unknown jobs are a no-op.
-   *
-   * <p>Does not wake waiters. After commit, the engine calls {@link #wakeWaiters} in a separate
-   * transaction so its resource lock is first.
-   *
-   * @param jobId job id whose permits should be released; never {@code null}
-   * @throws RatchetTransientStoreException if the backing store cannot complete the release
-   *     <p>Transaction attribute: {@code REQUIRED}.
-   */
-  void releaseAllPermits(UUID jobId);
-
-  /**
    * Reads the retry delay for a resource.
    *
    * @param resource configured resource name to query
