@@ -21,6 +21,7 @@ import static org.awaitility.Awaitility.await;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,7 +32,6 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.testcontainers.mongodb.MongoDBContainer;
-import org.testcontainers.utility.MountableFile;
 import run.ratchet.api.JobHandle;
 import run.ratchet.consumer.mongodb.MongoDatabase;
 
@@ -69,13 +69,17 @@ class MongoConsumerTest {
 
   @Test
   void validateOnlyStartsWithManuallyBootstrappedDatabase() throws Exception {
-    try (var database = MongoDatabase.create()) {
+    try (var database = MongoDatabase.create();
+        var script = MongoConsumerTest.class.getResourceAsStream("/ddl/mongodb-init.js")) {
       database.start();
-      String script = "/tmp/mongodb-init.js";
-      database.copyFileToContainer(
-          MountableFile.forClasspathResource("ddl/mongodb-init.js"), script);
+      assertThat(script).isNotNull();
       var result =
-          database.execInContainer("mongosh", "--quiet", "ratchet_consumer", "--file", script);
+          database.execInContainer(
+              "mongosh",
+              "--quiet",
+              "ratchet_consumer",
+              "--eval",
+              new String(script.readAllBytes(), StandardCharsets.UTF_8));
       assertThat(result.getExitCode()).as(result.getStderr()).isZero();
       try (var context = application(database, "ratchet.schema.auto-migrate=false")) {
         MongoTemplate mongoTemplate = context.getBean(MongoTemplate.class);
