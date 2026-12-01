@@ -1099,7 +1099,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
     archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new MysqlAuxiliaryOperations(ctx);
     signals = new MysqlSignalOperations(ctx);
-    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new MysqlExtensionOperations(ctx);
   }
 
