@@ -17,7 +17,7 @@ BEGIN
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_business_key_reservation MODIFY (business_key VARCHAR2(255 CHAR), held_by_node VARCHAR2(64 CHAR))';
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_job_tag MODIFY (tag VARCHAR2(64 CHAR))';
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_job_execution MODIFY (node_id VARCHAR2(64 CHAR))';
-  EXECUTE IMMEDIATE 'ALTER TABLE scheduler_job_archive MODIFY (business_key VARCHAR2(255 CHAR), tags VARCHAR2(512 CHAR))';
+  EXECUTE IMMEDIATE 'ALTER TABLE scheduler_job_archive MODIFY (business_key VARCHAR2(255 CHAR), archived_by VARCHAR2(64 CHAR), tags VARCHAR2(512 CHAR))';
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_resource_permit MODIFY (resource_name VARCHAR2(100 CHAR), node_id VARCHAR2(64 CHAR))';
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_idempotency_key MODIFY (idempotency_key VARCHAR2(36 CHAR))';
   EXECUTE IMMEDIATE 'ALTER TABLE scheduler_event_outbox MODIFY (business_key VARCHAR2(255 CHAR), node_id VARCHAR2(64 CHAR))';

@@ -30,7 +30,7 @@ final class OracleSchedulerKeyWidths {
           FROM user_tab_columns
          WHERE table_name LIKE 'SCHEDULER\\_%' ESCAPE '\\'
            AND column_name IN ('NODE_ID','OWNER_NODE','HELD_BY_NODE','PICKED_BY','LOCK_NAME',
-             'SIGNAL_KEY','EXECUTION_TARGET','TAG','TAGS','RESOURCE_NAME','BUSINESS_KEY',
+             'SIGNAL_KEY','EXECUTION_TARGET','ARCHIVED_BY','TAG','TAGS','RESOURCE_NAME','BUSINESS_KEY',
              'IDEMPOTENCY_KEY','SET_KEY')
         """;
     try (var statement = connection.createStatement();
@@ -42,6 +42,7 @@ final class OracleSchedulerKeyWidths {
         int width =
             switch (column) {
               case "TAG",
+                  "ARCHIVED_BY",
                   "NODE_ID",
                   "OWNER_NODE",
                   "HELD_BY_NODE",
@@ -60,7 +61,7 @@ final class OracleSchedulerKeyWidths {
         assertEquals(("C".equals(semantics) ? 4 : 1) * width, columns.getInt(5), location);
         count++;
       }
-      assertEquals(30, count);
+      assertEquals(31, count);
     }
   }
 }

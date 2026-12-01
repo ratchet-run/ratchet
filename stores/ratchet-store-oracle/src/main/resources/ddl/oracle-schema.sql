@@ -376,7 +376,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     total_execution_time_ms NUMBER(19),
     queue_wait_ms           NUMBER(19),
     archived_at             TIMESTAMP(6) NOT NULL,
-    archived_by             VARCHAR2(64),
+    archived_by             VARCHAR2(64 CHAR),
     archive_reason          VARCHAR2(128),
     job_result              CLOB,
     result_type             VARCHAR2(100),
