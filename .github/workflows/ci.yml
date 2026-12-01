@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   merge_group:
-  # Lets release.yml and snapshot.yml reuse the full matrix as their verify gate.
+  # The Release workflow calls this matrix before publishing to Maven Central.
   workflow_call:
 
 # Ryuk, the Testcontainers resource reaper, is unnecessary on ephemeral GitHub runners — the VM is
@@ -21,7 +21,7 @@ env:
   MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
 
 # A new push to a PR cancels that PR's older run, so superseded commits don't hold runners the
-# current head is waiting for. Every other event (main pushes, merge queue, release/snapshot calls)
+# current head is waiting for. Every other event (main pushes, merge queue, release calls)
 # gets a group of its own run id: it is never cancelled, and never replaced while pending.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
