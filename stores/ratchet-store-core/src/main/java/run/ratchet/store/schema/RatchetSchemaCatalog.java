@@ -60,7 +60,6 @@ public final class RatchetSchemaCatalog {
       new SchemaSpec(
           CURRENT_VERSION,
           List.of(
-              storedKeyUpgradeCheck(),
               schedulerJob(),
               schedulerJobQueue(),
               schedulerNode(),
@@ -83,7 +82,8 @@ public final class RatchetSchemaCatalog {
               schedulerResourceWaiter(),
               schedulerJobProperties(),
               schedulerJobExtensionState(),
-              schedulerEventOutbox()),
+              schedulerEventOutbox(),
+              storedKeyUpgradeCheck()),
           deprecatedArtifacts());
 
   private RatchetSchemaCatalog() {}
