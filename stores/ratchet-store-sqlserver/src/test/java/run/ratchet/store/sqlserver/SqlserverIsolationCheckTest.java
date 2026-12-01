@@ -40,7 +40,6 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.util.IsolationCheckFailedException;
 
 class SqlserverIsolationCheckTest {
@@ -249,7 +248,8 @@ class SqlserverIsolationCheckTest {
   }
 
   private static final class LogCapture implements AutoCloseable {
-    private final Logger logger = Logger.getLogger(IsolationCheck.class.getName());
+    // Operators can keep their existing category when the helper moves packages.
+    private final Logger logger = Logger.getLogger("run.ratchet.store.util.IsolationCheck");
     private final Level originalLevel = logger.getLevel();
     private final boolean originalUseParentHandlers = logger.getUseParentHandlers();
     private final List<LogRecord> records = new ArrayList<>();
