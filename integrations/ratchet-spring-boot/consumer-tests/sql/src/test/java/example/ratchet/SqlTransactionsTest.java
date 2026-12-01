@@ -38,8 +38,11 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobSchedulerService;
@@ -50,6 +53,8 @@ import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.JobWakeupHint;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
+import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 
 class SqlTransactionsTest {
   private static SqlDatabase database;
@@ -62,6 +67,25 @@ class SqlTransactionsTest {
   @AfterAll
   static void stopDatabase() {
     if (database != null) database.close();
+  }
+
+  @Test
+  void storeCompletionSelfCallsJoinTheCallerTransaction() {
+    try (var context = application()) {
+      var store = context.getBean(JobStore.class);
+      var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
+      assertThatThrownBy(completion::requireJoinedTransaction)
+          .isInstanceOf(IllegalTransactionStateException.class);
+      var transactions = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+      SqlStoreCompletionTransaction.verify(
+          store,
+          work ->
+              transactions.executeWithoutResult(
+                  status -> {
+                    work.run();
+                    status.setRollbackOnly();
+                  }));
+    }
   }
 
   @Test
