@@ -20,8 +20,9 @@ import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
-final class OracleJobStatusTransitions {
+final class OracleJobStatusTransitions implements SqlJobLifecycleOperations.StatusTransitions {
 
   private static final Logger log = Logger.getLogger(OracleJobStatusTransitions.class);
 
@@ -31,7 +32,8 @@ final class OracleJobStatusTransitions {
     this.ctx = ctx;
   }
 
-  boolean tryPickUpJob(UUID id, String nodeId) {
+  @Override
+  public boolean tryPickUpJob(UUID id, String nodeId) {
     // language=Oracle
     String sql =
         """
@@ -56,7 +58,8 @@ final class OracleJobStatusTransitions {
         > 0;
   }
 
-  boolean transitionToPaused(UUID id, JobStatus expected) {
+  @Override
+  public boolean transitionToPaused(UUID id, JobStatus expected) {
     try {
       if (expected == JobStatus.PAUSED) {
         throw new IllegalArgumentException("transitionToPaused expects expected != PAUSED");
@@ -93,7 +96,8 @@ final class OracleJobStatusTransitions {
     }
   }
 
-  boolean transitionFromPaused(UUID id, JobStatus target) {
+  @Override
+  public boolean transitionFromPaused(UUID id, JobStatus target) {
     try {
       if (!OracleJobRowMapper.isLiveStatus(target)
           || target == JobStatus.PAUSED
@@ -120,7 +124,8 @@ final class OracleJobStatusTransitions {
     }
   }
 
-  JobStatus transitionFromPausedAtomic(UUID id) {
+  @Override
+  public JobStatus transitionFromPausedAtomic(UUID id) {
     /*
      * Transaction contract: SqlJobStoreImpl calls this through REQUIRED, so the SELECT ... FOR
      * UPDATE lock spans the following UPDATE.

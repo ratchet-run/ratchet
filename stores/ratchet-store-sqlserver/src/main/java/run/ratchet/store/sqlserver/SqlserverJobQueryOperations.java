@@ -298,7 +298,8 @@ final class SqlserverJobQueryOperations implements SqlOperations.Queries {
   }
 
   @SuppressWarnings("unchecked")
-  List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
+  @Override
+  public List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
     try {
       List<Object> params = new ArrayList<>();
       String where = buildWhere(filter, params);

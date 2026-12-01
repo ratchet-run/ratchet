@@ -24,11 +24,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
 // pause / resume / cancel / orphan-cleanup live on OracleRecurringJobOperations against
 // scheduler_recurring_job.
-final class OracleJobRecurringAndResetOperations {
+final class OracleJobRecurringAndResetOperations
+    implements SqlJobLifecycleOperations.RecurringAndReset {
 
   private final OracleStoreContext ctx;
   private final OracleBusinessKeyReservations reservations;
@@ -39,7 +41,8 @@ final class OracleJobRecurringAndResetOperations {
     this.reservations = reservations;
   }
 
-  boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
+  @Override
+  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
     // language=Oracle
     String sql =
         """
@@ -61,7 +64,8 @@ final class OracleJobRecurringAndResetOperations {
         > 0;
   }
 
-  int resetRunningJobs(String nodeId) {
+  @Override
+  public int resetRunningJobs(String nodeId) {
     // language=Oracle
     String sql =
         """
@@ -93,7 +97,8 @@ final class OracleJobRecurringAndResetOperations {
         updated -> updated > 0 ? "updated" : "miss");
   }
 
-  int cancelJobsByTag(String tag) {
+  @Override
+  public int cancelJobsByTag(String tag) {
     return ctx.timedStoreOperation(
         "cancel_jobs_by_tag",
         () -> doCancelJobsByTag(tag),

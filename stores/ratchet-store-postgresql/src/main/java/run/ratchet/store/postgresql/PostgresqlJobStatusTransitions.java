@@ -19,8 +19,9 @@ import java.util.List;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
-final class PostgresqlJobStatusTransitions {
+final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.StatusTransitions {
 
   private static final Logger log = Logger.getLogger(PostgresqlJobStatusTransitions.class);
 
@@ -30,7 +31,8 @@ final class PostgresqlJobStatusTransitions {
     this.ctx = ctx;
   }
 
-  boolean tryPickUpJob(UUID id, String nodeId) {
+  @Override
+  public boolean tryPickUpJob(UUID id, String nodeId) {
     // language=PostgreSQL
     String sql =
         """
@@ -51,7 +53,8 @@ final class PostgresqlJobStatusTransitions {
         > 0;
   }
 
-  boolean transitionToPaused(UUID id, JobStatus expected) {
+  @Override
+  public boolean transitionToPaused(UUID id, JobStatus expected) {
     if (expected == JobStatus.PAUSED) {
       throw new IllegalArgumentException("transitionToPaused expects expected != PAUSED");
     }
@@ -87,7 +90,8 @@ final class PostgresqlJobStatusTransitions {
     }
   }
 
-  boolean transitionFromPaused(UUID id, JobStatus target) {
+  @Override
+  public boolean transitionFromPaused(UUID id, JobStatus target) {
     if (!PostgresqlJobRowMapper.isLiveStatus(target)
         || target == JobStatus.PAUSED
         || target == JobStatus.WAITING) {
@@ -115,7 +119,8 @@ final class PostgresqlJobStatusTransitions {
   }
 
   @SuppressWarnings("unchecked")
-  JobStatus transitionFromPausedAtomic(UUID id) {
+  @Override
+  public JobStatus transitionFromPausedAtomic(UUID id) {
     try {
       // language=PostgreSQL
       String selectSql =

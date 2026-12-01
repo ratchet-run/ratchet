@@ -25,6 +25,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.util.ClaimFence;
 
 /*
@@ -36,7 +37,7 @@ import run.ratchet.store.util.ClaimFence;
  * statement for hot/cold row moves and business-key cleanup. The labels make slow terminal
  * transitions distinguishable from ordinary write latency in store metrics.
  */
-final class MysqlJobTerminalOperations {
+final class MysqlJobTerminalOperations implements SqlJobLifecycleOperations.Terminal {
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
@@ -51,7 +52,8 @@ final class MysqlJobTerminalOperations {
     this.batches = batches;
   }
 
-  void updateJobStatus(UUID id, JobStatus status, String errorMessage) {
+  @Override
+  public void updateJobStatus(UUID id, JobStatus status, String errorMessage) {
     ctx.timedStoreOperation(
         "update_status",
         () -> {
@@ -88,7 +90,9 @@ final class MysqlJobTerminalOperations {
         updated -> updated > 0 ? "updated" : "miss");
   }
 
-  boolean compareAndSwapStatus(UUID id, JobStatus expected, JobStatus newStatus, String error) {
+  @Override
+  public boolean compareAndSwapStatus(
+      UUID id, JobStatus expected, JobStatus newStatus, String error) {
     return ctx.timedStoreOperation(
         "compare_and_swap_status",
         () -> {
@@ -131,7 +135,8 @@ final class MysqlJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  int incrementRetryAttempt(
+  @Override
+  public int incrementRetryAttempt(
       UUID id, @Nullable Long expectedClaimSeq, @Nullable Integer expectedAttempts) {
     try {
       // language=MySQL
@@ -175,7 +180,8 @@ final class MysqlJobTerminalOperations {
     }
   }
 
-  boolean markJobSucceeded(
+  @Override
+  public boolean markJobSucceeded(
       UUID id,
       String resultJson,
       String resultType,
@@ -196,7 +202,8 @@ final class MysqlJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean markJobSucceededMinimal(
+  @Override
+  public boolean markJobSucceededMinimal(
       UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs) {
     return ctx.timedStoreOperation(
         "mark_succeeded_minimal",
@@ -210,7 +217,8 @@ final class MysqlJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean markJobSucceededAndUpdateBatch(
+  @Override
+  public boolean markJobSucceededAndUpdateBatch(
       UUID jobId,
       String resultJson,
       String resultType,
@@ -231,7 +239,8 @@ final class MysqlJobTerminalOperations {
     }
   }
 
-  boolean scheduleJobRetry(
+  @Override
+  public boolean scheduleJobRetry(
       UUID id,
       String error,
       Instant newScheduledTime,
@@ -240,12 +249,14 @@ final class MysqlJobTerminalOperations {
     return reschedule(id, error, newScheduledTime, attempts, expectedClaimSeq, false, null);
   }
 
-  boolean retryWaitingAfterSignalTimeout(
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
       UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
     return reschedule(id, error, scheduledTime, expectedAttempts + 1, null, false, expectedVersion);
   }
 
-  boolean releaseClaim(
+  @Override
+  public boolean releaseClaim(
       UUID id,
       @Nullable String reason,
       Instant scheduledTime,
@@ -341,7 +352,8 @@ final class MysqlJobTerminalOperations {
     }
   }
 
-  boolean markJobFailedTerminal(
+  @Override
+  public boolean markJobFailedTerminal(
       UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
 
     return ctx.timedStoreOperation(
@@ -383,7 +395,8 @@ final class MysqlJobTerminalOperations {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
-  boolean cancelRunningJob(UUID id, @Nullable Instant keyHeldUntil) {
+  @Override
+  public boolean cancelRunningJob(UUID id, @Nullable Instant keyHeldUntil) {
     return ctx.timedStoreOperation(
         "cancel_running_job",
         () -> {
@@ -397,11 +410,13 @@ final class MysqlJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean releaseBusinessKeyHold(UUID jobId, long claimSeq) {
+  @Override
+  public boolean releaseBusinessKeyHold(UUID jobId, long claimSeq) {
     return reservations.releaseBusinessKeyHold(jobId, claimSeq);
   }
 
-  boolean cancelJob(UUID id) {
+  @Override
+  public boolean cancelJob(UUID id) {
     return ctx.timedStoreOperation(
         "cancel_job",
         () -> {
@@ -501,7 +516,8 @@ final class MysqlJobTerminalOperations {
     return false;
   }
 
-  boolean resetFailedToPending(UUID id) {
+  @Override
+  public boolean resetFailedToPending(UUID id) {
     try {
       return doResetFailedToPending(id);
     } catch (RuntimeException e) {
@@ -603,7 +619,8 @@ final class MysqlJobTerminalOperations {
     return true;
   }
 
-  int resetFailedToPending(List<UUID> ids) {
+  @Override
+  public int resetFailedToPending(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }
