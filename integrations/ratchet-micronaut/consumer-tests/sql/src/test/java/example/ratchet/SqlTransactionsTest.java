@@ -25,6 +25,7 @@ import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.transaction.TransactionOperations;
+import io.micronaut.transaction.exceptions.IllegalTransactionStateException;
 import jakarta.inject.Singleton;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
@@ -54,6 +55,9 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobWakeupHint;
+import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
+import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 
 class SqlTransactionsTest {
   private static SqlDatabase database;
@@ -66,6 +70,26 @@ class SqlTransactionsTest {
   @AfterAll
   static void stopDatabase() {
     if (database != null) database.close();
+  }
+
+  @Test
+  void storeCompletionSelfCallsJoinTheCallerTransaction() {
+    try (var context = application()) {
+      var store = context.getBean(JobStore.class);
+      var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
+      assertThatThrownBy(completion::requireJoinedTransaction)
+          .isInstanceOf(IllegalTransactionStateException.class);
+      var transactions = context.getBean(TransactionOperations.class);
+      SqlStoreCompletionTransaction.verify(
+          store,
+          work ->
+              transactions.executeWrite(
+                  status -> {
+                    work.run();
+                    status.setRollbackOnly();
+                    return null;
+                  }));
+    }
   }
 
   @Test
