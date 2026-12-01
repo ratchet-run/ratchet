@@ -321,7 +321,16 @@ public abstract class AbstractResourcePermitStoreContract implements JobStoreCon
         assertTrue(store().markJobFailedTerminal(owner.getId(), "failed", 1, owner.getClaimSeq()));
       }
 
-      assertEquals(List.of(resource), permits.sweepUnownedPermits(null, 10).freedResources());
+      // A remote scanner neither reads nor deletes this node's permit. An owner still
+      // executing user code keeps it even after its queue claim has ended.
+      assertTrue(
+          permits.sweepUnownedPermits("other", null, 10, id -> false).freedResources().isEmpty());
+      assertTrue(
+          permits.sweepUnownedPermits("live", null, 10, id -> true).freedResources().isEmpty());
+      assertTrue(permits.wakeWaiters(resource).isEmpty());
+      assertEquals(
+          List.of(resource),
+          permits.sweepUnownedPermits("live", null, 10, id -> false).freedResources());
       assertEquals(1, permits.wakeWaiters(resource).size());
       assertEquals(ACQUIRED, acquire(resource, reclaim(waiter, "live"), "live"));
       cleanupStore();
@@ -343,12 +352,16 @@ public abstract class AbstractResourcePermitStoreContract implements JobStoreCon
     JobEntity waiter = claimNewJob(resource, "live");
     assertEquals(AT_CAPACITY, acquire(resource, waiter, "live"));
 
-    var first = permits.sweepUnownedPermits(null, 1);
-    var second = permits.sweepUnownedPermits(first.nextCursor(), 1);
+    var first = permits.sweepUnownedPermits("live", null, 1, id -> false);
+    var second = permits.sweepUnownedPermits("live", first.nextCursor(), 1, id -> false);
     assertTrue(first.nextCursor() != null);
     assertTrue(second.nextCursor() != null);
     assertEquals(1, first.freedResources().size() + second.freedResources().size());
-    assertTrue(permits.sweepUnownedPermits(second.nextCursor(), 1).freedResources().isEmpty());
+    assertTrue(
+        permits
+            .sweepUnownedPermits("live", second.nextCursor(), 1, id -> false)
+            .freedResources()
+            .isEmpty());
 
     assertEquals(1, permits.wakeWaiters(resource).size());
     assertEquals(ACQUIRED, acquire(resource, reclaim(waiter, "live"), "live"));

@@ -1,17 +1,23 @@
 // MongoDB initialization script for Ratchet scheduler.
-// Run with: mongosh <database> mongodb-init.js
-//
-// This is the MongoDB equivalent of the SQL DDL scripts. Collections are created
-// implicitly on first write, but indexes must be created explicitly.
+// Stop Ratchet writers, then run: mongosh <database> --file mongodb-init.js
+// A populated installation without a completed ledger needs the store's data backfill.
+const migration = { _id: "permanent-idempotency-v1" };
+if (!db.scheduler_store_migration.findOne(migration)) {
+  const hasSchedulerData = db.getCollectionNames()
+    .some(name => name.startsWith("scheduler_") && db.getCollection(name).findOne({}, { _id: 1 }));
+  if (hasSchedulerData) {
+    throw new Error("Populated Ratchet database requires the permanent-idempotency-v1 data migration. Run the Ratchet store initializer before using validate-only startup.");
+  }
+}
 
-// ── Counters (sequence generator) ────────────────────────────────────────────
-db.createCollection("counters");
-db.counters.insertOne({ _id: "scheduler_job", seq: NumberLong(0) });
-db.counters.insertOne({ _id: "scheduler_job_execution", seq: NumberLong(0) });
-db.counters.insertOne({ _id: "scheduler_job_log", seq: NumberLong(0) });
-db.counters.insertOne({ _id: "scheduler_job_archive", seq: NumberLong(0) });
-db.counters.insertOne({ _id: "scheduler_workflow_condition", seq: NumberLong(0) });
-db.counters.insertOne({ _id: "scheduler_resource_permit", seq: NumberLong(0) });
+const tagMigration = { _id: "normalize-job-tags-v1" };
+if (!db.scheduler_store_migration.findOne(tagMigration)) {
+  const hasTags = ["scheduler_job", "scheduler_recurring_job"]
+    .some(name => db.getCollection(name).findOne({ "tags.0": { $exists: true } }, { _id: 1 }));
+  if (hasTags) {
+    throw new Error("Populated Ratchet database requires the normalize-job-tags-v1 data migration. Run the Ratchet store initializer before using validate-only startup.");
+  }
+}
 
 // ── scheduler_job ────────────────────────────────────────────────────────────
 db.scheduler_job.createIndex(
@@ -170,8 +176,6 @@ db.scheduler_resource_permit.createIndex({ resource_name: 1 }, { name: "idx_perm
 db.scheduler_resource_permit.createIndex({ job_id: 1 }, { name: "idx_permit_job_id" });
 db.scheduler_resource_permit.createIndex({ node_id: 1 }, { name: "idx_permit_node_id" });
 
-print("Ratchet MongoDB initialization complete.");
-
 // Durable terminal event recovery, ordered by creation time and event id.
 db.scheduler_event_outbox.createIndex(
     {created_at: 1, _id: 1}, {name: "idx_event_outbox_created"});
@@ -186,3 +190,26 @@ db.scheduler_resource_waiter.createIndex(
   { resource_name: 1, priority: -1, wait_since: 1, _id: 1 },
   { name: "idx_resource_waiter_order" }
 );
+
+// Job properties and extension state use compound keys for upserts.
+db.scheduler_job_properties.createIndex(
+  { job_id: 1, property_key: 1 }, { name: "uk_job_property", unique: true }
+);
+db.scheduler_job_properties.createIndex(
+  { property_key: 1, value: 1 }, { name: "idx_property_kv" }
+);
+db.scheduler_job_extension_state.createIndex(
+  { job_id: 1, namespace: 1 }, { name: "uk_job_extension_namespace", unique: true }
+);
+db.scheduler_job_extension_state.createIndex(
+  { encryption_key_id: 1 }, { name: "idx_extension_state_key_id" }
+);
+
+// On an empty database the idempotency backfill has no rows to copy.
+db.scheduler_store_migration.updateOne(
+  migration, { $setOnInsert: { completed_at: new Date() } }, { upsert: true }
+);
+db.scheduler_store_migration.updateOne(
+  tagMigration, { $setOnInsert: { completed_at: new Date() } }, { upsert: true }
+);
+print("Ratchet MongoDB initialization complete.");

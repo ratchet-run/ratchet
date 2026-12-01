@@ -100,7 +100,7 @@ CREATE TABLE scheduler_recurring_job
     target_class       AS (CAST(JSON_VALUE(payload, '$.target') AS VARCHAR(255))) PERSISTED,
     method_name        AS (CAST(JSON_VALUE(payload, '$.method') AS VARCHAR(128))) PERSISTED,
     created_at         DATETIME2(6)     NOT NULL DEFAULT SYSUTCDATETIME(),
-    caller_principal   NVARCHAR(255),
+    caller_principal   NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
     encrypted_payload  BIT              NOT NULL DEFAULT 0,
     misfire_policy     VARCHAR(16)      NOT NULL DEFAULT 'CATCH_UP',
     max_catch_up_executions INT          NOT NULL DEFAULT 11,
@@ -130,7 +130,7 @@ CREATE TABLE scheduler_recurring_job_archive
     business_key       NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
     execution_target   NVARCHAR(64) COLLATE Latin1_General_100_BIN2,
     created_at         DATETIME2(6)     NOT NULL,
-    caller_principal   NVARCHAR(255),
+    caller_principal   NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
     archived_at        DATETIME2(6)     NOT NULL DEFAULT SYSUTCDATETIME(),
     archive_reason     VARCHAR(16)      NOT NULL,
     CONSTRAINT pk_scheduler_recurring_job_archive PRIMARY KEY (id),
@@ -168,7 +168,7 @@ CREATE TABLE scheduler_job
     depends_on            BINARY(16),
     superseded_by         BINARY(16),
     created_at            DATETIME2(6)     NOT NULL DEFAULT SYSUTCDATETIME(),
-    caller_principal      NVARCHAR(255),
+    caller_principal      NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
     claim_seq BIGINT NOT NULL CONSTRAINT df_scheduler_job_claim_seq DEFAULT 0,
     canceled_claim_seq BIGINT NULL,
     completion_token BINARY(16) NULL,
@@ -465,24 +465,30 @@ CREATE INDEX idx_resource_permit_job ON scheduler_resource_permit (job_id);
 -- 13. scheduler_job_properties (write-once indexed scalars; plaintext by design — no secrets)
 -- property_key/value are non-unicode VARCHAR so the (property_key, value) index key fits SQL
 -- Server's 1700-byte nonclustered-index limit (255 + 1024 = 1279 < 1700). NVARCHAR would require 2558 bytes.
-CREATE TABLE scheduler_job_properties
+-- Select a binary collation that preserves this database's VARCHAR code page.
+DECLARE @binary sysname = (
+    SELECT TOP (1) h.name
+        FROM sys.fn_helpcollations() h
+        WHERE (h.name LIKE N'%[_]BIN2' OR h.name LIKE N'%[_]BIN2[_]UTF8')
+          AND COLLATIONPROPERTY(h.name, 'CodePage') = COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')
+        ORDER BY CASE WHEN h.name IN (N'Latin1_General_100_BIN2', N'Latin1_General_100_BIN2_UTF8')
+                      THEN 0 ELSE 1 END, h.name)
+IF @binary IS NULL RAISERROR('No binary collation for the database character set', 16, 1)
+DECLARE @ddl nvarchar(max) = REPLACE(N'CREATE TABLE scheduler_job_properties
 (
     job_id       BINARY(16)    NOT NULL,
-    property_key VARCHAR(255)  NOT NULL,
-    value        VARCHAR(1024),
+    property_key VARCHAR(255) COLLATE {binary_collation}  NOT NULL,
+    value        VARCHAR(1024) COLLATE {binary_collation},
     CONSTRAINT pk_scheduler_job_properties PRIMARY KEY (job_id, property_key),
     CONSTRAINT fk_job_properties_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
-);
+)
 
-CREATE INDEX idx_property_kv ON scheduler_job_properties (property_key, value);
+CREATE INDEX idx_property_kv ON scheduler_job_properties (property_key, value)
 
--- 14. scheduler_job_extension_state (mutable per-namespace blobs with per-row CAS; encrypted at rest
--- when payload encryption is configured — state holds ciphertext, encrypted_state/encryption_key_id
--- mirror the scheduler_job payload-encryption metadata columns)
 CREATE TABLE scheduler_job_extension_state
 (
     job_id            BINARY(16)    NOT NULL,
-    namespace         VARCHAR(64)   NOT NULL,
+    namespace         VARCHAR(64) COLLATE {binary_collation}   NOT NULL,
     state             NVARCHAR(MAX) NOT NULL,
     encrypted_state   BIT           NOT NULL DEFAULT 0,
     encryption_key_id VARCHAR(256),
@@ -490,7 +496,8 @@ CREATE TABLE scheduler_job_extension_state
     updated_at        DATETIME2(6)  NOT NULL,
     CONSTRAINT pk_scheduler_job_extension_state PRIMARY KEY (job_id, namespace),
     CONSTRAINT fk_job_extension_state_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
-);
+)', N'{binary_collation}', @binary)
+EXEC sys.sp_executesql @ddl;
 
 CREATE INDEX idx_extension_state_key_id ON scheduler_job_extension_state (encryption_key_id);
 
@@ -572,3 +579,12 @@ CREATE TABLE scheduler_resource_waiter
 
 CREATE INDEX idx_resource_waiter_order ON scheduler_resource_waiter
     (resource_name, priority DESC, wait_since ASC, job_id ASC);
+
+IF OBJECT_ID('ratchet_upgrade_check', 'U') IS NULL
+    CREATE TABLE ratchet_upgrade_check (
+    check_name VARCHAR(64) PRIMARY KEY,
+    completed INTEGER NOT NULL
+);
+
+IF NOT EXISTS (SELECT 1 FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1')
+    INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0);

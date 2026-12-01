@@ -16,8 +16,10 @@
 package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -28,6 +30,8 @@ import java.util.UUID;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -105,20 +109,50 @@ class MongoJobBulkStoreContractTest extends AbstractJobBulkStoreContract {
   }
 
   @Test
-  void missingCrashCountIsZeroEvenWithZeroBudget() {
-    JobEntity job = persist(newPendingJob());
+  void exhaustedLegacyOrphanFailsExactlyOnceAndReleasesItsBusinessKey() {
+    JobEntity pending = newPendingJob();
+    pending.setBusinessKey("legacy-business-key");
+    JobEntity job = persist(pending);
     assertTrue(store().tryPickUpJob(job.getId(), "dead"));
+    // Neither field existed on a 0.5.0 RUNNING document.
     fixture
         .database()
         .getCollection("scheduler_job")
-        .updateOne(eq("_id", job.getId()), unset("crash_count"));
+        .updateOne(eq("_id", job.getId()), combine(unset("claim_seq"), unset("crash_count")));
 
-    var recovery = store().resetOrphanJobsBefore(Instant.now().plusSeconds(1), 0, 500);
-    var recoveryExhausted = recovery.exhausted();
-
+    Instant cutoff = Instant.now().plusSeconds(60);
+    var recovery = store().resetOrphanJobsBefore(cutoff, 0, 500);
     assertEquals(0, recovery.reset());
-    assertEquals(1, recoveryExhausted.size());
-    assertEquals(0, recoveryExhausted.get(0).crashCount());
+    assertEquals(1, recovery.exhausted().size());
+    var orphan = recovery.exhausted().get(0);
+    assertEquals(0, orphan.crashCount());
+    assertEquals(0L, orphan.claimSeq());
+    var failure =
+        new JobCompletionPlan(
+            job.getId(),
+            JobStatus.RUNNING,
+            JobStatus.FAILED,
+            null,
+            null,
+            "crash budget exhausted",
+            0,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            List.of(),
+            orphan.claimSeq(),
+            null,
+            List.of(),
+            null,
+            null);
+    assertTrue(store().commitCompletion(failure).committed());
+    assertFalse(store().commitCompletion(failure).committed());
+    assertEquals(JobStatus.FAILED, store().findById(job.getId()).orElseThrow().getStatus());
+    assertTrue(store().findBusinessKeyHolder(pending.getBusinessKey()).isEmpty());
+    assertTrue(store().resetOrphanJobsBefore(cutoff, 0, 500).exhausted().isEmpty());
   }
 
   @Test

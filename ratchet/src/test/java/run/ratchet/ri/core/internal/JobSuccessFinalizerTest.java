@@ -85,7 +85,16 @@ class JobSuccessFinalizerTest {
     finalizer.configureBatchStore(batches);
     assertEquals(
         JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL,
-        finalizer.finalizeSuccess(job, "7", "java.lang.Long", START, END, 1000L, 0L, 2));
+        finalizer.finalizeSuccess(
+            job,
+            "7",
+            "java.lang.Long",
+            START,
+            END,
+            1000L,
+            0L,
+            2,
+            new JobSuccessFinalizer.PendingSuccess()));
     verify(lifecycleFacade, times(6))
         .completeSuccess(job, "7", "java.lang.Long", START, END, 1000L, 0L, 2);
     verify(lifecycleFacade, never()).completeSuccessMinimal(job, START, END, 1000L, 0L, 2);
@@ -307,7 +316,16 @@ class JobSuccessFinalizerTest {
     finalizer.configureBatchStore(batches);
     assertEquals(
         JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL,
-        finalizer.finalizeMinimalSuccess(job, "json", "type", START, END, 1_000L, 25L, null));
+        finalizer.finalizeMinimalSuccess(
+            job,
+            "json",
+            "type",
+            START,
+            END,
+            1_000L,
+            25L,
+            null,
+            new JobSuccessFinalizer.PendingSuccess()));
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
     verify(lifecycleFacade, never())
         .completeSuccessMinimal(any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
@@ -316,7 +334,16 @@ class JobSuccessFinalizerTest {
 
   private JobSuccessFinalizer.Outcome finalizeMinimalSuccess() {
     return finalizer(delays::add, 0L)
-        .finalizeMinimalSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
+        .finalizeMinimalSuccess(
+            job,
+            "json",
+            "type",
+            START,
+            END,
+            1_000L,
+            25L,
+            null,
+            new JobSuccessFinalizer.PendingSuccess());
   }
 
   private JobSuccessFinalizer finalizer(JobSuccessFinalizer.Sleeper sleeper, long jitter) {
@@ -324,6 +351,15 @@ class JobSuccessFinalizerTest {
   }
 
   private JobSuccessFinalizer.Outcome finalizeSuccess(JobSuccessFinalizer finalizer) {
-    return finalizer.finalizeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
+    return finalizer.finalizeSuccess(
+        job,
+        "json",
+        "type",
+        START,
+        END,
+        1_000L,
+        25L,
+        null,
+        new JobSuccessFinalizer.PendingSuccess());
   }
 }

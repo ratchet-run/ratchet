@@ -69,6 +69,32 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     CONTAINER.stop();
   }
 
+  @Test
+  void migratedPrincipalAndExtensionColumnsHaveBinaryCollations() throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                """
+                SELECT collation_name FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND ((column_name = 'caller_principal'
+                           AND table_name IN ('scheduler_job', 'scheduler_recurring_job', 'scheduler_recurring_job_archive'))
+                    OR (table_name = 'scheduler_job_properties' AND column_name IN ('property_key', 'value'))
+                    OR (table_name = 'scheduler_job_extension_state' AND column_name = 'namespace'))
+                """)) {
+      int count = 0;
+      while (rows.next()) {
+        String collation = rows.getString(1);
+        assertEquals("utf8mb4_bin", collation);
+        count++;
+      }
+      assertEquals(6, count);
+    }
+  }
+
   @Override
   protected DataSource dataSource() {
     return new JdbcDriverDataSource(
@@ -140,6 +166,22 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertTrue(tableExists("scheduler_job_extension_state"));
     assertTrue(columnExists("scheduler_job_archive", "properties"));
     assertTrue(columnExists("scheduler_job_archive", "extension_state"));
+  }
+
+  private void assertWaiterIndexOrder() throws SQLException {
+    try (Connection c = newJdbcConnection();
+        Statement statement = c.createStatement();
+        ResultSet rows =
+            statement.executeQuery(
+                """
+            SELECT GROUP_CONCAT(CONCAT(column_name, ':', collation) ORDER BY seq_in_index)
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'scheduler_resource_waiter'
+              AND index_name = 'idx_resource_waiter_order'
+            """)) {
+      assertTrue(rows.next());
+      assertEquals("resource_name:A,priority:D,wait_since:A,job_id:A", rows.getString(1));
+    }
   }
 
   private static List<String> versions(List<SchemaMigrator.MigrationScript> scripts) {
@@ -266,7 +308,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
-            "014", "015", "016", "017", "018", "019", "020", "021", "022"),
+            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -279,6 +321,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       rows.next();
       assertEquals(1, rows.getInt(1));
     }
+    installConsolidatedSchema();
+    assertWaiterIndexOrder();
     assertExtensionSchemaExists();
     assertMediumtextColumns();
     assertSchemaVersionRowsMatch(migrator.discoverMigrations());
@@ -288,6 +332,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   void migratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
     resetDatabase();
     installConsolidatedSchema();
+    installConsolidatedSchema();
+    assertWaiterIndexOrder();
     assertPriorityColumns("int");
     SchemaMigrator migrator = newMigrator();
 
@@ -296,7 +342,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
-            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022"),
+            "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
+            "025"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
@@ -348,7 +395,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
               + ", 'node', NOW())");
     }
 
-    assertEquals(List.of("021", "022"), versions(migrator.migrate().applied()));
+    assertEquals(
+        List.of("021", "022", "023", "024", "025"), versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
       for (String table :

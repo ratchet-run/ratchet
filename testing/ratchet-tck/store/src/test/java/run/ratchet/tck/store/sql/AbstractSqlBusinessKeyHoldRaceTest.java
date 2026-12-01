@@ -713,7 +713,9 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
                         List.of(),
                         job.getClaimSeq(),
                         null,
-                        List.of()))
+                        List.of(),
+                        null,
+                        null))
                 .committed());
   }
 

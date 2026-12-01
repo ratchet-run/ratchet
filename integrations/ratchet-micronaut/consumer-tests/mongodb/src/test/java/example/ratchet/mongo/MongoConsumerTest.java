@@ -22,6 +22,7 @@ import static org.awaitility.Awaitility.await;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import io.micronaut.context.ApplicationContext;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,10 +61,19 @@ class MongoConsumerTest {
   }
 
   @Test
-  void validationOnlyAcceptsExistingCollectionsAndIndexes() {
-    try (var database = MongoDatabase.create()) {
+  void validateOnlyStartsWithManuallyBootstrappedDatabase() throws Exception {
+    try (var database = MongoDatabase.create();
+        var script = MongoConsumerTest.class.getResourceAsStream("/ddl/mongodb-init.js")) {
       database.start();
-      try (var ignored = application(database)) {}
+      assertThat(script).isNotNull();
+      var result =
+          database.execInContainer(
+              "mongosh",
+              "--quiet",
+              "ratchet_consumer",
+              "--eval",
+              new String(script.readAllBytes(), StandardCharsets.UTF_8));
+      assertThat(result.getExitCode()).as(result.getStderr()).isZero();
       try (var context = application(database, "ratchet.schema.auto-migrate=false")) {
         var db = context.getBean(MongoClient.class).getDatabase("ratchet_consumer");
         assertThat(db.listCollectionNames().into(new ArrayList<>())).contains("scheduler_job");

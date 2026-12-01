@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
@@ -61,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -462,7 +464,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.MYSQL,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -537,6 +539,13 @@ class MysqlJobStoreImpl implements MysqlJobStore {
       int attempts,
       @Nullable Long expectedClaimSeq) {
     return lifecycle.scheduleJobRetry(id, error, newScheduledTime, attempts, expectedClaimSeq);
+  }
+
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
   }
 
   @Override
@@ -768,6 +777,12 @@ class MysqlJobStoreImpl implements MysqlJobStore {
   }
 
   @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.MYSQL);
+  }
+
+  @Override
   public Instant getDatabaseTime() {
     return nodeLocks.getDatabaseTime();
   }
@@ -934,8 +949,10 @@ class MysqlJobStoreImpl implements MysqlJobStore {
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
-  public PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
-    return auxiliary.sweepUnownedPermits(after, limit);
+  public PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
+    return auxiliary.sweepUnownedPermits(
+        StringKeyNormalizer.required(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override
@@ -1089,7 +1106,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
     archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new MysqlAuxiliaryOperations(ctx);
     signals = new MysqlSignalOperations(ctx);
-    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new MysqlExtensionOperations(ctx);
   }
 

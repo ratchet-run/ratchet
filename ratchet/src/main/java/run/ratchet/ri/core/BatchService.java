@@ -893,9 +893,7 @@ public class BatchService {
               PayloadEncryptor.decryptJsonColumn(
                   child.jobResult(),
                   EncryptionTarget.rowBound(ProtectedSurface.RESULT, child.jobId()));
-          if (json == null
-              || SerializedJobResult.isTruncatedType(child.resultType())
-              || "{\"_truncated\":true}".equals(json)) {
+          if (json == null || SerializedJobResult.isTruncatedType(child.resultType())) {
             throw new IllegalArgumentException(
                 "Missing or truncated partial result for child " + child.jobId());
           }

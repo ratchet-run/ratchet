@@ -29,6 +29,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
@@ -60,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -464,7 +467,7 @@ class OracleJobStoreImpl implements OracleJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.ORACLE,
         UuidRawConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -542,6 +545,13 @@ class OracleJobStoreImpl implements OracleJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }
@@ -571,6 +581,11 @@ class OracleJobStoreImpl implements OracleJobStore {
   @Override
   public int cancelRecurringJobsByTag(String tag) {
     return recurringJobs.cancelRecurringJobsByTag(tag);
+  }
+
+  @Override
+  public int cancelRecurringJobsByApplicationTag(String tag, UnaryOperator<String> normalize) {
+    return recurringJobs.cancelRecurringJobsByApplicationTag(tag, normalize);
   }
 
   @Override
@@ -765,6 +780,12 @@ class OracleJobStoreImpl implements OracleJobStore {
   }
 
   @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
+  }
+
+  @Override
   public Instant getDatabaseTime() {
     return nodeLocks.getDatabaseTime();
   }
@@ -931,8 +952,10 @@ class OracleJobStoreImpl implements OracleJobStore {
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
-  public PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
-    return auxiliary.sweepUnownedPermits(after, limit);
+  public PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
+    return auxiliary.sweepUnownedPermits(
+        StringKeyNormalizer.required(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override
@@ -1099,7 +1122,7 @@ class OracleJobStoreImpl implements OracleJobStore {
     archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new OracleAuxiliaryOperations(ctx);
     signals = new OracleSignalOperations(ctx);
-    recurringJobs = new OracleRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new OracleRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new OracleExtensionOperations(ctx);
   }
 

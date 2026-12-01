@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
@@ -77,13 +78,17 @@ public interface ResourcePermitStore {
 
   /**
    * Examines at most {@code limit} permits after the store's opaque cursor, or from the beginning
-   * when the cursor is null. Deletes permits whose job has no current RUNNING claim with that
-   * permit's identity. Returns only resources for which a permit was deleted and a null cursor at
-   * the end of the scan. Wake waiters after this transaction commits.
+   * when the cursor is null, restricted to the calling node. Deletes permits whose job has no
+   * current RUNNING claim with that permit's identity and whose worker has ended. After reading
+   * each candidate, consult the live {@code workerUsesPermit} predicate with its permit id. Taking
+   * a snapshot of active workers before reading the page can miss a new acquisition. Returns only
+   * resources for which a permit was deleted and a null cursor at the end of the scan. Wake waiters
+   * after this transaction commits.
    *
    * <p>Transaction attribute: {@code REQUIRES_NEW}.
    */
-  default PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
+  default PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     return new PermitSweepPage(null, List.of());
   }
 

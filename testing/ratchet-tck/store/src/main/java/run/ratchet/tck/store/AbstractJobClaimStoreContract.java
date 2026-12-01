@@ -535,26 +535,26 @@ public abstract class AbstractJobClaimStoreContract implements JobStoreContractF
 
   @Test
   void claimNextBatchOptimized_withRequireTags_onlyClaimsMatchingJobs() {
-    persist(newPendingJob("gpu"));
+    var tagged = persist(newPendingJob("gpu"));
     persist(newPendingJob());
 
-    NodeTagFilter filter = new NodeTagFilter(List.of("gpu"), List.of());
+    NodeTagFilter filter = new NodeTagFilter(List.of(" GPU "), List.of());
     List<JobClaimDto> claimed =
         store().claimNextBatchOptimized(JobExecutionType.SINGLE, 10, "node-req", filter);
 
-    assertEquals(1, claimed.size(), "requireTags should only claim job with matching tag");
+    assertEquals(List.of(tagged.getId()), claimed.stream().map(JobClaimDto::id).toList());
   }
 
   @Test
   void claimNextBatchOptimized_withExcludeTags_skipsExcludedJobs() {
     persist(newPendingJob("gpu"));
-    persist(newPendingJob());
+    var untagged = persist(newPendingJob());
 
-    NodeTagFilter filter = new NodeTagFilter(List.of(), List.of("gpu"));
+    NodeTagFilter filter = new NodeTagFilter(List.of(), List.of(" GPU "));
     List<JobClaimDto> claimed =
         store().claimNextBatchOptimized(JobExecutionType.SINGLE, 10, "node-exc", filter);
 
-    assertEquals(1, claimed.size(), "excludeTags should skip job tagged gpu");
+    assertEquals(List.of(untagged.getId()), claimed.stream().map(JobClaimDto::id).toList());
   }
 
   @Test

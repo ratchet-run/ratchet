@@ -433,7 +433,7 @@ int cancelRecurringJobByBusinessKey(String businessKey)
 Cancels the active recurring job with the specified business key. This is the primary mechanism for replacing a recurring job definition during redeployment. Only jobs in active states (PENDING, RUNNING, PAUSED) with a matching business key and recurring job type are affected.
 
 **Parameters:**
-- `businessKey` -- the business key identifying the recurring job to cancel.
+- `businessKey` -- the business key identifying the recurring job to cancel. Cancellation trims the key as on submission and preserves case. For example, `" daily-report "` matches `"daily-report"`.
 
 **Returns:** the number of jobs canceled (0 or 1, since business keys are active-unique).
 
@@ -673,7 +673,10 @@ Configures execution options (retry, timeout, priority, backoff) for the recurri
 RecurringJobBuilder withTags(List<String> tags)
 ```
 
-Associates tags with the job for filtering and categorization.
+Each new occurrence inherits the master's stored tags when it is created, including each catch-up
+occurrence. Worker tag filters apply to those jobs. Existing occurrences retain their own stored
+tags during upgrades and later master edits. For a pre-upgrade backlog, inspect the queued jobs'
+own tags before resuming workers that require or exclude particular tags.
 
 ### withBusinessKey
 

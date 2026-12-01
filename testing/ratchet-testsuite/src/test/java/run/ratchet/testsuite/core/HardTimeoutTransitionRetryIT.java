@@ -82,6 +82,31 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
   }
 
   @Test
+  void signalDeliveredDuringRetryWriteWinsWithoutChargingAnAttempt() {
+    var retry = StoreCallGate.pauseNext("retryWaitingAfterSignalTimeout", JobTimeoutHandler.class);
+    JobHandle job =
+        scheduler
+            .enqueue(CheckpointJob::immediate)
+            .awaitSignal("signal-before-timeout-retry", Duration.ofSeconds(1))
+            .withMaxRetries(1)
+            .submit();
+    try {
+      retry.awaitParked(Duration.ofSeconds(30));
+      assertEquals(job.id(), retry.jobId());
+      assertEquals(1, scheduler.deliverSignal(job.id(), "approved"));
+    } finally {
+      CheckpointJob.release.countDown();
+      retry.release();
+    }
+    retry.awaitReturned(Duration.ofSeconds(15));
+    assertTrue(
+        StoreCallGate.returnedOn(
+            job.id(), "retryWaitingAfterSignalTimeout", retry.thread(), false));
+    JobAssertions.assertJobCompleted(store, job, Duration.ofSeconds(30));
+    assertEquals(0, store.findById(job.id()).orElseThrow().getAttempts());
+  }
+
+  @Test
   void failedHardTimeoutTransitionIsRetriedWithoutAnotherCharge() {
     StoreCallGate.Fault fault = StoreCallGate.failNext("scheduleJobRetry", JobTimeoutHandler.class);
     StoreCallGate.Pause retry =

@@ -112,6 +112,11 @@ public abstract class AbstractJobStoreTransactionBoundaryContract {
   }
 
   @Test
+  void storedKeyUpgradeCheckCommitsInItsOwnTransaction() throws NoSuchMethodException {
+    assertRequiresNew("validateStoredKeys");
+  }
+
+  @Test
   void upsertHeartbeatCommitsInItsOwnTransaction() throws NoSuchMethodException {
     assertRequiresNew("upsertHeartbeat", String.class, Instant.class);
   }

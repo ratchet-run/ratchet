@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
@@ -86,6 +87,27 @@ public class JobSuccessFinalizer {
     this.jitter = jitter;
   }
 
+  /** Owned by a single worker across both full and minimal retries. */
+  public static final class PendingSuccess {
+    private PostExecutionHandler.UnconfirmedCompletion uncertain;
+    private Outcome originalOutcome;
+
+    Outcome write(Outcome onSuccess, BooleanSupplier write) {
+      if (uncertain != null) {
+        boolean committed = uncertain.confirm();
+        uncertain = null;
+        if (committed) return originalOutcome;
+      }
+      try {
+        return write.getAsBoolean() ? onSuccess : Outcome.TERMINAL_SKIPPED;
+      } catch (PostExecutionHandler.UnconfirmedCompletion failure) {
+        originalOutcome = onSuccess;
+        uncertain = failure;
+        throw failure;
+      }
+    }
+  }
+
   /**
    * Persists full success, falling back to minimal success after transient conflicts are exhausted.
    * An interrupted retry returns INTERRUPTED before further store work; the caller must record the
@@ -99,13 +121,22 @@ public class JobSuccessFinalizer {
       Instant end,
       long durationMs,
       long queueWaitMs,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      PendingSuccess pending) {
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        boolean updated =
-            lifecycle.completeSuccess(
-                job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts);
-        return updated ? Outcome.COMPLETED_FULL : Outcome.TERMINAL_SKIPPED;
+        return pending.write(
+            Outcome.COMPLETED_FULL,
+            () ->
+                lifecycle.completeSuccess(
+                    job,
+                    resultJson,
+                    resultType,
+                    start,
+                    end,
+                    durationMs,
+                    queueWaitMs,
+                    expectedAttempts));
       } catch (RuntimeException e) {
         if (!isTransientStoreFailure(e)) throw e;
         observer.recordSuccessFinalizationRetry(job);
@@ -126,7 +157,16 @@ public class JobSuccessFinalizer {
     }
 
     return finalizeMinimalSuccess(
-        job, resultJson, resultType, start, end, durationMs, queueWaitMs, true, expectedAttempts);
+        job,
+        resultJson,
+        resultType,
+        start,
+        end,
+        durationMs,
+        queueWaitMs,
+        true,
+        expectedAttempts,
+        pending);
   }
 
   /** Makes one reducer-preserving minimal success write after full retries are exhausted. */
@@ -138,9 +178,19 @@ public class JobSuccessFinalizer {
       Instant end,
       long durationMs,
       long queueWaitMs,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      PendingSuccess pending) {
     return finalizeMinimalSuccess(
-        job, resultJson, resultType, start, end, durationMs, queueWaitMs, false, expectedAttempts);
+        job,
+        resultJson,
+        resultType,
+        start,
+        end,
+        durationMs,
+        queueWaitMs,
+        false,
+        expectedAttempts,
+        pending);
   }
 
   Outcome finalizeMinimalSuccess(
@@ -152,37 +202,41 @@ public class JobSuccessFinalizer {
       long durationMs,
       long queueWaitMs,
       boolean reportStuck,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      PendingSuccess pending) {
     try {
-      boolean preserveResult =
-          batchStore != null
-              && job.getJobType() == JobExecutionType.BATCH_CHILD
-              && job.getDependsOn() != null
-              && batchStore
-                  .findBatchById(job.getDependsOn())
-                  .map(batch -> batch.getReducer() != null)
-                  .orElse(false);
-      boolean updated =
-          preserveResult
-              ? lifecycle.completeSuccess(
-                  job,
-                  resultJson,
-                  resultType,
-                  start,
-                  end,
-                  durationMs,
-                  queueWaitMs,
-                  expectedAttempts)
-              : lifecycle.completeSuccessMinimal(
-                  job, start, end, durationMs, queueWaitMs, expectedAttempts);
-      if (updated) {
+      Outcome outcome =
+          pending.write(
+              Outcome.COMPLETED_MINIMAL,
+              () -> {
+                boolean preserveResult =
+                    batchStore != null
+                        && job.getJobType() == JobExecutionType.BATCH_CHILD
+                        && job.getDependsOn() != null
+                        && batchStore
+                            .findBatchById(job.getDependsOn())
+                            .map(batch -> batch.getReducer() != null)
+                            .orElse(false);
+                return preserveResult
+                    ? lifecycle.completeSuccess(
+                        job,
+                        resultJson,
+                        resultType,
+                        start,
+                        end,
+                        durationMs,
+                        queueWaitMs,
+                        expectedAttempts)
+                    : lifecycle.completeSuccessMinimal(
+                        job, start, end, durationMs, queueWaitMs, expectedAttempts);
+              });
+      if (outcome == Outcome.COMPLETED_MINIMAL) {
         observer.recordSuccessFinalizationMinimal(job);
         log.warnf(
             "Job %s persisted minimal success after transient store finalization conflicts",
             job.getId());
-        return Outcome.COMPLETED_MINIMAL;
       }
-      return Outcome.TERMINAL_SKIPPED;
+      return outcome;
     } catch (RuntimeException e) {
       if (!isTransientStoreFailure(e)) throw e;
       if (reportStuck) {

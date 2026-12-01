@@ -88,6 +88,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
@@ -679,21 +680,29 @@ final class MongoAuxiliaryOperations {
     }
   }
 
-  PermitSweepPage sweepUnownedPermits(@Nullable UUID after, int limit) {
+  PermitSweepPage sweepUnownedPermits(
+      String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     if (limit < 1) throw new IllegalArgumentException("limit must be positive");
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
-          () -> sweepUnownedPermitPage(session, after, limit), TRANSACTION_OPTIONS);
+          () -> sweepUnownedPermitPage(session, nodeId, after, limit, workerUsesPermit),
+          TRANSACTION_OPTIONS);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }
   }
 
-  private PermitSweepPage sweepUnownedPermitPage(ClientSession session, UUID after, int limit) {
+  private PermitSweepPage sweepUnownedPermitPage(
+      ClientSession session,
+      String nodeId,
+      UUID after,
+      int limit,
+      Predicate<UUID> workerUsesPermit) {
     List<Document> permits =
-        (after == null
-                ? ctx.resourcePermits().find(session)
-                : ctx.resourcePermits().find(session, gt(ID, after)))
+        ctx.resourcePermits()
+            .find(
+                session,
+                after == null ? eq(NODE_ID, nodeId) : and(eq(NODE_ID, nodeId), gt(ID, after)))
             .sort(ascending(ID))
             .limit(limit)
             .into(new ArrayList<>());
@@ -712,6 +721,7 @@ final class MongoAuxiliaryOperations {
     Map<String, Integer> freed = new HashMap<>();
     for (Document permit : permits) {
       UUID permitId = permit.get(ID, UUID.class);
+      if (workerUsesPermit.test(permitId)) continue;
       UUID jobId = permit.get(JOB_ID, UUID.class);
       String resource = permit.getString(RESOURCE_NAME);
       Long claim = runningClaims.get(jobId);

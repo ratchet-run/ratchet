@@ -62,6 +62,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.RESOURCE_NAME;
 import static run.ratchet.store.mongodb.MongoFieldNames.SCHEDULED_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
@@ -747,12 +748,19 @@ final class MongoJobCrudOperations {
   }
 
   /** Joins the caller's Mongo transaction for composite store mutations. */
-  void bulkInsert(ClientSession session, List<JobEntity> jobList) {
+  void insertRecurringChildren(
+      ClientSession session, List<JobEntity> jobList, Map<UUID, List<String>> tagsByMaster) {
     if (jobList.isEmpty()) {
       return;
     }
     Objects.requireNonNull(session, "session");
-    insertPreparedDocuments(session, jobList, prepareBulkDocuments(jobList));
+    var docs = prepareBulkDocuments(jobList);
+    for (var doc : docs) {
+      var allTags = new LinkedHashSet<>(doc.getList(TAGS, String.class, List.of()));
+      allTags.addAll(tagsByMaster.get(doc.get(RECURRING_MASTER_ID, UUID.class)));
+      doc.put(TAGS, List.copyOf(allTags));
+    }
+    insertPreparedDocuments(session, jobList, docs);
   }
 
   private List<Document> prepareBulkDocuments(List<JobEntity> jobList) {
@@ -1053,7 +1061,13 @@ final class MongoJobCrudOperations {
             .updateMany(
                 session,
                 and(in(ID, exhaustedIds), orphan),
-                combine(set(PICKED_AT, now), set(UPDATED_AT, now), inc(VERSION, 1)));
+                // A 0.5.0 orphan has no claim sequence. Materialize its zero fence in the
+                // recovery transaction so terminal completion and confirmation can match it.
+                combine(
+                    set(PICKED_AT, now),
+                    set(UPDATED_AT, now),
+                    inc(VERSION, 1),
+                    inc(CLAIM_SEQ, 0L)));
         // The read stays unsorted: no index supports sorting this MongoDB predicate by age.
         exhaustedDocs.sort(
             Comparator.comparing(

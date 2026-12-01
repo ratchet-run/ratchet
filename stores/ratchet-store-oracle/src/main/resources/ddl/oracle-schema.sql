@@ -553,3 +553,13 @@ CREATE TABLE IF NOT EXISTS scheduler_resource_waiter
 
 CREATE INDEX IF NOT EXISTS idx_resource_waiter_order ON scheduler_resource_waiter
     (resource_name, priority DESC, wait_since ASC, job_id ASC);
+
+CREATE TABLE IF NOT EXISTS ratchet_upgrade_check (
+    check_name VARCHAR2(64) PRIMARY KEY,
+    completed INTEGER NOT NULL
+);
+
+MERGE INTO ratchet_upgrade_check t
+USING (SELECT 'strip-stored-keys-v1' check_name FROM dual) s
+ON (t.check_name = s.check_name)
+WHEN NOT MATCHED THEN INSERT (check_name, completed) VALUES (s.check_name, 0);

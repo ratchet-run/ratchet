@@ -46,6 +46,7 @@ import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -62,8 +63,10 @@ import org.bson.types.Decimal128;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.mongodb.MongoDBContainer;
+import org.testcontainers.utility.MountableFile;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
@@ -106,6 +109,83 @@ class MongoIndexConformanceTest {
   void tearDown() {
     database.drop();
     client.close();
+  }
+
+  @Test
+  void manualBootstrapSupportsRepeatedValidateOnlyStartup() throws Exception {
+    database.drop();
+    var first = runManualBootstrap();
+    assertEquals(0, first.getExitCode(), first::getStderr);
+    new MongoCollectionInitializer(database, client).validate();
+
+    var second = runManualBootstrap();
+    assertEquals(0, second.getExitCode(), second::getStderr);
+    new MongoCollectionInitializer(database, client).validate();
+  }
+
+  @Test
+  void manualBootstrapRejectsPopulatedDatabaseMissingDataMigration() throws Exception {
+    database.drop();
+    database.getCollection("scheduler_job").insertOne(new Document("_id", UUID.randomUUID()));
+    var result = runManualBootstrap();
+    assertTrue(result.getExitCode() != 0);
+    assertTrue(
+        result.getStderr().contains("requires the permanent-idempotency-v1 data migration"),
+        result::getStderr);
+    assertEquals(0, database.getCollection("scheduler_store_migration").countDocuments());
+  }
+
+  @Test
+  void legacyJobAndMasterTagsMustBeMigratedBeforeValidation() throws Exception {
+    var migrations = database.getCollection("scheduler_store_migration");
+    var marker = new Document("_id", "normalize-job-tags-v1");
+    migrations.deleteOne(marker);
+    List<String> collections = List.of("scheduler_job", "scheduler_recurring_job");
+    for (String name : collections) {
+      database
+          .getCollection(name)
+          .insertOne(
+              new Document("_id", UUID.randomUUID())
+                  .append("tags", List.of(" GPU ", "gpu", "İ", "ΟΣ")));
+    }
+    var initializer = new MongoCollectionInitializer(database, client);
+    var failure = assertThrows(IllegalStateException.class, initializer::validate);
+    assertTrue(failure.getMessage().contains("normalize-job-tags-v1"));
+    var manual = runManualBootstrap();
+    assertTrue(manual.getExitCode() != 0);
+    assertTrue(manual.getStderr().contains("normalize-job-tags-v1"));
+    assertEquals(0, migrations.countDocuments(marker));
+    initializer.initialize();
+    initializer.initialize();
+    assertEquals(1, migrations.countDocuments(marker));
+    initializer.validate();
+    for (String name : collections) {
+      assertEquals(
+          List.of("gpu", "i\u0307", "ος"),
+          database.getCollection(name).find().first().getList("tags", String.class));
+    }
+  }
+
+  @Test
+  void nullTagLeavesLegacyDocumentAndMigrationMarkerPending() {
+    var markers = database.getCollection("scheduler_store_migration");
+    var marker = new Document("_id", "normalize-job-tags-v1");
+    markers.deleteOne(marker);
+    var masters = database.getCollection("scheduler_recurring_job");
+    var id = new Document("_id", UUID.randomUUID());
+    var legacy = Arrays.asList(" GPU ", null);
+    masters.insertOne(new Document(id).append("tags", legacy));
+    var initializer = new MongoCollectionInitializer(database, client);
+    var failure = assertThrows(IllegalStateException.class, initializer::initialize);
+    assertTrue(failure.getMessage().contains("Reconcile"));
+    assertEquals(0, markers.countDocuments(marker));
+    assertEquals(legacy, masters.find(id).first().get("tags"));
+  }
+
+  private ExecResult runManualBootstrap() throws Exception {
+    String path = "/tmp/ratchet-mongodb-init.js";
+    MONGO.copyFileToContainer(MountableFile.forClasspathResource("ddl/mongodb-init.js"), path);
+    return MONGO.execInContainer("mongosh", "--quiet", database.getName(), "--file", path);
   }
 
   @Test

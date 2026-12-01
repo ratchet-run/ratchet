@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
@@ -383,12 +384,14 @@ public class JobTimeoutHandler {
     log.warnf(
         "Job %s stopped cooperatively after a cancellation request; handling as a timeout",
         attempt.jobId());
+    // A deferred retry runs after the worker's context and cancel handling have ended.
+    JobContext context = JobContext.currentOrNull();
     processHardTimeout(
         attempt.jobId(),
         attempt.timeoutSeconds(),
         elapsed,
         attempt.baselineAttempts(),
-        true,
+        context != null && context.jobId().equals(attempt.jobId()),
         attempt.claimSeq(),
         attempt.nodeId(),
         attempt);
@@ -649,7 +652,7 @@ public class JobTimeoutHandler {
    * Finishes a cancel that beat this hard timeout. It runs after the timeout transaction, so the
    * re-read after a missed write sees a cancel that committed in the meantime. The interrupt is
    * cleared for the store calls, since some drivers close the connection of an interrupted thread.
-   * Never throws.
+   * A failed cancel lookup must reach the outcome retry drain.
    */
   private void finishCanceledAttempt(
       @Nullable JobAttemptControl attempt, @Nullable TimeoutMiss miss) {
@@ -661,11 +664,6 @@ public class JobTimeoutHandler {
           || jobCrudStore.wasCanceledUnderClaim(attempt.jobId(), attempt.claimSeq())) {
         attempt.finishCancelFoundByTimeout();
       }
-    } catch (RuntimeException failure) {
-      log.warnf(
-          failure,
-          "Job %s could not check for a cancel that beat its hard timeout",
-          attempt.jobId());
     } finally {
       if (interrupted) Thread.currentThread().interrupt();
     }
@@ -705,10 +703,7 @@ public class JobTimeoutHandler {
     SignalTimeoutException timeoutEx = new SignalTimeoutException(message);
 
     runTimeoutTransition(
-        timeoutEx,
-        true,
-        false,
-        prepared -> applySignalTimeoutTransition(job.getId(), now, message));
+        timeoutEx, true, false, prepared -> applySignalTimeoutTransition(job, now, message));
   }
 
   private enum RetryParentLock {
@@ -748,16 +743,25 @@ public class JobTimeoutHandler {
   }
 
   private Optional<TerminalTimeoutTransition> applySignalTimeoutTransition(
-      UUID jobId, Instant now, String message) {
+      JobEntity scanned, Instant now, String message) {
+    UUID jobId = scanned.getId();
+    int waitingVersion =
+        Objects.requireNonNull(
+            scanned.getVersion(), "Signal timeout scan must provide the queue version");
     JobEntity job = jobCrudStore.findById(jobId).orElse(null);
     if (job == null) {
       log.infof("Job %s no longer exists when signal timeout scanner ran", jobId);
       return Optional.empty();
     }
-    if (job.getStatus() != JobStatus.WAITING) {
+    if (job.getStatus() != JobStatus.WAITING
+        || !Objects.equals(waitingVersion, job.getVersion())
+        || !Objects.equals(scanned.getSignalTimeout(), job.getSignalTimeout())
+        || job.getSignalTimeout() == null
+        || job.getSignalTimeout().isAfter(now)) {
       return Optional.empty();
     }
-    int newAttempts = job.getAttempts() + 1;
+    int expectedAttempts = job.getAttempts();
+    int newAttempts = expectedAttempts + 1;
     boolean retryAllowed = newAttempts <= job.getMaxRetries() && batchAllowsRetry(job);
     if (retryAllowed) {
       RetryParentLock parentLock = lockRetryParent(job);
@@ -770,12 +774,6 @@ public class JobTimeoutHandler {
       retryAllowed = parentLock == RetryParentLock.LOCKED;
     }
     if (retryAllowed) {
-      newAttempts = jobRetryStore.incrementRetryAttempt(jobId, null, null);
-      if (newAttempts < 0) {
-        return Optional.empty();
-      }
-    }
-    if (retryAllowed && newAttempts <= job.getMaxRetries()) {
       long backoffMs =
           job.getBackoffPolicy() != null
               ? BackoffPolicyHandler.computeDelay(
@@ -783,7 +781,8 @@ public class JobTimeoutHandler {
               : 0L;
       Instant retryTime = now.plusMillis(backoffMs);
       boolean rescheduled =
-          jobRetryStore.scheduleJobRetry(jobId, message, retryTime, newAttempts, null);
+          jobRetryStore.retryWaitingAfterSignalTimeout(
+              jobId, message, retryTime, expectedAttempts, waitingVersion);
       if (rescheduled) {
         job.setAttempts(newAttempts);
         job.setLastError(message);
@@ -802,13 +801,15 @@ public class JobTimeoutHandler {
       return Optional.empty();
     }
 
-    job.setAttempts(newAttempts);
-    job.setLastError(message);
+    JobEntity failed = PostExecutionHandler.completionSnapshot(job, JobStatus.FAILED);
+    failed.setVersion(waitingVersion);
+    failed.setAttempts(newAttempts);
+    failed.setLastError(message);
     TerminalTimeoutTransition outcome =
         terminalSignalTimeoutTransition(job, message, newAttempts, now);
     boolean marked =
         lifecycleFacade.completeTimeoutFailure(
-            job,
+            failed,
             JobStatus.WAITING,
             true,
             new SignalTimeoutException(message),

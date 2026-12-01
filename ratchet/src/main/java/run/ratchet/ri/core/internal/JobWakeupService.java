@@ -141,7 +141,7 @@ public class JobWakeupService {
       synchronized (this) {
         local = cachedNodeIdentity;
         if (local == null) {
-          local = new NodeIdentity(nodeIdentityProvider.getNodeId());
+          local = NodeIdentity.fromProviderId(nodeIdentityProvider.getNodeId());
           cachedNodeIdentity = local;
         }
       }
