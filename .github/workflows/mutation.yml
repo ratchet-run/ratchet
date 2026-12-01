@@ -24,7 +24,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/warm_jakarta_profiles.py') }}
           restore-keys: |
             m2-shared-
             m2-
