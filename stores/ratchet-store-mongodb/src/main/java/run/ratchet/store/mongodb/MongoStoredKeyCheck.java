@@ -205,7 +205,7 @@ public final class MongoStoredKeyCheck {
             TagStripReport.inspect(
                 (receiver, malformed) -> scanTagOwners(primary, receiver, malformed),
                 Arrays.copyOfRange(args, 1, args.length),
-                System.out);
+                TagStripReport.logRecords(log));
         if (!Objects.equals(election, requireWritablePrimary(primary)))
           throw new IllegalStateException("MongoDB primary changed; rerun tag preflight");
         if (review) throw new IllegalStateException("Tag preflight requires operator review");

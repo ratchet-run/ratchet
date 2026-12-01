@@ -93,9 +93,9 @@ stored data only. The report cannot discover deployment settings. Keep writers s
 collects their memberships if the first pass or supplied filters produce findings.
 
 `CLEAN` with exit code zero means the scanned memberships and supplied configuration need
-no review under this proposal. `REVIEW` exits nonzero. A connection, schema
-or output error also exits nonzero and makes the report incomplete. Output uses tab-separated
-records; strings are quoted, with whitespace, controls and non-ASCII UTF-16 units escaped.
+no review under this proposal. `REVIEW` exits nonzero. A connection or schema error also exits nonzero and makes the report incomplete.
+The command emits one INFO log message per tab-separated record through the CLI class logger.
+Enable INFO for that class and capture the configured log destination. Within each message, strings are quoted, with whitespace, controls and non-ASCII UTF-16 units escaped.
 `MEMBERSHIP` lists the owner kind, ID, stored value and proposed value, including already
 canonical counterparts. `LEGACY_LOOKUP` adds the old application spelling before the proposed
 value. `WORKER_FILTER` lists the require/exclude setting, its input, its old and proposed spelling.
@@ -122,7 +122,7 @@ value. `WORKER_FILTER` lists the require/exclude setting, its input, its old and
   `CONTROL_WORKER_FILTER` or `OVERWIDTH_WORKER_FILTER`. Width is the portable 64-unit limit. Do not drop an empty worker
   requirement, which could convert a restricted worker into an unfiltered one.
 
-This command reports to standard output. It performs no migration and writes no checkpoint.
+The command performs no migration and writes no checkpoint.
 All archive display strings are left alone; comma-separated archive text cannot recover the
 original tag boundaries. How to reconcile ambiguous placement groups and marker provenance
 remains an operator decision before any future migration.

@@ -250,7 +250,8 @@ public final class SqlStoredKeyCheck {
         if (TagStripReport.<SQLException>inspect(
             (receiver, malformed) -> scanTagOwners(c, receiver),
             Arrays.copyOfRange(args, 2, args.length),
-            System.out)) throw new IllegalStateException("Tag preflight requires operator review");
+            TagStripReport.logRecords(log)))
+          throw new IllegalStateException("Tag preflight requires operator review");
         return;
       }
       validatePreviousRelease(c, dialect);

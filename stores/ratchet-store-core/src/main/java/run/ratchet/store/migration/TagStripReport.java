@@ -15,7 +15,6 @@
  */
 package run.ratchet.store.migration;
 
-import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -26,16 +25,18 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /** Read-only preview of tag equality under a proposed strip and root-lowercase rule. */
 public final class TagStripReport {
   private final TreeMap<String, Group> groups = new TreeMap<>();
-  private final PrintStream out;
+  private final Consumer<String> out;
   private boolean invalid;
 
-  private TagStripReport(PrintStream out) {
+  private TagStripReport(Consumer<String> out) {
     this.out = out;
   }
 
@@ -89,9 +90,17 @@ public final class TagStripReport {
         || raw.chars().anyMatch(Character::isISOControl);
   }
 
+  /** Uses the operator CLI's configured logger for report records. */
+  public static Consumer<String> logRecords(Logger logger) {
+    if (!logger.isInfoEnabled())
+      throw new IllegalStateException(
+          "Enable INFO logging for " + logger.getName() + " to receive the tag report");
+    return logger::info;
+  }
+
   /** Prints all affected memberships and filter inputs. A true result means review is required. */
   public static <E extends Exception> boolean inspect(
-      Source<E> source, String[] args, PrintStream out) throws E {
+      Source<E> source, String[] args, Consumer<String> out) throws E {
     var report = new TagStripReport(out);
     var filters = report.filters(args);
     // A second traversal includes clean counterparts that occur before the first affected owner.
@@ -110,7 +119,7 @@ public final class TagStripReport {
       source.scan(
           report::writeOwner,
           (owner, detail) ->
-              out.println(
+              out.accept(
                   "MALFORMED_TAG_FIELD\t"
                       + owner.kind()
                       + "\t"
@@ -145,7 +154,7 @@ public final class TagStripReport {
     var localCollisions = new HashSet<String>();
     for (String raw : tags) {
       if (raw == null) {
-        out.println("INVALID_NULL\t" + owner.kind() + "\t" + quote(owner.id()));
+        out.accept("INVALID_NULL\t" + owner.kind() + "\t" + quote(owner.id()));
         invalid = true;
         continue;
       }
@@ -155,9 +164,9 @@ public final class TagStripReport {
       group.observe(owner, raw);
       String fields =
           owner.kind() + "\t" + quote(owner.id()) + "\t" + quote(raw) + "\t" + quote(next);
-      out.println("MEMBERSHIP\t" + fields);
+      out.accept("MEMBERSHIP\t" + fields);
       if (!previous(raw).equals(next)) {
-        out.println(
+        out.accept(
             "LEGACY_LOOKUP\t"
                 + owner.kind()
                 + "\t"
@@ -171,15 +180,15 @@ public final class TagStripReport {
       }
       String prior = first.putIfAbsent(next, raw);
       if (prior != null && !prior.equals(raw) && localCollisions.add(next)) {
-        out.println("SAME_OWNER_COLLISION\t" + fields);
+        out.accept("SAME_OWNER_COLLISION\t" + fields);
       }
-      if (next.isEmpty()) out.println("EMPTY\t" + fields);
-      if (next.length() > KeyRule.TAG.maxLength()) out.println("OVERWIDTH_UTF16\t" + fields);
-      if (raw.chars().anyMatch(Character::isISOControl)) out.println("CONTROL\t" + fields);
+      if (next.isEmpty()) out.accept("EMPTY\t" + fields);
+      if (next.length() > KeyRule.TAG.maxLength()) out.accept("OVERWIDTH_UTF16\t" + fields);
+      if (raw.chars().anyMatch(Character::isISOControl)) out.accept("CONTROL\t" + fields);
       if (owner.recurring()
           && next.equals(RecurringJobStore.ANNOTATION_TAG)
           && !tags.contains(RecurringJobStore.ANNOTATION_TAG)) {
-        out.println("NEW_ANNOTATION_MARKER\t" + fields);
+        out.accept("NEW_ANNOTATION_MARKER\t" + fields);
       }
     }
   }
@@ -208,10 +217,9 @@ public final class TagStripReport {
     if (oldRequired.isEmpty() || oldExcluded.isEmpty()) return;
     var before = overlap(oldRequired, oldExcluded);
     var after = overlap(nextRequired, nextExcluded);
-    out.println("WORKER_OVERLAP\t" + before + "\t" + after);
+    out.accept("WORKER_OVERLAP\t" + before + "\t" + after);
     if (after == Overlap.ALL) {
-      out.println(
-          before == Overlap.ALL ? "WORKER_ALREADY_UNMATCHABLE" : "WORKER_NEWLY_UNMATCHABLE");
+      out.accept(before == Overlap.ALL ? "WORKER_ALREADY_UNMATCHABLE" : "WORKER_NEWLY_UNMATCHABLE");
     }
     for (Filter filter : filters) {
       if (!filter.kind().equals("require")) continue;
@@ -224,7 +232,7 @@ public final class TagStripReport {
       if (!wasExcluded) effect = "NEWLY_EXCLUDED_ALTERNATIVE";
       else if (!nowExcluded) effect = "NO_LONGER_EXCLUDED_ALTERNATIVE";
       else effect = "ALREADY_EXCLUDED_ALTERNATIVE";
-      out.println(effect + "\t" + quote(filter.raw()) + "\t" + quote(old) + "\t" + quote(next));
+      out.accept(effect + "\t" + quote(filter.raw()) + "\t" + quote(old) + "\t" + quote(next));
     }
   }
 
@@ -232,7 +240,7 @@ public final class TagStripReport {
     for (var entry : groups.entrySet()) {
       var group = entry.getValue();
       if (group.multipleOwners && group.multipleTags) {
-        out.println("CROSS_OWNER_SPELLINGS\t" + quote(entry.getKey()));
+        out.accept("CROSS_OWNER_SPELLINGS\t" + quote(entry.getKey()));
       }
     }
     for (Filter filter : filters) {
@@ -241,19 +249,17 @@ public final class TagStripReport {
       if (groups.containsKey(next)) {
         String fields =
             filter.kind() + "\t" + quote(raw) + "\t" + quote(previous(raw)) + "\t" + quote(next);
-        out.println("WORKER_FILTER\t" + fields);
-        if (next.isEmpty()) out.println("EMPTY_WORKER_FILTER\t" + fields);
+        out.accept("WORKER_FILTER\t" + fields);
+        if (next.isEmpty()) out.accept("EMPTY_WORKER_FILTER\t" + fields);
         if (next.length() > KeyRule.TAG.maxLength())
-          out.println("OVERWIDTH_WORKER_FILTER\t" + fields);
+          out.accept("OVERWIDTH_WORKER_FILTER\t" + fields);
         if (raw.chars().anyMatch(Character::isISOControl))
-          out.println("CONTROL_WORKER_FILTER\t" + fields);
+          out.accept("CONTROL_WORKER_FILTER\t" + fields);
       }
     }
     writeWorkerOverlap(filters);
     boolean review = invalid || !groups.isEmpty();
-    out.println((review ? "REVIEW" : "CLEAN") + "\tworker_filters_supplied=" + filters.size());
-    if (out.checkError())
-      throw new IllegalStateException("Could not write the complete tag report");
+    out.accept((review ? "REVIEW" : "CLEAN") + "\tworker_filters_supplied=" + filters.size());
     return review;
   }
 

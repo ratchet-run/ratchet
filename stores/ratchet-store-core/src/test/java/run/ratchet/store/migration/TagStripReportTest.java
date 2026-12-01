@@ -20,19 +20,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 class TagStripReportTest {
-  private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-  private final PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+  private final StringBuilder lines = new StringBuilder();
+  private final Consumer<String> out = line -> lines.append(line).append(System.lineSeparator());
 
   private String result() {
-    return bytes.toString(StandardCharsets.UTF_8);
+    return lines.toString();
   }
 
   @Test
@@ -166,7 +164,7 @@ class TagStripReportTest {
     assertTrue(result().contains("WORKER_OVERLAP\tALL\tALL"));
     assertTrue(result().contains("WORKER_ALREADY_UNMATCHABLE"));
     assertFalse(result().contains("NEWLY_UNMATCHABLE"));
-    bytes.reset();
+    lines.setLength(0);
     assertTrue(
         TagStripReport.inspect(
             (accept, malformed) -> {},
