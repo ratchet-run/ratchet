@@ -307,6 +307,17 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
+    def test_shared_maven_cache_keys_include_the_managed_server_inventory(self):
+        keys = {}
+        workflows = REPO / '.github/workflows'
+        for workflow in workflows.glob('*.yml'):
+            for number, line in enumerate(workflow.read_text().splitlines(), 1):
+                if line.strip().startswith('key: m2-shared-'):
+                    keys[f'{workflow.name}:{number}'] = line.strip()
+        self.assertTrue(keys)
+        self.assertEqual(len(set(keys.values())), 1, keys)
+        self.assertIn("'infra/ci/affected_lanes.py'", next(iter(keys.values())))
+
     def test_published_compatibility_cache_matches_staged_jars(self):
         module = REPO / "testing/ratchet-version-compatibility"
         pom = read_pom(module / "pom.xml")
