@@ -167,7 +167,7 @@ public final class ManualScheduler extends AbstractExecutorService
 
   private final class Task<V> extends FutureTask<V> implements ScheduledFuture<V> {
     private final long order = sequence++;
-    private long due;
+    private volatile long due;
     private final long repeat;
 
     Task(Callable<V> body, long due, long repeat) {
