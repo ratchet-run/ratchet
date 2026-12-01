@@ -79,15 +79,14 @@ class SqlTransactionsTest {
       var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
       assertThatThrownBy(completion::requireJoinedTransaction)
           .isInstanceOf(IllegalTransactionStateException.class);
-      var transactions = context.getBean(TransactionOperations.class);
+      var sql = new SqlAccess(context);
       SqlStoreCompletionTransaction.verify(
           store,
           work ->
-              transactions.executeWrite(
+              sql.transaction(
                   status -> {
                     work.run();
                     status.setRollbackOnly();
-                    return null;
                   }));
     }
   }
