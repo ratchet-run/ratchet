@@ -225,6 +225,9 @@ jobs:
   unit-tests:
     needs: changes
     runs-on: ubuntu-latest
+    env:
+      SCOPE: ${{ needs.changes.outputs.unit_scope }}
+      MODULES: ${{ needs.changes.outputs.unit_modules }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -238,10 +241,9 @@ jobs:
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: env.SCOPE == 'all' || contains(format(',{0},', env.MODULES), ',testing/ratchet-version-compatibility,')
       - name: Unit tests
-        env:
-          SCOPE: ${{ needs.changes.outputs.unit_scope }}
-          MODULES: ${{ needs.changes.outputs.unit_modules }}
         run: |
           case "$SCOPE" in
             all)
@@ -326,6 +328,9 @@ jobs:
     # queue only needs the fast build + unit-tests + spotbugs smoke to merge.
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
+    env:
+      SCOPE: ${{ needs.changes.outputs.ee11_scope }}
+      MODULES: ${{ needs.changes.outputs.ee11_modules }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -341,10 +346,9 @@ jobs:
             m2-ee11-
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: env.SCOPE == 'all' || contains(format(',{0},', env.MODULES), ',testing/ratchet-version-compatibility,')
       - name: Compile + unit tests under Jakarta EE 11 profile
-        env:
-          SCOPE: ${{ needs.changes.outputs.ee11_scope }}
-          MODULES: ${{ needs.changes.outputs.ee11_modules }}
         run: |
           case "$SCOPE" in
             all)
