@@ -21,9 +21,9 @@ key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
 `trim()` and root-locale lowercasing. It retains U+3000 around an otherwise nonblank tag and
 preserves distinct composed and decomposed Unicode spellings.
 
-Business keys, idempotency keys, partition keys, resource names, configured node IDs and new
-signal waits enforce their width in Java. Existing tag, lock and execution-target inputs can reach
-the store with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
+Business keys, idempotency keys, partition keys, resource names, configured node IDs, new lock
+acquisitions and new signal waits enforce their width in Java. Tag and execution-target inputs can
+reach the store with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
 New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
@@ -32,6 +32,25 @@ can contain up to 255 UTF-16 code units. Each supplementary character counts as 
 deliver a signal to an older wait with a longer key or a control character, use its original key
 with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
 accepts historical keys of any length and preserves embedded control characters.
+
+New node IDs also reject ISO control characters. Set a control-free ID before upgrading a
+node whose configured ID contains one, including when a custom provider supplies the ID.
+The new ID registers a separate node. Orphan recovery can read the old heartbeat, release
+its holds and clean up that node when its grace period expires. In a rolling deployment,
+listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
+a blank configuration property supplies no explicit ID and the default provider generates one.
+
+New singleton lease and startup action names reject ISO control characters. The stored lock
+name must fit in 128 UTF-16 code units. For startup actions, the eight units in the `startup:`
+prefix count toward the limit. A leading U+3000 in the action name follows that prefix and
+counts as part of the key. Held leases retain
+their original names for renewal, owner-scoped release and cleanup. When releasing an older
+startup lease, pass the original action name. The coordinator adds its usual `startup:` prefix.
+
+The scheduler builders select `platform` or `virtual`. Integrations authoring target names with
+`KeyRule.EXECUTION_TARGET.normalize` must supply a name without ISO control characters.
+For an existing target, `normalizeForLookup` accepts its historical spelling. Claims and
+cluster wake-ups preserve embedded controls, so an older target can still be matched exactly.
 
 ### Check the stopped database before migration
 

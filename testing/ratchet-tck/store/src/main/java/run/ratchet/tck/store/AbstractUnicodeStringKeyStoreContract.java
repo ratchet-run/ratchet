@@ -86,6 +86,23 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void retainedLockNameCanBeRenewedAndReleasedByExactOwner() {
+    String name = "startup:\u3000old\taction";
+    String near = "startup:oldaction";
+    var locks = lockStore();
+    var ttl = Duration.ofMinutes(5);
+    assertTrue(locks.tryLock(name, ttl, "old-owner"));
+    assertTrue(locks.tryLock(near, ttl, "other-owner"));
+    assertFalse(locks.renewLock(name, ttl, "other-owner"));
+    assertTrue(locks.renewLock(name, ttl, "old-owner"));
+    locks.unlock(name, "other-owner");
+    assertFalse(locks.tryLock(name, ttl, "other-owner"));
+    locks.unlock(name, "old-owner");
+    assertTrue(locks.tryLock(name, ttl, "new-owner"));
+    assertTrue(locks.renewLock(near, ttl, "other-owner"));
+  }
+
+  @Test
   void nodeHeartbeatAndLookupUseTheTrimmedKey() {
     Instant now = Instant.parse("2026-05-12T12:00:00Z");
     store().upsertHeartbeat(" k ", now);
@@ -95,6 +112,25 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertEquals(1, store().findAllNodes(10).size());
     assertThrows(IllegalArgumentException.class, () -> store().upsertHeartbeat(" ", now));
     assertThrows(IllegalArgumentException.class, () -> store().findNodeById(" "));
+  }
+
+  @Test
+  void retainedControlBearingNodeCanBeReadAndCleanedByExactOwner() {
+    String old = "old\tnode";
+    String other = "oldnode";
+    var ttl = Duration.ofMinutes(5);
+    store().upsertHeartbeat(old, Instant.now().minusSeconds(120));
+    store().upsertHeartbeat(other, Instant.now());
+    assertEquals(old, store().findNodeById(old).orElseThrow().getId());
+    assertEquals(other, store().findNodeById(other).orElseThrow().getId());
+    assertTrue(lockStore().tryLock("lease", ttl, old));
+    lockStore().unlock("lease", other);
+    assertFalse(lockStore().tryLock("lease", ttl, other));
+    lockStore().unlock("lease", old);
+    assertTrue(lockStore().tryLock("lease", ttl, other));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(old)));
+    assertTrue(store().findNodeById(old).isEmpty());
+    assertTrue(store().findNodeById(other).isPresent());
   }
 
   @Test

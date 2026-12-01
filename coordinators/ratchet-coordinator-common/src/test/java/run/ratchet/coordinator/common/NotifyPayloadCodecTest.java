@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeIdentity;
 import run.ratchet.coordinator.common.internal.NotifyPayloadCodec;
+import run.ratchet.spi.JobWakeupHint;
 
 class NotifyPayloadCodecTest {
 
@@ -48,6 +49,21 @@ class NotifyPayloadCodecTest {
   }
 
   @Test
+  void acceptsWakeupFromOldProviderWhoseIdContainedATab() {
+    String wireId = ":u:006f006c00640009006f0077006e00650072";
+    String json =
+        """
+        {"v":2,"node":"%s","prio":"HIGH","target":"old"}
+        """
+            .formatted(wireId);
+
+    var received = codec.decode(json);
+    assertEquals(wireId, received.node().value());
+    assertEquals(JobPriority.HIGH, received.priority());
+    assertEquals("old", received.executionTarget());
+  }
+
+  @Test
   void roundTripPreservesExecutionTarget() {
     NodeIdentity node = new NodeIdentity("nodeA");
     String json = codec.encode(NotifyPayload.current(node, JobPriority.HIGH, "virtual"));
@@ -57,6 +73,14 @@ class NotifyPayloadCodecTest {
     assertEquals("virtual", decoded.executionTarget());
     assertEquals(node, decoded.node());
     assertEquals(JobPriority.HIGH, decoded.priority());
+  }
+
+  @Test
+  void receivesLegacyTargetFromVersionTwoEnvelope() {
+    String json = "{\"v\":2,\"node\":\"nodeA\",\"prio\":\"HIGH\",\"target\":\"Ops\\tQueue\"}";
+    NotifyPayload decoded = codec.decode(json);
+    var hint = new JobWakeupHint(decoded.priority(), decoded.node(), decoded.executionTarget());
+    assertEquals("Ops\tQueue", hint.executionTarget());
   }
 
   @Test

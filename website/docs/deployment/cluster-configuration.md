@@ -56,7 +56,7 @@ The default implementation uses `hostname-PID-<8-char-UUID>`. The PID and the ra
 - In Kubernetes, use the pod name from `metadata.name`. A StatefulSet pod keeps its name.
 - In Docker Compose, use the `HOSTNAME` environment variable.
 
-Set `ratchet.node.id` for an explicit ID, or provide a custom `NodeIdentityProvider` bean. After surrounding whitespace is stripped, the scheduler ID can contain up to 64 UTF-16 code units (Java `String.length()`). The default provider shortens a long hostname to leave room for its PID and random suffix. The runtime validates a custom provider's ID before its startup hooks, heartbeat and claim recovery run.
+Set `ratchet.node.id` for an explicit ID, or provide a custom `NodeIdentityProvider` bean. A supplied ID must contain no ISO control characters, including tabs and newlines. After surrounding whitespace is stripped, the scheduler ID can contain up to 64 UTF-16 code units (Java `String.length()`). The default provider shortens a long hostname to leave room for its PID and random suffix. The runtime validates a custom provider's ID before its startup hooks, heartbeat and claim recovery run.
 
 ## ClusterCoordinator SPI
 

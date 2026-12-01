@@ -47,13 +47,15 @@ public record NodeIdentity(String value) {
   /**
    * Converts a scheduler node ID to its selector-safe representation for cluster wakeups. IDs
    * already in the wire alphabet pass through unless they start with the reserved {@code :u:}
-   * prefix. Other IDs use that prefix followed by four lowercase hex digits per UTF-16 code unit.
-   * Use the constructor directly for an identity that was already encoded on the wire.
+   * prefix. Provider IDs must be free of ISO control characters. Other IDs use that prefix followed
+   * by four lowercase hex digits per UTF-16 code unit. Use the constructor directly for an identity
+   * that was already encoded on the wire.
    *
    * @param providerId the scheduler node ID returned by its provider
    * @return the source identity for wakeups
    */
   public static NodeIdentity fromProviderId(String providerId) {
+    KeyRule.NODE_ID.rejectControls(providerId);
     String id = StringKeyNormalizer.required(providerId, "node identity");
     if (!id.startsWith(ENCODED_PREFIX) && ALLOWED_PATTERN.matcher(id).matches()) {
       return new NodeIdentity(id);

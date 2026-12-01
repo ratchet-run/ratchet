@@ -33,8 +33,8 @@ public interface NodeIdentityProvider {
 
   /**
    * Returns the non-null node identifier. It must not change for the provider's lifetime and must
-   * be unique among live nodes. After stripping surrounding whitespace, the id must fit within 64
-   * UTF-16 code units ({@link String#length()}).
+   * be unique among live nodes. It must contain no ISO control characters. After stripping
+   * surrounding whitespace, the id must fit within 64 UTF-16 code units ({@link String#length()}).
    */
   String getNodeId();
 }

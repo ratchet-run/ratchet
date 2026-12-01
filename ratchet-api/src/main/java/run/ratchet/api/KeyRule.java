@@ -16,13 +16,14 @@
 package run.ratchet.api;
 
 import java.util.Locale;
+import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * The spelling and portable storage width of each kind of scheduler key.
  *
  * <p>Widths count UTF-16 code units ({@link String#length()}). Some existing write paths accept
- * values beyond a column's width. The tag, lock and execution target rules retain that behavior.
+ * values beyond a column's width. The tag and execution target rules retain that behavior.
  * Normalization does not perform Unicode composition or remove interior whitespace. The cluster
  * wake-up representation of a node is defined separately by {@link NodeIdentity}.
  */
@@ -40,14 +41,17 @@ public enum KeyRule {
   PARTITION_SET_KEY("Partition key", 36),
   /** Required, stripped node ID used for routing, heartbeats and distributed lock ownership. */
   NODE_ID("Node id", 64),
-  /** Required, stripped key for a stored distributed lock. */
+  /**
+   * Required, stripped lock name. New acquisitions reject ISO controls and enforce the storage
+   * width.
+   */
   LOCK_NAME("Lock name", 128),
   /**
    * Required, stripped signal key. New waits reject ISO control characters and enforce the declared
    * width.
    */
   SIGNAL_KEY("Signal key", 255),
-  /** Required, stripped name of an explicit execution target. */
+  /** Required, stripped name of an explicit execution target. New names reject ISO controls. */
   EXECUTION_TARGET("Execution target", 64);
 
   private final String label;
@@ -94,15 +98,10 @@ public enum KeyRule {
         yield printableAscii(key);
       }
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
-        if (this == SIGNAL_KEY
-            && value != null
-            && value.chars().anyMatch(Character::isISOControl)) {
-          throw new IllegalArgumentException("Signal key must not contain ISO control characters");
-        }
+        rejectControls(value);
         String key = requiredStripped(value);
-        if ((this == NODE_ID || this == SIGNAL_KEY) && key.length() > maxLength) {
-          throw new IllegalArgumentException(
-              label + " must be at most " + maxLength + " UTF-16 code units, got " + key.length());
+        if (this == NODE_ID || this == LOCK_NAME || this == SIGNAL_KEY) {
+          KeyCharacters.requireWidth(key, maxLength, label);
         }
         yield key;
       }
@@ -127,6 +126,10 @@ public enum KeyRule {
       case TAG -> normalize(value);
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> requiredStripped(value);
     };
+  }
+
+  void rejectControls(@Nullable String value) {
+    KeyCharacters.rejectControls(value, label);
   }
 
   private String requiredStripped(@Nullable String value) {

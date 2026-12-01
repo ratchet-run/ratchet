@@ -77,6 +77,37 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
+  void widthUsesStoredSpellingAndRetainsOverwidthCleanup() {
+    var ttl = Duration.ofMinutes(5);
+    String maximum = "😀".repeat(64);
+    String longName = maximum + "x";
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire(longName, ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("node");
+    String padded = "\u3000" + maximum + "\u3000";
+    when(lockStore.tryLock(padded, ttl, "node")).thenReturn(true);
+    assertEquals(padded, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
+    assertTrue(service.releaseHeldBy(longName, "old-owner"));
+    verify(lockStore).unlock(longName, "old-owner");
+  }
+
+  @Test
+  void rejectsNewControlBearingLeasesBeforeConsultingTheStore() {
+    for (String name : new String[] {"\tLease", "Le\rase", "Lease\u0085"}) {
+      assertThrows(
+          IllegalArgumentException.class, () -> service.tryAcquire(name, Duration.ofMinutes(5)));
+    }
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+  }
+
+  @Test
+  void cleanupUsesOriginalNameAndOldOwner() {
+    when(nodeIdentityProvider.getNodeId()).thenReturn("current");
+    assertTrue(service.releaseHeldBy(" old\tlease ", "old\towner"));
+    verify(lockStore).unlock("old\tlease", "old\towner");
+  }
+
+  @Test
   void tryAcquire_returnsEmpty_whenStoreLeaseNotAcquired() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
     when(lockStore.tryLock("jobArchiver", Duration.ofMinutes(5), "node-1")).thenReturn(false);
