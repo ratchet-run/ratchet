@@ -109,9 +109,9 @@ public enum KeyRule {
   /**
    * Normalizes a lookup or cleanup key without applying write-time character or width limits. Use
    * this for existing data when a stricter input rule would prevent locating an older record.
-   * Printable-ASCII key kinds apply {@link String#trim()} to a nonblank lookup while retaining
-   * a supplied blank filter. Tags keep their existing case-folding rule. The other key
-   * kinds require a nonblank value and strip surrounding Unicode whitespace.
+   * Printable-ASCII key kinds apply {@link String#trim()} to a nonblank lookup while retaining a
+   * supplied blank filter. Tags keep their existing case-folding rule. The other key kinds require
+   * a nonblank value and strip surrounding Unicode whitespace.
    *
    * @param value the key supplied for lookup
    * @return the lookup spelling, including null for an absent optional filter
