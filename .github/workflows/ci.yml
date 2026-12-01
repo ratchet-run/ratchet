@@ -236,7 +236,6 @@ jobs:
             m2-shared-
             m2-
       - name: Unit tests
-        id: unit-tests
         env:
           SCOPE: ${{ needs.changes.outputs.unit_scope }}
           MODULES: ${{ needs.changes.outputs.unit_modules }}
@@ -256,6 +255,7 @@ jobs:
           if [[ "$SCOPE" == all || ( "$SCOPE" == modules && ",${MODULES:-}," == *,ratchet,* ) ]]; then
             echo "ri-coverage=true" >> "$GITHUB_OUTPUT"
           fi
+        id: unit-tests
       - name: Generate RI unit test coverage
         id: unit-coverage
         if: steps.unit-tests.outputs.ri-coverage == 'true'
