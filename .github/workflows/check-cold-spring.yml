@@ -1,0 +1,160 @@
+name: Spring staging with cold lane caches
+'on':
+  push:
+    branches:
+    - verify/557-spring-staging
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Start with no affected BOMs or lane directory
+      run: 'cat > "$RUNNER_TEMP/boms.sha256" <<''SUMS''
+
+        f415dd0e34e8896dd3b57894f3d53b0437a3a4ea74d8b70fd8b8f39e310d197b  io/netty/netty-bom/4.1.138.Final/netty-bom-4.1.138.Final.pom
+
+        d1f43982a0fc31868b549378fff431cf32d17248aa36a15d438f31c5c43b32f4  org/jboss/arquillian/arquillian-bom/1.10.1.Final/arquillian-bom-1.10.1.Final.pom
+
+        bbba1376021fbf4e14663a61f10cd1aff14a5d74fb55f1a14be6fd6de83d7eef  org/testcontainers/testcontainers-bom/2.0.5/testcontainers-bom-2.0.5.pom
+
+        SUMS
+
+        while read -r hash pom; do rm -f -- "$HOME/.m2/repository/$pom"; done < "$RUNNER_TEMP/boms.sha256"
+
+        test ! -e "$RUNNER_TEMP/ratchet-runtime-repository"'
+    - uses: actions/cache/restore@v6
+      id: m2
+      with:
+        path: ${{ runner.temp }}/ratchet-runtime-repository
+        key: verify-557-${{ github.run_id }}-runtime
+        restore-keys: verify-557-${{ github.run_id }}-absent-
+    - uses: actions/cache/restore@v6
+      if: steps.m2.outputs.cache-matched-key == ''
+      id: shared-m2
+      with:
+        path: ~/.m2/repository
+        key: m2-shared-${{ hashFiles('**/pom.xml') }}
+        restore-keys: m2-shared-
+    - name: Verify the main shared cache and canonical Central bytes
+      env:
+        LANE_KEY: ${{ steps.m2.outputs.cache-matched-key }}
+        SHARED_KEY: ${{ steps.shared-m2.outputs.cache-matched-key }}
+      run: 'test -z "$LANE_KEY"
+
+        test "$SHARED_KEY" = m2-shared-97ae1eed4440edaad6b08e345969b972addbcecbe3ac635c9028d065923b49b5
+
+        cd "$HOME/.m2/repository"
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"
+
+        test ! -e run/ratchet
+
+        mkdir -p run/ratchet/diagnostic-stale-snapshot
+
+        touch run/ratchet/diagnostic-stale-snapshot/marker'
+    - name: Seed the lane repository from shared dependencies
+      if: steps.shared-m2.outputs.cache-matched-key != ''
+      run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-runtime-repository"
+    - name: Remove cached Ratchet artifacts
+      run: rm -rf "$RUNNER_TEMP/ratchet-runtime-repository/run/ratchet"
+    - name: Verify isolated checkout staging input
+      run: 'cd "$RUNNER_TEMP/ratchet-runtime-repository"
+
+        test ! -e run/ratchet
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"'
+    - name: Stage current Spring artifacts
+      run: mvn -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/ratchet-runtime-repository" -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-store-postgresql -Pgithub -am install
+    - name: Compare newly built Ratchet classes with the artifacts installed into the lane
+      run: "set -euo pipefail\nfor artifact in ratchet-spring-boot-starter ratchet-spring-boot-starter-mongodb ratchet-store-postgresql; do\n  name=\"$artifact-0.6.0-SNAPSHOT.jar\"\n  built=$(find . -path \"*/target/$name\" -print -quit)\n  test -s \"$built\"\n  cmp \"$built\" \"$RUNNER_TEMP/ratchet-runtime-repository\"/run/ratchet/\"$artifact\"/0.6.0-SNAPSHOT/\"$name\"\n  echo \"Installed from current checkout: $artifact\"\ndone"
+    - name: Keep Ratchet artifacts out of the saved cache
+      run: rm -rf "$RUNNER_TEMP/ratchet-runtime-repository/run/ratchet"
+    - name: Verify the lane would save only third-party dependencies
+      run: 'cd "$RUNNER_TEMP/ratchet-runtime-repository"
+
+        test ! -e run/ratchet
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"'
+  micrometer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Start with no affected BOMs or lane directory
+      run: 'cat > "$RUNNER_TEMP/boms.sha256" <<''SUMS''
+
+        f415dd0e34e8896dd3b57894f3d53b0437a3a4ea74d8b70fd8b8f39e310d197b  io/netty/netty-bom/4.1.138.Final/netty-bom-4.1.138.Final.pom
+
+        d1f43982a0fc31868b549378fff431cf32d17248aa36a15d438f31c5c43b32f4  org/jboss/arquillian/arquillian-bom/1.10.1.Final/arquillian-bom-1.10.1.Final.pom
+
+        bbba1376021fbf4e14663a61f10cd1aff14a5d74fb55f1a14be6fd6de83d7eef  org/testcontainers/testcontainers-bom/2.0.5/testcontainers-bom-2.0.5.pom
+
+        SUMS
+
+        while read -r hash pom; do rm -f -- "$HOME/.m2/repository/$pom"; done < "$RUNNER_TEMP/boms.sha256"
+
+        test ! -e "$RUNNER_TEMP/ratchet-micrometer-repository"'
+    - uses: actions/cache/restore@v6
+      id: m2
+      with:
+        path: ${{ runner.temp }}/ratchet-micrometer-repository
+        key: verify-557-${{ github.run_id }}-micrometer
+        restore-keys: verify-557-${{ github.run_id }}-absent-
+    - uses: actions/cache/restore@v6
+      if: steps.m2.outputs.cache-matched-key == ''
+      id: shared-m2
+      with:
+        path: ~/.m2/repository
+        key: m2-shared-${{ hashFiles('**/pom.xml') }}
+        restore-keys: m2-shared-
+    - name: Verify the main shared cache and canonical Central bytes
+      env:
+        LANE_KEY: ${{ steps.m2.outputs.cache-matched-key }}
+        SHARED_KEY: ${{ steps.shared-m2.outputs.cache-matched-key }}
+      run: 'test -z "$LANE_KEY"
+
+        test "$SHARED_KEY" = m2-shared-97ae1eed4440edaad6b08e345969b972addbcecbe3ac635c9028d065923b49b5
+
+        cd "$HOME/.m2/repository"
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"
+
+        test ! -e run/ratchet
+
+        mkdir -p run/ratchet/diagnostic-stale-snapshot
+
+        touch run/ratchet/diagnostic-stale-snapshot/marker'
+    - name: Seed the lane repository from shared dependencies
+      if: steps.shared-m2.outputs.cache-matched-key != ''
+      run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-micrometer-repository"
+    - name: Remove cached Ratchet artifacts
+      run: rm -rf "$RUNNER_TEMP/ratchet-micrometer-repository/run/ratchet"
+    - name: Verify isolated checkout staging input
+      run: 'cd "$RUNNER_TEMP/ratchet-micrometer-repository"
+
+        test ! -e run/ratchet
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"'
+    - name: Stage current Spring and Micrometer artifacts
+      run: mvn -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micrometer-repository" -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -pl :ratchet-spring-boot-starter,:ratchet-micrometer,:ratchet-store-postgresql -Pgithub -am install
+    - name: Compare newly built Ratchet classes with the artifacts installed into the lane
+      run: "set -euo pipefail\nfor artifact in ratchet-spring-boot-starter ratchet-micrometer ratchet-store-postgresql; do\n  name=\"$artifact-0.6.0-SNAPSHOT.jar\"\n  built=$(find . -path \"*/target/$name\" -print -quit)\n  test -s \"$built\"\n  cmp \"$built\" \"$RUNNER_TEMP/ratchet-micrometer-repository\"/run/ratchet/\"$artifact\"/0.6.0-SNAPSHOT/\"$name\"\n  echo \"Installed from current checkout: $artifact\"\ndone"
+    - name: Keep Ratchet artifacts out of the saved cache
+      run: rm -rf "$RUNNER_TEMP/ratchet-micrometer-repository/run/ratchet"
+    - name: Verify the lane would save only third-party dependencies
+      run: 'cd "$RUNNER_TEMP/ratchet-micrometer-repository"
+
+        test ! -e run/ratchet
+
+        sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"'
