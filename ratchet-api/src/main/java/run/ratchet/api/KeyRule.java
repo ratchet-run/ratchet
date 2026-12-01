@@ -16,6 +16,7 @@
 package run.ratchet.api;
 
 import java.util.Locale;
+import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
@@ -40,7 +41,7 @@ public enum KeyRule {
   PARTITION_SET_KEY("Partition key", 36),
   /** Required, stripped node ID used for routing, heartbeats and distributed lock ownership. */
   NODE_ID("Node id", 64),
-  /** Required, stripped key for a stored distributed lock. */
+  /** Required, stripped lock name. New acquisitions reject ISO control characters. */
   LOCK_NAME("Lock name", 128),
   /** Required, stripped signal key. New waits reject ISO control characters. */
   SIGNAL_KEY("Signal key", 255),
@@ -91,7 +92,7 @@ public enum KeyRule {
         yield printableAscii(key);
       }
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
-        if (this == SIGNAL_KEY || this == NODE_ID) {
+        if (this == SIGNAL_KEY || this == NODE_ID || this == LOCK_NAME) {
           rejectControls(value);
         }
         String key = requiredStripped(value);
@@ -125,9 +126,7 @@ public enum KeyRule {
   }
 
   void rejectControls(@Nullable String value) {
-    if (value != null && value.chars().anyMatch(Character::isISOControl)) {
-      throw new IllegalArgumentException(label + " must not contain ISO control characters");
-    }
+    KeyCharacters.rejectControls(value, label);
   }
 
   private String requiredStripped(@Nullable String value) {

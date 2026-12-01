@@ -21,6 +21,7 @@ import jakarta.inject.Inject;
 import java.time.Duration;
 import java.util.Objects;
 import org.jboss.logging.Logger;
+import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.StartupCoordinator;
 import run.ratchet.spi.internal.StringKeyNormalizer;
@@ -78,6 +79,7 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
 
   @Override
   public boolean tryAcquire(String actionName, Duration leaseTtl) {
+    KeyCharacters.rejectControls(actionName, "Action name");
     String lockName = lockName(actionName);
     Duration ttl = positiveLeaseTtl(leaseTtl);
     if (lockStore == null) {

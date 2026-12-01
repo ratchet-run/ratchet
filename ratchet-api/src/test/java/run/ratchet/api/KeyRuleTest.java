@@ -81,14 +81,15 @@ class KeyRuleTest {
   }
 
   @Test
-  void newSignalWaitsAndNodeIdsRejectIsoControls() {
+  void newSignalWaitsNodeIdsAndLocksRejectIsoControls() {
     for (String key :
         new String[] {"\tPadded", "Inner\tTab", "Final\r", "Delete\u007f", "C1\u0085"}) {
       assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalize(key));
       assertEquals(key.strip(), KeyRule.SIGNAL_KEY.normalizeForLookup(key));
       assertThrows(IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalize(key));
       assertEquals(key.strip(), KeyRule.NODE_ID.normalizeForLookup(key));
-      assertEquals(key.strip(), KeyRule.LOCK_NAME.normalize(key));
+      assertThrows(IllegalArgumentException.class, () -> KeyRule.LOCK_NAME.normalize(key));
+      assertEquals(key.strip(), KeyRule.LOCK_NAME.normalizeForLookup(key));
       assertEquals(key.strip(), KeyRule.EXECUTION_TARGET.normalize(key));
     }
     assertEquals("Ready-É", KeyRule.SIGNAL_KEY.normalize("\u3000Ready-É\u3000"));
