@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import org.junit.jupiter.api.Test;
 import org.testcontainers.oracle.OracleContainer;
 import run.ratchet.tck.store.AbstractSchemaConformanceContract;
 import run.ratchet.tck.store.schema.DialectTypeMapper;
@@ -44,6 +45,13 @@ class OracleSchemaConformanceContractTest extends AbstractSchemaConformanceContr
 
   static {
     CONTAINER.start();
+  }
+
+  @Test
+  void freshSchemaUsesCharacterWidthsForSchedulerKeys() throws SQLException {
+    try (var connection = openConnection()) {
+      OracleSchedulerKeyWidths.assertWidths(connection, "C");
+    }
   }
 
   @Override

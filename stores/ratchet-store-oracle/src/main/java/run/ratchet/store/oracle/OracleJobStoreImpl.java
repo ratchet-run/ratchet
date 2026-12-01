@@ -62,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
@@ -782,6 +783,15 @@ class OracleJobStoreImpl implements OracleJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void validateStoredKeys() {
+    String charset =
+        (String)
+            em.createNativeQuery(
+                    "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
+                .getSingleResult();
+    if (!"AL32UTF8".equals(charset)) {
+      throw new SchemaMigrationException(
+          "Ratchet scheduler keys require AL32UTF8. Current database character set: " + charset);
+    }
     SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
   }
 
