@@ -25,9 +25,8 @@ module run.ratchet.store.sql {
 
   exports run.ratchet.store.sql.api;
 
-  opens run.ratchet.store.sql.api to
-      jakarta.cdi,
-      jakarta.persistence;
+  // CDI implementations instantiate and proxy these beans from their own module.
+  opens run.ratchet.store.sql.api;
 
   uses run.ratchet.store.sql.SqlDialectProvider;
 

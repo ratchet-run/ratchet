@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
 import java.lang.module.ModuleFinder;
+import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,7 +34,31 @@ class SqlModuleLayerSelectionTest {
 
   @Test
   void externalConsumerCanBootstrapASingleDialectInItsOwnLayer() throws Exception {
-    assertEquals("run.ratchet.store.sql", bootstrap(Set.of("layer.consumer")));
+    assertEquals(
+        "run.ratchet.store.sql", bootstrap(Set.of("layer.consumer")).getModule().getName());
+  }
+
+  @Test
+  void containerCanAccessTheInjectionAndLifecycleMembersOfTheNamedStore() throws Exception {
+    var type = bootstrap(Set.of("layer.consumer"));
+    assertAccessible(type.getDeclaredConstructors(), "jakarta.inject.Inject");
+    assertAccessible(type.getDeclaredMethods(), "jakarta.annotation.PostConstruct");
+    var emProvider =
+        type.getClassLoader().loadClass("run.ratchet.store.sql.api.SqlEntityManagerProvider");
+    assertAccessible(emProvider.getDeclaredFields(), "jakarta.persistence.PersistenceContext");
+  }
+
+  private static void assertAccessible(AccessibleObject[] members, String annotation) {
+    // Match annotations in the child layer, whose API classes have a different loader.
+    var matches =
+        Arrays.stream(members)
+            .filter(
+                m ->
+                    Arrays.stream(m.getDeclaredAnnotations())
+                        .anyMatch(a -> a.annotationType().getName().equals(annotation)))
+            .toList();
+    assertEquals(1, matches.size(), annotation);
+    matches.get(0).setAccessible(true);
   }
 
   @Test
@@ -49,7 +74,7 @@ class SqlModuleLayerSelectionTest {
         assertInstanceOf(IllegalStateException.class, failure.getCause()).getMessage());
   }
 
-  private Object bootstrap(Set<String> roots) throws Exception {
+  private Class<?> bootstrap(Set<String> roots) throws Exception {
     Path descriptor = directory.resolve("module-info.java");
     Files.writeString(
         descriptor,
@@ -67,7 +92,7 @@ class SqlModuleLayerSelectionTest {
         import run.ratchet.store.sql.api.SqlJobStore;
         import run.ratchet.store.spi.JobStore;
         public class Bootstrap {
-          public static String run() {
+          public static Class<?> run() {
             var em = (EntityManager) Proxy.newProxyInstance(Bootstrap.class.getClassLoader(),
                 new Class<?>[]{EntityManager.class},
                 (proxy, method, args) -> { throw new AssertionError("Unexpected DB call: " + method); });
@@ -75,7 +100,7 @@ class SqlModuleLayerSelectionTest {
                 .store(s -> s.isolationCheckMode(RatchetOptions.IsolationCheckMode.DISABLE)).build();
             SqlJobStore composite = MysqlJobStoreFactory.create(em, options, new NoOpMetricsCollector());
             JobStore store = composite;
-            return store.getClass().getModule().getName();
+            return store.getClass();
           }
         }
         """);
@@ -111,7 +136,7 @@ class SqlModuleLayerSelectionTest {
     try {
       // The host knows nothing about its child deployment and need not switch its thread loader.
       Thread.currentThread().setContextClassLoader(host);
-      return entry.invoke(null);
+      return (Class<?>) entry.invoke(null);
     } finally {
       Thread.currentThread().setContextClassLoader(previous);
     }
