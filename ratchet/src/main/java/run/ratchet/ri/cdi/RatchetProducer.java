@@ -65,6 +65,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.PollingStrategyProvider;
 import run.ratchet.spi.PrincipalSource;
 import run.ratchet.spi.ResilienceStrategy;
+import run.ratchet.spi.RetryPolicy;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.converter.RuntimeContextInstallation;
@@ -170,6 +171,7 @@ public class RatchetProducer {
       ErrorSanitizer errorSanitizer,
       AfterCommitRegistrar afterCommitRegistrar,
       PreExecutionValidator validationFacade,
+      RetryPolicy retryPolicy,
       JobPayloadInvoker payloadInvoker,
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade) {
@@ -201,7 +203,9 @@ public class RatchetProducer {
             clock,
             errorSanitizer),
         options.timeout().signalTimeoutLeaseTtlSeconds(),
-        options.events().durable());
+        options.events().durable(),
+        retryPolicy,
+        validationFacade::shouldNotRetry);
   }
 
   @Produces
