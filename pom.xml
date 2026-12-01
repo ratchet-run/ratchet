@@ -1067,6 +1067,7 @@
                 <excludeArtifact>ratchet-coverage</excludeArtifact>
                 <excludeArtifact>ratchet-arch-tests</excludeArtifact>
                 <excludeArtifact>ratchet-quarkus-integration-tests</excludeArtifact>
+                <excludeArtifact>ratchet-quarkus-observability-integration-tests</excludeArtifact>
               </excludeArtifacts>
             </configuration>
           </plugin>
