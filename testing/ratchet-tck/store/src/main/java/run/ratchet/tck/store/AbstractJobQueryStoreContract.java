@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
@@ -603,14 +604,22 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
 
   @Test
   void searchIncludeArchived_returnsLiveAndArchivedRowsOnce() {
-    JobEntity live = persist(newPendingJob());
+    JobEntity targeted = newPendingJob();
+    targeted.setExecutionTarget(ExecutorTargets.PLATFORM);
+    JobEntity live = persist(targeted);
     UUID archivedId = archiveOnly(newPendingJob());
 
     List<JobEntity> results =
         queryStore().searchJobs(JobFilter.builder().includeArchived(true).build(), 100, 0);
 
     List<UUID> ids = results.stream().map(JobEntity::getId).toList();
-    assertTrue(ids.contains(live.getId()), "includeArchived search must still return live jobs");
+    assertEquals(
+        ExecutorTargets.PLATFORM,
+        results.stream()
+            .filter(job -> live.getId().equals(job.getId()))
+            .findFirst()
+            .orElseThrow()
+            .getExecutionTarget());
     assertTrue(ids.contains(archivedId), "includeArchived search must return archived jobs");
     assertEquals(
         ids.size(),
