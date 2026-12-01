@@ -21,14 +21,14 @@ import jakarta.enterprise.inject.spi.Extension;
 import java.io.File;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeMap;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.arquillian.container.test.api.OperateOnDeployment;
 import org.jboss.arquillian.container.test.api.RunAsClient;
 import org.jboss.arquillian.junit5.ArquillianExtension;
 import org.jboss.arquillian.test.api.ArquillianResource;
+import org.jboss.logging.Logger;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.jboss.shrinkwrap.api.spec.EnterpriseArchive;
@@ -37,7 +37,8 @@ import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.ExtendWith;
-import run.ratchet.testsuite.util.RatchetArchiveBuilder;
+import run.ratchet.api.RatchetOptions;
+import run.ratchet.store.spi.JobStore;
 
 @ExtendWith(ArquillianExtension.class)
 @EnabledIfSystemProperty(named = "testsuite.profile", matches = "wildfly-ee11-managed")
@@ -45,12 +46,12 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 @RunAsClient
 public class MultipleSqlDialectDeploymentsIT {
   @Deployment(name = "war", testable = false)
-  public static WebArchive war() {
+  public static WebArchive war() throws Exception {
     return web("mixed-dialects-web.war").addAsLibraries(libraries()).addAsLibrary(extension());
   }
 
   @Deployment(name = "ear", testable = false)
-  public static EnterpriseArchive ear() {
+  public static EnterpriseArchive ear() throws Exception {
     return ShrinkWrap.create(EnterpriseArchive.class, "mixed-dialects.ear")
         .addAsLibraries(libraries())
         .addAsLibrary(extension())
@@ -84,29 +85,39 @@ public class MultipleSqlDialectDeploymentsIT {
             + " bean-discovery-mode=\"annotated\"/>");
   }
 
-  private static File[] libraries() {
-    var jars = new TreeMap<String, File>();
-    for (String db : List.of("mysql", "postgresql")) {
-      Arrays.stream(RatchetArchiveBuilder.ratchetDependencyFiles("wildfly-ee11-managed", db))
-          .filter(
-              f ->
-                  f.getName()
-                      .matches(
-                          "(ratchet-api|ratchet-store-(core|sql|mysql|postgresql)|jboss-logging)-[0-9].*\\.jar"))
-          .forEach(f -> jars.put(f.getName(), f));
+  private static File[] libraries() throws Exception {
+    // These come directly from Failsafe's runtime classpath, including fresh reactor JARs
+    // that have been packaged by verify but have never been installed in a Maven repository.
+    var artifacts =
+        List.of(
+            RatchetOptions.class,
+            JobStore.class,
+            Logger.class,
+            Class.forName("run.ratchet.store.sql.api.SqlJobStore"),
+            Class.forName("run.ratchet.store.postgresql.PostgresqlJobStoreFactory"),
+            Class.forName("run.ratchet.store.mysql.MysqlJobStoreFactory"));
+    var jars = new ArrayList<File>();
+    for (var artifact : artifacts) {
+      var file = new File(artifact.getProtectionDomain().getCodeSource().getLocation().toURI());
+      if (!file.isFile())
+        throw new IllegalStateException(
+            "Expected a packaged JAR for " + artifact.getName() + ": " + file);
+      jars.add(file);
     }
-    return jars.values().toArray(File[]::new);
+    return jars.toArray(File[]::new);
   }
 
   @Test
   @OperateOnDeployment("war")
-  void warRejectsBothDialects(@ArquillianResource URL app) throws Exception {
+  void warRejectsBothDialects(@ArquillianResource @OperateOnDeployment("war") URL app)
+      throws Exception {
     assertRejected(app, "/mixed-dialects-web/dialects");
   }
 
   @Test
   @OperateOnDeployment("ear")
-  void earRejectsBothDialects(@ArquillianResource URL app) throws Exception {
+  void earRejectsBothDialects(@ArquillianResource @OperateOnDeployment("ear") URL app)
+      throws Exception {
     assertRejected(app, "/mixed-dialects-ear/dialects");
   }
 

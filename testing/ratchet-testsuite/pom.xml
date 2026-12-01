@@ -1592,6 +1592,12 @@
           <groupId>run.ratchet</groupId>
           <artifactId>ratchet-store-postgresql</artifactId>
         </dependency>
+        <!-- Only the mixed-dialect client fixture packages this additional store into its WAR/EAR. -->
+        <dependency>
+          <groupId>run.ratchet</groupId>
+          <artifactId>ratchet-store-mysql</artifactId>
+          <scope>test</scope>
+        </dependency>
         <!-- Test-jar carries PostgresqlDialectTestSupport (ServiceLoader-discovered by the testsuite). -->
         <dependency>
           <groupId>run.ratchet</groupId>
