@@ -49,6 +49,8 @@ public abstract class AbstractBundledSqlSchemaContract extends AbstractSchemaCon
           Map.entry("owner_node", KeyRule.NODE_ID),
           Map.entry("held_by_node", KeyRule.NODE_ID),
           Map.entry("picked_by", KeyRule.NODE_ID),
+          // ArchiveStore also accepts other audit actors. Check capacity for node IDs here;
+          // archive values themselves are not normalized as node IDs.
           Map.entry("archived_by", KeyRule.NODE_ID),
           Map.entry("lock_name", KeyRule.LOCK_NAME),
           Map.entry("signal_key", KeyRule.SIGNAL_KEY),
