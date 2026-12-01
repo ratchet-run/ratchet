@@ -62,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -776,6 +777,12 @@ class OracleJobStoreImpl implements OracleJobStore {
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
   }
 
   @Override

@@ -163,6 +163,23 @@ class RatchetRuntimeTest {
   }
 
   @Test
+  void dirtyKeysStopStartupBeforeHeartbeatOrPolling() {
+    var liveness = mock(NodeLiveness.class);
+    var recovery = mock(OrphanRecoveryTimer.class);
+    var poller = mock(Poller.class);
+    var failure = new IllegalStateException("stored keys require reconciliation");
+    doThrow(failure).when(liveness).validateStoredKeys();
+    var claims = mock(JobExecutionCoordinator.class);
+    var runtime = runtimeWithNode(() -> "worker", liveness, recovery, poller, claims);
+    assertThrows(IllegalStateException.class, runtime::start);
+    runtime.onShutdown();
+    verify(claims, never()).shutdown(any());
+    verify(liveness, never()).init();
+    verify(recovery, never()).cleanupOwnPermitsAtStartup(any());
+    verify(poller, never()).init();
+  }
+
+  @Test
   void defaultNodeCleansStartupPermitsAfterInitBeforePolling() {
     DefaultNodeIdentityProvider node = mock(DefaultNodeIdentityProvider.class);
     when(node.getNodeId()).thenReturn("node-1");

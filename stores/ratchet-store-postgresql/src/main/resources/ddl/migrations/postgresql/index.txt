@@ -18,3 +18,4 @@ V017__business_key_hold.sql
 V018__canceled_claim_seq.sql
 V019__completion_token.sql
 V020__normalize_job_tags.sql
+V021__stored_key_check.sql

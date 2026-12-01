@@ -198,6 +198,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "scheduler_recurring_job_archive",
           "scheduler_recurring_job",
           "scheduler_resource_limit",
+          "ratchet_upgrade_check",
           "scheduler_lock",
           "scheduler_node",
           "ratchet_schema_version");
@@ -269,7 +270,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022"),
+        List.of("018", "019", "020", "021", "022", "023"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
@@ -629,7 +630,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022"),
+        List.of("018", "019", "020", "021", "022", "023"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
