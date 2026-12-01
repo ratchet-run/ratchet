@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import call, patch
+
+from affected_lanes import BOOT
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] / '.github/workflows/ci.yml').read_text()
@@ -20,12 +24,18 @@ def setting(step, name):
 
 
 class SpringCacheWorkflowTest(unittest.TestCase):
-    def test_cold_fallback_matches_warmer_without_changing_save_or_prefix_hit_behavior(self):
+    def test_shared_fallback_runs_after_same_boot_cache_misses(self):
         warmer = next(s for s in job_steps('cache-warm') if s.startswith('uses: actions/cache/restore'))
         for lane in ('runtime', 'micrometer'):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
                 primary, shared = [s for s in steps if s.startswith('uses: actions/cache/restore')]
+                # Each prefix must pin the requested Boot BOM. A different mode
+                # at the same version can still seed the Micrometer lane.
+                prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
+                expected = [prefix + '${{ matrix.mode }}-', prefix] if lane == 'micrometer' else [prefix]
+                prefixes = re.findall(r'(?m)^ {12}(\S.*)$', primary.split('restore-keys: |')[1])
+                self.assertEqual(prefixes, expected)
                 self.assertEqual(setting(shared, 'if'), "steps.m2.outputs.cache-matched-key == ''")
                 self.assertEqual(setting(shared, 'path'), setting(warmer, 'path'))
                 self.assertEqual(setting(shared, 'key'), setting(warmer, 'key'))
@@ -39,6 +49,20 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(setting(save, 'if'), setting(cleanup, 'if'))
                 self.assertEqual(setting(save, 'if'), "github.event_name == 'push' && "
                                  "github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'")
+
+    @patch('subprocess.run')
+    def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
+        steps = job_steps('cache-warm')
+        warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
+        self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
+        save = next(s for s in steps if s.startswith('uses: actions/cache/save'))
+        self.assertLess(steps.index(warm), steps.index(save))
+        runpy.run_module('warm_spring_models', run_name='__main__')
+        self.assertEqual(run.call_args_list, [
+            call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
+                  '-Dspring-boot.version=' + version, 'validate'], check=True)
+            for version in BOOT
+        ])
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
         for lane in ('runtime', 'micrometer'):

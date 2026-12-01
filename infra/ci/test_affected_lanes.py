@@ -307,7 +307,7 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
-    def test_shared_maven_cache_keys_include_the_managed_server_inventory(self):
+    def test_shared_maven_cache_keys_include_the_version_inventory_and_spring_model_warmer(self):
         keys = {}
         workflows = REPO / '.github/workflows'
         for workflow in workflows.glob('*.yml'):
@@ -316,7 +316,9 @@ class RealRepoTest(unittest.TestCase):
                     keys[f'{workflow.name}:{number}'] = line.strip()
         self.assertTrue(keys)
         self.assertEqual(len(set(keys.values())), 1, keys)
-        self.assertIn("'infra/ci/affected_lanes.py'", next(iter(keys.values())))
+        key = next(iter(keys.values()))
+        for path in ("**/pom.xml", "infra/ci/affected_lanes.py", "infra/ci/warm_spring_models.py"):
+            self.assertIn(f"'{path}'", key)
 
     def test_published_compatibility_cache_matches_staged_jars(self):
         module = REPO / "testing/ratchet-version-compatibility"
