@@ -237,21 +237,34 @@ jobs:
         run: |
           case "$SCOPE" in
             all)
-              mvn clean test -B
+              mvn clean test -B -P ri-unit-coverage
               ;;
             modules)
               mvn -B -ntp clean install -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -Dmaven.javadoc.skip=true -Djacoco.skip=true -Dcyclonedx.skip=true -pl "$MODULES" -am
-              mvn -B -ntp test -pl "$MODULES"
+              mvn -B -ntp -P ri-unit-coverage test -pl "$MODULES"
               ;;
             none)
               echo "No affected modules to test."
               ;;
           esac
+          if [[ "$SCOPE" == all || ( "$SCOPE" == modules && ",${MODULES:-}," == *,ratchet,* ) ]]; then
+            echo "ri-coverage=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: unit-tests
+      - name: Generate RI unit test coverage
+        id: unit-coverage
+        if: steps.unit-tests.outputs.ri-coverage == 'true'
+        run: |
+          test -s ratchet/target/jacoco.exec
+          mvn -B -ntp -f ratchet/pom.xml jacoco:report
+          test -s ratchet/target/site/jacoco/index.html
       - name: Upload unit test coverage
+        if: steps.unit-coverage.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: unit-coverage
           path: ratchet/target/site/jacoco/
+          if-no-files-found: error
       - name: Upload TCK conformance reports
         if: always()
         uses: actions/upload-artifact@v7

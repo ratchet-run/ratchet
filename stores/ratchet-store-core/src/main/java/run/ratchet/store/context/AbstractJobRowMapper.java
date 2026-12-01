@@ -33,15 +33,15 @@ import run.ratchet.store.util.RowValues;
 /**
  * Shared row-to-{@link JobEntity} hydration for the JDBC dialects.
  *
- * <p>Holds the 55 positional column indexes and the full {@link #hydrateRow(Object[])} setter body
- * that both SQL stores share. Each dialect supplies only its own SELECT projection (PostgreSQL adds
+ * <p>Holds the positional column indexes and the full {@link #hydrateRow(Object[])} setter body
+ * that the SQL stores share. Each dialect supplies only its own SELECT projection (PostgreSQL adds
  * {@code ::text} casts on JSON columns) and a dialect label for hydration error messages.
  *
  * <p>The column order encoded by the {@code IDX_*} constants must match every dialect's projection.
  */
 public abstract class AbstractJobRowMapper {
 
-  public static final int HYDRATION_COL_COUNT = 55;
+  public static final int HYDRATION_COL_COUNT = 56;
   public static final int IDX_Q_STATUS = 34;
 
   protected static final int IDX_JOB_ID = 0;
@@ -100,6 +100,7 @@ public abstract class AbstractJobRowMapper {
   protected static final int IDX_ENCRYPTED_PAYLOAD = 52;
   protected static final int IDX_Q_CLAIM_SEQ = 53;
   protected static final int IDX_ROW_VERSION = 54;
+  protected static final int IDX_EXECUTION_TARGET = 55;
 
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
   private static final JsonMapConverter JSON_MAP_CONVERTER = new JsonMapConverter();
@@ -132,6 +133,7 @@ public abstract class AbstractJobRowMapper {
     JobEntity j = new JobEntity();
     UUID jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
     j.setId(jobId);
+    j.setExecutionTarget((String) row[IDX_EXECUTION_TARGET]);
     j.setRowVersion(
         row[IDX_ROW_VERSION] == null ? null : ((Number) row[IDX_ROW_VERSION]).intValue());
     // Surfaces are decrypted in place; decryption is marker-driven, so an unencrypted (unframed)

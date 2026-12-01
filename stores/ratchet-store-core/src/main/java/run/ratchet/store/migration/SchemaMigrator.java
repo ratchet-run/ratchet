@@ -751,7 +751,13 @@ public final class SchemaMigrator {
     connection.setAutoCommit(false);
     try {
       boolean batch = dialect.executesMigrationAsBatch();
-      List<String> statements = batch ? List.of(script.sql()) : splitStatements(script.sql());
+      List<String> statements;
+      if (script.sql().lines().findFirst().orElse("").equals(JobTagMigration.DIRECTIVE)) {
+        JobTagMigration.migrate(connection);
+        statements = List.of();
+      } else {
+        statements = batch ? List.of(script.sql()) : splitStatements(script.sql());
+      }
       for (String sql : statements) {
         try (Statement statement = connection.createStatement()) {
           boolean hasResults = statement.execute(sql);

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <!-- Independent consumer. The runner selects the Ratchet version and one store per process. -->
+  <groupId>run.ratchet.testing</groupId>
+  <artifactId>upgrade-rehearsal</artifactId>
+  <version>1</version>
+  <properties>
+    <ratchet.version>0.5.0</ratchet.version>
+    <ratchet.starter>ratchet-spring-boot-starter</ratchet.starter>
+    <ratchet.store>ratchet-store-postgresql</ratchet.store>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>3.5.16</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>${ratchet.starter}</artifactId>
+      <version>${ratchet.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>${ratchet.store}</artifactId>
+      <version>${ratchet.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-logging</artifactId>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <id>jdbc-driver</id>
+      <activation>
+        <property><name>driver.artifact</name></property>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>${driver.group}</groupId>
+          <artifactId>${driver.artifact}</artifactId>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

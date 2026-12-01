@@ -24,7 +24,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +35,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 
 /** Unicode storage and exact comparison of string keys. */
@@ -41,6 +44,31 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   @AfterEach
   void cleanupUnicodeKeys() {
     cleanupStore();
+  }
+
+  /**
+   * Raw fixture write representing a pre-0.6.0 lock owner, bypassing current store normalization.
+   */
+  protected void verifyStoredKeyPreflight(Consumer<String> setLockOwner, Runnable offlineCheck) {
+    store().upsertHeartbeat("worker", Instant.now());
+    assertTrue(lockStore().tryLock("gate", Duration.ofMinutes(1), "worker"));
+    setLockOwner.accept("\u3000worker\u2028");
+    var failure = assertThrows(SchemaMigrationException.class, () -> store().validateStoredKeys());
+    assertTrue(failure.getMessage().contains("scheduler_lock.owner_node"));
+    assertTrue(failure.getMessage().contains("\\u3000worker\\u2028"));
+    assertThrows(SchemaMigrationException.class, () -> store().validateStoredKeys());
+    assertThrows(SchemaMigrationException.class, offlineCheck::run);
+    // Java strip deliberately keeps NBSP. The preflight must use the same rule.
+    setLockOwner.accept("\u00a0worker\u00a0");
+    offlineCheck.run();
+    // Simultaneous first clean starts must both succeed and durably record completion.
+    var first = CompletableFuture.runAsync(() -> store().validateStoredKeys());
+    var second = CompletableFuture.runAsync(() -> store().validateStoredKeys());
+    CompletableFuture.allOf(first, second).join();
+    // Raw writes simulate an operator bypass after upgrade. Restarts read the completed marker.
+    setLockOwner.accept(" dirty ");
+    store().validateStoredKeys();
+    assertThrows(SchemaMigrationException.class, offlineCheck::run);
   }
 
   @Test

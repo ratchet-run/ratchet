@@ -42,7 +42,6 @@ import run.ratchet.ri.core.internal.Poller;
 import run.ratchet.ri.core.internal.PollerWakeupListener;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
-import run.ratchet.spi.NodeIdentityProvider;
 
 /**
  * Verifies the onStartup()/onRuntimeStart() split added to defer engine start on build-time-CDI
@@ -135,7 +134,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
         mock(LogPurgeTimer.class),
         mock(PollerWakeupListener.class),
         executors,
-        mock(NodeIdentityProvider.class),
+        () -> "test-node",
         mock(NodeLiveness.class),
         mock(DrainController.class),
         quietOptions(),

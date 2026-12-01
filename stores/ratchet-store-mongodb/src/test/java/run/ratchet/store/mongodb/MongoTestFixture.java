@@ -75,7 +75,8 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
   // serverSelectionTimeout converts any future overload into a fast MongoTimeoutException
   // instead of a 10-minute deadlock.
   private static final ThreadLocal<AtomicInteger> COMMAND_COUNT = new ThreadLocal<>();
-  private static final ThreadLocal<Consumer<String>> COMMAND_OBSERVER = new ThreadLocal<>();
+  private static final ThreadLocal<Consumer<CommandStartedEvent>> COMMAND_OBSERVER =
+      new ThreadLocal<>();
 
   private static final MongoClient CLIENT;
 
@@ -101,7 +102,7 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
                       count.incrementAndGet();
                     }
                     var observer = COMMAND_OBSERVER.get();
-                    if (observer != null) observer.accept(event.getCommandName());
+                    if (observer != null) observer.accept(event);
                   }
                 })
             .applyConnectionString(new ConnectionString(MONGO.getConnectionString()))
@@ -159,6 +160,10 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
   }
 
   <T> T observeCommands(Consumer<String> observer, Supplier<T> work) {
+    return observeCommandEvents(event -> observer.accept(event.getCommandName()), work);
+  }
+
+  <T> T observeCommandEvents(Consumer<CommandStartedEvent> observer, Supplier<T> work) {
     COMMAND_OBSERVER.set(observer);
     try {
       return work.get();

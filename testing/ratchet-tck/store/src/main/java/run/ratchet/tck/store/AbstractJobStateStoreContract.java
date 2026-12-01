@@ -284,6 +284,15 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
     assertEquals(0, stateStore().getState(job.getId(), "ns-two").orElseThrow().version());
   }
 
+  @Test
+  void namespacesRequireMatchingCaseAndAccents() {
+    var job = persist(newPendingJob());
+    stateStore().initState(job.getId(), "Café", "{}");
+    assertTrue(stateStore().getState(job.getId(), "Café").isPresent());
+    assertTrue(stateStore().getState(job.getId(), "CAFÉ").isEmpty());
+    assertTrue(stateStore().getState(job.getId(), "Cafe").isEmpty());
+  }
+
   // ---- Encryption posture ----
 
   @Test
