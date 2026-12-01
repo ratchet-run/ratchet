@@ -26,17 +26,23 @@ import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.jboss.logging.Logger;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.StoredKeyCheck;
+import run.ratchet.store.migration.TagStripReport;
 
 /** Checks stored keys and records successful startup verification in the migration collection. */
 public final class MongoStoredKeyCheck {
@@ -144,13 +150,68 @@ public final class MongoStoredKeyCheck {
     }
   }
 
+  private static void scanTagOwners(
+      MongoDatabase database,
+      BiConsumer<TagStripReport.Owner, List<String>> receiver,
+      BiConsumer<TagStripReport.Owner, String> malformed) {
+    var collections = database.listCollectionNames().into(new HashSet<>());
+    for (String name : List.of("scheduler_job", "scheduler_recurring_job")) {
+      if (!collections.contains(name))
+        throw new IllegalStateException("Missing Ratchet collection " + name);
+      boolean recurring = name.equals("scheduler_recurring_job");
+      try (var cursor =
+          database
+              .getCollection(name, BsonDocument.class)
+              .find(Filters.exists("tags"))
+              .projection(new Document("tags", 1))
+              .iterator()) {
+        while (cursor.hasNext()) {
+          var doc = cursor.next();
+          String id = new BsonDocument("_id", doc.get("_id")).toJson();
+          var owner = new TagStripReport.Owner(recurring ? "master" : "job", id, recurring);
+          var value = doc.get("tags");
+          if (!value.isArray()) {
+            malformed.accept(owner, "tags field is " + value.getBsonType());
+            continue;
+          }
+          var tags = new ArrayList<String>();
+          for (var tag : value.asArray()) {
+            if (tag.isNull()) tags.add(null);
+            else if (tag.isString()) tags.add(tag.asString().getValue());
+            else malformed.accept(owner, "tags array contains " + tag.getBsonType());
+          }
+          receiver.accept(owner, tags);
+        }
+      }
+    }
+  }
+
   /** CLI for the stopped database. The URI must name the Ratchet database. */
   public static void main(String[] args) {
     var uri = new ConnectionString(System.getenv("RATCHET_PREFLIGHT_MONGODB_URI"));
     if (uri.getDatabase() == null)
       throw new IllegalArgumentException("MongoDB URI must specify the Ratchet database");
     try (var client = MongoClients.create(uri)) {
-      validate(client.getDatabase(uri.getDatabase()), client::startSession);
+      var database = client.getDatabase(uri.getDatabase());
+      if (args.length > 0) {
+        if (!"--tag-report".equals(args[0]))
+          throw new IllegalArgumentException("Expected --tag-report");
+        var primary =
+            database
+                .withReadPreference(ReadPreference.primary())
+                .withReadConcern(ReadConcern.MAJORITY);
+        var election = requireWritablePrimary(primary);
+        boolean review =
+            TagStripReport.inspect(
+                (receiver, malformed) -> scanTagOwners(primary, receiver, malformed),
+                Arrays.copyOfRange(args, 1, args.length),
+                System.out);
+        if (!Objects.equals(election, requireWritablePrimary(primary)))
+          throw new IllegalStateException("MongoDB primary changed; rerun tag preflight");
+        if (review) throw new IllegalStateException("Tag preflight requires operator review");
+        return;
+      }
+      validate(database, client::startSession);
     }
     log.info("Stored keys passed the whitespace check.");
   }

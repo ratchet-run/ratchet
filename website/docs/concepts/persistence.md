@@ -73,6 +73,60 @@ verification pending. Allow time to
 scan retained history during the upgrade. The offline command always scans the 0.5.0 data
 regardless of the checkpoint. Custom stores can implement this gate in `NodeStore.validateStoredKeys()`.
 
+### Preview a proposed change to tag matching
+
+The optional tag report compares stored tags with Java `strip().toLowerCase(Locale.ROOT)`.
+Run it against a stopped database, using the JDBC or MongoDB environment variables documented
+above and a read-only account. SQL needs SELECT access to `scheduler_job_tag`, `scheduler_job`
+and `scheduler_recurring_job`. MongoDB needs permission to list collections and read the two
+live collections on the primary. Use the classpath containing this diagnostic and its driver.
+Pass the literal include and exclude settings for one worker configuration at a time. For example:
+
+```sh
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.migration.SqlStoredKeyCheck postgresql --tag-report --require-tag GPU --exclude-tag slow
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.mongodb.MongoStoredKeyCheck --tag-report --require-tag GPU --exclude-tag slow
+```
+
+For other SQL stores, replace `postgresql` with `mysql`, `oracle` or `sqlserver`. Repeat
+`--require-tag` or `--exclude-tag` for each configured value. Omitting the flags inventories
+stored data only. The report cannot discover deployment settings. Keep writers stopped throughout. The first pass finds affected spellings, then a second pass
+collects their memberships if the first pass or supplied filters produce findings.
+
+`CLEAN` with exit code zero means the scanned memberships and supplied configuration need
+no review under this proposal. `REVIEW` exits nonzero. A connection, schema
+or output error also exits nonzero and makes the report incomplete. Output uses tab-separated
+records; strings are quoted, with whitespace, controls and non-ASCII UTF-16 units escaped.
+`MEMBERSHIP` lists the owner kind, ID, stored value and proposed value, including already
+canonical counterparts. `LEGACY_LOOKUP` adds the old application spelling before the proposed
+value. `WORKER_FILTER` lists the require/exclude setting, its input, its old and proposed spelling.
+
+- `SAME_OWNER_COLLISION` means two stored spellings on one owner would share a key.
+  `CROSS_OWNER_SPELLINGS` means the group includes distinct owners and spellings. Compare
+  their membership lines before deciding whether to merge placement groups or rename them
+  distinctly. A required tag can broaden placement and an exclusion can narrow it.
+- For one node with both require and exclude settings, `WORKER_OVERLAP` shows how many
+  required alternatives are excluded under each rule (`NONE`, `PARTIAL` or `ALL`).
+  Requiring `gpu` and excluding U+3000 followed by `gpu` becomes `NONE → ALL`:
+  `WORKER_NEWLY_UNMATCHABLE` means even future jobs cannot satisfy the proposed filter.
+  Adding `cpu` to that requirement gives `NONE → PARTIAL`. CPU-only jobs can still match;
+  jobs carrying the excluded GPU tag cannot. The report identifies newly, previously and
+  no-longer excluded alternatives. `WORKER_ALREADY_UNMATCHABLE` identifies a preexisting
+  conflict; unchanged overlap alone does not make the migration report exit nonzero.
+- `NEW_ANNOTATION_MARKER` means a master would newly receive `recurring-annotation`. Check its
+  registration provenance. Orphan cleanup can archive such a master if its business key is
+  absent from registration and its creation time predates the cleanup cutoff.
+- `MALFORMED_TAG_FIELD` identifies the owner and BSON type of a non-array field or non-string
+  element. The check continues with the remaining owners.
+- `EMPTY`, `INVALID_NULL`, `CONTROL` and `OVERWIDTH_UTF16` identify live values requiring
+  individual review, including width or control risks in otherwise unchanged spellings. The corresponding worker settings are marked `EMPTY_WORKER_FILTER`,
+  `CONTROL_WORKER_FILTER` or `OVERWIDTH_WORKER_FILTER`. Width is the portable 64-unit limit. Do not drop an empty worker
+  requirement, which could convert a restricted worker into an unfiltered one.
+
+This command reports to standard output. It performs no migration and writes no checkpoint.
+All archive display strings are left alone; comma-separated archive text cannot recover the
+original tag boundaries. How to reconcile ambiguous placement groups and marker provenance
+remains an operator decision before any future migration.
+
 ## Terminal event outbox
 
 `scheduler_event_outbox` is a table (or MongoDB collection) holding typed terminal event
