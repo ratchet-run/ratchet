@@ -44,7 +44,7 @@ final class MysqlNodeLockOperations implements SqlOperations.NodeLocks {
   @Override
   public boolean tryLock(String name, Duration ttl, String nodeId) {
     /*
-     * MysqlJobStoreImpl runs both statements in one REQUIRES_NEW transaction. The no-op
+     * SqlJobStoreImpl runs both statements in one REQUIRES_NEW transaction. The no-op
      * upsert takes an exclusive record lock even when another node owns the lease. Only
      * the conditional UPDATE decides ownership; upsert counts depend on CLIENT_FOUND_ROWS.
      */

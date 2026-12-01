@@ -21,17 +21,30 @@ import java.util.ServiceLoader;
 public final class SqlDialects {
   private SqlDialects() {}
 
-  public static SqlDialectProvider requireSingle(ClassLoader loader) {
-    var providers =
-        ServiceLoader.load(
-                SqlDialectProvider.class,
-                loader == null ? SqlDialectProvider.class.getClassLoader() : loader)
-            .stream()
-            .toList();
+  public static SqlDialectProvider requireSingle(Class<?> anchor) {
+    var context = Thread.currentThread().getContextClassLoader();
+    var layer = anchor.getModule().getLayer();
+    // A public factory can be called from a child ModuleLayer without changing the caller's
+    // context loader. That loader cannot enumerate the child's installed service providers.
+    var services =
+        layer != null && !visibleFrom(anchor, context)
+            ? ServiceLoader.load(layer, SqlDialectProvider.class)
+            : ServiceLoader.load(
+                SqlDialectProvider.class, context == null ? anchor.getClassLoader() : context);
+    var providers = services.stream().toList();
     if (providers.size() != 1)
       throw new IllegalStateException(
           "Ratchet requires exactly one SQL dialect; found "
               + providers.stream().map(p -> p.type().getName()).sorted().toList());
     return providers.get(0).get();
+  }
+
+  private static boolean visibleFrom(Class<?> anchor, ClassLoader loader) {
+    if (loader == null) return false;
+    try {
+      return Class.forName(anchor.getName(), false, loader) == anchor;
+    } catch (ClassNotFoundException absent) {
+      return false;
+    }
   }
 }

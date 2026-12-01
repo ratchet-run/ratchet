@@ -1064,7 +1064,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
     Objects.requireNonNull(options, "options");
     Objects.requireNonNull(metrics, "metricsCollector");
     var store = new SqlJobStoreImpl(() -> em, metrics, options);
-    var installed = SqlDialects.requireSingle(Thread.currentThread().getContextClassLoader());
+    var installed = SqlDialects.requireSingle(expectedProvider);
     if (!expectedProvider.equals(installed.getClass())) {
       throw new IllegalStateException(
           "Ratchet factory requires "
@@ -1078,7 +1078,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @PostConstruct
   void initialize() {
-    initialize(SqlDialects.requireSingle(Thread.currentThread().getContextClassLoader()));
+    initialize(SqlDialects.requireSingle(SqlJobStoreImpl.class));
   }
 
   private void initialize(SqlDialectProvider installed) {

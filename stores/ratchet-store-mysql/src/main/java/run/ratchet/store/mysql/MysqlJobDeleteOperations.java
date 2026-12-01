@@ -140,7 +140,7 @@ final class MysqlJobDeleteOperations {
 
   int deleteDlqOlderThan(Instant cutoff) {
     /*
-     * Transaction contract: this method is reached through MysqlJobStoreImpl's REQUIRED boundary.
+     * Transaction contract: this method is reached through SqlJobStoreImpl's REQUIRED boundary.
      * The reservation cleanup and cold-row delete must commit or roll back together.
      */
     try {
