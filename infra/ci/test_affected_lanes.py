@@ -307,6 +307,39 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
+    def test_shared_maven_cache_keys_include_the_managed_server_inventory(self):
+        keys = {}
+        workflows = REPO / '.github/workflows'
+        for workflow in workflows.glob('*.yml'):
+            for number, line in enumerate(workflow.read_text().splitlines(), 1):
+                if line.strip().startswith('key: m2-shared-'):
+                    keys[f'{workflow.name}:{number}'] = line.strip()
+        self.assertTrue(keys)
+        self.assertEqual(len(set(keys.values())), 1, keys)
+        self.assertIn("'infra/ci/affected_lanes.py'", next(iter(keys.values())))
+
+    def test_published_compatibility_cache_matches_staged_jars(self):
+        module = REPO / "testing/ratchet-version-compatibility"
+        pom = read_pom(module / "pom.xml")
+        version = pom.findtext("properties/ratchet.compatibility.baseline")
+        execution = pom.find(".//execution[id='stage-published-compatibility-baseline']")
+        self.assertIsNotNone(execution)
+        paths = []
+        for item in execution.findall("configuration/artifactItems/artifactItem"):
+            self.assertEqual(item.findtext("version"), "${ratchet.compatibility.baseline}")
+            group = item.findtext("groupId").replace(".", "/")
+            artifact = item.findtext("artifactId")
+            self.assertEqual(item.findtext("type", "jar"), "jar")
+            self.assertIsNone(item.find("classifier"))
+            paths.append(f"{group}/{artifact}/{version}/{artifact}-{version}.jar")
+        manifest = []
+        for line in (module / "published.sha256").read_text().splitlines():
+            digest, path = line.split()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            manifest.append(path)
+        self.assertTrue(paths, "The compatibility fixture must stage published JARs")
+        self.assertCountEqual(paths, manifest)
+
     def test_store_ignore_invariants(self):
         pom = read_pom(REPO / 'integrations/ratchet-spring-boot/ratchet-spring-boot-autoconfigure-jpa/pom.xml')
         deps = {d.findtext('artifactId'): d for d in pom.findall('dependencies/dependency')}
