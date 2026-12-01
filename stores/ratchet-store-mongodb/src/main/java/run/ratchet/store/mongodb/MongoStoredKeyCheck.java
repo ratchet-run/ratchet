@@ -34,11 +34,14 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.bson.Document;
 import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.StoredKeyCheck;
 
 /** Checks stored keys and records successful startup verification in the migration collection. */
 public final class MongoStoredKeyCheck {
+  private static final Logger log = Logger.getLogger(MongoStoredKeyCheck.class);
+
   private MongoStoredKeyCheck() {}
 
   private static final String WHITESPACE =
@@ -149,6 +152,6 @@ public final class MongoStoredKeyCheck {
     try (var client = MongoClients.create(uri)) {
       validate(client.getDatabase(uri.getDatabase()), client::startSession);
     }
-    System.out.println("Stored keys passed the whitespace check.");
+    log.info("Stored keys passed the whitespace check.");
   }
 }

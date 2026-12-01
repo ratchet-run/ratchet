@@ -27,9 +27,12 @@ import java.util.Properties;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.jboss.logging.Logger;
 
 /** Checks persisted key spellings offline on 0.5.0 and once at startup after migration. */
 public final class SqlStoredKeyCheck {
+  private static final Logger log = Logger.getLogger(SqlStoredKeyCheck.class);
+
   private SqlStoredKeyCheck() {}
 
   public enum Dialect {
@@ -186,6 +189,6 @@ public final class SqlStoredKeyCheck {
         DriverManager.getConnection(System.getenv("RATCHET_PREFLIGHT_JDBC_URL"), properties)) {
       validatePreviousRelease(c, Dialect.valueOf(args[0].toUpperCase(Locale.ROOT)));
     }
-    System.out.println("0.5.0 stored keys passed the whitespace check.");
+    log.info("0.5.0 stored keys passed the whitespace check.");
   }
 }
