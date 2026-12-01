@@ -19,9 +19,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Priority;
-import jakarta.annotation.Resource;
 import jakarta.enterprise.context.Dependent;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.Extension;
+import jakarta.enterprise.inject.spi.ProcessObserverMethod;
 import jakarta.inject.Inject;
 import jakarta.interceptor.AroundInvoke;
 import jakarta.interceptor.Interceptor;
@@ -30,6 +32,8 @@ import jakarta.transaction.TransactionSynchronizationRegistry;
 import jakarta.transaction.Transactional;
 import jakarta.transaction.Transactional.TxType;
 import jakarta.transaction.UserTransaction;
+import javax.naming.InitialContext;
+import javax.naming.NamingException;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.Test;
@@ -48,49 +52,77 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   public static WebArchive deployment() {
     String db = System.getProperty("ratchet.test.db.type", "mysql");
     String server = System.getProperty("testsuite.profile", "wildfly-managed");
-    return RatchetArchiveBuilder.create()
-        .addRatchetDependencies(server, db)
-        .addClasses(
-            CdiStoreTransactionProbe.class,
-            SqlStoreTransactionInventory.class,
-            SqlStoreTransactionInventory.Pin.class,
-            SqlStoreCompletionTransaction.class,
-            LifecycleProbe.class,
-            Required.class,
-            RequiresNew.class,
-            Mandatory.class)
-        .addStoreInfrastructure()
-        .addBeansXml()
-        .build()
-        .addAsResource(SqlStoreTransactionInventory.RESOURCE);
+    WebArchive archive =
+        RatchetArchiveBuilder.create()
+            .addRatchetDependencies(server, db)
+            .addClasses(
+                CdiStoreTransactionProbe.class,
+                SqlStoreTransactionInventory.class,
+                SqlStoreTransactionInventory.Pin.class,
+                SqlStoreCompletionTransaction.class,
+                LifecycleProbe.class,
+                Required.class,
+                RequiresNew.class,
+                Mandatory.class)
+            .addStoreInfrastructure()
+            .addBeansXml()
+            .build()
+            .addAsResource(SqlStoreTransactionInventory.RESOURCE);
+    if (server.equals("glassfish-managed")) {
+      archive
+          .addClass(StoreOnlyDeployment.class)
+          .addAsServiceProvider(Extension.class, StoreOnlyDeployment.class);
+    }
+    return archive;
   }
 
   @Inject JobStore store;
   @Inject Instance<LifecycleProbe> lifecycle;
-  @Resource UserTransaction userTransaction;
-
-  @Resource(lookup = "java:comp/TransactionSynchronizationRegistry")
-  TransactionSynchronizationRegistry transactions;
+  @Inject UserTransaction userTransaction;
 
   private static String database() {
     return System.getProperty("ratchet.test.db.type", "mysql");
   }
 
-  private CdiStoreTransactionProbe probe() {
-    return new CdiStoreTransactionProbe(store, transactions);
+  private static TransactionSynchronizationRegistry registry() throws NamingException {
+    return InitialContext.doLookup("java:comp/TransactionSynchronizationRegistry");
+  }
+
+  private CdiStoreTransactionProbe probe() throws NamingException {
+    return new CdiStoreTransactionProbe(store, registry());
+  }
+
+  /**
+   * GlassFish creates application interceptors against a component naming context. During the
+   * scheduler's context-initialization observer that context is still absent. In this test WAR,
+   * leave the SQL store proxy's first use to the test request. The ordinary lifecycle deployments
+   * continue starting their workers on context initialization.
+   */
+  public static class StoreOnlyDeployment implements Extension {
+    void omitWorkerStartup(@Observes ProcessObserverMethod<?, ?> event) {
+      var method = event.getAnnotatedMethod().getJavaMember();
+      if (method
+              .getDeclaringClass()
+              .getName()
+              .equals("run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle")
+          && method.getName().equals("onStartup")) {
+        event.veto();
+      }
+    }
   }
 
   @Dependent
   public static class LifecycleProbe {
-    @Resource(lookup = "java:comp/TransactionSynchronizationRegistry")
-    TransactionSynchronizationRegistry registry;
-
     Object onConstruction;
 
     @PostConstruct
     @Transactional(TxType.NOT_SUPPORTED)
     void initialize() {
-      onConstruction = registry.getTransactionKey();
+      try {
+        onConstruction = registry().getTransactionKey();
+      } catch (NamingException e) {
+        throw new IllegalStateException(e);
+      }
     }
   }
 
@@ -108,7 +140,7 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   }
 
   @Test
-  void completionSelfCallsJoinTheOwner() {
+  void completionSelfCallsJoinTheOwner() throws NamingException {
     probe().checkCompletion(userTransaction);
   }
 
