@@ -156,6 +156,30 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void executionTargetClaimsCompareDistinctSpellingsAfterStripping() {
+    forDistinctKeys(
+        (first, second) -> {
+          var firstJob = newPendingJob();
+          firstJob.setExecutionTarget(first);
+          var secondJob = newPendingJob();
+          secondJob.setExecutionTarget(second);
+          var firstId = persist(firstJob).getId();
+          var secondId = persist(secondJob).getId();
+
+          var claimed =
+              store()
+                  .claimNextBatchOptimized(
+                      JobExecutionType.SINGLE,
+                      2,
+                      "node",
+                      NodeTagFilter.NONE,
+                      ExecutionTargetFilter.matching(List.of("\u3000" + second + "\u3000"), false));
+          assertEquals(List.of(secondId), claimed.stream().map(claim -> claim.id()).toList());
+          assertEquals(JobStatus.PENDING, store().findById(firstId).orElseThrow().getStatus());
+        });
+  }
+
+  @Test
   void unicodeSignalKeyRoundTripsAndWakesJob() {
     var signals = signalStore();
     var job = newPendingJob();
