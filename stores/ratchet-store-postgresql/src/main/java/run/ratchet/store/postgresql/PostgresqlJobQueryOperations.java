@@ -37,6 +37,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -52,7 +53,7 @@ import run.ratchet.store.util.RowValues;
  * same result set. See MySQL counterpart for column-mapping details; the PostgreSQL projection is
  * identical in structure.
  */
-final class PostgresqlJobQueryOperations {
+final class PostgresqlJobQueryOperations implements SqlOperations.Queries {
 
   /*
    * Keep this builder dialect-local. It mirrors the MySQL builder in shape, but the common-looking
@@ -327,7 +328,7 @@ final class PostgresqlJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
     int safeLimit = Math.min(limit, MAX_RESULT_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
@@ -374,7 +375,7 @@ final class PostgresqlJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     boolean archive = useArchive(filter);
     List<Object> params = new ArrayList<>();
     String sql;

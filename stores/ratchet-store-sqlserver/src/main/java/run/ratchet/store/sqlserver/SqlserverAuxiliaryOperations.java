@@ -39,19 +39,16 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class SqlserverAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -884,5 +881,11 @@ final class SqlserverAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(SqlserverAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
+    return findConditionsByParentJobId(parentJobId);
   }
 }

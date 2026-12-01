@@ -29,10 +29,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
-import run.ratchet.store.spi.LockStore;
-import run.ratchet.store.spi.NodeStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class OracleNodeLockOperations implements NodeStore, LockStore {
+final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
 
   private static final int MAX_INACTIVE_NODES = 1000;
 

@@ -60,6 +60,7 @@ module run.ratchet.api {
 
   // Key validation is shared by the RI and the bundled store implementations.
   exports run.ratchet.spi.internal to
+      run.ratchet.store.sql,
       run.ratchet.ri,
       run.ratchet.store.core,
       run.ratchet.store.mongodb,

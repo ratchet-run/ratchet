@@ -803,6 +803,14 @@ jobs:
             -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository" \
             -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
             -pl "$consumer" -am "${profiles[@]}" verify
+      - name: Check conflicting SQL stores in the packaged Boot consumer
+        if: matrix.store == 'postgresql' && matrix.java == 21 && startsWith(matrix.boot, '4.') && matrix.provider == 'default'
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
+          -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql -Pmultiple-sql-dialects
+          -pl :sql-consumer -am -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+          -Dit.test=MultipleSqlDialectsIT -Dfailsafe.failIfNoSpecifiedTests=false verify
       - name: Warm the cache for every store
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.java == 21 && matrix.provider == 'default'
         env:

@@ -66,30 +66,18 @@ public final class CdiStoreTransactionProbe {
         : null;
   }
 
-  private Class<?> composite(String database) throws ClassNotFoundException {
-    String vendor =
-        switch (database) {
-          case "mysql" -> "Mysql";
-          case "oracle" -> "Oracle";
-          case "postgresql" -> "Postgresql";
-          case "mssql", "sqlserver" -> "Sqlserver";
-          default -> throw new AssertionError("Unknown SQL dialect " + database);
-        };
-    var composite = SqlStoreTransactionInventory.composite(vendor);
+  private Class<?> composite() throws ClassNotFoundException {
+    var composite = SqlStoreTransactionInventory.composite();
     assertTrue(composite.isInstance(store), composite::getName);
     return composite;
   }
 
-  public void checkLifecycle(
-      String database, UserTransaction user, Supplier<Object> constructionTransaction)
+  public void checkLifecycle(UserTransaction user, Supplier<Object> constructionTransaction)
       throws Exception {
-    var composite = composite(database);
-    if (database.equals("mysql") || database.equals("oracle")) {
-      var callback =
-          Class.forName(composite.getName() + "Impl").getDeclaredMethod("checkIsolationLevel");
-      assertNotNull(callback.getAnnotation(PostConstruct.class));
-      assertEquals(TxType.NOT_SUPPORTED, callback.getAnnotation(Transactional.class).value());
-    }
+    var composite = composite();
+    var callback = Class.forName(composite.getName() + "Impl").getDeclaredMethod("initialize");
+    assertNotNull(callback.getAnnotation(PostConstruct.class));
+    assertNull(callback.getAnnotation(Transactional.class));
     user.begin();
     try {
       Object caller = registry.getTransactionKey();
@@ -120,8 +108,8 @@ public final class CdiStoreTransactionProbe {
         });
   }
 
-  public void checkBindings(String database, UserTransaction user) throws Exception {
-    var pins = SqlStoreTransactionInventory.pins(composite(database));
+  public void checkBindings(UserTransaction user) throws Exception {
+    var pins = SqlStoreTransactionInventory.pins(composite());
     user.begin();
     try {
       var caller = registry.getTransactionKey();
@@ -156,8 +144,8 @@ public final class CdiStoreTransactionProbe {
     assertTrue(permits.getPermitRetryDelay("unconfigured-boundary-probe") >= 0);
   }
 
-  public void checkRollbackExceptions(String database, UserTransaction user) throws Exception {
-    var composite = composite(database);
+  public void checkRollbackExceptions(UserTransaction user) throws Exception {
+    var composite = composite();
     for (var pin : SqlStoreTransactionInventory.pins(composite).values()) {
       if (!pin.method().getName().equals("create")
           && !pin.method().getName().equals("createOrAdvance")) continue;

@@ -80,10 +80,6 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   @Inject Instance<LifecycleProbe> lifecycle;
   @Inject UserTransaction userTransaction;
 
-  private static String database() {
-    return System.getProperty("ratchet.test.db.type", "mysql");
-  }
-
   private static TransactionSynchronizationRegistry registry() throws NamingException {
     return InitialContext.doLookup("java:comp/TransactionSynchronizationRegistry");
   }
@@ -130,7 +126,6 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   void lifecycleCallbackKeepsCallerTransaction() throws Exception {
     probe()
         .checkLifecycle(
-            database(),
             userTransaction,
             () -> {
               try (var handle = lifecycle.getHandle()) {
@@ -146,12 +141,12 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
 
   @Test
   void resolvesEveryStoreMethodInsideRealJtaBoundary() throws Exception {
-    probe().checkBindings(database(), userTransaction);
+    probe().checkBindings(userTransaction);
   }
 
   @Test
   void honorsRollbackExceptionsOnCreateAndCreateOrAdvance() throws Exception {
-    probe().checkRollbackExceptions(database(), userTransaction);
+    probe().checkRollbackExceptions(userTransaction);
   }
 
   @Interceptor
