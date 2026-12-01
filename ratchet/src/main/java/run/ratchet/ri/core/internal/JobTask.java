@@ -165,6 +165,7 @@ public class JobTask implements Callable<Void> {
   private volatile boolean bodyThrewInterrupt;
   private @Nullable JobProgressWriter progressWriter;
   private JobEntity job;
+  private RetrySleeper retrySleeper = Thread::sleep;
   private RetrySleeper counterRetrySleeper = Thread::sleep;
   private RetrySleeper terminalRetrySleeper = Thread::sleep;
   private volatile long terminalRetryBaseDelayMs = 1_000;
@@ -1189,7 +1190,7 @@ public class JobTask implements Callable<Void> {
           throw failure;
         }
         try {
-          Thread.sleep(
+          retrySleeper.sleep(
               ThreadLocalRandom.current()
                   .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
         } catch (InterruptedException interrupted) {
@@ -1235,7 +1236,7 @@ public class JobTask implements Callable<Void> {
           if (!JobSuccessFinalizer.isTransientStoreFailure(failure)) throw failure;
           if (retry == TRANSIENT_STORE_TRIES) throw failure;
           try {
-            Thread.sleep(
+            retrySleeper.sleep(
                 ThreadLocalRandom.current()
                     .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
           } catch (InterruptedException interrupted) {
@@ -1282,7 +1283,7 @@ public class JobTask implements Callable<Void> {
         }
         if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
         try {
-          Thread.sleep(5000);
+          retrySleeper.sleep(5000);
         } catch (InterruptedException interrupted) {
           workerInterrupted = true;
           continue;
@@ -2700,7 +2701,7 @@ public class JobTask implements Callable<Void> {
       return false;
     }
     try {
-      Thread.sleep((25L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(26));
+      retrySleeper.sleep((25L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(26));
       return true;
     } catch (InterruptedException interrupted) {
       workerInterrupted = true;
@@ -2719,6 +2720,12 @@ public class JobTask implements Callable<Void> {
   @FunctionalInterface
   interface RetrySleeper {
     void sleep(long ms) throws InterruptedException;
+  }
+
+  void setRetrySleeper(RetrySleeper sleeper) {
+    retrySleeper = sleeper;
+    counterRetrySleeper = sleeper;
+    terminalRetrySleeper = sleeper;
   }
 
   void setCounterRetrySleeper(RetrySleeper sleeper) {

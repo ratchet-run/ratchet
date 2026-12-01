@@ -105,7 +105,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   private final JobStateFlusher jobStateFlusher;
   private final PayloadSerializer payloadSerializer;
   private final PollerScheduler pollerScheduler;
-  private final Clock clock;
+  private final ExecutionTiming timing;
   private final PreExecutionArgResolver argResolver;
   private final Object submissionLock = new Object();
   private final AtomicBoolean acceptingExecutions = new AtomicBoolean(true);
@@ -139,7 +139,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     this.jobStateFlusher = null;
     this.payloadSerializer = null;
     this.pollerScheduler = null;
-    this.clock = null;
+    this.timing = ExecutionTiming.system(null);
     this.argResolver = null;
   }
 
@@ -284,6 +284,60 @@ public class DefaultJobExecutorService implements JobExecutorService {
       JobStateFlusher jobStateFlusher,
       Clock clock,
       RatchetOptions options) {
+    this(
+        ExecutionTiming.system(clock),
+        argResolver,
+        poolRegistry,
+        timeoutHandler,
+        executorProvider,
+        jobStore,
+        resourcePermitService,
+        postExecutionHandler,
+        nodeIdProvider,
+        executionObserver,
+        preExecutionValidator,
+        payloadInvoker,
+        jobTransaction,
+        successFinalizer,
+        retryPolicy,
+        resilienceStrategy,
+        errorSanitizer,
+        pollerScheduler,
+        jobLoggerFactory,
+        resultPersistenceStrategy,
+        authorizationPolicy,
+        payloadSerializer,
+        afterCommitRegistrar,
+        jobStateFlusher,
+        options);
+  }
+
+  DefaultJobExecutorService(
+      ExecutionTiming timing,
+      PreExecutionArgResolver argResolver,
+      PoolRegistry poolRegistry,
+      JobTimeoutHandler timeoutHandler,
+      ExecutorProvider executorProvider,
+      JobStore jobStore,
+      ResourcePermitService resourcePermitService,
+      PostExecutionHandler postExecutionHandler,
+      NodeIdentityProvider nodeIdProvider,
+      ExecutionObserver executionObserver,
+      PreExecutionValidator preExecutionValidator,
+      JobPayloadInvoker payloadInvoker,
+      JobTransaction jobTransaction,
+      JobSuccessFinalizer successFinalizer,
+      RetryPolicy retryPolicy,
+      ResilienceStrategy resilienceStrategy,
+      ErrorSanitizer errorSanitizer,
+      PollerScheduler pollerScheduler,
+      JobLoggerFactory jobLoggerFactory,
+      ResultPersistenceStrategy resultPersistenceStrategy,
+      JobAuthorizationPolicy authorizationPolicy,
+      PayloadSerializer payloadSerializer,
+      AfterCommitRegistrar afterCommitRegistrar,
+      JobStateFlusher jobStateFlusher,
+      RatchetOptions options) {
     this.poolRegistry = poolRegistry;
     this.timeoutHandler = timeoutHandler;
     int parallelism =
@@ -294,21 +348,25 @@ public class DefaultJobExecutorService implements JobExecutorService {
         new OutcomeWriteRetries(
             parallelism,
             () -> executorProvider.getReleaseExecutor(),
-            () -> executorProvider.getScheduledExecutor());
+            () -> executorProvider.getScheduledExecutor(),
+            timing.ticker());
     this.holdReleases =
-        new HeldKeyReleases(parallelism, jobStore, () -> executorProvider.getReleaseExecutor());
+        new HeldKeyReleases(
+            parallelism, jobStore, () -> executorProvider.getReleaseExecutor(), timing.ticker());
     this.permitReleases =
         new PermitReleases(
             parallelism,
             resourcePermitService,
             () -> executorProvider.getReleaseExecutor(),
-            () -> executorProvider.getScheduledExecutor());
+            () -> executorProvider.getScheduledExecutor(),
+            timing.ticker());
     this.claimReschedules =
         new ClaimReschedules(
             parallelism,
             jobStore,
             () -> executorProvider.getReleaseExecutor(),
-            () -> executorProvider.getScheduledExecutor());
+            () -> executorProvider.getScheduledExecutor(),
+            timing.ticker());
     this.executorProvider = executorProvider;
     this.jobStore = jobStore;
     this.resourcePermitService = resourcePermitService;
@@ -329,7 +387,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     this.afterCommitRegistrar = afterCommitRegistrar;
     this.jobStateFlusher = jobStateFlusher;
     this.payloadSerializer = payloadSerializer;
-    this.clock = clock;
+    this.timing = timing;
     this.options = options;
     this.argResolver = argResolver;
   }
@@ -344,7 +402,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   @Override
   public ExecutionResult execute(JobEntity job, String poolName) {
-    Instant executionStartTime = effective().instant();
+    Instant executionStartTime = timing.clock().instant();
     JobExecutionType jobType = job.getJobType();
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
     Runnable release = permitRelease(jobType, poolName, handlesRef);
@@ -377,7 +435,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   @Override
   public ExecutionResult execute(JobClaimDto claim, String poolName) {
-    Instant executionStartTime = effective().instant();
+    Instant executionStartTime = timing.clock().instant();
     JobExecutionType jobType = claim.jobType();
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
     Runnable release = permitRelease(jobType, poolName, handlesRef);
@@ -479,9 +537,9 @@ public class DefaultJobExecutorService implements JobExecutorService {
    */
   @Override
   public boolean awaitIdle(Duration timeout) throws InterruptedException {
-    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    long deadlineNanos = timing.nanoTime() + timeout.toNanos();
     while (!activeFutures.isEmpty()) {
-      long remainingNanos = deadlineNanos - System.nanoTime();
+      long remainingNanos = deadlineNanos - timing.nanoTime();
       if (remainingNanos <= 0) {
         break;
       }
@@ -492,7 +550,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         break;
       }
       boolean exited = snapshot.awaitRunnerExit(Math.min(remainingNanos, 50_000_000L));
-      if (!exited && System.nanoTime() >= deadlineNanos) {
+      if (!exited && timing.nanoTime() >= deadlineNanos) {
         break;
       }
     }
@@ -513,16 +571,16 @@ public class DefaultJobExecutorService implements JobExecutorService {
       }
     }
 
-    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-    while (!activeFutures.isEmpty() && System.nanoTime() < deadlineNanos) {
-      long remainingNanos = deadlineNanos - System.nanoTime();
+    long deadlineNanos = timing.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (!activeFutures.isEmpty() && timing.nanoTime() < deadlineNanos) {
+      long remainingNanos = deadlineNanos - timing.nanoTime();
       if (remainingNanos <= 0) {
         break;
       }
       try {
         boolean exited =
             activeFutures.iterator().next().awaitRunnerExit(Math.min(remainingNanos, 10_000_000L));
-        if (!exited && System.nanoTime() >= deadlineNanos) {
+        if (!exited && timing.nanoTime() >= deadlineNanos) {
           break;
         }
       } catch (InterruptedException e) {
@@ -580,9 +638,10 @@ public class DefaultJobExecutorService implements JobExecutorService {
             permitReleases,
             claimReschedules,
             outcomeRetries,
-            effective(),
+            timing.clock(),
             argResolver,
             options);
+    task.setRetrySleeper(timing.sleeper());
     task.configureConnectionPoolWarning(connectionPoolSize, poolRegistry);
     return task;
   }
@@ -635,10 +694,6 @@ public class DefaultJobExecutorService implements JobExecutorService {
       }
       throw new RejectedExecutionException("Job executor could not accept task", e);
     }
-  }
-
-  private Clock effective() {
-    return clock != null ? clock : Clock.systemUTC();
   }
 
   private volatile Runnable idleNotification = () -> {};
@@ -700,7 +755,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     }
 
     private boolean awaitRunnerExit(long timeoutNanos) throws InterruptedException {
-      return runnerExited.await(timeoutNanos, TimeUnit.NANOSECONDS);
+      return timing.waitForExit().await(runnerExited, timeoutNanos);
     }
 
     private void markRunnerExited() {

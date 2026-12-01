@@ -163,6 +163,7 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.tck.api.ManualScheduler;
 
 @ExtendWith(MockitoExtension.class)
 class JobTaskTest {
@@ -7104,6 +7105,8 @@ class JobTaskTest {
   private JobAttemptControl assertNoChargeRescheduleRetries(
       boolean superseded, boolean circuitOpen, boolean exhausted) throws Exception {
     jobTask = newJobTaskWithTimeoutHandler(null);
+    ManualScheduler scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     JobEntity job = createTestJob();
     job.setResourceName("gpu");
     job.setBusinessKey("held-key");
@@ -7140,6 +7143,7 @@ class JobTaskTest {
               any(), anyLong(), anyString(), any(), anyInt(), any(), any(), any(), any()))
           .thenReturn(true);
     jobTask.call();
+    Assertions.assertTrue(scheduler.nanoTime() >= Duration.ofMillis(20).toNanos());
 
     String reason =
         circuitOpen
