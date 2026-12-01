@@ -156,15 +156,15 @@ way with their own store and driver artifacts.
 
 ## Netty dependency alignment
 
-Quarkus 3.20.6.2 manages Netty 4.1.130.Final. The Ratchet Quarkus extension tests this platform with
+Quarkus 3.20.6.2 manages Netty 4.1.130.Final. Ratchet 0.6.0 was tested on this platform with
 Netty 4.1.138.Final, which includes the
 [upstream security fixes](https://github.com/netty/netty/releases/tag/netty-4.1.138.Final),
 and Brotli4j 1.23.0. Native builds need the matching Brotli4j Java and native libraries
 and Ratchet's conditional SSL compatibility code; a Netty-only override is insufficient.
 
-An application's dependency management takes precedence over library dependencies. On Quarkus
-3.20.6.2, import `ratchet-quarkus-parent` at the same version as your Ratchet extension before the
-Quarkus platform BOM to use the Netty and Brotli4j versions tested together.
+An application's dependency management takes precedence over library dependencies. Import
+`ratchet-quarkus-parent` before the Quarkus platform BOM, using the same version as your Ratchet
+extension. Each Ratchet release sets its own dependency versions.
 
 ```xml
 <dependencyManagement>
