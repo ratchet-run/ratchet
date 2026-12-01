@@ -37,10 +37,10 @@ database and run the following command.
 java -cp "$RATCHET_CLASSPATH" run.ratchet.store.mongodb.MongoStoredKeyCheck
 ```
 
-On failure, diagnostics show up to 20 affected field values with their original and stripped
-spellings. Whitespace is printed as Unicode escapes. Long values are abbreviated to their first
-and last 32 code points. Check both spellings and all references with writers
-stopped. Two node IDs or lock names can refer to different owners even when stripping gives them
+On failure, the check samples up to 10 matching rows per table or collection and reports up to
+20 distinct field values overall with their original and stripped spellings. Whitespace is printed
+as Unicode escapes. Long values are abbreviated to their first and last 32 code points. Check
+both spellings and all references with writers stopped. Two node IDs or lock names can refer to different owners even when stripping gives them
 the same spelling. Decide which identity and references to preserve. For waiting signals, reconcile
 the key with signal producers. For execution targets, reconcile the targets with worker
 configuration. Use the database's exact comparison to select each original value, update dependent
@@ -56,8 +56,9 @@ requires read and upsert access to `scheduler_store_migration` to record the che
 MongoDB checks the writable replica-set primary or uses a `mongos` router to read from shard
 primaries. A directly connected secondary rejects the preflight. The check reads local data, then
 verifies it at majority read concern in the same causally consistent session. The check uses the
-configured MongoDB client timeout while waiting for majority replication. Startup records the checkpoint with majority write concern. Later starts
-read the checkpoint. A failed check leaves verification pending. Allow time to
+configured MongoDB client timeout while waiting for majority replication. Startup records the
+checkpoint with majority write concern. Later starts read the checkpoint. A failed check leaves
+verification pending. Allow time to
 scan retained history during the upgrade. The offline command always scans the 0.5.0 data
 regardless of the checkpoint. Custom stores can implement this gate in `NodeStore.validateStoredKeys()`.
 

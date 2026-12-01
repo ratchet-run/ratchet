@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 
 /**
@@ -219,6 +221,89 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
   void deliverSignalByKey_noMatch_returnsZero() {
     int count = deliverSignalByKey("no-such-key", null, null, Instant.now());
     assertEquals(0, count);
+  }
+
+  @Test
+  void signalTimeoutChargesOnlyTheObservedWaitOnce() {
+    var waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey("approval");
+    var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    waiting.setSignalTimeout(now.minusSeconds(10));
+    var id = persist(waiting).getId();
+    var scanned =
+        signalStore().findTimedOutSignalJobs(now, 32).stream()
+            .filter(j -> id.equals(j.getId()))
+            .findFirst()
+            .orElseThrow();
+    int version = scanned.getVersion();
+    assertFalse(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 1, version));
+    assertTrue(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 0, version));
+    assertFalse(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 0, version));
+    assertEquals(0, signalStore().deliverSignalById(id, null, null, null, null, null, now, null));
+    var result = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, result.getStatus());
+    assertEquals(1, result.getAttempts());
+    assertEquals(now, result.getScheduledTime());
+    assertEquals("timeout", result.getLastError());
+  }
+
+  @Test
+  void obsoleteSignalTimeoutDoesNotChargeARunningClaimOrANewerWait() {
+    var waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey("approval");
+    var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    waiting.setSignalTimeout(now.minusSeconds(10));
+    var id = persist(waiting).getId();
+    JobEntity scanned =
+        signalStore().findTimedOutSignalJobs(now, 32).stream()
+            .filter(j -> id.equals(j.getId()))
+            .findFirst()
+            .orElseThrow();
+    int oldVersion = scanned.getVersion();
+    var terminal = timeoutPlan(scanned, scanned.getAttempts());
+    assertEquals(1, signalStore().deliverSignalById(id, null, null, null, null, null, now, null));
+    assertTrue(store().tryPickUpJob(id, "current-owner"));
+    assertFalse(store().retryWaitingAfterSignalTimeout(id, "stale", now, 0, oldVersion));
+    assertFalse(store().commitCompletion(terminal).committed());
+    var running = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.RUNNING, running.getStatus());
+    assertEquals("current-owner", running.getPickedBy());
+    assertEquals(0, running.getAttempts());
+
+    assertTrue(store().compareAndSwapStatus(id, JobStatus.RUNNING, JobStatus.WAITING, null));
+    assertFalse(store().retryWaitingAfterSignalTimeout(id, "stale", now, 0, oldVersion));
+    assertFalse(store().commitCompletion(terminal).committed());
+    var nextWait = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.WAITING, nextWait.getStatus());
+    assertEquals(0, nextWait.getAttempts());
+    assertFalse(store().commitCompletion(timeoutPlan(nextWait, 1)).committed());
+    assertTrue(store().commitCompletion(timeoutPlan(nextWait, 0)).committed());
+    assertEquals(JobStatus.FAILED, store().findById(id).orElseThrow().getStatus());
+  }
+
+  private static JobCompletionPlan timeoutPlan(JobEntity waiting, int expectedAttempts) {
+    return new JobCompletionPlan(
+        waiting.getId(),
+        JobStatus.WAITING,
+        JobStatus.FAILED,
+        null,
+        null,
+        "signal timeout",
+        expectedAttempts + 1,
+        null,
+        Instant.now(),
+        null,
+        null,
+        null,
+        null,
+        List.of(),
+        null,
+        expectedAttempts,
+        List.of(),
+        UUID.randomUUID(),
+        waiting.getVersion());
   }
 
   @Test

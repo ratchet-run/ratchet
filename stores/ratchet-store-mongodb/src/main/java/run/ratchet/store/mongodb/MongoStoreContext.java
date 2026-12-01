@@ -17,6 +17,8 @@ package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
@@ -43,6 +45,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.ConstraintDetector;
 import run.ratchet.store.context.AbstractStoreContext;
@@ -67,6 +70,11 @@ final class MongoStoreContext extends AbstractStoreContext {
       List.of("SINGLE", "BATCH_CHILD", "CHAIN_STEP", "WORKFLOW_BRANCH");
   static final List<String> ACTIVE_STATUSES = List.of("PENDING", "RUNNING", "PAUSED", "WAITING");
   static final List<String> TERMINAL_STATUSES = List.of("SUCCEEDED", "FAILED", "CANCELED");
+
+  /** Job documents predating a counter read as zero in DocumentMapper. */
+  static Bson matchesCounter(String field, int expected) {
+    return expected == 0 ? or(eq(field, 0), exists(field, false)) : eq(field, expected);
+  }
 
   private final Supplier<ClientSession> sessions;
   private final MongoDatabase database;

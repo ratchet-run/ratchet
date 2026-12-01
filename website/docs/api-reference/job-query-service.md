@@ -60,6 +60,8 @@ for (JobSummary job : page.items()) {
 
 `JobFilter` fields are optional. A `null` field means "do not constrain this dimension." Vararg filters such as `statuses()` and `types()` ignore empty argument lists, so a UI can safely pass zero selected statuses to mean "all statuses."
 
+For nonblank filter values, the service uses the same spelling as submission. It applies `String.trim()` to `businessKey`, `idempotencyKey`, and `resourceName`, and `String.strip()` to the node id in `pickedBy`. These values preserve case. Tags are trimmed and lowercased with `Locale.ROOT`.
+
 With `includeArchived(true)`, sorting and cursor pagination use the same effective values across retained jobs and archives. In SQL stores, terminal jobs no longer retain their live queue row: their `scheduledTime` falls back to execution start time, then creation time. Archival records that effective value as `originalScheduledTime`; it cannot reconstruct a scheduled time already removed with the queue row.
 For archived and purged keys, use [`IdempotencyKeyLookup.findIdempotencyKeyHolder`](./job-scheduler-service#idempotency-key-lookup); `JobFilter.idempotencyKey` searches live jobs only.
 
@@ -193,7 +195,7 @@ String nextCursor = failedJobs.nextCursor();
 
 ## Authorization
 
-The reference implementation applies the configured `JobAuthorizationPolicy` to single-job reads. List queries are scoped by `JobAuthorizationPolicy.filterForPrincipal()` before they reach the store.
+The reference implementation applies the configured `JobAuthorizationPolicy` to single-job reads. List queries are scoped by `JobAuthorizationPolicy.filterForPrincipal()` before they reach the store. The policy receives the normalized filter. The service also normalizes any keys or tags the policy adds, so a policy tag of `Team-A` matches the stored tag `team-a`.
 
 ```java
 public JobFilter filterForPrincipal(JobFilter filter, String principal) {

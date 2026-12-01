@@ -421,7 +421,22 @@ final class MongoJobLifecycleOperations
       Instant newScheduledTime,
       int attempts,
       @Nullable Long expectedClaimSeq) {
-    return reschedule(id, error, newScheduledTime, attempts, expectedClaimSeq, false);
+    Bson filter =
+        fenced(and(eq(ID, id), in(STATUS, List.of("RUNNING", "WAITING"))), expectedClaimSeq);
+    return reschedule("schedule_retry", filter, error, newScheduledTime, attempts);
+  }
+
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    Bson filter =
+        and(
+            eq(ID, id),
+            eq(STATUS, "WAITING"),
+            MongoStoreContext.matchesCounter(ATTEMPTS, expectedAttempts),
+            MongoStoreContext.matchesCounter(VERSION, expectedVersion));
+    return reschedule(
+        "retry_waiting_after_signal_timeout", filter, error, scheduledTime, expectedAttempts + 1);
   }
 
   @Override
@@ -431,30 +446,27 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
-    return reschedule(id, reason, scheduledTime, expectedAttempts, claimSeq, true);
+    Bson filter =
+        and(
+            eq(ID, id),
+            eq(STATUS, "RUNNING"),
+            eq(ATTEMPTS, expectedAttempts),
+            eq(CLAIM_SEQ, claimSeq));
+    return reschedule("release_claim", filter, reason, scheduledTime, null);
   }
 
   private boolean reschedule(
-      UUID id,
+      String operation,
+      Bson filter,
       String error,
       Instant newScheduledTime,
-      int attempts,
-      @Nullable Long expectedClaimSeq,
-      boolean release) {
+      @Nullable Integer attempts) {
     return booleanMutation(
-        release ? "release_claim" : "schedule_retry",
+        operation,
         () -> {
           try (ClientSession session = ctx.startSession()) {
             return session.withTransaction(
                 () -> {
-                  Bson filter =
-                      fenced(
-                          and(
-                              eq(ID, id),
-                              release
-                                  ? and(eq(STATUS, "RUNNING"), eq(ATTEMPTS, attempts))
-                                  : in(STATUS, List.of("RUNNING", "WAITING"))),
-                          expectedClaimSeq);
                   Document job =
                       ctx.jobs()
                           .find(session, filter)
@@ -481,7 +493,7 @@ final class MongoJobLifecycleOperations
                   updates.add(set(STATUS, paused ? "PAUSED" : "PENDING"));
                   updates.add(set(PAUSED_FROM_STATUS, paused ? "PENDING" : null));
                   updates.add(set(SCHEDULED_TIME, DocumentMapper.toDate(newScheduledTime)));
-                  if (!release) {
+                  if (attempts != null) {
                     updates.add(set(ATTEMPTS, attempts));
                   }
                   updates.add(set(LAST_ERROR, error));

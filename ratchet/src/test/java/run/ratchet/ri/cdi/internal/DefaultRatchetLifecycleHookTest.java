@@ -19,7 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -56,7 +55,6 @@ import run.ratchet.ri.core.internal.Poller;
 import run.ratchet.ri.core.internal.PollerWakeupListener;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
-import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.SchedulerLifecycleHook;
 import run.ratchet.store.migration.SchemaInitializationException;
 
@@ -150,7 +148,7 @@ class DefaultRatchetLifecycleHookTest {
             mock(LogPurgeTimer.class),
             mock(PollerWakeupListener.class),
             executorProviderWithScheduler(),
-            mock(NodeIdentityProvider.class),
+            () -> "test-node",
             liveness,
             mock(DrainController.class),
             quietOptions(),
@@ -302,7 +300,7 @@ class DefaultRatchetLifecycleHookTest {
             logPurgeTimer,
             pollerWakeupListener,
             provider,
-            mock(NodeIdentityProvider.class),
+            () -> "test-node",
             liveness,
             mock(DrainController.class),
             RatchetOptions.defaults(),
@@ -318,8 +316,8 @@ class DefaultRatchetLifecycleHookTest {
     verify(liveness, never()).startHeartbeat(any());
     verify(pollerWakeupListener).init();
     // The start-up permit and hold clean-ups are not scheduled services, so they still run.
-    verify(orphanRecoveryTimer).cleanupOwnPermitsAtStartup(isNull());
-    verify(orphanRecoveryTimer).releaseOwnBusinessKeyHoldsAtStartup(isNull());
+    verify(orphanRecoveryTimer).cleanupOwnPermitsAtStartup("test-node");
+    verify(orphanRecoveryTimer).releaseOwnBusinessKeyHoldsAtStartup("test-node");
     verifyNoMoreInteractions(orphanRecoveryTimer);
     verifyNoInteractions(
         poller,
@@ -344,7 +342,7 @@ class DefaultRatchetLifecycleHookTest {
         mock(LogPurgeTimer.class),
         mock(PollerWakeupListener.class),
         executorProviderWithScheduler(),
-        mock(NodeIdentityProvider.class),
+        () -> "test-node",
         mock(NodeLiveness.class),
         mock(DrainController.class),
         quietOptions(),
@@ -366,7 +364,7 @@ class DefaultRatchetLifecycleHookTest {
         mock(LogPurgeTimer.class),
         mock(PollerWakeupListener.class),
         executorProviderWithScheduler(),
-        mock(NodeIdentityProvider.class),
+        () -> "test-node",
         mock(NodeLiveness.class),
         mock(DrainController.class),
         quietOptions(),

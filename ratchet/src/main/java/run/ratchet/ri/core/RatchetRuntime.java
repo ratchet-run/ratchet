@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.internal.NodeIdNormalizer;
 import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.core.internal.BatchRecoveryTimer;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
@@ -142,6 +143,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     if (started) {
       return;
     }
+    String nodeId = NodeIdNormalizer.normalize(nodeIdentityProvider.getNodeId());
     ScheduledExecutorService durableExecutor = null;
     if (options.events().durable()) {
       if (durable == null)
@@ -176,8 +178,8 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
       // run before permit cleanup and polling, so its previous claims and permits are reclaimed
       // before new work starts. The periodic heartbeat is the first scheduled service to start.
       nodeLiveness.init();
-      orphanRecoveryTimer.cleanupOwnPermitsAtStartup(nodeIdentityProvider.getNodeId());
-      orphanRecoveryTimer.releaseOwnBusinessKeyHoldsAtStartup(nodeIdentityProvider.getNodeId());
+      orphanRecoveryTimer.cleanupOwnPermitsAtStartup(nodeId);
+      orphanRecoveryTimer.releaseOwnBusinessKeyHoldsAtStartup(nodeId);
 
       ScheduledExecutorService scheduledExecutor =
           options.events().durable() ? durableExecutor : resolveScheduledExecutorForStartup();

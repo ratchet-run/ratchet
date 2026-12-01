@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
@@ -467,7 +468,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.POSTGRESQL,
         id -> id,
         dependency ->
             em.createNativeQuery(
@@ -545,6 +546,13 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }
@@ -574,6 +582,11 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   @Override
   public int cancelRecurringJobsByTag(String tag) {
     return recurringJobs.cancelRecurringJobsByTag(tag);
+  }
+
+  @Override
+  public int cancelRecurringJobsByApplicationTag(String tag, UnaryOperator<String> normalize) {
+    return recurringJobs.cancelRecurringJobsByApplicationTag(tag, normalize);
   }
 
   @Override
@@ -1100,7 +1113,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
     archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
     auxiliary = new PostgresqlAuxiliaryOperations(ctx);
     signals = new PostgresqlSignalOperations(ctx);
-    recurringJobs = new PostgresqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new PostgresqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new PostgresqlExtensionOperations(ctx);
   }
 

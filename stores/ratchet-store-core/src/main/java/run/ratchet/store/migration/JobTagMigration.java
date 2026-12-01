@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import run.ratchet.api.Incubating;
-import run.ratchet.api.internal.TagNormalizer;
+import run.ratchet.spi.internal.TagNormalizer;
 
 /** The 0.6.0 data migration for tags shared by executable jobs and recurring masters. */
 @Incubating

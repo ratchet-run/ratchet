@@ -464,7 +464,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.MYSQL,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -539,6 +539,13 @@ class MysqlJobStoreImpl implements MysqlJobStore {
       int attempts,
       @Nullable Long expectedClaimSeq) {
     return lifecycle.scheduleJobRetry(id, error, newScheduledTime, attempts, expectedClaimSeq);
+  }
+
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
   }
 
   @Override
@@ -1099,7 +1106,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
     archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new MysqlAuxiliaryOperations(ctx);
     signals = new MysqlSignalOperations(ctx);
-    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new MysqlExtensionOperations(ctx);
   }
 

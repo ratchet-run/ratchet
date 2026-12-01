@@ -25,7 +25,7 @@ import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.internal.BusinessKeyNormalizer;
-import run.ratchet.api.internal.TagNormalizer;
+import run.ratchet.spi.internal.TagNormalizer;
 
 /** {@inheritDoc} */
 public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
