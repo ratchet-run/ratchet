@@ -127,9 +127,10 @@ class TransactionalCheckpointPoolPressureIT extends BaseRatchetIT {
             .id();
     expected.put(id, key);
     try (Reservations reservations = new Reservations()) {
+      assertTrue(attempt.inside.await(30, TimeUnit.SECONDS), "Job did not reach the pressure gate");
       reservations.reserve(
           threadFactory, probe, sessionQuery(TestRuntimeConfig.dbType()), poolSize - 1);
-      // Submission can use more than one connection. Only checkpoint work runs under pressure.
+      // Keep one session available from the first checkpoint unit through terminal completion.
       attempt.release.countDown();
       await()
           .atMost(Duration.ofSeconds(25))
