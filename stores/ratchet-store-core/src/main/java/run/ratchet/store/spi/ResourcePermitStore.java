@@ -177,9 +177,9 @@ public interface ResourcePermitStore {
   int getPermitRetryDelay(String resource);
 
   /**
-   * Reads one stored limit by name; empty when there is none. Does not apply validation rules. Name
-   * matching follows the store's key comparison, which may ignore case. Transaction attribute:
-   * {@code REQUIRED}, the store's class-level boundary.
+   * Reads one stored limit by its normalized, case-sensitive name. Returns empty when no limit
+   * matches. The scheduler supplies the resource name in normal form and this lookup applies no
+   * validation. Transaction attribute: {@code REQUIRED}, the store's class-level boundary.
    */
   Optional<ResourceLimit> findResourceLimit(String name);
 
