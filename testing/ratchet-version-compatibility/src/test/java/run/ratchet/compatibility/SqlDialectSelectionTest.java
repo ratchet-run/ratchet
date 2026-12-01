@@ -18,6 +18,7 @@ package run.ratchet.compatibility;
 import static org.junit.jupiter.api.Assertions.*;
 
 import jakarta.persistence.EntityManager;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.nio.file.Files;
@@ -55,7 +56,7 @@ class SqlDialectSelectionTest {
     var deployment =
         new ClassLoader(previous) {
           @Override
-          public Enumeration<URL> getResources(String name) throws java.io.IOException {
+          public Enumeration<URL> getResources(String name) throws IOException {
             return name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider")
                 ? Collections.enumeration(List.of(descriptor))
                 : super.getResources(name);

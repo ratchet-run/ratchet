@@ -50,6 +50,8 @@ import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import run.ratchet.spring.boot.autoconfigure.internal.jpa.RatchetJpaAotSettings;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.sql.api.SqlJobStore;
+import run.ratchet.store.sql.api.SqlJobStoreImpl;
 
 class RatchetJpaAotProcessorTest {
   @Test
@@ -100,14 +102,13 @@ class RatchetJpaAotProcessorTest {
             RuntimeHintsPredicates.resource()
                 .forResource("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"))
         .accepts(hints);
-    assertThat(hints.reflection().getTypeHint(run.ratchet.store.sql.api.SqlJobStoreImpl.class))
-        .isNotNull();
+    assertThat(hints.reflection().getTypeHint(SqlJobStoreImpl.class)).isNotNull();
     assertThat(hints.proxies().jdkProxyHints().map(proxy -> proxy.getProxiedInterfaces()))
         .anySatisfy(
             interfaces ->
                 assertThat(interfaces)
                     .containsExactly(
-                        TypeReference.of(run.ratchet.store.sql.api.SqlJobStore.class),
+                        TypeReference.of(SqlJobStore.class),
                         TypeReference.of("org.springframework.aop.SpringProxy"),
                         TypeReference.of("org.springframework.aop.framework.Advised"),
                         TypeReference.of("org.springframework.core.DecoratingProxy")));

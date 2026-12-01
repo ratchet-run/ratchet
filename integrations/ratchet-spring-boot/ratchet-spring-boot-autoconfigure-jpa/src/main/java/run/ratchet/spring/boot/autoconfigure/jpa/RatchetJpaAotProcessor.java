@@ -35,6 +35,7 @@ import run.ratchet.spring.boot.autoconfigure.internal.AotResources;
 import run.ratchet.spring.boot.autoconfigure.internal.jpa.RatchetJpaAotSettings;
 import run.ratchet.spring.boot.autoconfigure.internal.jpa.RatchetJpaMappings;
 import run.ratchet.store.schema.RatchetJpaModel;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 /** Compiles SQL metadata without obtaining a DataSource or starting the persistence provider. */
 public final class RatchetJpaAotProcessor implements BeanFactoryInitializationAotProcessor {
@@ -114,7 +115,7 @@ public final class RatchetJpaAotProcessor implements BeanFactoryInitializationAo
       }
       // The target implementation and inherited interfaces supply transaction attributes and
       // default capability methods. Register the exact ordered interface list used by ProxyFactory.
-      Class<?> store = run.ratchet.store.sql.api.SqlJobStore.class;
+      Class<?> store = SqlJobStore.class;
       registerStore(hints, store);
       hints
           .resources()
