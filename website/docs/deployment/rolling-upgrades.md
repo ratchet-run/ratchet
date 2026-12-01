@@ -65,7 +65,7 @@ record, then resume the 0.5.0 fleet.
 
 ### Storage changes
 
-The final SQL migrations for 0.6.0 are **V023 on MySQL, V021 on SQL Server, and V020 on
+The final SQL migrations for 0.6.0 are **V024 on MySQL, V022 on SQL Server, and V020 on
 PostgreSQL and Oracle**.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
@@ -186,6 +186,14 @@ For MongoDB, the supplied bootstrap script provisions an empty database. On a po
 database, run the store initializer with writers stopped so it migrates surviving one-off jobs
 and recurring masters before recording the tag marker. Check the migration markers and indexes
 before enabling validation-only startup. See the [collection setup procedure](./mongodb.md#collection-setup).
+
+### Apply exact principal and extension comparisons
+
+After the tag migration, apply MySQL V024 or SQL Server V022 before restarting workers. These
+migrations make case and accents significant in caller principals, extension property keys and
+values, and extension state namespaces. Allow time to rebuild the affected tables or indexes.
+See the [MySQL migration details](./mysql.md#principal-and-extension-comparisons) and
+[SQL Server migration details](./sqlserver.md#principal-and-extension-comparisons).
 
 ## Upgrade from 0.4.0 to 0.5.0
 

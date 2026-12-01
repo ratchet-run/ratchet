@@ -21,3 +21,4 @@ V020__canceled_claim_seq.sql
 V021__exact_string_keys.sql
 V022__completion_token.sql
 V023__normalize_job_tags.sql
+V024__exact_extension_and_principal_comparisons.sql
