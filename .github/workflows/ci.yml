@@ -770,7 +770,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-jdk17-format-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-
             m2-spring-boot-consumer-${{ runner.os }}-
@@ -784,6 +784,15 @@ jobs:
           -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
           -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-store-${{ matrix.store }}
           -Pgithub -am install
+      # The writer stages on Java 17 and verifies on Java 21. Spotless resolves a
+      # different removeUnusedImports formatter on each JVM at execution time.
+      - name: Warm Spring consumer formatting on Java 17
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.java == 21 && matrix.provider == 'default'
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
+          -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql
+          -pl :sql-consumer -am spotless:check
       - uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
