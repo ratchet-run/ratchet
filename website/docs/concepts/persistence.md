@@ -43,6 +43,11 @@ New singleton lease and startup action names reject ISO control characters. Held
 their original names for renewal, owner-scoped release and cleanup. When releasing an older
 startup lease, pass the original action name. The coordinator adds its usual `startup:` prefix.
 
+The scheduler builders select `platform` or `virtual`. Integrations authoring target names with
+`KeyRule.EXECUTION_TARGET.normalize` must supply a name without ISO control characters.
+For an existing target, `normalizeForLookup` accepts its historical spelling. Claims and
+cluster wake-ups preserve embedded controls, so an older target can still be matched exactly.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database

@@ -45,7 +45,7 @@ public enum KeyRule {
   LOCK_NAME("Lock name", 128),
   /** Required, stripped signal key. New waits reject ISO control characters. */
   SIGNAL_KEY("Signal key", 255),
-  /** Required, stripped name of an explicit execution target. */
+  /** Required, stripped name of an explicit execution target. New names reject ISO controls. */
   EXECUTION_TARGET("Execution target", 64);
 
   private final String label;
@@ -92,9 +92,7 @@ public enum KeyRule {
         yield printableAscii(key);
       }
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
-        if (this == SIGNAL_KEY || this == NODE_ID || this == LOCK_NAME) {
-          rejectControls(value);
-        }
+        rejectControls(value);
         String key = requiredStripped(value);
         if (this == NODE_ID && key.length() > maxLength) {
           throw new IllegalArgumentException(

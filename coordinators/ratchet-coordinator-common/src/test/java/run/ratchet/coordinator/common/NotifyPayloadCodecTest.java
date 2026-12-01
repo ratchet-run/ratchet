@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeIdentity;
 import run.ratchet.coordinator.common.internal.NotifyPayloadCodec;
+import run.ratchet.spi.JobWakeupHint;
 
 class NotifyPayloadCodecTest {
 
@@ -72,6 +73,14 @@ class NotifyPayloadCodecTest {
     assertEquals("virtual", decoded.executionTarget());
     assertEquals(node, decoded.node());
     assertEquals(JobPriority.HIGH, decoded.priority());
+  }
+
+  @Test
+  void receivesLegacyTargetFromVersionTwoEnvelope() {
+    String json = "{\"v\":2,\"node\":\"nodeA\",\"prio\":\"HIGH\",\"target\":\"Ops\\tQueue\"}";
+    NotifyPayload decoded = codec.decode(json);
+    var hint = new JobWakeupHint(decoded.priority(), decoded.node(), decoded.executionTarget());
+    assertEquals("Ops\tQueue", hint.executionTarget());
   }
 
   @Test
