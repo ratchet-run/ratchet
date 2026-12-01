@@ -114,6 +114,19 @@ class DefaultJobBuilderTest {
   }
 
   @Test
+  void overwidthSignalWaitPreservesExistingConfiguration() {
+    var builder = newBuilder();
+    var timeout = Duration.ofMinutes(1);
+    String maximum = "x".repeat(255);
+    builder.awaitSignal(" " + maximum + " ", timeout);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.awaitSignal(maximum + "x", timeout.plusMinutes(1)));
+    assertEquals(maximum, builder.awaitSignalKey());
+    assertEquals(timeout, builder.awaitSignalTimeout());
+  }
+
+  @Test
   void newSignalWaitRejectsControlsWithoutReplacingAnExistingKey() {
     var builder = newBuilder();
     var timeout = Duration.ofMinutes(1);

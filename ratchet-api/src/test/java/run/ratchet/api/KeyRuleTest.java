@@ -113,12 +113,20 @@ class KeyRuleTest {
   }
 
   @Test
-  void nodeWidthCountsUtf16UnitsWhileOtherUnicodeWidthsDescribeStorage() {
+  void signalWidthCountsStrippedUtf16UnitsOnlyForNewWaits() {
+    String maximum = "😀".repeat(127) + "x";
+    String historical = "😀".repeat(128);
+    assertEquals(maximum, KeyRule.SIGNAL_KEY.normalize("\u3000" + maximum + "\u3000"));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalize(historical));
+    assertEquals(historical, KeyRule.SIGNAL_KEY.normalizeForLookup(historical));
+  }
+
+  @Test
+  void nodeWidthCountsUtf16UnitsWhileLockAndTargetWidthsDescribeStorage() {
     String maximum = "😀".repeat(32);
     assertEquals(maximum, KeyRule.NODE_ID.normalize(" " + maximum + " "));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalize(maximum + "A"));
-    for (var rule :
-        new KeyRule[] {KeyRule.LOCK_NAME, KeyRule.SIGNAL_KEY, KeyRule.EXECUTION_TARGET}) {
+    for (var rule : new KeyRule[] {KeyRule.LOCK_NAME, KeyRule.EXECUTION_TARGET}) {
       String overwidth = "A".repeat(rule.maxLength() + 1);
       assertEquals(overwidth, rule.normalize(overwidth));
     }

@@ -21,16 +21,17 @@ key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
 `trim()` and root-locale lowercasing. It retains U+3000 around an otherwise nonblank tag and
 preserves distinct composed and decomposed Unicode spellings.
 
-Business keys, idempotency keys, partition keys, resource names and configured node IDs enforce
-their width in Java. Existing tag, lock, signal and execution-target inputs can reach the store
-with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
+Business keys, idempotency keys, partition keys, resource names, configured node IDs and new
+signal waits enforce their width in Java. Existing tag, lock and execution-target inputs can reach
+the store with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
 New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
-a tab or newline at either end. Other surrounding Unicode whitespace is still stripped. To
-deliver a signal to an existing wait that contains a control character, use its original key
+a tab or newline at either end. After stripping other surrounding Unicode whitespace, the key
+can contain up to 255 UTF-16 code units. Each supplementary character counts as two units. To
+deliver a signal to an older wait with a longer key or a control character, use its original key
 with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
-preserves embedded control characters in historical keys.
+accepts historical keys of any length and preserves embedded control characters.
 
 ### Check the stopped database before migration
 
