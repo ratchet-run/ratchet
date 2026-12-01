@@ -1,0 +1,152 @@
+name: SQL composite managed matrix (verification only)
+
+on:
+  push:
+    branches: [verify/sql-composite-managed-559]
+
+permissions:
+  contents: read
+
+env:
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+  # Retry Maven Central throttling (429 and 503) up to 8 times in every Maven call, and log the
+  # Maven version. Resolver 1 (Maven 3.9) reads the connector key and Resolver 2 (Maven 3.10
+  # and later) reads the transport key; each ignores the other's.
+  MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    outputs:
+      integration: ${{ steps.select.outputs.integration }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 0c37ad94a08c3c5a315a7043c3b53b46b071cf4f
+      - id: select
+        run: python3 infra/ci/affected_lanes.py --full
+
+  integration-test:
+    needs: inventory
+    runs-on: ubuntu-latest
+    # The slowest healthy cell finishes well under 30 minutes; a wedged
+    # container deploy otherwise burns the full 6-hour default before the
+    # runner kills it.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Matrix rows are defined in infra/ci/affected_lanes.py.
+        # Oracle covers the server matrix; ojdbc stays test-scoped and the
+        # gvenzl container supplies the database.
+        include: ${{ fromJSON(needs.inventory.outputs.integration) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 0c37ad94a08c3c5a315a7043c3b53b46b071cf4f
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      # Only the server zip differs from the shared dependency cache. Version keys
+      # avoid re-uploading it for unrelated pom edits; srv-dist- stays outside m2-
+      # so other jobs cannot restore a distribution as their dependency cache.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-shared-
+      - name: Select the server distribution cache
+        id: dist
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          case "$SERVER" in
+            wildfly-managed)
+              dir=org/wildfly/wildfly-dist
+              version=$(sed -n 's:.*<wildfly.version>\(.*\)</wildfly.version>.*:\1:p' pom.xml)
+              ;;
+            wildfly-ee11-managed)
+              dir=org/wildfly/wildfly-dist
+              version=$(sed -n 's:.*<wildfly.version>\(.*\)</wildfly.version>.*:\1:p' testing/ratchet-testsuite/pom.xml)
+              ;;
+            payara-managed)
+              dir=fish/payara/distributions/payara
+              version=$(sed -n 's:.*<payara.version>\(.*\)</payara.version>.*:\1:p' pom.xml)
+              ;;
+            payara-ee11-managed)
+              dir=fish/payara/distributions/payara
+              version=$(sed -n 's:.*<payara7.version>\(.*\)</payara7.version>.*:\1:p' pom.xml)
+              ;;
+            glassfish-managed)
+              dir=org/glassfish/main/distributions/glassfish
+              version=$(sed -n 's:.*<glassfish.version>\(.*\)</glassfish.version>.*:\1:p' pom.xml)
+              ;;
+            # OpenLiberty and its EE 11 variant share one distribution cache.
+            openliberty-managed|openliberty-ee11-managed)
+              dir=io/openliberty/openliberty-runtime
+              version=$(sed -n 's:.*<openliberty.version>\(.*\)</openliberty.version>.*:\1:p' pom.xml)
+              ;;
+            *)
+              echo "::error::Unknown server: $SERVER"
+              exit 1
+              ;;
+          esac
+          if [ -z "$version" ] || [[ $version == *$'\n'* ]]; then
+            echo "::error::Expected one distribution version for $SERVER, got: '$version'"
+            exit 1
+          fi
+          echo "path=~/.m2/repository/$dir/$version" >> "$GITHUB_OUTPUT"
+          echo "key=srv-dist-${dir##*/}-$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: dist-cache
+        with:
+          path: ${{ steps.dist.outputs.path }}
+          key: ${{ steps.dist.outputs.key }}
+      - name: Integration tests (${{ matrix.server }} / ${{ matrix.database }})
+        # spotbugs.skip: the SpotBugs gate is bound to verify but runs once in the
+        # dedicated spotbugs job — skip it here so it isn't re-analyzed per matrix cell.
+        #
+        # timeout(1) fails the step (exit 124) instead of letting a wedged
+        # container deploy ride to the job-level kill, and TERMs only the
+        # Maven process — the forked JVM and the app server survive as
+        # orphans so the next step can thread-dump them.
+        #
+        # -Dtest=ZZZ_NoMatch skips surefire across the -am dependency closure:
+        # the server/database profiles only affect the testsuite ITs, so
+        # re-running every upstream module's unit tests (Testcontainers suites
+        # included) in every cell is pure redundancy — the unit-tests job
+        # already covers them. The pom ignores -Dsurefire.skip, hence the
+        # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
+        run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+      - name: Thread-dump surviving JVMs
+        if: failure()
+        run: |
+          for pid in $(jcmd -l | awk '$2 !~ /jcmd/ {print $1}'); do
+            echo "::group::jcmd ${pid} Thread.print"
+            jcmd "${pid}" VM.command_line || true
+            jcmd "${pid}" Thread.print || true
+            echo "::endgroup::"
+          done
+      - name: Upload coverage report
+        if: matrix.server == 'wildfly-managed' && matrix.database == 'mysql'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: testing/ratchet-coverage/target/site/jacoco-aggregate/
+      - name: Upload TCK conformance reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tck-conformance-reports-${{ matrix.server }}-${{ matrix.database }}
+          path: testing/ratchet-testsuite/target/tck-*-conformance-report.md
+      - name: Retain Jakarta managed test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jakarta-managed-${{ matrix.server }}-${{ matrix.database }}-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+            **/target/*.log
