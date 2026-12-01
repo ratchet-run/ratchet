@@ -24,8 +24,8 @@ Ratchet on Oracle Database 23ai.
 sqlplus ratchet/secret@//localhost:1521/FREEPDB1 \
   @stores/ratchet-store-oracle/src/main/resources/ddl/oracle-schema.sql
 
-# Or extract from the store JAR for the version you are installing
-jar xf "$RATCHET_ORACLE_STORE_JAR" ddl/oracle-schema.sql
+# Or extract from the store JAR, substituting the version you are installing
+jar xf ratchet-store-oracle-0.5.0.jar ddl/oracle-schema.sql
 sqlplus ratchet/secret@//localhost:1521/FREEPDB1 @ddl/oracle-schema.sql
 ```
 
