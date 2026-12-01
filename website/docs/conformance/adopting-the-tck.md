@@ -183,6 +183,15 @@ When at least one recognized store contract runs, the listener writes
 `target/tck-conformance-report.md`. Check the final claim in that file; running one passing
 contract is not enough, because the report marks unexecuted required contracts as `MISSING`.
 
+### Recurring occurrence placement
+
+Stores implementing `RecurringJobStore.commitRecurringExecutions` must persist the union of
+each child's supplied tags and the stored tags of its claimed master in the same transaction as
+the child insert and master advance or archival. Apply this to every catch-up child. Preserve
+each master's own tags when a batch contains multiple masters. A stale claim or failed insert
+must roll back every child and tag written by that batch. The recurring store contract exercises
+these requirements with real filtered worker claims.
+
 ### Business-key reservation contract
 
 For a job that has a business key and is not created in a terminal state, `JobCrudStore.create()` must reserve the key before writing the idempotency key or job rows. A job created in a terminal state does not reserve its key, so it can be created while another job holds that key. A held key must raise `BusinessKeyReservationConflictException` without writing anything for the losing job. The caller's transaction must remain usable. Never raise this exception after writing job data.

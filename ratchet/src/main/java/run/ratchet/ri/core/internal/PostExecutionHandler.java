@@ -349,6 +349,10 @@ public class PostExecutionHandler {
         expectedAttempts);
   }
 
+  /**
+   * The timeout source includes the attempt this failure would charge. For a signal wait, commit
+   * only if its prior attempt count and scanned queue generation still match.
+   */
   @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
   public boolean completeTimeoutFailure(
       JobEntity source,
@@ -362,7 +366,7 @@ public class PostExecutionHandler {
         cancelChain,
         cause,
         eventsBeforeDlq,
-        null);
+        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null);
   }
 
   private boolean complete(
@@ -687,13 +691,18 @@ public class PostExecutionHandler {
         workflow.dependencies(),
         expectedClaimSeq,
         expectedAttempts,
-        List.of());
+        List.of(),
+        null,
+        expectedStatus == JobStatus.WAITING && expectedAttempts != null
+            ? completed.getVersion()
+            : null);
   }
 
   static JobEntity completionSnapshot(JobEntity source, JobStatus status) {
     JobEntity snapshot = new JobEntity();
     snapshot.setId(source.getId());
     snapshot.setClaimSeq(source.getClaimSeq());
+    snapshot.setVersion(source.getVersion());
     snapshot.setStatus(status);
     snapshot.setJobType(source.getJobType());
     snapshot.setPriority(source.getPriority());

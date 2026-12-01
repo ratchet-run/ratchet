@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -156,6 +157,60 @@ public abstract class AbstractRecurringJobStoreContract {
             List.of(new RecurringExecutionPlan(claim, List.of(child), next)));
     assertTrue(jobFixture().store().findById(child.getId()).isPresent());
     assertEquals(next, recurringStore().getRecurring(id).orElseThrow().nextFire());
+
+    var staleChild = jobFixture().newPendingJob("stale-tag");
+    staleChild.setId(UuidV7Factory.create());
+    staleChild.setRecurringMasterId(id);
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            recurringStore()
+                .commitRecurringExecutions(
+                    List.of(new RecurringExecutionPlan(claim, List.of(staleChild), next))));
+    assertTrue(jobFixture().store().findById(staleChild.getId()).isEmpty());
+    assertEquals(0, tagStore().deleteTagsByJobId(staleChild.getId()));
+  }
+
+  @Test
+  void recurringCommitInheritsOnlyItsMastersTagsForEveryOccurrence() {
+    var gpu = UuidV7Factory.create();
+    var cpu = UuidV7Factory.create();
+    var due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    recurringStore().createRecurring(definition(gpu, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(cpu, "0 * * * * ?", due));
+    tagStore().insertTags(gpu, List.of("gpu", "render"));
+    tagStore().insertTags(cpu, List.of("cpu"));
+    var first = jobFixture().newPendingJob("gpu", "child-only");
+    var second = jobFixture().newPendingJob();
+    var other = jobFixture().newPendingJob();
+    first.setRecurringMasterId(gpu);
+    second.setRecurringMasterId(gpu);
+    other.setRecurringMasterId(cpu);
+    var claims = recurringStore().claimRecurringExecutions(2, "scheduler", NodeTagFilter.NONE);
+    assertEquals(2, claims.size());
+    var plans =
+        claims.stream()
+            .map(
+                claim ->
+                    claim.definition().id().equals(gpu)
+                        ? new RecurringExecutionPlan(claim, List.of(first, second), null)
+                        : new RecurringExecutionPlan(claim, List.of(other), due.plusSeconds(3600)))
+            .toList();
+    recurringStore().commitRecurringExecutions(plans);
+    var store = jobFixture().store();
+    assertEquals(
+        List.of("child-only", "gpu", "render"),
+        store.findById(first.getId()).orElseThrow().getTags().stream().sorted().toList());
+    assertEquals(
+        List.of("gpu", "render"),
+        store.findById(second.getId()).orElseThrow().getTags().stream().sorted().toList());
+    assertEquals(List.of("cpu"), store.findById(other.getId()).orElseThrow().getTags());
+    var claimed =
+        store.claimNextBatch(10, "gpu-worker", new NodeTagFilter(List.of("gpu"), List.of()));
+    assertEquals(
+        Set.of(first.getId(), second.getId()),
+        claimed.stream().map(JobEntity::getId).collect(Collectors.toSet()));
+    assertEquals(JobStatus.PENDING, store.findById(other.getId()).orElseThrow().getStatus());
   }
 
   @Test
@@ -196,6 +251,7 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID secondId = UuidV7Factory.create();
     recurringStore().createRecurring(definition(firstId, "0 * * * * ?", due));
     recurringStore().createRecurring(definition(secondId, "0 * * * * ?", due));
+    tagStore().insertTags(firstId, List.of("rollback-placement"));
     var claims = recurringStore().claimRecurringExecutions(2, "worker", NodeTagFilter.NONE);
     assertEquals(2, claims.size());
     var firstClaim =
@@ -219,6 +275,7 @@ public abstract class AbstractRecurringJobStoreContract {
     assertTrue(recurringStore().findArchivedRecurring(firstId).isEmpty());
     assertTrue(recurringStore().findArchivedRecurring(secondId).isEmpty());
     assertTrue(jobFixture().store().findById(firstChild.getId()).isEmpty());
+    assertEquals(0, tagStore().deleteTagsByJobId(firstChild.getId()), "no orphaned placement tag");
     assertTrue(
         jobFixture()
             .store()

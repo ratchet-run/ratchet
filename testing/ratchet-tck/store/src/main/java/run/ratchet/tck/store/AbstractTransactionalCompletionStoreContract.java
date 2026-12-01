@@ -849,6 +849,8 @@ public abstract class AbstractTransactionalCompletionStoreContract
         List.of(),
         job.getClaimSeq(),
         null,
-        List.of());
+        List.of(),
+        null,
+        null);
   }
 }

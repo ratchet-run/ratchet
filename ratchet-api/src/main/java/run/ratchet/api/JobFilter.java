@@ -32,7 +32,10 @@ import java.util.UUID;
  * Immutable filter criteria for {@link JobQueryService} queries.
  *
  * <p>All fields are optional; null means "no constraint on this field." Construct via {@link
- * #builder()}.
+ * #builder()}. For nonblank keys, the query service applies the same whitespace handling as
+ * submission: it trims business keys, idempotency keys and resource names with {@link
+ * String#trim()} and strips executor node IDs with {@link String#strip()}. Key matching preserves
+ * case.
  *
  * <pre>{@code
  * JobFilter filter = JobFilter.builder()

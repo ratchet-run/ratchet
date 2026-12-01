@@ -88,9 +88,10 @@ public interface RecurringJobStore {
 
   /**
    * Atomically inserts every child and advances or archives its master. Any stale claim or child
-   * insertion failure must roll back the entire batch. SQL callers must retain the claim
-   * transaction. Custom stores must implement this composite; separate enqueue/advance calls are
-   * not a fallback.
+   * insertion failure must roll back the entire batch, including tag writes. Every child must
+   * receive the union of its supplied tags and its own master's persisted tags before the master
+   * advances or is archived. SQL callers must retain the claim transaction. Custom stores must
+   * implement this composite; separate enqueue/advance calls are not a fallback.
    */
   void commitRecurringExecutions(List<RecurringExecutionPlan> plans);
 

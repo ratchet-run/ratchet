@@ -49,7 +49,7 @@ import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
-import run.ratchet.api.internal.TagNormalizer;
+import run.ratchet.spi.internal.TagNormalizer;
 import run.ratchet.store.util.BusinessKeyReservations;
 
 /** Creates MongoDB collections and indexes required by the Ratchet scheduler at startup. */

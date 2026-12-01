@@ -207,6 +207,8 @@ public final class SqlDatabase implements AutoCloseable {
       case "mysql" ->
           withTestTmpfsData(
               new MySQLContainer("mysql:8.0")
+                  // The rollback test installs a SIGNAL trigger as the application user.
+                  .withCommand("--log-bin-trust-function-creators=1")
                   .withDatabaseName("ratchet_test")
                   .withUsername("ratchet")
                   .withPassword("ratchet"),

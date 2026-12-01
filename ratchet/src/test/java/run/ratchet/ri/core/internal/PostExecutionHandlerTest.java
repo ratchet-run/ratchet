@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -539,7 +540,25 @@ class PostExecutionHandlerTest {
   }
 
   @Test
-  void timeoutCompletionHasNoAttemptsFence() {
+  void terminalSignalTimeoutFencesTheWaitVersionAndPreviousAttempts() {
+    JobEntity source = job(JobExecutionType.SINGLE);
+    source.setAttempts(3);
+    source.setVersion(9);
+    when(workflowScheduler.planCompletion(any(), eq(true)))
+        .thenReturn(WorkflowCompletionPlan.empty());
+    when(jobTerminalStore.commitCompletion(any())).thenReturn(JobCompletionResult.notCommitted());
+    assertFalse(handler.completeTimeoutFailure(source, JobStatus.WAITING, true, null, List.of()));
+    var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+    verify(jobTerminalStore).commitCompletion(plan.capture());
+    assertEquals(9, plan.getValue().expectedWaitingVersion());
+    assertEquals(2, plan.getValue().expectedAttempts());
+    assertEquals(3, plan.getValue().attempts());
+    assertNull(plan.getValue().expectedClaimSeq());
+    assertEquals(9, plan.getValue().withCommitToken(UUID.randomUUID()).expectedWaitingVersion());
+  }
+
+  @Test
+  void runningTimeoutCompletionHasNoAttemptsFence() {
     JobEntity source = job(JobExecutionType.SINGLE);
     source.setClaimSeq(7L);
     when(workflowScheduler.planCompletion(any(), eq(false)))

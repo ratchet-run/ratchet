@@ -27,7 +27,8 @@ import run.ratchet.store.entity.JobExecutionType;
  * Immutable scheduler mutations that must commit with a job's terminal transition.
  *
  * <p>A non-null {@code expectedAttempts} additionally requires the stored attempt count to match
- * and requires a non-null {@code expectedClaimSeq}. Null leaves the attempt count unfenced.
+ * and requires either the owning claim sequence or the observed WAITING version. A wait fence
+ * compares the live queue version so an older scan cannot consume a later wait generation.
  */
 public record JobCompletionPlan(
     UUID jobId,
@@ -47,46 +48,8 @@ public record JobCompletionPlan(
     @Nullable Long expectedClaimSeq,
     @Nullable Integer expectedAttempts,
     List<OutboxEvent> outboxEvents,
-    @Nullable UUID commitToken) {
-
-  public JobCompletionPlan(
-      UUID jobId,
-      JobStatus expectedStatus,
-      JobStatus terminalStatus,
-      String resultJson,
-      String resultType,
-      String errorMessage,
-      int attempts,
-      Instant start,
-      Instant end,
-      Long durationMs,
-      Long queueWaitMs,
-      UUID batchId,
-      BatchCompletion completedBatch,
-      List<DependencyTransition> dependencies,
-      @Nullable Long expectedClaimSeq,
-      @Nullable Integer expectedAttempts,
-      List<OutboxEvent> outboxEvents) {
-    this(
-        jobId,
-        expectedStatus,
-        terminalStatus,
-        resultJson,
-        resultType,
-        errorMessage,
-        attempts,
-        start,
-        end,
-        durationMs,
-        queueWaitMs,
-        batchId,
-        completedBatch,
-        dependencies,
-        expectedClaimSeq,
-        expectedAttempts,
-        outboxEvents,
-        null);
-  }
+    @Nullable UUID commitToken,
+    @Nullable Integer expectedWaitingVersion) {
 
   /** Identifies this exact write so an ambiguous acknowledgement can be resolved. */
   public JobCompletionPlan withCommitToken(UUID token) {
@@ -108,7 +71,8 @@ public record JobCompletionPlan(
         expectedClaimSeq,
         expectedAttempts,
         outboxEvents,
-        token);
+        token,
+        expectedWaitingVersion);
   }
 
   public JobCompletionPlan {
@@ -119,8 +83,14 @@ public record JobCompletionPlan(
         && terminalStatus != JobStatus.CANCELED) {
       throw new IllegalArgumentException("Completion requires a terminal status");
     }
-    if (expectedAttempts != null && expectedClaimSeq == null) {
-      throw new IllegalArgumentException("An attempts fence requires an expected claim sequence");
+    if (expectedWaitingVersion != null
+        && (expectedStatus != JobStatus.WAITING || expectedAttempts == null)) {
+      throw new IllegalArgumentException(
+          "A wait fence requires WAITING and an expected attempt count");
+    }
+    if (expectedAttempts != null && expectedClaimSeq == null && expectedWaitingVersion == null) {
+      throw new IllegalArgumentException(
+          "An attempts fence requires an expected claim sequence or wait version");
     }
     dependencies = List.copyOf(dependencies);
     outboxEvents = outboxEvents == null ? List.of() : List.copyOf(outboxEvents);

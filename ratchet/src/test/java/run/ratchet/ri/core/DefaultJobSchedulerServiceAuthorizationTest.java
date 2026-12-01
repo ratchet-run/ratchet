@@ -475,7 +475,7 @@ class DefaultJobSchedulerServiceAuthorizationTest {
   @Test
   void cancelRecurringJobByBusinessKey_doesNotCheckAuthorization() {
     when(recurringJobStore.cancelRecurringJobByBusinessKey("key")).thenReturn(true);
-    service.cancelRecurringJobByBusinessKey("key");
+    assertEquals(1, service.cancelRecurringJobByBusinessKey(" key "));
     verify(authorizationPolicy, never()).checkCancel(any(), any(), any());
   }
 }

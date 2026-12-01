@@ -145,7 +145,9 @@ class MongoJobBulkStoreContractTest extends AbstractJobBulkStoreContract {
             List.of(),
             orphan.claimSeq(),
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
     assertTrue(store().commitCompletion(failure).committed());
     assertFalse(store().commitCompletion(failure).committed());
     assertEquals(JobStatus.FAILED, store().findById(job.getId()).orElseThrow().getStatus());

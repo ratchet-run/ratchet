@@ -496,6 +496,55 @@ class DefaultJobQueryServiceTest {
   }
 
   @Test
+  void lookupKeysUseSubmissionSpellingBeforeAuthorizationAndStoreAccess() {
+    JobFilter input =
+        JobFilter.builder()
+            .businessKey(" order ")
+            .idempotencyKey(" once ")
+            .resourceName(" shared ")
+            .pickedBy(" node ")
+            .tags(" Original ")
+            .build();
+    JobFilter normalized =
+        JobFilter.builder()
+            .businessKey("order")
+            .idempotencyKey("once")
+            .resourceName("shared")
+            .pickedBy("node")
+            .tags("original")
+            .build();
+    when(authPolicy.filterForPrincipal(any(), any()))
+        .thenReturn(normalized.toBuilder().tags(" Team-A ").callerPrincipal("Alice").build());
+    service.findJobs(input, 10, 0);
+    verify(authPolicy).filterForPrincipal(normalized, null);
+    JobFilter expected = normalized.toBuilder().tags("team-a").callerPrincipal("Alice").build();
+    verify(queryStore).searchJobs(expected, 10, 0);
+    verify(queryStore).countJobs(expected);
+  }
+
+  @Test
+  void suppliedBlankLookupKeysRemainRestricted() {
+    JobFilter blank =
+        JobFilter.builder()
+            .businessKey(" ")
+            .idempotencyKey("\u0000")
+            .resourceName("  ")
+            .pickedBy(" ")
+            .build();
+    service.findJobs(blank, 10, 0);
+    verify(queryStore).searchJobs(blank, 10, 0);
+    verify(queryStore).countJobs(blank);
+  }
+
+  @Test
+  void normalizedTagsFromPolicyAlsoScopeRecurringSearch() {
+    JobFilter policy = JobFilter.builder().types(JobType.RECURRING).tags("Team-A").build();
+    when(authPolicy.filterForPrincipal(any(), any())).thenReturn(policy);
+    service.findJobs(JobFilter.builder().build(), 10, 0);
+    verify(recurringJobStore).searchRecurring(policy.toBuilder().tags("team-a").build(), 10, 0);
+  }
+
+  @Test
   void findJobs_withoutAuthOrPrincipalUsesOriginalFilter() {
     DefaultJobQueryService permissive =
         new DefaultJobQueryService(

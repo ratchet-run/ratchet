@@ -299,6 +299,35 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
   }
 
   @Override
+  public synchronized boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || job.getStatus() != JobStatus.WAITING
+        || job.getAttempts() != expectedAttempts
+        || !Objects.equals(job.getVersion(), expectedVersion)) {
+      return false;
+    }
+    JobEntity parent = job.getDependsOn() == null ? null : jobs.get(job.getDependsOn());
+    boolean paused =
+        job.getJobType() == JobExecutionType.BATCH_CHILD
+            && parent != null
+            && parent.getStatus() == JobStatus.PAUSED;
+    JobStatus next = paused ? JobStatus.PAUSED : JobStatus.PENDING;
+    recordCancelClaim(job, next);
+    job.setStatus(next);
+    job.setPausedFromStatus(paused ? JobStatus.PENDING : null);
+    job.setScheduledTime(scheduledTime);
+    job.setLastError(error);
+    job.setAttempts(expectedAttempts + 1);
+    job.setPickedBy(null);
+    job.setPickedAt(null);
+    job.setUpdatedAt(clock.instant());
+    job.setVersion(expectedVersion + 1);
+    return true;
+  }
+
+  @Override
   public synchronized List<JobClaimDto> claimNextBatchOptimized(
       JobExecutionType jobType, int limit, String nodeId, NodeTagFilter tagFilter) {
     return claimNextBatchOptimized(jobType, limit, nodeId, tagFilter, ExecutionTargetFilter.any());
@@ -395,6 +424,8 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     if (job == null
         || job.getStatus() != plan.expectedStatus()
         || (plan.expectedAttempts() != null && job.getAttempts() != plan.expectedAttempts())
+        || (plan.expectedWaitingVersion() != null
+            && !plan.expectedWaitingVersion().equals(job.getVersion()))
         || (plan.expectedClaimSeq() != null
             && !Objects.equals(job.getClaimSeq(), plan.expectedClaimSeq()))) {
       return JobCompletionResult.notCommitted();
@@ -514,7 +545,34 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
         .filter(j -> j.getStatus() == JobStatus.WAITING)
         .filter(j -> j.getSignalTimeout() != null && !j.getSignalTimeout().isAfter(now))
         .limit(limit)
+        .map(InMemoryJobStore::signalTimeoutSnapshot)
         .toList();
+  }
+
+  private static JobEntity signalTimeoutSnapshot(JobEntity job) {
+    JobEntity snapshot = new JobEntity();
+    snapshot.setId(job.getId());
+    snapshot.setStatus(job.getStatus());
+    snapshot.setJobType(job.getJobType());
+    snapshot.setPriority(job.getPriority());
+    snapshot.setBusinessKey(job.getBusinessKey());
+    snapshot.setDependsOn(job.getDependsOn());
+    snapshot.setMaxRetries(job.getMaxRetries());
+    snapshot.setAttempts(job.getAttempts());
+    snapshot.setBackoffPolicy(job.getBackoffPolicy());
+    snapshot.setBackoffParamMs(job.getBackoffParamMs());
+    snapshot.setSignalKey(job.getSignalKey());
+    snapshot.setSignalTimeout(job.getSignalTimeout());
+    snapshot.setSignalPayload(job.getSignalPayload());
+    snapshot.setSignalPayloadType(job.getSignalPayloadType());
+    snapshot.setSignalOutcome(job.getSignalOutcome());
+    snapshot.setSignalRejectionReason(job.getSignalRejectionReason());
+    snapshot.setSignalDeliveredAt(job.getSignalDeliveredAt());
+    snapshot.setSignalDeliveredBy(job.getSignalDeliveredBy());
+    snapshot.setSignalDeliveryId(job.getSignalDeliveryId());
+    snapshot.setRowVersion(job.getRowVersion());
+    snapshot.setVersion(job.getVersion());
+    return snapshot;
   }
 
   @Override

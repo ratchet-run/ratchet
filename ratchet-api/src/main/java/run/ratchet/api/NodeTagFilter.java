@@ -16,7 +16,7 @@
 package run.ratchet.api;
 
 import java.util.List;
-import run.ratchet.api.internal.TagNormalizer;
+import run.ratchet.spi.internal.TagNormalizer;
 
 /**
  * Immutable tag affinity filter for a scheduler node.
