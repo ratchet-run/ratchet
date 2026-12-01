@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.util.IsolationCheck;
+import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.util.IsolationCheckFailedException;
 
 class SqlserverIsolationCheckTest {

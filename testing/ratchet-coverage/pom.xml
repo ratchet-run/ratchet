@@ -36,6 +36,10 @@
     </dependency>
     <dependency>
       <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-store-sql</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
       <artifactId>ratchet-store-mysql</artifactId>
     </dependency>
     <dependency>

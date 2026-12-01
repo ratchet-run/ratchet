@@ -16,6 +16,7 @@
 module run.ratchet.store.mysql {
   requires run.ratchet.api;
   requires run.ratchet.store.core;
+  requires run.ratchet.store.sql;
   requires jakarta.annotation;
   requires jakarta.cdi;
   requires jakarta.inject;
