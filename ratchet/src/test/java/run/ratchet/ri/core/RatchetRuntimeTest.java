@@ -43,7 +43,16 @@ import run.ratchet.store.spi.OrphanRecovery;
 class RatchetRuntimeTest {
   @Test
   void rejectsOversizedCustomNodeIdBeforeStartingRuntimeServices() {
-    NodeIdentityProvider node = () -> "🐈".repeat(32) + "x";
+    assertInvalidNodeBeforeStartup("🐈".repeat(32) + "x", "64");
+  }
+
+  @Test
+  void rejectsControlBearingCustomNodeIdBeforeStoreAccess() {
+    assertInvalidNodeBeforeStartup("old\tnode", "control");
+  }
+
+  private void assertInvalidNodeBeforeStartup(String id, String diagnostic) {
+    NodeIdentityProvider node = () -> id;
     var nodes = mock(NodeStore.class);
     var jobs = mock(JobBulkStore.class);
     var liveness =
@@ -64,7 +73,9 @@ class RatchetRuntimeTest {
         runtimeWithNode(
             node, liveness, recovery, poller, mock(JobExecutionCoordinator.class), executors);
     assertTrue(
-        assertThrows(IllegalArgumentException.class, runtime::start).getMessage().contains("64"));
+        assertThrows(IllegalArgumentException.class, runtime::start)
+            .getMessage()
+            .contains(diagnostic));
     verifyNoInteractions(nodes, jobs, executors, recovery, poller);
   }
 
