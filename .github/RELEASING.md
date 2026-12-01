@@ -15,7 +15,9 @@ PR for `0.4.1-SNAPSHOT`. It never pushes a release commit directly to `main`.
 3. Confirm CI, publishing-profile packaging, and applicable migration checks pass. For a
    storage upgrade, rehearse against a database from the previous release containing jobs,
    recurring definitions, workflows, and retained history. Fresh-schema tests alone do not
-   establish upgrade safety. Record verification for each supported store.
+   establish upgrade safety. Record verification for each supported store. Use the
+   [previous-release rehearsal](../testing/upgrade-rehearsal/README.md) to seed, upgrade, restore
+   and reconcile the previous release against the candidate.
 4. Verify release credentials and signing are available to the workflow, and that the tag
    does not already exist. Dispatch only when ready to stage artifacts and create the tag.
 

@@ -10,6 +10,15 @@ if (!db.scheduler_store_migration.findOne(migration)) {
   }
 }
 
+const tagMigration = { _id: "normalize-job-tags-v1" };
+if (!db.scheduler_store_migration.findOne(tagMigration)) {
+  const hasTags = ["scheduler_job", "scheduler_recurring_job"]
+    .some(name => db.getCollection(name).findOne({ "tags.0": { $exists: true } }, { _id: 1 }));
+  if (hasTags) {
+    throw new Error("Populated Ratchet database requires the normalize-job-tags-v1 data migration. Run the Ratchet store initializer before using validate-only startup.");
+  }
+}
+
 // ── scheduler_job ────────────────────────────────────────────────────────────
 db.scheduler_job.createIndex(
   { status: 1, priority: -1, scheduled_time: 1 },
@@ -199,5 +208,8 @@ db.scheduler_job_extension_state.createIndex(
 // On an empty database the idempotency backfill has no rows to copy.
 db.scheduler_store_migration.updateOne(
   migration, { $setOnInsert: { completed_at: new Date() } }, { upsert: true }
+);
+db.scheduler_store_migration.updateOne(
+  tagMigration, { $setOnInsert: { completed_at: new Date() } }, { upsert: true }
 );
 print("Ratchet MongoDB initialization complete.");

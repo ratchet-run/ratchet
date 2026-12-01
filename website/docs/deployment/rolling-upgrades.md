@@ -25,17 +25,18 @@ drops a column that 0.5.0 maps when it reads scheduler nodes.
    workflow dependencies and retained execution histories in production. Immediately take a
    consistent backup including migration history. Keep this production inventory with the backup
    and the matching 0.5.0 application, configuration and encryption keys. Verify restore works.
-4. Reconcile stored keys against the values used by producers and workers, including
-   [surrounding whitespace](../concepts/persistence.md#whitespace-in-keys). On MySQL follow the
+4. Run the [read-only stored-key check](../concepts/persistence.md#check-the-stopped-database-before-migration)
+   against the stopped 0.5.0 database. Reconcile affected values with producers and workers and
+   rerun the check until it passes. On MySQL follow the
    [V021 key checks](./mysql.md#key-comparison). On SQL Server follow the
    [V018 Unicode and length checks](./sqlserver.md#unicode-keys-and-migration-v018).
 5. Run the production migration separately from worker startup. Use your external migration tool
    or a migration-only process that initializes the store without starting the Ratchet runtime.
-   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the bundled
-   migrations after V008 through V022 on
-   MySQL, V020 on SQL Server, or V019 on PostgreSQL and Oracle. For MongoDB run the store's
-   collection, data and index initialization, or apply the equivalent externally managed changes
-   before validation-only startup. Allow for table copies and index rebuilds as described below.
+   Normal Spring Boot and Micronaut startup also starts polling. For SQL, apply the complete
+   chain after V008 through the [release endpoints](#storage-changes). Follow the
+   [stored job tag migration](#migrate-stored-job-tags) for the Java step in a populated SQL
+   upgrade, plain SQL bootstrap on a new database, and MongoDB initialization before
+   validation-only startup. Allow time for the table copies and index rebuilds described below.
 6. Keep all production workers and producers stopped while checking the migrated records against
    the production inventory saved with the backup. Starting one worker enables polling and
    recurring scheduling and can run any eligible work.
@@ -64,6 +65,10 @@ retained history against the production inventory saved with the backup and the 
 record, then resume the 0.5.0 fleet.
 
 ### Storage changes
+
+The final SQL migrations for 0.6.0 are **V025 on MySQL, V023 on SQL Server, and V021 on
+PostgreSQL and Oracle**. From the 0.5.0 V008 ledger, this adds 17 migrations on MySQL,
+15 on SQL Server, and 13 each on PostgreSQL and Oracle.
 
 SQL stores gain `V009__drop_node_info.sql`, which drops the unused `scheduler_node.node_info`
 column. Ratchet never wrote to it, so no data is lost. Apply it through the configured migration
@@ -142,6 +147,68 @@ archival and cancel by tag, as described in
 
 Extension state is now limited to 1 MiB of UTF-8 per namespace on every store. A store rejects
 larger state with `IllegalArgumentException`.
+
+### Check legacy key spellings before migration
+
+After stopping all writers and taking the rollback backup, run the 0.6.0 read-only preflight
+against the populated 0.5.0 database before applying any migration. It shows stored node IDs,
+lock names and owners, signal keys and execution targets with invalid whitespace. Resolve each
+reported spelling and its references offline, preserving distinct owners when values collide.
+Then run the check again. [Preflight commands and repair procedure](../concepts/persistence.md#check-the-stopped-database-before-migration).
+
+The final SQL migration provisions the pending `strip-stored-keys-v1` checkpoint after the tag
+migration and any comparison migration. The first worker records completion only after a clean
+scan. MongoDB records the same checkpoint in `scheduler_store_migration`. A failed startup
+leaves workers stopped and can leave schema changes applied.
+
+### Migrate stored job tags
+
+With writers stopped, migrate one-off and recurring tags before registering recurring jobs or
+restarting workers. SQL uses `V023__normalize_job_tags.sql` on MySQL, V021 on SQL Server and
+V020 on PostgreSQL and Oracle. MongoDB records `normalize-job-tags-v1` in
+`scheduler_store_migration`. The migration trims tags with Java `String.trim()`, lowercases with
+`Locale.ROOT` and merges equivalent tags belonging to a single job or recurring master. A worker
+requiring or excluding `GPU` then matches a job tagged `gpu`, including masters written by 0.5.0.
+
+The bundled SQL migrator runs the Java data migration in the same transaction that records its
+checksum. If you use an external SQL migration manager, apply the preceding vendor scripts first.
+Replace the versioned SQL resource in your migration plan with a Java migration at that same version. Run
+`run.ratchet.store.migration.JobTagMigration.migrate(connection)` from the 0.6.0 store-core JAR
+on your migration tool's JDBC connection, with auto-commit disabled. Commit on success and roll
+back on failure. Executing the raw SQL resource stops with an error that names the Java migration.
+For Flyway, add a class named for the vendor version (for example,
+`V020__NormalizeJobTags extends BaseJavaMigration` on PostgreSQL) to a scanned Flyway location.
+Implement `migrate(Context context)` by calling `JobTagMigration.migrate(context.getConnection())`.
+Let Flyway manage the transaction. For Liquibase, add a transactional changeSet in version order
+with `<customChange class="your.package.NormalizeJobTags"/>`. Implement `CustomTaskChange.execute`
+by passing `((JdbcConnection) database.getConnection()).getUnderlyingConnection()` to the same
+method and propagating any `SQLException` as `CustomChangeException`. Keep subsequent changes
+after this step. The [Spring consumer fixture](https://github.com/ratchet-run/ratchet/tree/main/integrations/ratchet-spring-boot/consumer-tests/sql/src/runtime/java/example/runtime/sql)
+contains both complete adapters.
+
+For a **new empty SQL database**, plain SQL initialization can load the vendor's canonical
+`ddl/<vendor>-schema.sql` resource directly. For a **populated upgrade**, a plain SQL script
+cannot execute the Java migration. Apply earlier versions, run the JDBC migration and record
+its successful version in the same transaction, then apply later versions.
+
+Use the Java migration for populated stores because native SQL case conversion differs by database
+and language. If a normalized tag does not fit its column (for example, Oracle treats an empty
+string as null, or lowercasing expands a tag beyond the column width), keep writers stopped.
+Reconcile the job or master's tags and the corresponding worker filters to representable spellings
+and rerun the migration.
+
+For MongoDB, the supplied bootstrap script provisions an empty database. On a populated 0.5.0
+database, run the store initializer with writers stopped so it migrates surviving one-off jobs
+and recurring masters before recording the tag marker. Check the migration markers and indexes
+before enabling validation-only startup. See the [collection setup procedure](./mongodb.md#collection-setup).
+
+### Apply exact principal and extension comparisons
+
+After the tag migration, apply MySQL V024 or SQL Server V022 before restarting workers. These
+migrations make case and accents significant in caller principals, extension property keys and
+values, and extension state namespaces. Allow time to rebuild the affected tables or indexes.
+See the [MySQL migration details](./mysql.md#principal-and-extension-comparisons) and
+[SQL Server migration details](./sqlserver.md#principal-and-extension-comparisons).
 
 ## Upgrade from 0.4.0 to 0.5.0
 

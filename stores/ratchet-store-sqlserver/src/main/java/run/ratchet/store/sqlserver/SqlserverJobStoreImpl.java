@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
@@ -64,6 +65,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
@@ -474,7 +476,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
         this,
         this,
         plan,
-        true,
+        SqlJobCompletion.Dialect.SQLSERVER,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -552,6 +554,13 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean resetFailedToPending(UUID id) {
     return lifecycle.resetFailedToPending(id);
   }
@@ -581,6 +590,11 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   @Override
   public int cancelRecurringJobsByTag(String tag) {
     return recurringJobs.cancelRecurringJobsByTag(tag);
+  }
+
+  @Override
+  public int cancelRecurringJobsByApplicationTag(String tag, UnaryOperator<String> normalize) {
+    return recurringJobs.cancelRecurringJobsByApplicationTag(tag, normalize);
   }
 
   @Override
@@ -772,6 +786,12 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.SQLSERVER);
   }
 
   @Override
@@ -1142,7 +1162,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
     archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     auxiliary = new SqlserverAuxiliaryOperations(ctx);
     signals = new SqlserverSignalOperations(ctx);
-    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new SqlserverExtensionOperations(ctx);
   }
 

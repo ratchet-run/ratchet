@@ -15,13 +15,43 @@
  */
 package run.ratchet.store.sqlserver;
 
+import java.sql.SQLException;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
 
 class SqlserverUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeyStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void checksLegacyKeysBeforeStartup() {
+    fixture.runInTransaction(
+        () ->
+            fixture.executeInCurrentTransaction(
+                "UPDATE ratchet_upgrade_check SET completed=0 WHERE check_name='strip-stored-keys-v1'"));
+    verifyStoredKeyPreflight(
+        value -> {
+          try (var c = fixture.openConnection();
+              var update =
+                  c.prepareStatement(
+                      "UPDATE scheduler_lock SET owner_node = ? WHERE lock_name = 'gate'")) {
+            update.setString(1, value);
+            update.executeUpdate();
+          } catch (SQLException ex) {
+            throw new AssertionError(ex);
+          }
+        },
+        () -> {
+          try (var c = fixture.openConnection()) {
+            SqlStoredKeyCheck.validatePreviousRelease(c, SqlStoredKeyCheck.Dialect.SQLSERVER);
+          } catch (SQLException ex) {
+            throw new AssertionError(ex);
+          }
+        });
+  }
 
   @Override
   public JobStore store() {

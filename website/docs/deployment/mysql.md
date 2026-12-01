@@ -14,11 +14,19 @@ Ratchet on MySQL 8+.
 - `utf8mb4` character set with `utf8mb4_unicode_ci` collation
 - Default `REPEATABLE READ` or `READ COMMITTED` transaction isolation
 
+## Principal and extension comparisons
+
+V024 uses binary comparisons for caller principals on jobs, recurring masters and recurring
+archives, extension property keys and values, and extension state namespaces. Exact case and
+accents are significant. MySQL still ignores trailing spaces in equality comparisons. Review
+applications that previously relied on a case-insensitive or accent-insensitive match. MySQL commits each table alteration separately. Keep writers stopped through all alterations
+and retries.
+
 ## Key comparison
 
 Migration V021 changes string-key columns to `utf8mb4_bin`. Keys that differ in case, accents,
 Unicode composition or supplementary characters compare separately. MySQL still ignores trailing
-spaces in equality comparisons. Free text and job property keys retain their original collation.
+spaces in equality comparisons. Free text retains its original collation. V024 covers principal and extension columns.
 
 Stop application writers before upgrading. The migration matches job, recurring job and waiter
 resource names to the spelling of the existing limit. It removes permits with a different spelling

@@ -468,8 +468,7 @@ class JobTimeoutHandlerTest {
     when(jobBatchStatusStore.compareAndSwapStatus(
             parentId, JobStatus.PENDING, JobStatus.PENDING, null))
         .thenReturn(true);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
     handler.processSignalTimeout(job, Instant.now());
@@ -478,8 +477,9 @@ class JobTimeoutHandlerTest {
     order
         .verify(jobBatchStatusStore)
         .compareAndSwapStatus(parentId, JobStatus.PENDING, JobStatus.PENDING, null);
-    order.verify(jobRetryStore).incrementRetryAttempt(JOB_ID, null, null);
-    verify(jobRetryStore).scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), isNull());
+    order
+        .verify(jobRetryStore)
+        .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4));
     verify(lifecycleFacade, never())
         .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
   }
@@ -495,8 +495,7 @@ class JobTimeoutHandlerTest {
     when(jobBatchStatusStore.compareAndSwapStatus(
             parentId, JobStatus.PAUSED, JobStatus.PAUSED, null))
         .thenReturn(true);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
     handler.processSignalTimeout(job, Instant.now());
@@ -505,8 +504,9 @@ class JobTimeoutHandlerTest {
     order
         .verify(jobBatchStatusStore)
         .compareAndSwapStatus(parentId, JobStatus.PAUSED, JobStatus.PAUSED, null);
-    order.verify(jobRetryStore).incrementRetryAttempt(JOB_ID, null, null);
-    verify(jobRetryStore).scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), isNull());
+    order
+        .verify(jobRetryStore)
+        .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4));
     verify(lifecycleFacade, never())
         .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
   }
@@ -1444,8 +1444,7 @@ class JobTimeoutHandlerTest {
   @Test
   void signalTimeoutWithRetriesRemainingDoesNotInvokeCallback() throws Exception {
     JobEntity job = signalCallbackJob(1);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
     callbackHandler().processSignalTimeout(job, Instant.now());
@@ -1800,16 +1799,15 @@ class JobTimeoutHandlerTest {
   }
 
   @Test
-  void concurrentSignalTimeoutIncrementCannotExceedRetryBudget() {
+  void concurrentSignalTimeoutCannotChargeAChangedWait() {
     JobEntity job = waitingJobWithMaxRetries(1);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(2);
-    when(lifecycleFacade.completeTimeoutFailure(
-            any(), eq(JobStatus.WAITING), eq(true), any(), any()))
-        .thenReturn(true);
     handler.processSignalTimeout(job, Instant.now());
-    verify(jobRetryStore, never()).scheduleJobRetry(any(), anyString(), any(), anyInt(), isNull());
-    assertEquals(2, job.getAttempts());
-    assertEquals(JobStatus.FAILED, job.getStatus());
+    verify(jobRetryStore)
+        .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4));
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+    assertEquals(0, job.getAttempts());
+    assertEquals(JobStatus.WAITING, job.getStatus());
   }
 
   @Test
@@ -2272,16 +2270,16 @@ class JobTimeoutHandlerTest {
     job.setBackoffPolicy(BackoffPolicy.FIXED);
     job.setBackoffParamMs(2_500);
     Instant now = Instant.parse("2026-05-09T12:00:00Z");
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(
-            eq(JOB_ID), anyString(), any(Instant.class), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(
+            eq(JOB_ID), anyString(), any(Instant.class), eq(0), eq(4)))
         .thenReturn(true);
     ArgumentCaptor<Instant> retryTimeCaptor = ArgumentCaptor.forClass(Instant.class);
 
     handler.processSignalTimeout(job, now);
 
     verify(jobRetryStore, times(1))
-        .scheduleJobRetry(eq(JOB_ID), anyString(), retryTimeCaptor.capture(), eq(1), isNull());
+        .retryWaitingAfterSignalTimeout(
+            eq(JOB_ID), anyString(), retryTimeCaptor.capture(), eq(0), eq(4));
     assertEquals(now.plusMillis(2_500), retryTimeCaptor.getValue());
     assertEquals(JobStatus.PENDING, job.getStatus());
     assertEquals(1, job.getAttempts());
@@ -2302,9 +2300,8 @@ class JobTimeoutHandlerTest {
             eventPublisher,
             txRegistry);
     JobEntity job = waitingJobWithMaxRetries(3);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(
-            eq(JOB_ID), anyString(), any(Instant.class), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(
+            eq(JOB_ID), anyString(), any(Instant.class), eq(0), eq(4)))
         .thenReturn(true);
     when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
     ArgumentCaptor<Synchronization> synchronizationCaptor =
@@ -2584,9 +2581,8 @@ class JobTimeoutHandlerTest {
             eventPublisher);
     JobEntity job = waitingJobWithMaxRetries(3);
     Instant now = Instant.now();
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(1);
-    when(jobRetryStore.scheduleJobRetry(
-            eq(JOB_ID), anyString(), any(Instant.class), eq(1), isNull()))
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(
+            eq(JOB_ID), anyString(), any(Instant.class), eq(0), eq(4)))
         .thenReturn(false);
 
     handler.processSignalTimeout(job, now);
@@ -2597,16 +2593,35 @@ class JobTimeoutHandlerTest {
   }
 
   @Test
-  void signalTimeoutIncrementRetryReturnsMinusOneExitsCleanly() {
-    JobEntity job = waitingJobWithMaxRetries(3);
-    when(jobRetryStore.incrementRetryAttempt(JOB_ID, null, null)).thenReturn(-1);
+  void signalTimeoutRejectsAnIncompleteStoreProjection() {
+    JobEntity scanned = waitingJobWithMaxRetries(1);
+    scanned.setVersion(null);
+    var failure =
+        assertThrows(
+            NullPointerException.class, () -> handler.processSignalTimeout(scanned, Instant.now()));
+    assertTrue(failure.getMessage().contains("queue version"));
+    Mockito.verifyNoInteractions(jobRetryStore);
+  }
 
-    handler.processSignalTimeout(job, Instant.now());
-
-    verify(jobRetryStore, never())
-        .scheduleJobRetry(any(UUID.class), anyString(), any(), anyInt(), isNull());
+  @ParameterizedTest
+  @ValueSource(strings = {"version", "different elapsed deadline", "future deadline"})
+  void signalTimeoutSkipsAnObsoleteScanBeforeChargingOrCompleting(String change) {
+    JobEntity scanned = waitingJobWithMaxRetries(1);
+    JobEntity current = waitingJobWithMaxRetries(1);
+    switch (change) {
+      case "version" -> current.setVersion(5);
+      case "different elapsed deadline" -> current.setSignalTimeout(Instant.EPOCH.plusSeconds(1));
+      case "future deadline" -> {
+        current.setSignalTimeout(Instant.now().plusSeconds(60));
+        scanned.setSignalTimeout(current.getSignalTimeout());
+      }
+      default -> throw new AssertionError(change);
+    }
+    handler.processSignalTimeout(scanned, Instant.now());
+    Mockito.verifyNoInteractions(jobRetryStore);
     verify(lifecycleFacade, never())
-        .completeTimeoutFailure(any(JobEntity.class), any(), eq(false), any(), any());
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+    verify(eventPublisher, never()).publish(any());
   }
 
   @ParameterizedTest
@@ -2860,12 +2875,13 @@ class JobTimeoutHandlerTest {
   private JobEntity waitingJobWithMaxRetries(int maxRetries) {
     JobEntity job = new JobEntity();
     job.setId(JOB_ID);
+    job.setVersion(4);
     job.setMaxRetries(maxRetries);
     job.setStatus(JobStatus.WAITING);
     job.setJobType(JobExecutionType.SINGLE);
     job.setPriority(JobPriority.NORMAL);
     job.setSignalKey("approval");
-    job.setSignalTimeout(Instant.now().minusSeconds(1));
+    job.setSignalTimeout(Instant.EPOCH);
     job.setBackoffPolicy(BackoffPolicy.NONE);
     lenient().when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     return job;
@@ -2874,6 +2890,7 @@ class JobTimeoutHandlerTest {
   private JobEntity waitingJob(UUID id, int maxRetries) {
     JobEntity job = new JobEntity();
     job.setId(id);
+    job.setVersion(4);
     job.setMaxRetries(maxRetries);
     job.setStatus(JobStatus.WAITING);
     job.setJobType(JobExecutionType.SINGLE);

@@ -23,6 +23,7 @@ import java.util.Objects;
 import org.jboss.logging.Logger;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.StartupCoordinator;
+import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.LockStore;
 
 /** Default {@link StartupCoordinator} backed by the store's distributed lock/lease mechanism. */
@@ -83,7 +84,8 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
       // No distributed lock: this node proceeds with the one-time action (single-node semantics).
       return true;
     }
-    return lockStore.tryLock(lockName, ttl, nodeIdentityProvider.getNodeId());
+    return lockStore.tryLock(
+        lockName, ttl, StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
   }
 
   @Override
@@ -91,6 +93,8 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
     if (lockStore == null) {
       return;
     }
-    lockStore.unlock(lockName(actionName), nodeIdentityProvider.getNodeId());
+    lockStore.unlock(
+        lockName(actionName),
+        StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
   }
 }

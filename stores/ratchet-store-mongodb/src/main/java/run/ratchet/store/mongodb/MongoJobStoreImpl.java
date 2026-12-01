@@ -495,6 +495,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
+  }
+
+  @Override
   public boolean pauseRecurring(UUID id) {
     return recurringJobs.pauseRecurring(id);
   }
@@ -742,6 +749,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds);
+  }
+
+  @Override
+  public void validateStoredKeys() {
+    MongoStoredKeyCheck.validateOnce(database, ctx::startSession);
   }
 
   @Override

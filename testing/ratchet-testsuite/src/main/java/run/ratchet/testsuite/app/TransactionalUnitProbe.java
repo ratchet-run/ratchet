@@ -83,7 +83,8 @@ public class TransactionalUnitProbe {
     attempt.starts.add(ctx.lastCheckpoint());
     try {
       if (scenario.equals("pressure")) {
-        // The test owns the deadline for setup and releases this latch even when setup fails.
+        // Signal that claim, execution setup and the initial checkpoint read have finished.
+        attempt.inside.countDown();
         attempt.release.await();
       }
       if (scenario.equals("enclosing")) {

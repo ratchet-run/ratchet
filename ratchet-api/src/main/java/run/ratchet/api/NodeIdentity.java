@@ -15,26 +15,21 @@
  */
 package run.ratchet.api;
 
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * Value type wrapping the stable, unique identifier for a scheduler node at the cluster-coordinator
- * boundary. Coordinators consume the underlying string from {@code NodeIdentityProvider} and wrap
- * it here so wakeup notifications carry source identity for self-suppression and observability.
+ * boundary. Coordinators consume the underlying string from {@code NodeIdentityProvider} and
+ * convert it with {@link #fromProviderId(String)} so wakeup notifications carry source identity for
+ * self-suppression and observability.
  *
- * <p>The wrapped {@code value} must be non-null, non-blank, and match {@link #ALLOWED_PATTERN} —
- * letters, digits, and the punctuation set {@code _ . - :}. The character set is the intersection
- * of what hostnames, UUIDs, and Kubernetes pod names produce and what JMS selector string literals
- * accept without escaping. This rules out {@code '}, {@code %}, {@code \}, and similar selector
- * metacharacters that would either fail broker selector compilation (rejecting startup) or silently
- * degrade filtering on brokers with quirky escape handling.
- *
- * <p>IPv6 literals are accepted in colon-compressed form (e.g. {@code fe80:0:0:0:0:0:0:1} or {@code
- * fe80::1}). Zone identifiers ({@code %eth0}) and bracketed forms ({@code [fe80::1]}) are rejected
- * because {@code %}, {@code [}, and {@code ]} are not in the allowed set; encode any required zone
- * information out-of-band rather than in the identity string.
+ * <p>The wire value must match {@link #ALLOWED_PATTERN}: ASCII letters, digits, and the punctuation
+ * set {@code _ . - :}. A hostname, UUID or unbracketed IPv6 literal such as {@code fe80::1} already
+ * fits this alphabet. Provider IDs containing other characters, including IPv6 zone identifiers,
+ * are encoded before use in wakeup envelopes or JMS selectors.
  *
  * @since 0.1
  */
@@ -46,6 +41,29 @@ public record NodeIdentity(String value) {
    * character class for clarity even though only the dash is strictly required.
    */
   public static final Pattern ALLOWED_PATTERN = Pattern.compile("^[A-Za-z0-9_.\\-:]+$");
+
+  private static final String ENCODED_PREFIX = ":u:";
+
+  /**
+   * Converts a scheduler node ID to its selector-safe representation for cluster wakeups. IDs
+   * already in the wire alphabet pass through unless they start with the reserved {@code :u:}
+   * prefix. Other IDs use that prefix followed by four lowercase hex digits per UTF-16 code unit.
+   * Use the constructor directly for an identity that was already encoded on the wire.
+   *
+   * @param providerId the scheduler node ID returned by its provider
+   * @return the source identity for wakeups
+   */
+  public static NodeIdentity fromProviderId(String providerId) {
+    String id = StringKeyNormalizer.required(providerId, "node identity");
+    if (!id.startsWith(ENCODED_PREFIX) && ALLOWED_PATTERN.matcher(id).matches()) {
+      return new NodeIdentity(id);
+    }
+    var encoded = new StringBuilder(ENCODED_PREFIX);
+    for (int i = 0; i < id.length(); i++) {
+      encoded.append(HexFormat.of().toHexDigits(id.charAt(i)));
+    }
+    return new NodeIdentity(encoded.toString());
+  }
 
   public NodeIdentity {
     Objects.requireNonNull(value, "value");
