@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 4 ]]; then
-  echo "usage: $0 STORE seed|upgrade|rollback|reconcile VERSION EVIDENCE_DIRECTORY" >&2
+  echo "usage: $0 STORE PHASE VERSION EVIDENCE_DIRECTORY" >&2
   exit 2
 fi
 store=$1
@@ -12,8 +12,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 case "$phase:$version" in
-  seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
-  upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
+  accept-seed:0.5.0|accept-inspect:0.5.0|accept-repair:0.5.0|key-seed:0.5.0|key-repair:0.5.0|seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
+  accept-refusal:*|accept-clean:*|accept-migrated:*|accept-claim:*|key-refusal:*|key-clean:*|key-migrate:*|upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
   *) echo 'Seed and rollback require the published 0.5.0 version.' >&2; exit 2 ;;
 esac
 [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[[:alnum:].-]+)?$ ]] || exit 2
@@ -36,6 +36,16 @@ fi
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 export IDS="$dir/ids.properties"
+export ACCEPT_IDS="$dir/accept-ids.properties"
+export ACCEPT_CHILD="$dir/accept-child.id"
+export ACCEPT_SIGNAL_ESCAPE="$dir/accept-signal-escape"
+if [[ "$phase" == accept-* ]]; then
+  if [[ "$phase" == accept-seed ]]; then
+    [[ ! -e "$ACCEPT_IDS" && ! -e "$ACCEPT_CHILD" ]] || { echo 'Existing acceptance evidence' >&2; exit 1; }
+  else
+    [[ -s "$ACCEPT_IDS" ]] || { echo 'Missing acceptance seed inventory' >&2; exit 1; }
+  fi
+fi
 export EFFECTS="$dir/$phase.effects"
 export ATTEMPTS="$dir/$phase.attempts"
 if [[ -e "$ATTEMPTS" || -e "$EFFECTS" || ( "$phase" == seed && -e "$IDS" ) ]]; then
@@ -64,6 +74,69 @@ if [[ -x "$repo/mvnw" ]]; then maven=("$repo/mvnw"); fi
   org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
   -Dmdep.outputFile="$build/classpath"
 classpath=$(cat "$build/classpath")
+if [[ "$phase" == accept-* || "$phase" == key-* ]]; then
+  src="$here/src/main/java/release/check"
+  if [[ "$phase" == accept-seed || "$phase" == accept-claim ]]; then
+    javac --release 17 -proc:none -cp "$classpath" -d "$build" "$src/KeyFixture.java" "$src/AdditionalFixture.java" "$src/AcceptanceRuntime.java"
+    if [[ "$phase" == accept-claim ]]; then
+      javac --release 17 -proc:none -cp "$build:$classpath" -d "$build" "$here/src/test/java/release/check/AcceptanceHistoryCheck.java"
+      java -cp "$build:$classpath" release.check.AcceptanceHistoryCheck
+    fi
+    java -cp "$build:$classpath" release.check.AcceptanceRuntime "$phase" "$store" \
+      "--rehearsal.phase=$phase" --spring.main.web-application-type=none --spring.jpa.hibernate.ddl-auto=validate \
+      --spring.jpa.open-in-view=false --spring.data.mongodb.uuid-representation=standard --ratchet.allowed-packages=release.check
+  elif [[ "$phase" == accept-refusal || "$phase" == accept-clean || "$phase" == key-refusal || "$phase" == key-clean ]]; then
+    if [[ "$store" == mongodb ]]; then
+      export RATCHET_PREFLIGHT_MONGODB_URI="$SPRING_DATA_MONGODB_URI"
+      checker=(run.ratchet.store.mongodb.MongoStoredKeyCheck)
+      field=scheduler_lock._id
+      node_field=scheduler_node._id
+      signal_field=scheduler_job.signal_key
+    else
+      export RATCHET_PREFLIGHT_JDBC_URL="$SPRING_DATASOURCE_URL"
+      export RATCHET_PREFLIGHT_USER="${SPRING_DATASOURCE_USERNAME:?}"
+      export RATCHET_PREFLIGHT_PASSWORD="${SPRING_DATASOURCE_PASSWORD:?}"
+      checker=(run.ratchet.store.migration.SqlStoredKeyCheck "$store")
+      field=scheduler_lock.lock_name
+      node_field=scheduler_node.node_id
+      signal_field=scheduler_job_queue.signal_key
+    fi
+    if [[ "$phase" == key-refusal || "$phase" == accept-refusal ]]; then
+      if java -cp "$classpath" "${checker[@]}" > "$build/check.log" 2>&1; then
+        echo 'Stored-key check accepted the dirty fixture' >&2
+        exit 1
+      fi
+      cat "$build/check.log"
+      if [[ "$phase" == accept-refusal ]]; then
+        suffix='\u3000'
+        if [[ "$store" == sqlserver && "${RATCHET_ACCEPT_SQLSERVER_PROFILE:?set utf8 or legacy}" == legacy ]]; then suffix='\u0020'; fi
+        if [[ "$store" != mongodb ]]; then [[ $(cat "$ACCEPT_SIGNAL_ESCAPE") == "$suffix" ]]; fi
+        grep -F -- "$node_field "'"\u0020rehearsal-legacy-node\u0020" -> "rehearsal-legacy-node"' "$build/check.log" >/dev/null
+        grep -F -- "$signal_field \"rehearsal-signal${suffix}\" -> \"rehearsal-signal\"" "$build/check.log" >/dev/null
+        echo 'Verified padded node and WAITING signal diagnostics'
+        exit
+      fi
+      raw='"\u3000rehearsal-lock\u2028"'
+      if [[ "$store" == sqlserver ]]; then raw='"\u0020rehearsal-lock"'; fi
+      grep -F -- "$field $raw "'-> "rehearsal-lock"' "$build/check.log" >/dev/null
+      echo 'Verified refusal for the seeded colliding lock name'
+    else
+      java -cp "$classpath" "${checker[@]}"
+    fi
+  else
+    database=Sql
+    if [[ "$store" == mongodb ]]; then database=Mongo; fi
+    fixture="${database}KeyFixture"
+    sources=("$src/KeyFixture.java")
+    if [[ "$phase" == accept-* ]]; then
+      fixture="${database}AdditionalFixture"
+      sources+=("$src/AdditionalFixture.java")
+    fi
+    javac --release 17 -proc:none -cp "$classpath" -d "$build" "${sources[@]}" "$src/$fixture.java"
+    java -cp "$build:$classpath" "release.check.$fixture" "$phase" "$store"
+  fi
+  exit
+fi
 javac --release 17 -proc:none -cp "$classpath" -d "$build" "$here/src/main/java/release/check/Verify.java"
 java -cp "$build:$classpath" release.check.Verify "$phase" \
   --spring.main.web-application-type=none --spring.jpa.hibernate.ddl-auto=validate \

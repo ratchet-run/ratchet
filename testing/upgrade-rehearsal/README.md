@@ -62,3 +62,54 @@ docker run --rm -i --network none -v "$restored_volume:/restore" alpine \
 ```
 
 Save the database version, source tag, candidate SHA, backup checksum, all phase logs, attempt journals and effect journals. Redact connection details before sharing. Record each store's result and any missing coverage in the [0.6.0 rehearsal issue](https://github.com/ratchet-run/ratchet/issues/474).
+
+## Rehearse legacy keys and recurring tags
+
+Restore the original 0.5.0 backup to a separate disposable database, keep workers and other writers stopped, and use a fresh evidence directory with a copy of the original `ids.properties`. Set the same connection variables as for the workflow rehearsal. The following phases run in order against that single restore.
+
+```bash
+set -o pipefail
+./run "$store" key-seed 0.5.0 "$evidence" | tee "$evidence/key-seed.log"
+./run "$store" key-refusal "$candidate" "$evidence" | tee "$evidence/key-refusal.log"
+./run "$store" key-repair 0.5.0 "$evidence" | tee "$evidence/key-repair.log"
+./run "$store" key-clean "$candidate" "$evidence" | tee "$evidence/key-clean.log"
+./run "$store" key-migrate "$candidate" "$evidence" | tee "$evidence/key-migrate.log"
+```
+
+The seed adds two lock names with different owners whose spellings collide under Java `strip()`. The SQL Server fixture uses a leading ASCII space because its 0.5.0 lock column can use a non-Unicode code page. Other stores use U+3000 and U+2028. It also adds two spellings of a tag to the original recurring master. The candidate preflight must reject the padded lock and report its raw and normalized names. The fixture explicitly gives that owner's lock a distinct name and checks both owners survived the transaction. After clean preflight, the final phase runs the candidate's SQL migrations or MongoDB collection initialization without starting a worker. It reads the original master's stored tags and verifies exactly one `gpu` remains before recurring discovery can change it. Keep the original backup and workflow rehearsal journals for the independent upgrade and restore phases above.
+
+## Rehearse provider IDs, waiting signals and GPU claims
+
+Restore the original populated 0.5.0 backup again. Use a fresh evidence directory with its
+`ids.properties`. The acceptance phases share this restore and its evidence directory. On SQL
+Server run them on both the legacy Windows-1252 profile (`RATCHET_ACCEPT_SQLSERVER_PROFILE=legacy`)
+and a UTF-8 profile (`RATCHET_ACCEPT_SQLSERVER_PROFILE=utf8`). Use a fresh published-0.5.0
+fixture for each collation. The legacy `VARCHAR` column converts the submitted signal's final
+U+3000 to an ASCII space. The UTF-8 profile must persist U+3000 exactly.
+
+```bash
+set -o pipefail
+./run "$store" accept-seed 0.5.0 "$evidence" | tee "$evidence/accept-seed.log"
+./run "$store" accept-inspect 0.5.0 "$evidence" | tee "$evidence/accept-inspect.log"
+./run "$store" accept-refusal "$candidate" "$evidence" | tee "$evidence/accept-refusal.log"
+./run "$store" accept-repair 0.5.0 "$evidence" | tee "$evidence/accept-repair.log"
+./run "$store" accept-clean "$candidate" "$evidence" | tee "$evidence/accept-clean.log"
+./run "$store" accept-migrated "$candidate" "$evidence" | tee "$evidence/accept-migrated.log"
+./run "$store" accept-claim "$candidate" "$evidence" | tee "$evidence/accept-claim.log"
+```
+
+The 0.5.0 application supplies a custom `NodeIdentityProvider` whose ID starts and ends with an
+ASCII space. This provider registers its own heartbeat on application startup through the released
+store SPI. Automatic heartbeats in 0.5.0 cover only the default provider. The application also
+submits a waiting job whose signal ends in U+3000, a one-off with the tag `GPU`, and an annual
+recurring master with that same tag. It records their IDs in `accept-ids.properties`. Published
+0.5.0 stores the one-off tag as `gpu` and the recurring tag as `GPU`.
+
+With all writers stopped, the candidate preflight must identify both padded fields. The repair
+checks the original identities and the availability of each destination spelling. After the
+candidate's migrations, both GPU tags must read back as `gpu` before the worker starts. The
+candidate advances the original master's next fire on this isolated database and starts claiming
+with `requireTags("GPU")`. The occurrence checks its own persisted master ID during execution.
+The harness verifies one successful execution by the GPU worker for both the original one-off and
+the occurrence. On MySQL and SQL Server it also verifies that separate queries for `alice` and
+`Alice` return only the job submitted by the corresponding principal.
