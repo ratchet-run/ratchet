@@ -180,6 +180,42 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void retainedSignalControlCharacterCanStillBeReadAndDelivered() {
+    String key = "Ops\tApproval";
+    var waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey(key);
+    waiting.setSignalTimeout(Instant.now().plusSeconds(600));
+    var job = persist(waiting);
+    assertEquals(key, store().findById(job.getId()).orElseThrow().getSignalKey());
+
+    var signals = signalStore();
+    assertEquals(
+        0,
+        signals.deliverSignalByKey(
+            "OpsApproval",
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(
+        1,
+        signals.deliverSignalByKey(
+            key,
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(JobStatus.PENDING, store().findById(job.getId()).orElseThrow().getStatus());
+  }
+
+  @Test
   void unicodeSignalKeyRoundTripsAndWakesJob() {
     var signals = signalStore();
     var job = newPendingJob();

@@ -74,9 +74,42 @@ class KeyRuleTest {
       value = KeyRule.class,
       names = {"NODE_ID", "LOCK_NAME", "SIGNAL_KEY", "EXECUTION_TARGET"})
   void requiredUnicodeKeysStripWithoutChangingInteriorCharacters(KeyRule rule) {
-    assertEquals("Ab\tÉ", rule.normalize("\u3000Ab\tÉ\u3000"));
+    assertEquals("Ab É", rule.normalize("\u3000Ab É\u3000"));
+    assertEquals("Ab\tÉ", rule.normalizeForLookup("\u3000Ab\tÉ\u3000"));
     assertThrows(IllegalArgumentException.class, () -> rule.normalize(null));
     assertThrows(IllegalArgumentException.class, () -> rule.normalize("\u3000"));
+  }
+
+  @Test
+  void onlyNewSignalWritesRejectIsoControls() {
+    for (String key :
+        new String[] {"\tPadded", "Inner\tTab", "Final\r", "Delete\u007f", "C1\u0085"}) {
+      assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalize(key));
+      assertEquals(key.strip(), KeyRule.SIGNAL_KEY.normalizeForLookup(key));
+      assertEquals(key.strip(), KeyRule.NODE_ID.normalize(key));
+      assertEquals(key.strip(), KeyRule.LOCK_NAME.normalize(key));
+      assertEquals(key.strip(), KeyRule.EXECUTION_TARGET.normalize(key));
+    }
+    assertEquals("Ready-É", KeyRule.SIGNAL_KEY.normalize("\u3000Ready-É\u3000"));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalizeForLookup("  "));
+  }
+
+  @Test
+  void historicalLookupsPreserveNonportableKeysAndRestrictiveBlankFilters() {
+    String old = "Ü".repeat(256);
+    for (var rule :
+        new KeyRule[] {
+          KeyRule.BUSINESS_KEY,
+          KeyRule.IDEMPOTENCY_KEY,
+          KeyRule.RESOURCE_NAME,
+          KeyRule.PARTITION_SET_KEY
+        }) {
+      assertEquals(old, rule.normalizeForLookup(" " + old + " "));
+      assertEquals(" ", rule.normalizeForLookup(" "));
+      assertNull(rule.normalizeForLookup(null));
+    }
+    assertEquals(old, KeyRule.NODE_ID.normalizeForLookup(old));
+    assertEquals("gpu", KeyRule.TAG.normalizeForLookup(" GPU "));
   }
 
   @Test

@@ -16,6 +16,7 @@
 package run.ratchet.api;
 
 import java.util.Locale;
+import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * The spelling and portable storage width of each kind of scheduler key.
@@ -41,7 +42,7 @@ public enum KeyRule {
   NODE_ID("Node id", 64),
   /** Required, stripped key for a stored distributed lock. */
   LOCK_NAME("Lock name", 128),
-  /** Required, stripped key for signal delivery. */
+  /** Required, stripped signal key. New waits reject ISO control characters. */
   SIGNAL_KEY("Signal key", 255),
   /** Required, stripped name of an explicit execution target. */
   EXECUTION_TARGET("Execution target", 64);
@@ -90,11 +91,12 @@ public enum KeyRule {
         yield printableAscii(key);
       }
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
-        String key = value == null ? null : value.strip();
-        if (key == null || key.isEmpty()) {
-          throw new IllegalArgumentException(
-              label.toLowerCase(Locale.ROOT) + " must not be null or blank");
+        if (this == SIGNAL_KEY
+            && value != null
+            && value.chars().anyMatch(Character::isISOControl)) {
+          throw new IllegalArgumentException("Signal key must not contain ISO control characters");
         }
+        String key = requiredStripped(value);
         if (this == NODE_ID && key.length() > maxLength) {
           throw new IllegalArgumentException(
               label + " must be at most " + maxLength + " UTF-16 code units, got " + key.length());
@@ -102,6 +104,30 @@ public enum KeyRule {
         yield key;
       }
     };
+  }
+
+  /**
+   * Normalizes a lookup or cleanup key without applying write-time character or width limits. Use
+   * this for existing data when a stricter input rule would prevent locating an older record.
+   * Printable-ASCII key kinds apply {@link String#trim()} to a nonblank lookup while retaining
+   * a supplied blank filter. Tags keep their existing case-folding rule. The other key
+   * kinds require a nonblank value and strip surrounding Unicode whitespace.
+   *
+   * @param value the key supplied for lookup
+   * @return the lookup spelling, including null for an absent optional filter
+   * @throws IllegalArgumentException for a missing or blank required Unicode key
+   */
+  public @Nullable String normalizeForLookup(@Nullable String value) {
+    return switch (this) {
+      case BUSINESS_KEY, IDEMPOTENCY_KEY, RESOURCE_NAME, PARTITION_SET_KEY ->
+          StringKeyNormalizer.trimForLookup(value);
+      case TAG -> normalize(value);
+      case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> requiredStripped(value);
+    };
+  }
+
+  private String requiredStripped(@Nullable String value) {
+    return StringKeyNormalizer.required(value, label.toLowerCase(Locale.ROOT));
   }
 
   private String printableAscii(String key) {
