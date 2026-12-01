@@ -63,6 +63,20 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
+  void leaseNameRetainsUnicodePaddingWhileItsOwnerIsStripped() {
+    var ttl = Duration.ofMinutes(5);
+    String name = "\u3000Lease-A\u3000";
+    when(nodeIdentityProvider.getNodeId()).thenReturn("\u3000Node-A\u3000");
+    when(lockStore.tryLock(name, ttl, "Node-A")).thenReturn(true);
+
+    var lease = service.tryAcquire(" " + name + " ", ttl).orElseThrow();
+
+    assertEquals(name, lease.name());
+    assertEquals("Node-A", lease.ownerNode());
+    verify(lockStore).tryLock(name, ttl, "Node-A");
+  }
+
+  @Test
   void tryAcquire_returnsEmpty_whenStoreLeaseNotAcquired() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
     when(lockStore.tryLock("jobArchiver", Duration.ofMinutes(5), "node-1")).thenReturn(false);
