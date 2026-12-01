@@ -30,15 +30,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.store.spi.ArchivedRecurringJob;
+import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /** Quarkus clocked TCK store with the recurring-store support needed during Quarkus boot. */
 @ApplicationScoped
 @Alternative
-public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobStore {
+public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobStore
+    implements RecurringJobStore {
 
   private final Map<UUID, RecurringJobDefinition> recurringJobs = new HashMap<>();
   private final Map<String, UUID> recurringBusinessKeys = new HashMap<>();
@@ -144,6 +148,70 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
     }
     UUID id = recurringBusinessKeys.get(businessKey);
     return id == null ? Optional.empty() : Optional.ofNullable(recurringJobs.get(id));
+  }
+
+  @Override
+  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+    throw unsupported("commitRecurringExecutions");
+  }
+
+  @Override
+  public void advanceNextFire(UUID id, Instant nextFire) {
+    throw unsupported("advanceNextFire");
+  }
+
+  @Override
+  public boolean pauseRecurring(UUID id) {
+    throw unsupported("pauseRecurring");
+  }
+
+  @Override
+  public boolean resumeRecurring(UUID id) {
+    throw unsupported("resumeRecurring");
+  }
+
+  @Override
+  public boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
+    throw unsupported("cancelRecurringAndArchive");
+  }
+
+  @Override
+  public Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id) {
+    throw unsupported("findArchivedRecurring");
+  }
+
+  @Override
+  public int cancelRecurringJobsByTag(String tag) {
+    throw unsupported("cancelRecurringJobsByTag");
+  }
+
+  @Override
+  public boolean cancelRecurringJobByBusinessKey(String businessKey) {
+    throw unsupported("cancelRecurringJobByBusinessKey");
+  }
+
+  @Override
+  public int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
+    throw unsupported("cancelRecurringJobsByBusinessKeys");
+  }
+
+  @Override
+  public List<RecurringJobDefinition> listAll() {
+    throw unsupported("listAll");
+  }
+
+  @Override
+  public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
+    throw unsupported("searchRecurring");
+  }
+
+  @Override
+  public long countRecurring(JobFilter filter) {
+    throw unsupported("countRecurring");
+  }
+
+  private static UnsupportedOperationException unsupported(String method) {
+    return new UnsupportedOperationException(method + " is outside the clocked Quarkus fixture");
   }
 
   private void putRecurring(RecurringJobDefinition definition) {
