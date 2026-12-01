@@ -22,7 +22,7 @@ key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
 preserves distinct composed and decomposed Unicode spellings.
 
 Business keys, idempotency keys, partition keys, resource names, configured node IDs, new lock
-acquisitions and new signal waits enforce their width in Java. Tag and execution-target inputs can
+acquisitions and new signal waits enforce their width in Java. Tags can
 reach the store with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
@@ -48,8 +48,10 @@ their original names for renewal, owner-scoped release and cleanup. When releasi
 startup lease, pass the original action name. The coordinator adds its usual `startup:` prefix.
 
 The scheduler builders select `platform` or `virtual`. Integrations authoring target names with
-`KeyRule.EXECUTION_TARGET.normalize` must supply a name without ISO control characters.
-For an existing target, `normalizeForLookup` accepts its historical spelling. Claims and
+`KeyRule.EXECUTION_TARGET.normalize` must supply a name without ISO control characters that fits in
+64 UTF-16 code units after surrounding whitespace is stripped.
+The store SPI accepts custom target names on job entities without invoking this rule.
+For an existing target, `normalizeForLookup` accepts its historical spelling and width. Claims and
 cluster wake-ups preserve embedded controls, so an older target can still be matched exactly.
 
 ### Check the stopped database before migration
