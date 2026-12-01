@@ -43,6 +43,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
@@ -158,7 +159,7 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, UuidByteArrayConverter::toBytes);
+      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.MYSQL::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
@@ -515,14 +516,14 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
         limit,
         offset,
         RecurringSqlQuery.Dialect.MYSQL,
-        UuidByteArrayConverter::toBytes,
+        SqlDialectCodec.MYSQL::uuid,
         MysqlRecurringJobOperations::hydrate);
   }
 
   @Override
   public long countRecurring(JobFilter filter) {
     return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.MYSQL, UuidByteArrayConverter::toBytes);
+        ctx.em(), filter, RecurringSqlQuery.Dialect.MYSQL, SqlDialectCodec.MYSQL::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {

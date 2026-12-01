@@ -33,8 +33,8 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 import run.ratchet.store.util.StatusClassifier;
 
 final class MysqlJobReadOperations {
