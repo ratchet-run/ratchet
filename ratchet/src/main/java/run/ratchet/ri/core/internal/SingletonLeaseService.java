@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.ri.core.SingletonLease;
@@ -113,6 +114,7 @@ public class SingletonLeaseService {
   public Optional<SingletonLease> tryAcquire(String leaseName, Duration ttl) {
     KeyCharacters.rejectControls(leaseName, "Lease name");
     String normalizedName = requireLeaseName(leaseName);
+    KeyCharacters.requireWidth(normalizedName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
     requirePositiveDuration(ttl, "ttl");
 
     String nodeId = StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id");
@@ -141,7 +143,8 @@ public class SingletonLeaseService {
         }
         log.warnf(
             e,
-            "Transient failure acquiring singleton lease %s for node %s; retrying after attempt %s/%s",
+            "Transient failure acquiring singleton lease %s for node %s; retrying after attempt"
+                + " %s/%s",
             normalizedName,
             nodeId,
             attempt,

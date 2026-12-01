@@ -22,7 +22,7 @@ key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
 preserves distinct composed and decomposed Unicode spellings.
 
 Business keys, idempotency keys, partition keys, resource names and configured node IDs enforce
-their width in Java. Existing tag, lock, signal and execution-target inputs can reach the store
+their width in Java. Existing tag, signal and execution-target inputs can reach the store
 with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
@@ -39,7 +39,10 @@ its holds and clean up that node when its grace period expires. In a rolling dep
 listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
 a blank configuration property supplies no explicit ID and the default provider generates one.
 
-New singleton lease and startup action names reject ISO control characters. Held leases retain
+New singleton lease and startup action names reject ISO control characters. The stored lock
+name must fit in 128 UTF-16 code units. For startup actions, the eight units in the `startup:`
+prefix count toward the limit. A leading U+3000 in the action name follows that prefix and
+counts as part of the key. Held leases retain
 their original names for renewal, owner-scoped release and cleanup. When releasing an older
 startup lease, pass the original action name. The coordinator adds its usual `startup:` prefix.
 

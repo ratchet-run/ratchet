@@ -17,7 +17,7 @@ package run.ratchet.api.internal;
 
 import run.ratchet.api.Nullable;
 
-/** Character validation for new keys before their boundary-specific whitespace handling. */
+/** Character and storage-width validation for new keys. */
 public final class KeyCharacters {
   private KeyCharacters() {}
 
@@ -31,6 +31,21 @@ public final class KeyCharacters {
   public static void rejectControls(@Nullable String value, String label) {
     if (value != null && value.chars().anyMatch(Character::isISOControl)) {
       throw new IllegalArgumentException(label + " must not contain ISO control characters");
+    }
+  }
+
+  /**
+   * Checks the UTF-16 width of the spelling that will be stored.
+   *
+   * @param key normalized storage key
+   * @param maxLength maximum number of UTF-16 code units
+   * @param label field name used in the error message
+   * @throws IllegalArgumentException when the key exceeds the limit
+   */
+  public static void requireWidth(String key, int maxLength, String label) {
+    if (key.length() > maxLength) {
+      throw new IllegalArgumentException(
+          label + " must be at most " + maxLength + " UTF-16 code units, got " + key.length());
     }
   }
 }

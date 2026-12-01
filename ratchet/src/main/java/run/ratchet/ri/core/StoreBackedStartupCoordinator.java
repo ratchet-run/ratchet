@@ -21,6 +21,7 @@ import jakarta.inject.Inject;
 import java.time.Duration;
 import java.util.Objects;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.StartupCoordinator;
@@ -81,6 +82,7 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
   public boolean tryAcquire(String actionName, Duration leaseTtl) {
     KeyCharacters.rejectControls(actionName, "Action name");
     String lockName = lockName(actionName);
+    KeyCharacters.requireWidth(lockName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
     Duration ttl = positiveLeaseTtl(leaseTtl);
     if (lockStore == null) {
       // No distributed lock: this node proceeds with the one-time action (single-node semantics).

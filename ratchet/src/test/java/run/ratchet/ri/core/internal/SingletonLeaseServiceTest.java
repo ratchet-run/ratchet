@@ -77,6 +77,21 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
+  void widthUsesStoredSpellingAndRetainsOverwidthCleanup() {
+    var ttl = Duration.ofMinutes(5);
+    String maximum = "😀".repeat(64);
+    String longName = maximum + "x";
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire(longName, ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("node");
+    String padded = "\u3000" + maximum + "\u3000";
+    when(lockStore.tryLock(padded, ttl, "node")).thenReturn(true);
+    assertEquals(padded, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
+    assertTrue(service.releaseHeldBy(longName, "old-owner"));
+    verify(lockStore).unlock(longName, "old-owner");
+  }
+
+  @Test
   void rejectsNewControlBearingLeasesBeforeConsultingTheStore() {
     for (String name : new String[] {"\tLease", "Le\rase", "Lease\u0085"}) {
       assertThrows(

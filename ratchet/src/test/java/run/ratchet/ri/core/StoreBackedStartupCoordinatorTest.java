@@ -105,6 +105,21 @@ class StoreBackedStartupCoordinatorTest {
   }
 
   @Test
+  void countsPrefixAndInteriorWhitespaceWhenAcquiringButCanReleaseOlderNames() {
+    var ttl = Duration.ofMinutes(5);
+    String action = "😀".repeat(60);
+    String longName = "\u3000" + action;
+    assertThrows(IllegalArgumentException.class, () -> coordinator.tryAcquire(longName, ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("owner");
+    String padded = action + "\u3000";
+    when(lockStore.tryLock("startup:" + padded, ttl, "owner")).thenReturn(true);
+    assertTrue(coordinator.tryAcquire(" " + padded + " ", ttl));
+    coordinator.release(longName);
+    verify(lockStore).unlock("startup:" + longName, "owner");
+  }
+
+  @Test
   void newActionRejectsControlsButReleaseUsesOriginalPrefixedName() {
     String raw = " \u3000old\taction ";
     var ttl = Duration.ofMinutes(5);
