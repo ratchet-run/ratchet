@@ -324,6 +324,17 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
+    def test_shared_maven_cache_keys_include_the_managed_server_inventory(self):
+        keys = {}
+        workflows = REPO / '.github/workflows'
+        for workflow in workflows.glob('*.yml'):
+            for number, line in enumerate(workflow.read_text().splitlines(), 1):
+                if line.strip().startswith('key: m2-shared-'):
+                    keys[f'{workflow.name}:{number}'] = line.strip()
+        self.assertTrue(keys)
+        self.assertEqual(len(set(keys.values())), 1, keys)
+        self.assertIn("'infra/ci/affected_lanes.py'", next(iter(keys.values())))
+
     def test_published_compatibility_cache_matches_staged_jars(self):
         module = REPO / "testing/ratchet-version-compatibility"
         pom = read_pom(module / "pom.xml")
@@ -376,6 +387,23 @@ class RealRepoTest(unittest.TestCase):
             for row in rows:
                 required.update(row_model(lane, row)[0])
         self.assertTrue(required <= set(graph.poms), 'Every lane root, trigger and store must be in the reactor')
+
+    def test_cache_warm_verifies_compatibility_baseline_on_shared_cache_miss(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  cache-warm:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        steps = job.group()
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", steps)
+        restore = re.search(r"(?m)^      - uses: actions/cache/restore@\S+\n        id: m2$", steps)
+        self.assertIsNotNone(restore)
+        baseline = re.search(
+            r"(?m)^      - uses: \./\.github/actions/compatibility-baseline\n"
+            r"        if: steps\.m2\.outputs\.cache-hit != 'true'$",
+            steps,
+        )
+        self.assertIsNotNone(baseline)
+        self.assertLess(restore.end(), baseline.start())
+        self.assertLess(baseline.end(), steps.index("\n        run: scripts/build-javadoc.sh"))
 
     def test_workflow_output_keys(self):
         keys = set(select(REPO)[0])
