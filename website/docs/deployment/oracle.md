@@ -32,7 +32,7 @@ require `AL32UTF8`, including when you manage the schema externally. Check the t
 sqlplus ratchet/secret@//localhost:1521/FREEPDB1 \
   @stores/ratchet-store-oracle/src/main/resources/ddl/oracle-schema.sql
 
-# Or extract from the store JAR, substituting the version you are installing
+# Or extract from the JAR
 jar xf ratchet-store-oracle-0.6.0.jar ddl/oracle-schema.sql
 sqlplus ratchet/secret@//localhost:1521/FREEPDB1 @ddl/oracle-schema.sql
 ```
