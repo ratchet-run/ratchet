@@ -17,11 +17,20 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.TestIdentifier;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 
@@ -107,6 +116,36 @@ class ConformanceReportExtensionTest {
     // LockStore is an optional capability, not a core primitive — it lives in the Advanced tier.
     assertEquals(
         ConformanceLevel.ADVANCED, ConformanceLevel.forContract("AbstractLockStoreContract"));
+  }
+
+  @Test
+  void bundledSqlReportKeepsInheritedCasesWithTheirDeclaringContract(@TempDir Path dir)
+      throws Exception {
+    Path report = dir.resolve("report.md");
+    var extension =
+        new ConformanceReportExtension() {
+          @Override
+          protected Path reportPath() {
+            return report;
+          }
+        };
+    extension.testPlanExecutionStarted(null);
+    for (var method :
+        List.of(
+            AbstractSchemaConformanceContract.class.getDeclaredMethod("allRequiredTablesPresent"),
+            AbstractBundledSqlSchemaContract.class.getDeclaredMethod(
+                "schedulerKeyColumnsMatchKeyRules"))) {
+      var test = mock(TestIdentifier.class);
+      when(test.isTest()).thenReturn(true);
+      when(test.getSource())
+          .thenReturn(
+              Optional.of(MethodSource.from(AbstractBundledSqlSchemaContract.class, method)));
+      extension.executionFinished(test, TestExecutionResult.successful());
+    }
+    extension.testPlanExecutionFinished(null);
+    String result = Files.readString(report);
+    assertTrue(result.contains("| `AbstractSchemaConformanceContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+    assertTrue(result.contains("| `AbstractBundledSqlSchemaContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
   }
 
   @Test

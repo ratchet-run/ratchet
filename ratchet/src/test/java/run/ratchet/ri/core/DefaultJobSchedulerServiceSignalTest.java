@@ -437,7 +437,7 @@ class DefaultJobSchedulerServiceSignalTest {
     DefaultJobSchedulerService systemService =
         newService(payloadSerializer, metricsCollector, authorizationPolicy, Optional.empty());
     when(signalStore.deliverSignalByKey(
-            eq("approval-key"),
+            eq("Approval-Key"),
             isNull(),
             eq(DefaultJobSchedulerService.SIGNAL_PAYLOAD_TYPE_RAW),
             eq("APPROVED"),
@@ -447,9 +447,9 @@ class DefaultJobSchedulerServiceSignalTest {
             anyString()))
         .thenReturn(2);
 
-    assertEquals(2, systemService.deliverSignal(" approval-key ", (Serializable) null));
+    assertEquals(2, systemService.deliverSignal(" \u3000Approval-Key\u3000 ", (Serializable) null));
 
-    verify(authorizationPolicy).checkDeliverSignal("approval-key", null);
+    verify(authorizationPolicy).checkDeliverSignal("Approval-Key", null);
     ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
     verify(eventPublisher).publish(eventCaptor.capture());
     JobsBulkSignaledEvent event =
