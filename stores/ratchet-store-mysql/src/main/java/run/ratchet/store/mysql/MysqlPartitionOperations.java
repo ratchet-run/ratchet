@@ -104,7 +104,19 @@ final class MysqlPartitionOperations implements PartitionStore {
                 set.getOwnerPrincipal(),
                 Timestamp.from(set.getCreatedAt()),
                 Timestamp.from(set.getUpdatedAt()));
-        if (inserted == 0) return false;
+        if (inserted == 0) {
+          // Use a current read since the owner's snapshot can predate the winning insert.
+          // A set-key winner takes precedence if both unique values are already in use.
+          if (query(
+                  "SELECT 1 FROM scheduler_partition_set WHERE set_key = ? LOCK IN SHARE MODE",
+                  set.getSetKey())
+              .getResultList()
+              .isEmpty()) {
+            throw new IllegalStateException(
+                "Partition set insert was ignored without an existing set key");
+          }
+          return false;
+        }
         for (PartitionEntity row : write.rows()) {
           update(
               """
