@@ -133,50 +133,46 @@ final class OracleJobTerminalOperations {
 
   int incrementRetryAttempt(
       UUID id, @Nullable Long expectedClaimSeq, @Nullable Integer expectedAttempts) {
-    try {
-      // language=Oracle
-      String updateSql =
-          """
-          UPDATE scheduler_job_queue
-          SET attempts = attempts + 1, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
-          WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
-          """
-              .formatted(
-                  expectedClaimSeq == null ? "" : " AND claim_seq = ?",
-                  expectedAttempts == null ? "" : " AND attempts = ?");
-      int updated =
-          ctx.timedStoreOperation(
-              "increment_retry_attempt",
-              () -> {
-                try {
-                  Query query =
-                      ClaimFence.bind(
-                          ctx.em().createNativeQuery(updateSql),
-                          expectedClaimSeq,
-                          expectedAttempts,
-                          2);
-                  return query.setParameter(1, UuidRawConverter.toBytes(id)).executeUpdate();
-                } catch (RuntimeException e) {
-                  throw ctx.translateTransientStoreException("increment retry attempt", e);
+    // language=Oracle
+    String updateSql =
+        """
+        UPDATE scheduler_job_queue
+        SET attempts = attempts + 1, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
+        WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
+        """
+            .formatted(
+                expectedClaimSeq == null ? "" : " AND claim_seq = ?",
+                expectedAttempts == null ? "" : " AND attempts = ?");
+    Integer newAttempts =
+        ctx.timedStoreOperation(
+            "increment_retry_attempt",
+            () -> {
+              try {
+                Query query =
+                    ClaimFence.bind(
+                        ctx.em().createNativeQuery(updateSql),
+                        expectedClaimSeq,
+                        expectedAttempts,
+                        2);
+                if (query.setParameter(1, UuidRawConverter.toBytes(id)).executeUpdate() == 0) {
+                  return null;
                 }
-              },
-              count -> count > 0 ? "updated" : "miss");
-      if (updated == 0) {
-        return -1;
-      }
-      // Oracle has no LAST_INSERT_ID; read the just-incremented value back within the same
-      // REQUIRED transaction, which sees its own uncommitted write.
-      // language=Oracle
-      String selectSql = "SELECT attempts FROM scheduler_job_queue WHERE job_id = ?";
-      Object result =
-          ctx.em()
-              .createNativeQuery(selectSql)
-              .setParameter(1, UuidRawConverter.toBytes(id))
-              .getSingleResult();
-      return ((Number) result).intValue();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("increment retry attempt", e);
-    }
+                // Oracle lacks LAST_INSERT_ID(). The REQUIRED transaction lets this query
+                // read its own uncommitted increment.
+                // language=Oracle
+                String selectSql = "SELECT attempts FROM scheduler_job_queue WHERE job_id = ?";
+                Object result =
+                    ctx.em()
+                        .createNativeQuery(selectSql)
+                        .setParameter(1, UuidRawConverter.toBytes(id))
+                        .getSingleResult();
+                return ((Number) result).intValue();
+              } catch (RuntimeException e) {
+                throw ctx.translateTransientStoreException("increment retry attempt", e);
+              }
+            },
+            attempts -> attempts == null ? "miss" : "updated");
+    return newAttempts == null ? -1 : newAttempts;
   }
 
   boolean markJobSucceeded(

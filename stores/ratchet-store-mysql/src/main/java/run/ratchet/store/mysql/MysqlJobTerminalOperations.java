@@ -133,46 +133,43 @@ final class MysqlJobTerminalOperations {
 
   int incrementRetryAttempt(
       UUID id, @Nullable Long expectedClaimSeq, @Nullable Integer expectedAttempts) {
-    try {
-      // language=MySQL
-      String updateSql =
-          """
-          UPDATE scheduler_job_queue
-          SET attempts = LAST_INSERT_ID(attempts + 1), updated_at = NOW(3), version = version + 1
-          WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
-          """
-              .formatted(
-                  expectedClaimSeq == null ? "" : " AND claim_seq = ?",
-                  expectedAttempts == null ? "" : " AND attempts = ?");
-      int updated =
-          ctx.timedStoreOperation(
-              "increment_retry_attempt",
-              () -> {
-                try {
-                  Query query =
-                      ClaimFence.bind(
-                          ctx.em().createNativeQuery(updateSql),
-                          expectedClaimSeq,
-                          expectedAttempts,
-                          2);
-                  return query.setParameter(1, UuidByteArrayConverter.toBytes(id)).executeUpdate();
-                } catch (RuntimeException e) {
-                  throw ctx.translateTransientStoreException("increment retry attempt", e);
+    // language=MySQL
+    String updateSql =
+        """
+        UPDATE scheduler_job_queue
+        SET attempts = LAST_INSERT_ID(attempts + 1), updated_at = NOW(3), version = version + 1
+        WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
+        """
+            .formatted(
+                expectedClaimSeq == null ? "" : " AND claim_seq = ?",
+                expectedAttempts == null ? "" : " AND attempts = ?");
+    Integer newAttempts =
+        ctx.timedStoreOperation(
+            "increment_retry_attempt",
+            () -> {
+              try {
+                Query query =
+                    ClaimFence.bind(
+                        ctx.em().createNativeQuery(updateSql),
+                        expectedClaimSeq,
+                        expectedAttempts,
+                        2);
+                if (query.setParameter(1, UuidByteArrayConverter.toBytes(id)).executeUpdate()
+                    == 0) {
+                  return null;
                 }
-              },
-              count -> count > 0 ? "updated" : "miss");
-      if (updated == 0) {
-        return -1;
-      }
-      // LAST_INSERT_ID() is connection-local; the enclosing REQUIRED store transaction pins both
-      // native statements to the same MySQL connection.
-      // language=MySQL
-      String selectSql = "SELECT LAST_INSERT_ID()";
-      Object result = ctx.em().createNativeQuery(selectSql).getSingleResult();
-      return ((Number) result).intValue();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("increment retry attempt", e);
-    }
+                // LAST_INSERT_ID() is connection-local. The REQUIRED store transaction
+                // pins both native statements to the same MySQL connection.
+                // language=MySQL
+                String selectSql = "SELECT LAST_INSERT_ID()";
+                Object result = ctx.em().createNativeQuery(selectSql).getSingleResult();
+                return ((Number) result).intValue();
+              } catch (RuntimeException e) {
+                throw ctx.translateTransientStoreException("increment retry attempt", e);
+              }
+            },
+            attempts -> attempts == null ? "miss" : "updated");
+    return newAttempts == null ? -1 : newAttempts;
   }
 
   boolean markJobSucceeded(
