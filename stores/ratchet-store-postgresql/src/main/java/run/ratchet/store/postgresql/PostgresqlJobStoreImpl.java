@@ -74,6 +74,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlEventOutbox;
 import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.util.ExtensionValidation;
@@ -145,7 +146,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, false, id -> id);
+    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, SqlDialectCodec.POSTGRESQL);
   }
 
   @Override
@@ -162,7 +163,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, false, id -> id)) {
+    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, SqlDialectCodec.POSTGRESQL)) {
       return StateWriteResult.SUPERSEDED;
     }
     return extensions.writeClaimState(jobId, namespace, state, expectedVersion);
@@ -458,7 +459,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, false, id -> id);
+        em, jobId, status, claimSeq, commitToken, SqlDialectCodec.POSTGRESQL);
   }
 
   @Override
@@ -468,8 +469,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
         this,
         this,
         plan,
-        SqlJobCompletion.Dialect.POSTGRESQL,
-        id -> id,
+        SqlDialectCodec.POSTGRESQL,
         dependency ->
             em.createNativeQuery(
                     """
@@ -1210,7 +1210,7 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
 
   @Override
   public int deleteEvents(Collection<UUID> eventIds) {
-    return SqlEventOutbox.delete(em, eventIds, id -> id);
+    return SqlEventOutbox.delete(em, eventIds, SqlDialectCodec.POSTGRESQL);
   }
 
   // ---------- JobStateStore delegates ----------
