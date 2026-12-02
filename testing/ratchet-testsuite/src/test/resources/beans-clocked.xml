@@ -15,6 +15,7 @@
   -->
   <alternatives>
     <class>run.ratchet.tck.store.clocked.InMemoryJobStore</class>
+    <class>run.ratchet.testsuite.tck.clocked.RiClockedAuditStore</class>
     <class>run.ratchet.testsuite.tck.clocked.ClockedTestProducers</class>
   </alternatives>
 </beans>

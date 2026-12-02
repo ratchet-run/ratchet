@@ -26,10 +26,11 @@ import run.ratchet.tck.api.ListenerProbe;
 import run.ratchet.tck.api.RatchetTckRuntime;
 import run.ratchet.tck.api.SteppingTestClock;
 import run.ratchet.tck.api.TckJobs;
+import run.ratchet.tck.store.clocked.ClockedAuditStore;
 import run.ratchet.tck.store.clocked.InMemoryJobStore;
-import run.ratchet.tck.store.clocked.ThrowingJobStoreBase;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 import run.ratchet.testsuite.tck.clocked.ClockedTestProducers;
+import run.ratchet.testsuite.tck.clocked.RiClockedAuditStore;
 import run.ratchet.testsuite.tck.clocked.RiClockedTckRuntime;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
@@ -68,13 +69,19 @@ class RiDelayedSchedulingIT extends AbstractDelayedSchedulingContract {
                 ListenerProbe.class,
                 TckJobs.class,
                 SteppingTestClock.class,
-                ThrowingJobStoreBase.class,
                 InMemoryJobStore.class,
+                ClockedAuditStore.class,
+                RiClockedAuditStore.class,
                 RiRatchetTckRuntime.class,
                 RiClockedTckRuntime.class,
                 ClockedTestProducers.class)
+            .addClasses(InMemoryJobStore.class.getDeclaredClasses())
             .addStoreInfrastructure()
             .build();
+    ClassLoader storeLoader = InMemoryJobStore.class.getClassLoader();
+    archive.addClass("run.ratchet.tck.store.clocked.StoredPayloads", storeLoader);
+    archive.addClass("run.ratchet.tck.store.clocked.FailedJobSelection", storeLoader);
+    archive.addClass("run.ratchet.tck.store.clocked.FailedJobSelection$1", storeLoader);
     archive.addAsWebInfResource(new ClassLoaderAsset("beans-clocked.xml"), "beans.xml");
     return archive;
   }
