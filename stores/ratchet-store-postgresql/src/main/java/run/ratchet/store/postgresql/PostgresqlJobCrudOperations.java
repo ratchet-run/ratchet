@@ -33,6 +33,7 @@ import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.util.JobWriteSupport;
 
 final class PostgresqlJobCrudOperations implements JobCrudStore, JobBulkStore, JobAnalyticsStore {
 
@@ -57,6 +58,7 @@ final class PostgresqlJobCrudOperations implements JobCrudStore, JobBulkStore, J
 
   @Override
   public JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     writes.saveInsert(job);
     return job;
   }
@@ -232,6 +234,7 @@ final class PostgresqlJobCrudOperations implements JobCrudStore, JobBulkStore, J
 
   @Override
   public void bulkInsert(List<JobEntity> jobs) {
+    jobs.forEach(JobWriteSupport::requireOrdinaryJob);
     writes.bulkInsert(jobs);
   }
 

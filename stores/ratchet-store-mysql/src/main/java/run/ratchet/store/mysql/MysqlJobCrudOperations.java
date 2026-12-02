@@ -33,6 +33,7 @@ import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.util.JobWriteSupport;
 
 final class MysqlJobCrudOperations implements JobCrudStore, JobBulkStore, JobAnalyticsStore {
 
@@ -57,6 +58,7 @@ final class MysqlJobCrudOperations implements JobCrudStore, JobBulkStore, JobAna
 
   @Override
   public JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     writes.saveInsert(job);
     return job;
   }
@@ -244,6 +246,7 @@ final class MysqlJobCrudOperations implements JobCrudStore, JobBulkStore, JobAna
 
   @Override
   public void bulkInsert(List<JobEntity> jobs) {
+    jobs.forEach(JobWriteSupport::requireOrdinaryJob);
     writes.bulkInsert(jobs);
   }
 
