@@ -76,11 +76,11 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlEventOutbox;
+import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ExtensionValidation;
-import run.ratchet.store.util.IsolationCheck;
-import run.ratchet.store.util.SqlEventOutbox;
-import run.ratchet.store.util.SqlJobCompletion;
 
 /**
  * Package-private SQL Server CDI implementation behind the public {@link SqlserverJobStore} type.

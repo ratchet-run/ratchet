@@ -267,9 +267,9 @@ public class ModuleHygieneArchitectureTest {
   // --- 6. Store implementations are mutually isolated ---
 
   /**
-   * Store implementation packages do not depend on each other; each compiles against {@code
-   * ratchet-store-core} only. Both the subject packages and sibling-package detection come from the
-   * reactor's production store modules, so a new implementation is governed as soon as it is added.
+   * Store implementation packages do not depend on each other. Both the subject packages and
+   * sibling-package detection come from the reactor's production store modules, so a new
+   * implementation is governed as soon as it is added.
    */
   @ArchTest
   static final ArchRule storeImplementationsAreMutuallyIsolated =
@@ -277,8 +277,30 @@ public class ModuleHygieneArchitectureTest {
           .that(resideInStoreImplementation())
           .should(notDependOnAnotherStoreImplementation())
           .because(
-              "each store implementation compiles against ratchet-store-core only; a cross-store "
-                  + "dependency couples two stores that must ship independently");
+              "a dependency between store implementations couples two independently shipped"
+                  + " stores");
+
+  @ArchTest
+  static final ArchRule onlySqlDialectsUseSharedSql =
+      noClasses()
+          .that()
+          .resideOutsideOfPackages(
+              "run.ratchet.store.sql..",
+              "run.ratchet.store.mysql..",
+              "run.ratchet.store.oracle..",
+              "run.ratchet.store.postgresql..",
+              "run.ratchet.store.sqlserver..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("run.ratchet.store.sql..");
+
+  @ArchTest
+  static final ArchRule sharedSqlIsIndependentOfStoreImplementations =
+      noClasses()
+          .that()
+          .resideInAPackage("run.ratchet.store.sql..")
+          .should()
+          .dependOnClassesThat(resideInStoreImplementation());
 
   // --- 7. ratchet-api must not import jakarta.transaction ---
 
@@ -482,7 +504,7 @@ public class ModuleHygieneArchitectureTest {
                                 + sourceStore.artifactId()
                                 + ") depends on "
                                 + targetArtifactId
-                                + "; store implementations must depend only on ratchet-store-core")));
+                                + "; store implementations must remain independent")));
       }
     };
   }

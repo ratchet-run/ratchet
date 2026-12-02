@@ -16,6 +16,7 @@
 module run.ratchet.store.sqlserver {
   requires run.ratchet.api;
   requires run.ratchet.store.core;
+  requires run.ratchet.store.sql;
   requires jakarta.annotation;
   requires jakarta.cdi;
   requires jakarta.inject;

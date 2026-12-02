@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static run.ratchet.store.util.SqlJobCompletion.Dialect.POSTGRESQL;
+import static run.ratchet.store.sql.SqlJobCompletion.Dialect.POSTGRESQL;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;

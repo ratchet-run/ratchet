@@ -72,6 +72,7 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
         new URL[] {
           required(reactorRoot.resolve("ratchet-api/target/classes")).toUri().toURL(),
           required(reactorRoot.resolve("stores/ratchet-store-core/target/classes")).toUri().toURL(),
+          required(reactorRoot.resolve("stores/ratchet-store-sql/target/classes")).toUri().toURL(),
           required(reactorRoot.resolve(dialect.currentClasses())).toUri().toURL()
         };
     return new IsolatedJdbcRuntime(dialect, urls, container);
