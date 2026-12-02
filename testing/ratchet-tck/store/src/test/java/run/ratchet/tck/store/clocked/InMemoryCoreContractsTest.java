@@ -175,6 +175,11 @@ class InMemoryCoreContractsTest {
   @Nested
   class JobCrudStore extends AbstractJobCrudStoreContract implements Binding {
     @Override
+    protected RuntimeException staleWriteProbeException() {
+      return new RatchetOptimisticLockException("probe");
+    }
+
+    @Override
     public InMemoryJobStore store() {
       return memory;
     }
