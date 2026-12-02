@@ -589,6 +589,7 @@ jobs:
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
       - name: Install reactor (no tests) so every module resolves
         run: mvn -B -ntp -DskipTests -Dspotbugs.skip=true -Dmaven.javadoc.skip=true install
       - name: Check reviewed dependency licenses
