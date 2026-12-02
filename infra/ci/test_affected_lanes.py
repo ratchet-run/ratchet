@@ -194,6 +194,23 @@ class RealRepoTest(unittest.TestCase):
         self.assertNotIn('ratchet', modules)
         self.assertNotIn(STORE_MODULES['postgresql'], modules)
 
+    def test_shared_sql(self):
+        outputs = self.output('stores/ratchet-store-sql/src/main/java/Foo.java')
+        sql = set(DATABASES) - {'mongodb'}
+        for lane, field in [('integration', 'database'), ('spring_consumer', 'store'),
+                            ('spring_native', 'store'), ('micronaut_consumer', 'store'),
+                            ('micronaut_native', 'store')]:
+            self.assertEqual({row[field] for row in self.rows(outputs, lane)}, sql, lane)
+        self.assertEqual({row['server'] for row in self.rows(outputs, 'integration')}, set(SERVERS))
+        self.assertEqual({row['db'] for row in self.rows(outputs, 'quarkus_jvm')},
+                         {'mysql', 'postgres', 'oracle', 'sqlserver'})
+        self.assertEqual([row['db'] for row in self.rows(outputs, 'quarkus_native')], ['sql'])
+        self.assertEqual(outputs['has_mysql_read_committed'], 'true')
+        self.assertEqual(outputs['has_showcase'], 'true')
+        modules = set(outputs['unit_modules'].split(','))
+        self.assertTrue({STORE_MODULES[db] for db in sql} <= modules)
+        self.assertNotIn(STORE_MODULES['mongodb'], modules)
+
     def test_mysql_read_committed_dependencies(self):
         graph = Graph(REPO)
         closure = graph.closure([STORE_MODULES['mysql']])
@@ -306,6 +323,42 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['has_mysql_read_committed'], 'false')
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
+
+    def test_published_compatibility_cache_matches_staged_jars(self):
+        module = REPO / "testing/ratchet-version-compatibility"
+        pom = read_pom(module / "pom.xml")
+        version = pom.findtext("properties/ratchet.compatibility.baseline")
+        execution = pom.find(".//execution[id='stage-published-compatibility-baseline']")
+        self.assertIsNotNone(execution)
+        paths = []
+        for item in execution.findall("configuration/artifactItems/artifactItem"):
+            self.assertEqual(item.findtext("version"), "${ratchet.compatibility.baseline}")
+            group = item.findtext("groupId").replace(".", "/")
+            artifact = item.findtext("artifactId")
+            self.assertEqual(item.findtext("type", "jar"), "jar")
+            self.assertIsNone(item.find("classifier"))
+            paths.append(f"{group}/{artifact}/{version}/{artifact}-{version}.jar")
+        manifest = []
+        for line in (module / "published.sha256").read_text().splitlines():
+            digest, path = line.split()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            manifest.append(path)
+        self.assertTrue(paths, "The compatibility fixture must stage published JARs")
+        self.assertCountEqual(paths, manifest)
+
+    def test_license_gate_verifies_compatibility_baseline_before_install(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  license-gate:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        order = re.search(
+            r"(?ms)^      - uses: actions/cache/restore@\S+\n"
+            r".*?^      - uses: \./\.github/actions/compatibility-baseline\n"
+            r"(?P<baseline_options>.*?)(?=^      - )"
+            r".*?^      - name: Install reactor\b",
+            job.group(),
+        )
+        self.assertIsNotNone(order)
+        self.assertNotRegex(order.group("baseline_options"), r"(?m)^        if:")
 
     def test_store_ignore_invariants(self):
         pom = read_pom(REPO / 'integrations/ratchet-spring-boot/ratchet-spring-boot-autoconfigure-jpa/pom.xml')

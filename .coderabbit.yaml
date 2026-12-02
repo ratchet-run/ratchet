@@ -98,6 +98,8 @@ reviews:
           (`AbstractJobRowMapper`, `RowValues`, and each store's `*JobRowMapper`), and through
           `DocumentMapper` for MongoDB. When a persisted field is added or changed, check that
           every store reads and writes it.
+        - The internal ratchet-store-sql module serves all four SQL dialects. Its helpers must
+          remain independent of dialect implementations and MongoDB.
         - A behavior fix in one SQL store (MySQL, PostgreSQL, Oracle, SQL Server) usually
           applies to the other three. Flag a fix that lands in only one store without a reason.
     - path: "stores/*/src/main/resources/ddl/**"
