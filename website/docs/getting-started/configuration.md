@@ -179,9 +179,12 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
-When Ratchet shares a Hibernate persistence unit with your application, Ratchet's native
-queries declare its own tables. This preserves unrelated second-level cache regions,
-and unrelated pending changes alone do not trigger an early flush before a store statement.
+When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
+query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and
+to decide whether pending changes require a flush. If pending changes overlap a query
+space, Hibernate can flush other changes in the same persistence context as well.
+Checkpoint writes still flush before locking the claim, and operations that clear the
+persistence context retain their existing flush behavior.
 
 ### Database timezone
 
