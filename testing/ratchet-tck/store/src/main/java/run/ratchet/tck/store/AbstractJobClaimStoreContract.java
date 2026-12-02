@@ -595,6 +595,24 @@ public abstract class AbstractJobClaimStoreContract implements JobStoreContractF
   }
 
   @Test
+  void liveAndTerminalReadsRetainExplicitExecutionTarget() {
+    JobEntity targeted = newPendingJob();
+    targeted.setExecutionTarget(ExecutorTargets.VIRTUAL);
+    UUID id = persist(targeted).getId();
+    assertEquals(ExecutorTargets.VIRTUAL, store().findById(id).orElseThrow().getExecutionTarget());
+
+    var claimed = store().claimNextBatch(1, "target-worker");
+    assertEquals(id, claimed.get(0).getId());
+    assertEquals(ExecutorTargets.VIRTUAL, claimed.get(0).getExecutionTarget());
+    assertTrue(store().markJobFailedTerminal(id, "failed", 1, null));
+    assertEquals(
+        ExecutorTargets.VIRTUAL, store().findByIdLatest(id).orElseThrow().getExecutionTarget());
+
+    UUID untargeted = persist(newPendingJob()).getId();
+    assertNull(store().findById(untargeted).orElseThrow().getExecutionTarget());
+  }
+
+  @Test
   void claimNextBatchOptimized_roundTripsExecutionTarget() {
     JobEntity targeted = newPendingJob();
     targeted.setExecutionTarget(ExecutorTargets.VIRTUAL);

@@ -30,10 +30,8 @@ jobs:
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
       - name: Publish snapshot to GitHub Packages
-        # No verify gate here, unlike release.yml: every push to main already ran the
-        # full CI matrix through the "CI required" branch protection, and re-running
-        # the Arquillian matrix per push would roughly double CI cost. Test/dev modules
-        # set maven.deploy.skip=true, so only library artifacts upload.
+        # Each main push starts this deployment and the full CI matrix independently.
+        # Maven skips tests for the GitHub Packages snapshot.
         run: mvn -B -ntp -Dstyle.color=always deploy -P github,sign -DskipTests -Dspotbugs.skip=true
         env:
           GITHUB_ACTOR: ${{ github.actor }}
