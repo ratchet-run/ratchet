@@ -1,0 +1,121 @@
+name: SQL codec managed matrix (verification only)
+'on':
+  push:
+    branches:
+    - verify/sql-codec-managed-556
+permissions:
+  contents: read
+env:
+  TESTCONTAINERS_RYUK_DISABLED: 'true'
+  MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    outputs:
+      integration: ${{ steps.select.outputs.integration }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: 84644002120b7dc0aca19b285ec160161e2dbb02
+    - id: select
+      run: python3 infra/ci/affected_lanes.py --full
+  integration-test:
+    needs: inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.inventory.outputs.integration) }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: 84644002120b7dc0aca19b285ec160161e2dbb02
+    - uses: actions/setup-java@v6
+      with:
+        java-version: '21'
+        distribution: temurin
+    - uses: actions/cache/restore@v6
+      with:
+        path: ~/.m2/repository
+        key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+        restore-keys: m2-shared-
+    - name: Select the server distribution cache
+      id: dist
+      env:
+        SERVER: ${{ matrix.server }}
+      run: |
+        case "$SERVER" in
+          wildfly-managed)
+            dir=org/wildfly/wildfly-dist
+            version=$(sed -n 's:.*<wildfly.version>\(.*\)</wildfly.version>.*:\1:p' pom.xml)
+            ;;
+          wildfly-ee11-managed)
+            dir=org/wildfly/wildfly-dist
+            version=$(sed -n 's:.*<wildfly.version>\(.*\)</wildfly.version>.*:\1:p' testing/ratchet-testsuite/pom.xml)
+            ;;
+          payara-managed)
+            dir=fish/payara/distributions/payara
+            version=$(sed -n 's:.*<payara.version>\(.*\)</payara.version>.*:\1:p' pom.xml)
+            ;;
+          payara-ee11-managed)
+            dir=fish/payara/distributions/payara
+            version=$(sed -n 's:.*<payara7.version>\(.*\)</payara7.version>.*:\1:p' pom.xml)
+            ;;
+          glassfish-managed)
+            dir=org/glassfish/main/distributions/glassfish
+            version=$(sed -n 's:.*<glassfish.version>\(.*\)</glassfish.version>.*:\1:p' pom.xml)
+            ;;
+          # OpenLiberty and its EE 11 variant share one distribution cache.
+          openliberty-managed|openliberty-ee11-managed)
+            dir=io/openliberty/openliberty-runtime
+            version=$(sed -n 's:.*<openliberty.version>\(.*\)</openliberty.version>.*:\1:p' pom.xml)
+            ;;
+          *)
+            echo "::error::Unknown server: $SERVER"
+            exit 1
+            ;;
+        esac
+        if [ -z "$version" ] || [[ $version == *$'\n'* ]]; then
+          echo "::error::Expected one distribution version for $SERVER, got: '$version'"
+          exit 1
+        fi
+        echo "path=~/.m2/repository/$dir/$version" >> "$GITHUB_OUTPUT"
+        echo "key=srv-dist-${dir##*/}-$version" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v6
+      id: dist-cache
+      with:
+        path: ${{ steps.dist.outputs.path }}
+        key: ${{ steps.dist.outputs.key }}
+    - name: Integration tests (${{ matrix.server }} / ${{ matrix.database }})
+      run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+    - name: Thread-dump surviving JVMs
+      if: failure()
+      run: |
+        for pid in $(jcmd -l | awk '$2 !~ /jcmd/ {print $1}'); do
+          echo "::group::jcmd ${pid} Thread.print"
+          jcmd "${pid}" VM.command_line || true
+          jcmd "${pid}" Thread.print || true
+          echo "::endgroup::"
+        done
+    - name: Upload coverage report
+      if: matrix.server == 'wildfly-managed' && matrix.database == 'mysql'
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-report
+        path: testing/ratchet-coverage/target/site/jacoco-aggregate/
+    - name: Upload TCK conformance reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: tck-conformance-reports-${{ matrix.server }}-${{ matrix.database }}
+        path: testing/ratchet-testsuite/target/tck-*-conformance-report.md
+    - name: Retain Jakarta managed test reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: jakarta-managed-${{ matrix.server }}-${{ matrix.database }}-reports
+        path: |
+          **/target/surefire-reports/
+          **/target/failsafe-reports/
+          **/target/*.log
