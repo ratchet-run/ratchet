@@ -33,7 +33,13 @@ jobs:
   # The steps below mirror the Maven goals of the jobs that restore the shared key
   # (build, unit-tests, mysql-read-committed, spotbugs, license-gate) without running tests.
   cache-warm:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A later lane-selection failure does not invalidate an available cache key.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.changes.outputs.m2_shared_key != ''
+    needs: changes
+    concurrency:
+      group: cache-warm-${{ needs.changes.outputs.m2_shared_key }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -48,7 +54,7 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: ${{ needs.changes.outputs.m2_shared_key }}
           restore-keys: |
             m2-shared-
             m2-
@@ -137,6 +143,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      m2_shared_key: ${{ steps.cache-key.outputs.key }}
       mode: ${{ steps.select.outputs.mode }}
       code: ${{ steps.select.outputs.code }}
       web: ${{ steps.select.outputs.web }}
@@ -168,6 +175,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Fingerprint shared Maven cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: cache-key
+        env:
+          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+        run: echo "key=$M2_SHARED_KEY" >> "$GITHUB_OUTPUT"
       - name: Select affected lanes
         id: select
         shell: bash
