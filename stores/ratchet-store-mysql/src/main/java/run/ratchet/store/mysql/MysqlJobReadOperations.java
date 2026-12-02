@@ -350,6 +350,9 @@ final class MysqlJobReadOperations {
 
   @SuppressWarnings("unchecked")
   List<JobEntity> findDependants(UUID parentJobId, int limit, int offset, boolean sharedLock) {
+    if (sharedLock && (limit < 0 || offset < 0)) {
+      throw new IllegalArgumentException("limit and offset must be non-negative");
+    }
     try {
       // language=MySQL
       String sql =
