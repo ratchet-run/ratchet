@@ -44,7 +44,8 @@ final class HibernateReturningMutation {
       Query query,
       Class<?> metamodelType,
       List<String> flushSpaces,
-      Set<String> writeSpaces) {
+      Set<String> writeSpaces,
+      Set<String> directCollectionRoles) {
     Access access = ACCESS.get(metamodelType);
     Object session = em.unwrap(access.sessionType);
     if (session == null
@@ -57,11 +58,15 @@ final class HibernateReturningMutation {
     // Same order as Hibernate's native executeUpdate, with separate read and write dependencies.
     invoke(access.autoFlush, session, Set.copyOf(flushSpaces));
     invoke(access.schedule, null, session, writeSpaces);
+    if (!directCollectionRoles.isEmpty()) {
+      HibernateReturningCollectionCleanup.enlist(
+          em, session, access.sessionType, directCollectionRoles);
+    }
     // The one-use SELECT plan should not autoflush again after the mutation action is registered.
     query.setFlushMode(FlushModeType.COMMIT);
   }
 
-  private static Object invoke(Method method, Object target, Object... args) {
+  static Object invoke(Method method, Object target, Object... args) {
     try {
       return method.invoke(target, args);
     } catch (InvocationTargetException failure) {

@@ -27,11 +27,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import jakarta.persistence.Cacheable;
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Persistence;
 import jakarta.persistence.Table;
 import java.time.Instant;
@@ -41,6 +44,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.hibernate.annotations.Cache;
+import org.hibernate.annotations.CacheConcurrencyStrategy;
 import org.hibernate.boot.spi.SessionFactoryOptions;
 import org.hibernate.cache.cfg.spi.DomainDataRegionBuildingContext;
 import org.hibernate.cache.cfg.spi.DomainDataRegionConfig;
@@ -137,8 +142,71 @@ class PostgresqlReturningCacheTest {
     }
   }
 
+  @Test
+  void returningBatchWritesRefreshCollectionOnlyMapping() {
+    var fixture = new PostgresqlTestFixture();
+    var statements = new ArrayList<String>();
+    try (EntityManagerFactory emf =
+            cachedFactory(fixture, statements, "ratchet-postgresql-returning-collection-cache");
+        EntityManager em = emf.createEntityManager()) {
+      var store = new PostgresqlJobStoreImpl(() -> em, null, RatchetOptions.defaults());
+      store.checkIsolationLevel();
+      try {
+        em.getTransaction().begin();
+        UUID id = store.create(fixture.newPendingJob()).getId();
+        assertTrue(store.tryPickUpJob(id, "returning-collection-test"));
+        BatchEntity batch = new BatchEntity();
+        batch.setId(id);
+        batch.setTotalItems(4);
+        store.saveBatch(batch);
+        em.getTransaction().commit();
+
+        assertCollection(emf, statements, id, 0, true);
+        assertCollection(emf, statements, id, 0, false);
+        assertQueue(emf, statements, id, true);
+        em.getTransaction().begin();
+        statements.clear();
+        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        assertCollection(emf, statements, id, 0, false);
+        em.getTransaction().commit();
+        assertCollection(emf, statements, id, 1, true);
+        assertCollection(emf, statements, id, 1, false);
+        assertQueue(emf, statements, id, false);
+
+        em.getTransaction().begin();
+        statements.clear();
+        assertEquals(2, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        assertCollection(emf, statements, id, 1, false);
+        em.getTransaction().rollback();
+        assertCollection(emf, statements, id, 1, true);
+        assertCollection(emf, statements, id, 1, false);
+        assertQueue(emf, statements, id, false);
+      } finally {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+        fixture.cleanupStore();
+      }
+    }
+  }
+
+  private static void assertCollection(
+      EntityManagerFactory emf, List<String> statements, UUID id, int completed, boolean dbRead) {
+    try (EntityManager reader = emf.createEntityManager()) {
+      var owner = reader.find(CollectionOwner.class, id);
+      statements.clear();
+      assertEquals(List.of(completed), List.copyOf(owner.completed));
+      assertEquals(dbRead ? 1 : 0, statements.size());
+    }
+  }
+
   private static EntityManagerFactory cachedFactory(
       PostgresqlTestFixture fixture, List<String> statements) {
+    return cachedFactory(fixture, statements, "ratchet-postgresql-returning-cache");
+  }
+
+  private static EntityManagerFactory cachedFactory(
+      PostgresqlTestFixture fixture, List<String> statements, String unit) {
     var container = fixture.container();
     StatementInspector inspector =
         sql -> {
@@ -152,7 +220,7 @@ class PostgresqlReturningCacheTest {
             "jakarta.persistence.jdbc.password", container.getPassword(),
             "hibernate.cache.region.factory_class", TestCache.class.getName(),
             "hibernate.session_factory.statement_inspector", inspector);
-    return Persistence.createEntityManagerFactory("ratchet-postgresql-returning-cache", properties);
+    return Persistence.createEntityManagerFactory(unit, properties);
   }
 
   private static void assertBatch(
@@ -200,6 +268,24 @@ class PostgresqlReturningCacheTest {
 
     @Column(name = "picked_at")
     Instant pickedAt;
+  }
+
+  @Entity
+  @Cacheable
+  @Table(name = "scheduler_job", schema = "public")
+  public static class CollectionOwner {
+    @Id
+    @Column(name = "job_id")
+    UUID id;
+
+    @ElementCollection
+    @CollectionTable(
+        name = "scheduler_batch",
+        schema = "public",
+        joinColumns = @JoinColumn(name = "batch_id"))
+    @Column(name = "completed_items")
+    @Cache(usage = CacheConcurrencyStrategy.READ_WRITE)
+    List<Integer> completed = new ArrayList<>();
   }
 
   public static class TestCache extends RegionFactoryTemplate {
