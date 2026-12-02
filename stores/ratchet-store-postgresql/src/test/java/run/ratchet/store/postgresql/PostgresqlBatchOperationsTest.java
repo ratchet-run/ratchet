@@ -272,6 +272,7 @@ class PostgresqlBatchOperationsTest {
                     createNativeQueryCalls.incrementAndGet();
                     return query;
                   }
+                  if ("getMetamodel".equals(method.getName())) return null;
                   throw new UnsupportedOperationException(method.getName());
                 });
     BatchEntity batch = new BatchEntity();
@@ -309,6 +310,7 @@ class PostgresqlBatchOperationsTest {
               if ("createNativeQuery".equals(method.getName())) {
                 return query;
               }
+              if ("getMetamodel".equals(method.getName())) return null;
               throw new UnsupportedOperationException(method.getName());
             });
   }

@@ -341,7 +341,8 @@ final class PostgresqlJobDeleteOperations {
         defer.setParameter(2, now);
         bindPredicate(defer, restrictedParameters, 3);
         defer.setParameter(restrictedParameters.size() + 3, maxCrashRedeliveries);
-        List<?> deferredRows = defer.getResultList();
+        List<?> deferredRows =
+            NativeQueries.prepareReturning(ctx.em(), defer, "scheduler_job_queue").getResultList();
         for (Object result : deferredRows) {
           Object[] row = (Object[]) result;
           exhausted.add(

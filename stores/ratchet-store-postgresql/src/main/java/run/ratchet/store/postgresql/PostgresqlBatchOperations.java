@@ -271,7 +271,7 @@ final class PostgresqlBatchOperations implements BatchStore {
         RETURNING batch_id, total_items, completed_items, failed_items,
                   completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
         """;
-    Object row =
+    Query query =
         NativeQueries.create(ctx.em(), sql)
             .setParameter(1, batch.getId())
             .setParameter(2, batch.getTotalItems())
@@ -284,8 +284,9 @@ final class PostgresqlBatchOperations implements BatchStore {
                 8,
                 batch.getFoldClaimedAt() == null ? null : Timestamp.from(batch.getFoldClaimedAt()))
             .setParameter(9, batch.getPartitionSetId())
-            .setParameter(10, batch.getGeneration())
-            .getSingleResult();
+            .setParameter(10, batch.getGeneration());
+    Object row =
+        NativeQueries.prepareReturning(ctx.em(), query, "scheduler_batch").getSingleResult();
     return row instanceof Object[] values ? mapBatchRow(values) : batch;
   }
 
@@ -345,8 +346,9 @@ final class PostgresqlBatchOperations implements BatchStore {
             """,
             counter.columnName);
     try {
+      Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId);
       Object result =
-          NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).getSingleResult();
+          NativeQueries.prepareReturning(ctx.em(), query, "scheduler_batch").getSingleResult();
       return mapIncrementResult(batchId, result, this::parseProgressHook);
     } catch (NoResultException e) {
       throw new IllegalStateException("Batch not found: " + batchId, e);

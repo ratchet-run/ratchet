@@ -138,7 +138,10 @@ final class PostgresqlJobTerminalOperations {
             Query query =
                 ClaimFence.bind(
                     NativeQueries.create(ctx.em(), sql), expectedClaimSeq, expectedAttempts, 2);
-            Object result = query.setParameter(1, id).getSingleResult();
+            query.setParameter(1, id);
+            Object result =
+                NativeQueries.prepareReturning(ctx.em(), query, "scheduler_job_queue")
+                    .getSingleResult();
             return ((Number) result).intValue();
           } catch (NoResultException e) {
             return -1;
