@@ -131,6 +131,7 @@ final class OracleJobWriteOperations {
         assignIdIfMissing(job);
       }
 
+      ctx.flushBeforeNativeClear();
       // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
       executeBusinessKeyBulkInsert(jobs, nowTs);
       SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, id -> UuidRawConverter.toBytes(id), true);

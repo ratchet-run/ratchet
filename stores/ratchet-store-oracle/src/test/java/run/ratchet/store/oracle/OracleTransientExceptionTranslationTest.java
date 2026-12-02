@@ -496,6 +496,9 @@ class OracleTransientExceptionTranslationTest {
                   if ("createNativeQuery".equals(method.getName())) {
                     return queryThrowingOn(throwingQueryMethod, rows);
                   }
+                  if ("isJoinedToTransaction".equals(method.getName())) {
+                    return false;
+                  }
                   throw new UnsupportedOperationException(method.getName());
                 });
     return new OracleStoreContext(em, null);
@@ -530,10 +533,8 @@ class OracleTransientExceptionTranslationTest {
               if ("createNativeQuery".equals(method.getName())) {
                 return queries[nextQuery.getAndIncrement()];
               }
-              if ("contains".equals(method.getName())) {
-                return false;
-              }
-              if ("contains".equals(method.getName())) {
+              if ("contains".equals(method.getName())
+                  || "isJoinedToTransaction".equals(method.getName())) {
                 return false;
               }
               throw new UnsupportedOperationException(method.getName());

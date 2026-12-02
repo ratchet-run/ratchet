@@ -224,6 +224,7 @@ final class SqlserverJobDeleteOperations {
       query.setParameter(3, cutoffTimestamp);
       query.setParameter(4, cutoffTimestamp);
       query.setParameter(5, cutoffTimestamp);
+      ctx.flushBeforeNativeClear();
       int closed = query.executeUpdate();
       ctx.em().clear();
       return closed;
@@ -297,6 +298,7 @@ final class SqlserverJobDeleteOperations {
                   + predicate
                   + " ORDER BY picked_at");
       bindPredicate(candidates, parameters, 1);
+      ctx.flushBeforeNativeClear();
       List<?> candidateRows = candidates.getResultList();
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();

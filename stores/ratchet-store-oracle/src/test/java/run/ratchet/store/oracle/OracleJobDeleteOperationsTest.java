@@ -70,6 +70,9 @@ class OracleJobDeleteOperationsTest {
                 String statement = ((String) args[0]).replaceAll("\\s+", " ").trim();
                 return capturingQuery(statement, sql);
               }
+              if ("isJoinedToTransaction".equals(method.getName())) {
+                return false;
+              }
               if ("clear".equals(method.getName())) {
                 return null;
               }

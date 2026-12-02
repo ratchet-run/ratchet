@@ -244,6 +244,7 @@ final class OracleJobDeleteOperations {
       query.setParameter(3, cutoffTimestamp);
       query.setParameter(4, cutoffTimestamp);
       query.setParameter(5, limit);
+      ctx.flushBeforeNativeClear();
       int closed = query.executeUpdate();
       ctx.em().clear();
       return closed;
@@ -308,6 +309,7 @@ final class OracleJobDeleteOperations {
                   + limit
                   + " ROWS ONLY");
       bindPredicate(candidates, parameters, 1);
+      ctx.flushBeforeNativeClear();
       List<?> candidateRows = candidates.getResultList();
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();

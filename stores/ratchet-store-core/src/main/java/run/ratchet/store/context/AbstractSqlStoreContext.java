@@ -16,6 +16,7 @@
 package run.ratchet.store.context;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.FlushModeType;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.internal.NativeQueries;
 
@@ -38,6 +39,16 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
 
   public EntityManager em() {
     return em;
+  }
+
+  /**
+   * Preserves the automatic flush before native work that clears the persistence context. Call
+   * before the first native statement so a shared persistence context keeps its pending changes.
+   */
+  public void flushBeforeNativeClear() {
+    if (em.isJoinedToTransaction() && em.getFlushMode() == FlushModeType.AUTO) {
+      em.flush();
+    }
   }
 
   /**
