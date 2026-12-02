@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import jakarta.transaction.TransactionSynchronizationRegistry;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
@@ -2022,16 +2023,86 @@ class JobTimeoutHandlerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void throwingRetryPolicyFinalizesTheTimeoutWithoutRerunningThePolicy(boolean throwsOnDelay) {
+  @CsvSource({"veto, false", "retry, false", "delay, true"})
+  void nonfatalPolicyErrorFinalizesTheWatchdogTimeout(String hook, boolean linkageFailure) {
+    Error policyFailure =
+        linkageFailure
+            ? new NoClassDefFoundError("policy dependency")
+            : new AssertionError("policy failed");
+    RetryPolicy policy = failingTimeoutPolicy(hook, policyFailure);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity job = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    when(lifecycleFacade.completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any()))
+        .thenReturn(true);
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    hardTaskAfterHandlesCancel(attempt, true).run();
+
+    assertEquals(JobStatus.FAILED, job.getStatus());
+    assertEquals(1, job.getAttempts());
+    assertEquals(7L, job.getClaimSeq().longValue());
+    assertEquals("Hard timeout exceeded (30s)", job.getLastError());
+    verifyPolicyEvaluation(hook, policy);
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any());
+    Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+    assertTerminalTimeoutEvents();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"veto, false", "delay, true"})
+  void fatalPolicyErrorEscapesTheWatchdogTimeoutWithoutCompleting(
+      String hook, boolean threadDeath) {
+    Error fatal = threadDeath ? new ThreadDeath() : new InternalError("test VM error");
+    RetryPolicy policy = failingTimeoutPolicy(hook, fatal);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity job = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    var failure =
+        assertThrows(
+            InvocationTargetException.class, () -> invokeHardTimeout(attempt, mock(Future.class)));
+    assertSame(fatal, failure.getCause());
+
+    assertEquals(JobStatus.RUNNING, job.getStatus());
+    assertEquals(0, job.getAttempts());
+    verifyPolicyEvaluation(hook, policy);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+    Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+  }
+
+  @Test
+  void storeErrorEscapesTheWatchdogTimeoutWithoutCompleting() {
+    Error storeFailure = new AssertionError("store failed");
     RetryPolicy policy = mock(RetryPolicy.class);
-    var policyFailure = new IllegalStateException("policy failed");
-    if (throwsOnDelay) {
-      when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
-      when(policy.getDelay(1)).thenThrow(policyFailure);
-    } else {
-      when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenThrow(policyFailure);
-    }
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    when(jobCrudStore.findById(JOB_ID)).thenThrow(storeFailure);
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    var failure =
+        assertThrows(
+            InvocationTargetException.class, () -> invokeHardTimeout(attempt, mock(Future.class)));
+    assertSame(storeFailure, failure.getCause());
+
+    Mockito.verifyNoInteractions(validationFacade, policy, jobRetryStore, eventPublisher);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"retry, false", "delay, false", "veto, true", "retry, true", "delay, true"})
+  void throwingRetryPolicyFinalizesTheTimeoutWithoutRerunningThePolicy(
+      String hook, boolean throwsError) {
+    Throwable policyFailure =
+        throwsError
+            ? new AssertionError("policy failed")
+            : new IllegalStateException("policy failed");
+    RetryPolicy policy = failingTimeoutPolicy(hook, policyFailure);
     handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
     JobEntity firstRead = jobWithMaxRetries(3, 7L);
     JobEntity freshRead = jobWithMaxRetries(3, 7L);
@@ -2053,8 +2124,7 @@ class JobTimeoutHandlerTest {
     assertEquals(JobStatus.FAILED, freshRead.getStatus());
     assertEquals(1, freshRead.getAttempts());
     assertEquals("Hard timeout exceeded (30s)", freshRead.getLastError());
-    verify(policy).shouldRetry(eq(1), any(TimeoutException.class));
-    verify(policy, times(throwsOnDelay ? 1 : 0)).getDelay(1);
+    verifyPolicyEvaluation(hook, policy);
     verify(lifecycleFacade, times(2))
         .completeTimeoutFailure(
             any(JobEntity.class),
@@ -2063,6 +2133,33 @@ class JobTimeoutHandlerTest {
             any(TimeoutException.class),
             any());
     Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+    assertTerminalTimeoutEvents();
+  }
+
+  private RetryPolicy failingTimeoutPolicy(String hook, Throwable failure) {
+    RetryPolicy policy = mock(RetryPolicy.class);
+    switch (hook) {
+      case "veto" ->
+          when(validationFacade.shouldNotRetry(any(TimeoutException.class))).thenThrow(failure);
+      case "retry" ->
+          when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenThrow(failure);
+      case "delay" -> {
+        when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+        when(policy.getDelay(1)).thenThrow(failure);
+      }
+      default -> throw new AssertionError("Unknown policy hook " + hook);
+    }
+    return policy;
+  }
+
+  private void verifyPolicyEvaluation(String hook, RetryPolicy policy) {
+    verify(validationFacade).shouldNotRetry(any(TimeoutException.class));
+    verify(policy, times(hook.equals("veto") ? 0 : 1))
+        .shouldRetry(eq(1), any(TimeoutException.class));
+    verify(policy, times(hook.equals("delay") ? 1 : 0)).getDelay(1);
+  }
+
+  private void assertTerminalTimeoutEvents() {
     var events = terminalTimeoutTransition.eventsBeforeDlq();
     assertEquals(2, events.size());
     assertEquals(

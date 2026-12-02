@@ -13,7 +13,7 @@ One run of a job's body under one claim, from the moment the node takes the clai
 _Avoid_: try, run
 
 **Outcome**:
-How an attempt ended: succeeded, continued, retry scheduled, failed, canceled, released without a charge, or superseded. Exactly one outcome per attempt becomes durable.
+How an attempt ended: succeeded, continued, retry scheduled, failed, canceled, released without a charge, or superseded. An attempt that keeps ownership through completion has exactly one durable outcome. A superseded attempt cannot persist an outcome of its own.
 _Avoid_: result (the job's return value), status (the job's stored state)
 
 **Charge**:
@@ -29,11 +29,11 @@ A fenced write that did not land as written, because a cancel or a newer claim g
 _Avoid_: failed write (a store error is not a miss)
 
 **Superseded**:
-The outcome of an attempt whose claim was taken over or revoked before it wrote an outcome of its own; it writes nothing.
+The outcome of an attempt whose claim was taken over or revoked before it could commit an outcome of its own.
 _Avoid_: stale, orphaned (an orphan is an attempt on a node that died)
 
 **Owed write**:
-A write an attempt must still land after its outcome is decided, such as the outcome write after a transient store failure or the release of its claim. It is retried until it lands or the node stops.
+A write an attempt must still land after its outcome is decided, such as the outcome write after a transient store failure or the release of its claim. The worker retries until the write lands, the node stops, or the watchdog revokes the attempt. After revocation the timeout owner can finish it, and orphan recovery or restart handles an outcome left outstanding.
 _Avoid_: pending write, deferred write
 
 **Watchdog**:

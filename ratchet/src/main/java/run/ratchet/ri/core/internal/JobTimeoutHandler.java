@@ -648,7 +648,7 @@ public class JobTimeoutHandler {
             !shouldNotRetry.test(timeoutEx)
                 && AttemptRetryRule.allows(
                     retryPolicy, job.getMaxRetries(), newAttempts, timeoutEx);
-      } catch (RuntimeException policyFailure) {
+      } catch (RuntimeException | Error policyFailure) {
         declineTimeoutRetry(jobId, retry, policyFailure);
       }
     }
@@ -664,15 +664,7 @@ public class JobTimeoutHandler {
       }
     }
     if (retryAllowed && retry.scheduled == null) {
-      try {
-        long delay =
-            AttemptRetryRule.delayMillis(
-                retryPolicy, job.getBackoffPolicy(), job.getBackoffParamMs(), newAttempts);
-        retry.scheduled = effective().instant().plusMillis(delay);
-      } catch (RuntimeException policyFailure) {
-        declineTimeoutRetry(jobId, retry, policyFailure);
-        retryAllowed = false;
-      }
+      retryAllowed = setTimeoutRetryDeadline(job, retry, newAttempts);
     }
     // An attempt baseline prevents re-runs from repeating a committed retry increment. Terminal
     // attempts are part of commitCompletion, including for stores without ambient JTA.
@@ -917,8 +909,29 @@ public class JobTimeoutHandler {
     return clock;
   }
 
-  private static void declineTimeoutRetry(
-      UUID jobId, TimeoutRetry retry, RuntimeException policyFailure) {
+  private boolean setTimeoutRetryDeadline(JobEntity job, TimeoutRetry retry, int newAttempts) {
+    long delay;
+    try {
+      delay =
+          AttemptRetryRule.delayMillis(
+              retryPolicy, job.getBackoffPolicy(), job.getBackoffParamMs(), newAttempts);
+    } catch (RuntimeException | Error policyFailure) {
+      declineTimeoutRetry(job.getId(), retry, policyFailure);
+      return false;
+    }
+    try {
+      retry.scheduled = effective().instant().plusMillis(delay);
+    } catch (RuntimeException failure) {
+      declineTimeoutRetry(job.getId(), retry, failure);
+      return false;
+    }
+    return true;
+  }
+
+  private static void declineTimeoutRetry(UUID jobId, TimeoutRetry retry, Throwable policyFailure) {
+    // A broken policy can decline a retry, but JVM failure and forced thread termination propagate.
+    if (policyFailure instanceof VirtualMachineError fatal) throw fatal;
+    if (policyFailure instanceof ThreadDeath terminated) throw terminated;
     log.warnf(
         policyFailure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
     // A store failure while finalizing can retry the write without invoking the policy again.
