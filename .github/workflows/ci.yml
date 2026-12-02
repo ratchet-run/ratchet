@@ -210,15 +210,15 @@ jobs:
       - name: Verify Micronaut Central Javadoc attachments
         run: infra/ci/verify-micronaut-javadocs.sh
 
-  # Never skipped: PRs test affected modules; the merge queue, main and release
-  # runs execute the whole suite, keeping the queue's full Java test signal.
+  # PRs use the selected scope. Main and release use the full suite.
   unit-tests:
+    if: ${{ github.event_name != 'merge_group' }}
     needs: changes
     runs-on: ubuntu-latest
     env:
       SCOPE: ${{ needs.changes.outputs.unit_scope }}
       MODULES: ${{ needs.changes.outputs.unit_modules }}
-    steps:
+    steps: &unit-test-steps
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
@@ -271,6 +271,14 @@ jobs:
         with:
           name: tck-conformance-reports
           path: stores/ratchet-store-*/target/tck-conformance-report.md
+
+  # A merge group always needs the full suite, so it can start alongside change selection.
+  merge-group-unit-tests:
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    env:
+      SCOPE: all
+    steps: *unit-test-steps
 
   # MySQL supports REPEATABLE READ and READ COMMITTED. The default suite runs
   # REPEATABLE READ. Locking reads, gap locks and fenced-write checks depend on the level.
@@ -1365,7 +1373,7 @@ jobs:
   ci-required:
     name: CI required
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed
