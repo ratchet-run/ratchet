@@ -20,6 +20,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
+import jakarta.json.JsonException;
+import jakarta.json.JsonObject;
+import java.io.StringReader;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,41 +38,37 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.BusinessKeyHolder;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
+import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.spi.internal.StringKeyNormalizer;
+import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.NodeEntity;
-import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.ExhaustedOrphan;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
-import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.util.BulkRetryFilters;
+import run.ratchet.store.util.JobWriteSupport;
+import run.ratchet.store.util.JsonProviderHolder;
 
-/**
- * Single-threaded in-memory {@link run.ratchet.store.spi.JobStore} implementation that supports the
- * public-API clocked TCK path: CRUD, claim, execution history, signal delivery, workflow condition
- * no-ops, tags, node liveness, locks, DLQ cleanup, and resource-permit no-ops.
- *
- * <p>All other SPI methods inherit {@link UnsupportedOperationException} stubs from {@link
- * ThrowingJobStoreBase}. If a future contract reaches a stubbed method, the failure surfaces with
- * the method name, making it obvious which SPI surface needs a real body.
- *
- * <p>The {@link Clock} dependency is what makes this store useful for the delayed-scheduling
- * contract: {@link #claimNextBatchOptimized} filters by {@code scheduledTime &lt;= clock.instant()}
- * rather than wall-clock {@code Instant.now()}, so a {@code SteppingTestClock} can
- * deterministically advance the eligibility horizon.
- */
+/** Monitor-protected, clock-driven implementation of the mandatory job store contract. */
 // @Priority is what enables this alternative on some app servers even though
 // testing/ratchet-testsuite/src/test/resources/beans-clocked.xml also lists it under
 // <alternatives> (belt and suspenders, per that file's own comment: "Do NOT rely on @Priority
@@ -79,17 +78,44 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 @ApplicationScoped
 @Alternative
 @Priority(Interceptor.Priority.APPLICATION + 100)
-public class InMemoryJobStore extends ThrowingJobStoreBase {
+public class InMemoryJobStore implements JobStore {
+
+  private static final int PRIORITY_BOOST_MINUTES =
+      RatchetOptions.defaults().store().priorityBoostIntervalMinutes();
 
   private record BusinessKeyHold(Long claimSeq, String nodeId, Instant expiresAt) {}
 
+  private record DependencyRouting(String targetClass, String methodName) {
+    static DependencyRouting read(String stored) {
+      // SQL derives these columns from the envelope, which keeps routing metadata in cleartext.
+      try (var parser = JsonProviderHolder.provider().createParser(new StringReader(stored))) {
+        if (!parser.hasNext()) {
+          throw new JsonException("Missing dependency payload JSON");
+        }
+        parser.next();
+        var value = parser.getValue();
+        if (parser.hasNext()) {
+          throw new JsonException("Trailing data after dependency payload JSON");
+        }
+        if (value instanceof JsonObject object) {
+          return new DependencyRouting(
+              object.getString("target", null), object.getString("method", null));
+        }
+        return new DependencyRouting(null, null);
+      }
+    }
+  }
+
+  private final Map<UUID, StoredPayloads> payloads = new HashMap<>();
+  private final Map<UUID, UUID> completionTokens = new HashMap<>();
   private final Map<UUID, BusinessKeyHold> holds = new HashMap<>();
   private final Map<UUID, Long> canceledClaims = new HashMap<>();
-  private final Map<UUID, JobStatus> storedStatuses = new HashMap<>();
   private final Map<UUID, JobEntity> jobs = new HashMap<>();
   private final Map<String, UUID> idempotencyKeys = new HashMap<>();
+  private final List<JobLogEntity> logs = new ArrayList<>();
   private final Map<UUID, List<JobExecutionEntity>> executions = new HashMap<>();
   private final Map<UUID, Integer> crashCounts = new HashMap<>();
+  private final Map<String, Instant> starts = new HashMap<>();
   private final Map<String, Instant> heartbeats = new HashMap<>();
   private final Clock clock;
 
@@ -104,74 +130,91 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
 
   /** Resets all stored state. Called from clocked TCK runtimes. */
   public synchronized void reset() {
+    payloads.clear();
+    completionTokens.clear();
     jobs.clear();
     canceledClaims.clear();
-    storedStatuses.clear();
     holds.clear();
     idempotencyKeys.clear();
+    logs.clear();
     executions.clear();
     crashCounts.clear();
     heartbeats.clear();
+    starts.clear();
   }
 
-  // ----- JobCrudStore (real bodies) -----
+  // ----- JobCrudStore -----
 
   @Override
   public synchronized JobEntity create(JobEntity job) {
-    if (job.getId() == null) {
-      job.setId(UuidV7Factory.create());
+    JobWriteSupport.assignIdIfMissing(job);
+    if (jobs.containsKey(job.getId()))
+      throw new IllegalStateException("Duplicate job id " + job.getId());
+    checkBusinessKey(job, job.getStatus());
+    if (job.getIdempotencyKey() != null && idempotencyKeys.containsKey(job.getIdempotencyKey())) {
+      throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey());
     }
-    if (job.getVersion() == null) {
-      job.setVersion(0);
-    }
-    if (job.getIdempotencyKey() != null) {
-      UUID previous = idempotencyKeys.putIfAbsent(job.getIdempotencyKey(), job.getId());
-      if (previous != null && !previous.equals(job.getId()))
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey(), null);
-    }
-    JobStatus previous = storedStatuses.get(job.getId());
-    if (job.getStatus() != JobStatus.CANCELED) canceledClaims.remove(job.getId());
-    else if (previous != JobStatus.CANCELED) {
-      if (previous == JobStatus.RUNNING) canceledClaims.put(job.getId(), job.getClaimSeq());
-      else canceledClaims.remove(job.getId());
-    }
-    storedStatuses.put(job.getId(), job.getStatus());
-    jobs.put(job.getId(), job);
+    prepareNewJob(job);
+    JobEntity row = copy(job);
+    StoredPayloads columns = StoredPayloads.capture(row);
+    publishNewJob(row, columns);
     return job;
+  }
+
+  private void prepareNewJob(JobEntity job) {
+    Instant now = clock.instant();
+    if (job.getCreatedAt() == null) job.setCreatedAt(now);
+    if (job.getUpdatedAt() == null) job.setUpdatedAt(now);
+    job.setCronExpr(JobWriteSupport.coerceCronExpr(job.getCronExpr()));
+    job.setZoneId(JobWriteSupport.coerceZoneId(job.getZoneId()));
+    job.setVersion(0);
+    job.setRowVersion(0);
+    job.setTerminalStatus(
+        job.getStatus() != null && job.getStatus().isTerminal() ? job.getStatus() : null);
+  }
+
+  private void publishNewJob(JobEntity row, StoredPayloads columns) {
+    jobs.put(row.getId(), row);
+    payloads.put(row.getId(), columns);
+    if (row.getIdempotencyKey() != null) idempotencyKeys.put(row.getIdempotencyKey(), row.getId());
   }
 
   @Override
   public synchronized JobEntity save(JobEntity job) {
-    if (job.getId() == null) {
-      job.setId(UuidV7Factory.create());
+    JobEntity current = jobs.get(job.getId());
+    if (current == null) return create(job);
+    if (!Objects.equals(job.getVersion(), current.getVersion())
+        || !Objects.equals(job.getRowVersion(), current.getRowVersion())) {
+      throw new RatchetOptimisticLockException("Stale job " + job.getId());
     }
-    if (job.getVersion() == null) {
-      job.setVersion(0);
-    }
-    if (job.getIdempotencyKey() != null) {
-      UUID previous = idempotencyKeys.putIfAbsent(job.getIdempotencyKey(), job.getId());
-      if (previous != null && !previous.equals(job.getId()))
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey(), null);
-    }
-    JobStatus previous = storedStatuses.get(job.getId());
-    if (job.getStatus() != JobStatus.CANCELED) canceledClaims.remove(job.getId());
-    else if (previous != JobStatus.CANCELED) {
-      if (previous == JobStatus.RUNNING) canceledClaims.put(job.getId(), job.getClaimSeq());
-      else canceledClaims.remove(job.getId());
-    }
-    storedStatuses.put(job.getId(), job.getStatus());
-    jobs.put(job.getId(), job);
+    checkBusinessKey(job, job.getStatus());
+    JobEntity saved = copy(job);
+    StoredPayloads columns = StoredPayloads.capture(saved);
+    saved.setCreatedAt(current.getCreatedAt());
+    saved.setClaimSeq(current.getClaimSeq());
+    saved.setTerminalStatus(job.getStatus().isTerminal() ? job.getStatus() : null);
+    if (current.getStatus() != job.getStatus()) recordCancelClaim(current, job.getStatus());
+    touch(saved);
+    saved.setRowVersion(current.getRowVersion() + 1);
+    jobs.put(job.getId(), saved);
+    payloads.put(job.getId(), columns);
+    job.setCreatedAt(saved.getCreatedAt());
+    job.setUpdatedAt(saved.getUpdatedAt());
+    job.setClaimSeq(saved.getClaimSeq());
+    job.setTerminalStatus(saved.getTerminalStatus());
+    job.setRowVersion(saved.getRowVersion());
+    job.setVersion(saved.getVersion());
     return job;
   }
 
   @Override
   public synchronized Optional<JobEntity> findById(UUID id) {
-    return Optional.ofNullable(jobs.get(id));
+    return Optional.ofNullable(jobs.get(id)).map(this::restore);
   }
 
   @Override
   public synchronized Optional<JobEntity> findByIdLatest(UUID id) {
-    return Optional.ofNullable(jobs.get(id));
+    return findById(id);
   }
 
   @Override
@@ -181,12 +224,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
 
   @Override
   public synchronized Optional<JobEntity> findByIdempotencyKey(String idempotencyKey) {
-    if (idempotencyKey == null) {
-      return Optional.empty();
-    }
-    return jobs.values().stream()
-        .filter(j -> idempotencyKey.equals(j.getIdempotencyKey()))
-        .findFirst();
+    return findOriginalJobIdByIdempotencyKey(idempotencyKey).flatMap(this::findById);
   }
 
   @Override
@@ -203,13 +241,19 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
                     || j.getStatus() == JobStatus.WAITING
                     || j.getStatus() == JobStatus.PAUSED
                     || holds.containsKey(j.getId()))
-        .map(j -> new BusinessKeyHolder(j.getId(), j.getJobType().toPublicType(), j.getStatus()))
+        .map(j -> new BusinessKeyHolder(j.getId(), j.getPublicJobType(), j.getStatus()))
         .findFirst();
   }
 
   @Override
   public synchronized List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
-    return Collections.emptyList();
+    return jobs.values().stream()
+        .filter(job -> Objects.equals(job.getDependsOn(), parentJobId))
+        .sorted(Comparator.comparing(JobEntity::getId))
+        .skip(offset)
+        .limit(limit)
+        .map(this::restore)
+        .toList();
   }
 
   @Override
@@ -220,12 +264,13 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
   }
 
   private void recordCancelClaim(JobEntity job, JobStatus target) {
+    completionTokens.remove(job.getId());
     if (target == JobStatus.CANCELED && job.getStatus() == JobStatus.RUNNING) {
       canceledClaims.put(job.getId(), job.getClaimSeq());
     } else {
       canceledClaims.remove(job.getId());
     }
-    storedStatuses.put(job.getId(), target);
+    job.setTerminalStatus(target.isTerminal() ? target : null);
   }
 
   @Override
@@ -237,36 +282,22 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
   @Override
   public synchronized boolean cancelJob(UUID id) {
     JobEntity job = jobs.get(id);
-    if (job == null) {
-      return false;
-    }
-    JobStatus status = job.getStatus();
-    if (status != JobStatus.PENDING && status != JobStatus.RUNNING && status != JobStatus.WAITING) {
-      return false;
-    }
-    recordCancelClaim(job, JobStatus.CANCELED);
-    job.setStatus(JobStatus.CANCELED);
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    if (job == null || job.getStatus().isTerminal()) return false;
+    setStatus(job, JobStatus.CANCELED, null);
     return true;
   }
 
   @Override
   public synchronized boolean compareAndSwapStatus(
       UUID id, JobStatus expected, JobStatus newStatus, String error) {
+    if (expected.isTerminal()) throw new IllegalArgumentException("Expected status must be live");
     JobEntity job = jobs.get(id);
-    if (job == null || job.getStatus() != expected) {
-      return false;
-    }
-    recordCancelClaim(job, newStatus);
-    job.setStatus(newStatus);
-    if (error != null) {
-      job.setLastError(error);
-    }
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    if (job == null || job.getStatus() != expected) return false;
+    setStatus(job, newStatus, error);
     return true;
   }
 
-  // ----- JobClaimStore (real bodies) -----
+  // ----- JobClaimStore -----
 
   @Override
   public synchronized Optional<ClaimState> currentClaim(UUID jobId) {
@@ -294,7 +325,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
             && !expectedClaimSeq.equals(job.getClaimSeq() == null ? 0L : job.getClaimSeq()))
         || (expectedAttempts != null && job.getAttempts() != expectedAttempts)) return -1;
     job.setAttempts(job.getAttempts() + 1);
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    touch(job);
     return job.getAttempts();
   }
 
@@ -342,14 +373,30 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
       ExecutionTargetFilter executionTargetFilter) {
     var now = clock.instant();
     List<JobClaimDto> claimed = new ArrayList<>();
-    for (JobEntity job : jobs.values()) {
+    String owner = requiredNodeId(nodeId);
+    List<JobEntity> eligible =
+        jobs.values().stream()
+            .filter(job -> job.getScheduledTime() != null)
+            .sorted(
+                Comparator.<JobEntity>comparingLong(
+                        job ->
+                            job.getPriority().persistedCode()
+                                + Math.max(
+                                        0,
+                                        Duration.between(job.getScheduledTime(), now).toMinutes())
+                                    / PRIORITY_BOOST_MINUTES)
+                    .reversed()
+                    .thenComparing(JobEntity::getScheduledTime)
+                    .thenComparing(JobEntity::getId))
+            .toList();
+    for (JobEntity job : eligible) {
       if (claimed.size() >= limit) {
         break;
       }
       if (job.getStatus() != JobStatus.PENDING) {
         continue;
       }
-      if (job.getJobType() != jobType) {
+      if (jobType != null && job.getJobType() != jobType) {
         continue;
       }
       if (job.getScheduledTime() == null || job.getScheduledTime().isAfter(now)) {
@@ -364,9 +411,10 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
       job.setClaimSeq((job.getClaimSeq() == null ? 0L : job.getClaimSeq()) + 1);
       recordCancelClaim(job, JobStatus.RUNNING);
       job.setStatus(JobStatus.RUNNING);
-      job.setPickedBy(nodeId);
+      job.setPickedBy(owner);
+      job.setExecutionStartTime(now);
       job.setPickedAt(now);
-      job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+      touch(job);
       claimed.add(
           new JobClaimDto(
               job.getId(),
@@ -391,7 +439,10 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
   @Override
   public synchronized List<JobEntity> claimNextBatch(
       int limit, String nodeId, NodeTagFilter tagFilter) {
-    return Collections.emptyList();
+    return claimNextBatchOptimized(null, limit, nodeId, tagFilter, ExecutionTargetFilter.any())
+        .stream()
+        .map(claim -> restore(jobs.get(claim.id())))
+        .toList();
   }
 
   private static boolean matchesTagFilter(JobEntity job, NodeTagFilter filter) {
@@ -416,7 +467,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     return true;
   }
 
-  // ----- JobTerminalStore (real bodies) -----
+  // ----- JobTerminalStore -----
 
   @Override
   public synchronized JobCompletionResult commitCompletion(JobCompletionPlan plan) {
@@ -432,7 +483,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     }
     // Clocked contracts exercise ordinary jobs and signals; batch state is deliberately
     // unsupported.
-    if (plan.batchId() != null || plan.completedBatch() != null) {
+    if (plan.batchId() != null || plan.completedBatch() != null || !plan.outboxEvents().isEmpty()) {
       throw new UnsupportedOperationException("Clocked store does not implement batch completion");
     }
     for (var change : plan.dependencies()) {
@@ -444,7 +495,13 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
         throw new RatchetTransientStoreException("Dependency changed");
       }
     }
-    // Validate every guard before mutating any entity; the monitor is this fixture's transaction.
+    // Stage routing for every replacement before writing any rows.
+    var replacementRouting = new HashMap<DependencyTransition, DependencyRouting>();
+    for (var change : plan.dependencies()) {
+      if (change.status() != JobStatus.CANCELED && change.payload() != null) {
+        replacementRouting.put(change, DependencyRouting.read(change.payload()));
+      }
+    }
     recordCancelClaim(job, plan.terminalStatus());
     job.setStatus(plan.terminalStatus());
     job.setAttempts(plan.attempts());
@@ -455,7 +512,8 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     job.setExecutionEndTime(plan.end());
     job.setExecutionDurationMs(plan.durationMs());
     job.setQueueWaitMs(plan.queueWaitMs());
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    touch(job);
+    if (plan.commitToken() != null) completionTokens.put(job.getId(), plan.commitToken());
     for (var change : plan.dependencies()) {
       JobEntity dependent = jobs.get(change.jobId());
       recordCancelClaim(dependent, change.status());
@@ -463,17 +521,38 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
       if (change.status() != JobStatus.CANCELED) {
         dependent.setScheduledTime(change.scheduledTime());
         dependent.setJobType(change.jobType());
+        var routing = replacementRouting.get(change);
+        if (routing != null) {
+          var old = payloads.get(dependent.getId());
+          payloads.put(
+              dependent.getId(),
+              new StoredPayloads(change.payload(), old.success(), old.failure()));
+          dependent.setTargetClass(routing.targetClass());
+          dependent.setMethodName(routing.methodName());
+          dependent.setEncryptionKeyId(change.encryptionKeyId());
+        }
       }
-      dependent.setVersion(dependent.getVersion() == null ? 1 : dependent.getVersion() + 1);
+      touch(dependent);
     }
     return JobCompletionResult.durable(null);
+  }
+
+  @Override
+  public synchronized boolean wasCompletionCommitted(
+      UUID id, JobStatus status, long claim, UUID token) {
+    JobEntity row = jobs.get(id);
+    return row != null
+        && token != null
+        && token.equals(completionTokens.get(id))
+        && row.getStatus() == status
+        && Objects.equals(row.getClaimSeq(), claim);
   }
 
   @Override
   public synchronized boolean markJobSucceededMinimal(
       UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs) {
     JobEntity job = jobs.get(id);
-    if (job == null) {
+    if (job == null || job.getStatus() != JobStatus.RUNNING) {
       return false;
     }
     recordCancelClaim(job, JobStatus.SUCCEEDED);
@@ -481,7 +560,8 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     job.setExecutionStartTime(start);
     job.setExecutionEndTime(end);
     job.setExecutionDurationMs(durationMs);
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    job.setQueueWaitMs(queueWaitMs);
+    touch(job);
     return true;
   }
 
@@ -494,49 +574,80 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
       Instant end,
       Long durationMs,
       Long queueWaitMs) {
-    return markJobSucceededMinimal(id, start, end, durationMs, queueWaitMs);
+    if (!markJobSucceededMinimal(id, start, end, durationMs, queueWaitMs)) return false;
+    JobEntity job = jobs.get(id);
+    job.setJobResult(resultJson);
+    job.setResultType(resultType);
+    return true;
   }
 
-  // ----- JobAuditStore (real bodies) -----
+  // ----- JobAuditStore -----
 
-  @Override
   public synchronized JobExecutionEntity saveExecution(JobExecutionEntity execution) {
     if (execution.getId() == null) {
       execution.setId(UuidV7Factory.create());
     }
     UUID jobId = execution.getJobId();
-    executions.computeIfAbsent(jobId, k -> new ArrayList<>()).add(execution);
+    var history = executions.computeIfAbsent(jobId, k -> new ArrayList<>());
+    history.removeIf(previous -> previous.getId().equals(execution.getId()));
+    history.add(copyExecution(execution));
+    history.sort(Comparator.comparingInt(JobExecutionEntity::getAttempt));
     return execution;
   }
 
-  @Override
   public synchronized Optional<JobExecutionEntity> findLatestExecution(UUID jobId) {
     List<JobExecutionEntity> list = executions.get(jobId);
     if (list == null || list.isEmpty()) {
       return Optional.empty();
     }
-    return Optional.of(list.get(list.size() - 1));
+    return Optional.of(copyExecution(list.get(list.size() - 1)));
   }
 
-  @Override
   public synchronized List<JobExecutionEntity> findExecutionsByJobId(
       UUID jobId, int limit, int offset) {
     List<JobExecutionEntity> list = executions.get(jobId);
     if (list == null || offset >= list.size()) {
       return Collections.emptyList();
     }
-    return new ArrayList<>(list.subList(offset, Math.min(offset + limit, list.size())));
+    return list.stream().skip(offset).limit(limit).map(InMemoryJobStore::copyExecution).toList();
   }
 
-  @Override
+  private static JobExecutionEntity copyExecution(JobExecutionEntity source) {
+    var result = new JobExecutionEntity();
+    result.setId(source.getId());
+    result.setJobId(source.getJobId());
+    result.setAttempt(source.getAttempt());
+    result.setNodeId(source.getNodeId());
+    result.setStartedAt(source.getStartedAt());
+    result.setEndedAt(source.getEndedAt());
+    result.setStatus(source.getStatus());
+    result.setErrorMessage(source.getErrorMessage());
+    result.setErrorClass(source.getErrorClass());
+    result.setDurationMs(source.getDurationMs());
+    return result;
+  }
+
+  public synchronized void appendLog(JobLogEntity log) {
+    JobLogEntity saved =
+        new JobLogEntity(
+            log.getJobId(), log.getTs(), log.getLevel(), log.getMessage(), log.getMdc());
+    saved.setId(log.getId() == null ? UuidV7Factory.create() : log.getId());
+    logs.add(saved);
+  }
+
+  public synchronized int purgeLogsOlderThan(Instant cutoff) {
+    int before = logs.size();
+    logs.removeIf(log -> log.getTs().isBefore(cutoff));
+    return before - logs.size();
+  }
+
   public synchronized int countExecutionAttempts(UUID jobId) {
     List<JobExecutionEntity> list = executions.get(jobId);
     return list == null ? 0 : list.size();
   }
 
-  // ----- SignalStore (real bodies for signal-aware API contracts) -----
+  // ----- SignalStore -----
 
-  @Override
   public synchronized List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
     if (limit <= 0) {
       throw new IllegalArgumentException("limit must be positive: " + limit);
@@ -575,7 +686,6 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     return snapshot;
   }
 
-  @Override
   public synchronized int deliverSignalById(
       UUID jobId,
       String payload,
@@ -594,7 +704,6 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     return 1;
   }
 
-  @Override
   public synchronized int deliverSignalByKey(
       String signalKey,
       String payload,
@@ -604,6 +713,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
+    signalKey = StringKeyNormalizer.required(signalKey, "signal key");
     int delivered = 0;
     for (JobEntity job : jobs.values()) {
       if (job.getStatus() == JobStatus.WAITING && signalKey.equals(job.getSignalKey())) {
@@ -622,10 +732,10 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     return delivered;
   }
 
-  @Override
   public synchronized List<JobEntity> findJobsBySignalDeliveryId(String deliveryId) {
     return jobs.values().stream()
         .filter(j -> deliveryId != null && deliveryId.equals(j.getSignalDeliveryId()))
+        .map(this::restore)
         .toList();
   }
 
@@ -647,64 +757,79 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     job.setSignalDeliveredBy(deliveredBy);
     job.setSignalDeliveredAt(deliveredAt);
     job.setSignalDeliveryId(deliveryId);
-    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+    touch(job);
   }
 
-  // ----- WorkflowConditionStore (real bodies — empty list is the contract for non-workflow jobs)
-  // -----
-
-  @Override
-  public synchronized List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentJobId) {
-    return Collections.emptyList();
-  }
-
-  @Override
-  public synchronized List<WorkflowConditionEntity> findConditionsByChildJobId(UUID childJobId) {
-    return Collections.emptyList();
-  }
-
-  @Override
-  public synchronized long countConditionsByParentJobId(UUID parentJobId) {
-    return 0L;
-  }
-
-  // ----- TagStore (no-op for tagless contract) -----
+  // ----- TagStore -----
 
   @Override
   public synchronized void insertTags(UUID jobId, List<String> tags) {
-    // No-op: AbstractDelayedSchedulingContract submits no tags.
+    JobEntity job = jobs.get(jobId);
+    if (job == null || tags.isEmpty()) return;
+    var merged = new LinkedHashSet<>(job.getTags() == null ? List.<String>of() : job.getTags());
+    if (merged.addAll(tags)) {
+      job.setTags(new ArrayList<>(merged));
+      touch(job);
+    }
   }
 
-  // ----- NodeStore (no-op heartbeat infrastructure) -----
+  // ----- NodeStore -----
 
   @Override
   public synchronized void upsertHeartbeat(String nodeId, Instant ts) {
-    heartbeats.put(nodeId, ts);
+    String id = requiredNodeId(nodeId);
+    starts.putIfAbsent(id, ts);
+    heartbeats.put(id, ts);
   }
 
   @Override
   public synchronized Optional<NodeEntity> findNodeById(String nodeId) {
-    return Optional.empty();
+    String id = requiredNodeId(nodeId);
+    if (!heartbeats.containsKey(id)) return Optional.empty();
+    NodeEntity node = new NodeEntity();
+    node.setId(id);
+    node.setStartedAt(starts.get(id));
+    node.setLastHeartbeat(heartbeats.get(id));
+    return Optional.of(node);
   }
 
   @Override
   public synchronized List<NodeEntity> findInactiveNodesSince(Instant cutoff) {
-    return Collections.emptyList();
+    return findAllNodes(Integer.MAX_VALUE).stream()
+        .filter(n -> n.getLastHeartbeat().isBefore(cutoff))
+        .toList();
   }
 
   @Override
   public synchronized List<NodeEntity> findAllNodes(int limit) {
-    return Collections.emptyList();
+    return heartbeats.keySet().stream()
+        .map(id -> findNodeById(id).orElseThrow())
+        .sorted(
+            Comparator.comparing(NodeEntity::getLastHeartbeat)
+                .reversed()
+                .thenComparing(NodeEntity::getId))
+        .limit(Math.max(0, limit))
+        .toList();
   }
 
   @Override
   public synchronized int deleteInactiveNodesSince(Instant cutoff) {
-    return 0;
+    return deleteInactiveNodesByIds(
+        findInactiveNodesSince(cutoff).stream().map(NodeEntity::getId).toList());
   }
 
   @Override
   public synchronized int deleteInactiveNodesByIds(Collection<String> nodeIds) {
-    return 0;
+    int count = 0;
+    for (String node : nodeIds) {
+      String id = requiredNodeId(node);
+      if (holds.values().stream().anyMatch(hold -> Objects.equals(hold.nodeId(), id))) continue;
+      if (heartbeats.remove(id) != null) {
+        starts.remove(id);
+        count++;
+      }
+    }
+    return count;
   }
 
   @Override
@@ -712,48 +837,86 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     return clock.instant();
   }
 
-  // ----- JobBulkStore (no-op so background orphan-recovery loops don't trip stubs) -----
+  // ----- JobBulkStore -----
 
   @Override
-  public int closeStaleExecutions(Instant cutoff, int limit) {
-    return 0;
+  public synchronized int closeStaleExecutions(Instant cutoff, int limit) {
+    if (limit <= 0) return 0;
+    var stale =
+        executions.values().stream()
+            .flatMap(List::stream)
+            .filter(
+                execution ->
+                    execution.getStatus() == ExecutionStatus.RUNNING
+                        && execution.getStartedAt() != null
+                        && execution.getStartedAt().isBefore(cutoff))
+            .filter(
+                execution -> {
+                  var owner = jobs.get(execution.getJobId());
+                  return owner == null
+                      || owner.getStatus() != JobStatus.RUNNING
+                          && owner.getUpdatedAt().isBefore(cutoff);
+                })
+            .sorted(
+                Comparator.comparing(JobExecutionEntity::getStartedAt)
+                    .thenComparing(JobExecutionEntity::getId))
+            .limit(limit)
+            .toList();
+    for (var execution : stale) {
+      execution.setStatus(ExecutionStatus.FAILED);
+      execution.setEndedAt(clock.instant());
+      execution.setErrorMessage(JobExecutionEntity.STALE_EXECUTION_ERROR_MESSAGE);
+    }
+    return stale.size();
   }
 
   @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return findById(jobId);
+  public synchronized Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
+    JobEntity row = jobs.get(jobId);
+    if (row == null) return Optional.empty();
+    JobEntity snapshot = new JobEntity();
+    snapshot.setId(jobId);
+    snapshot.setStatus(JobStatus.RUNNING);
+    snapshot.setJobType(row.getJobType());
+    snapshot.setDependsOn(row.getDependsOn());
+    snapshot.setClaimSeq(row.getClaimSeq());
+    snapshot.setPickedBy(row.getPickedBy());
+    snapshot.setAttempts(row.getAttempts());
+    snapshot.setMaxRetries(row.getMaxRetries());
+    snapshot.setPriority(row.getPriority());
+    snapshot.setBusinessKey(row.getBusinessKey());
+    snapshot.setRecurringMasterId(row.getRecurringMasterId());
+    return Optional.of(snapshot);
   }
 
   @Override
   public synchronized int deleteDlqOlderThan(Instant cutoff) {
-    return 0;
+    return deleteJobsByIds(
+        jobs.values().stream()
+            .filter(
+                j ->
+                    j.getStatus() == JobStatus.FAILED
+                        && j.getUpdatedAt() != null
+                        && j.getUpdatedAt().isBefore(cutoff))
+            .map(JobEntity::getId)
+            .toList());
   }
 
-  // ----- LockStore (no-op leases — single-test, no contention) -----
-
-  @Override
-  public synchronized boolean tryLock(String name, Duration ttl, String nodeId) {
-    return true;
-  }
-
-  @Override
-  public synchronized void unlock(String name, String nodeId) {
-    // No-op
-  }
-
-  @Override
-  public synchronized boolean renewLock(String name, Duration extension, String nodeId) {
-    return true;
-  }
-
-  // ----- JobBatchStatusStore (minimal status flips for resetRunningJobs at startup) -----
+  // ----- JobBatchStatusStore -----
 
   @Override
   public synchronized int resetRunningJobs(String nodeId) {
-    return 0;
+    String owner = requiredNodeId(nodeId);
+    int count = 0;
+    for (JobEntity job : jobs.values()) {
+      if (job.getStatus() == JobStatus.RUNNING
+          && owner.equals(job.getPickedBy())
+          && resetRunningJob(job.getId(), owner, job.getClaimSeq())) count++;
+    }
+    return count;
   }
 
-  // ----- JobCrudStore (counts that may be probed by metrics/observability beans) -----
+  // ----- JobCrudStore -----
 
   @Override
   public synchronized long countPendingJobs() {
@@ -762,50 +925,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
 
   @Override
   public synchronized long countActiveNodes() {
-    return 1L;
-  }
-
-  // ----- ResourcePermitStore (no-op so production permit-check is permissive) -----
-
-  @Override
-  public synchronized AcquireResult tryAcquirePermit(
-      String resource, UUID jobId, long claimSeq, String nodeId) {
-    return AcquireResult.ACQUIRED;
-  }
-
-  @Override
-  public synchronized List<WokenWaiter> wakeWaiters(String resource) {
-    return List.of();
-  }
-
-  @Override
-  public synchronized List<String> findResourcesWithWaiters(@Nullable String after, int limit) {
-    return List.of();
-  }
-
-  @Override
-  public synchronized int deleteStaleWaiters(int limit) {
-    return 0;
-  }
-
-  @Override
-  public synchronized void releasePermit(String resource, UUID jobId, long claimSeq) {
-    // No-op
-  }
-
-  @Override
-  public synchronized void releaseAllPermits(UUID jobId) {
-    // No-op
-  }
-
-  @Override
-  public synchronized int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
-    return 0;
-  }
-
-  @Override
-  public synchronized int cleanupOrphanedPermits(List<String> staleNodeIds) {
-    return 0;
+    return heartbeats.size();
   }
 
   @Override
@@ -815,8 +935,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     if (keyHeldUntil != null && job.getBusinessKey() != null) {
       holds.put(id, new BusinessKeyHold(job.getClaimSeq(), job.getPickedBy(), keyHeldUntil));
     }
-    recordCancelClaim(job, JobStatus.CANCELED);
-    job.setStatus(JobStatus.CANCELED);
+    setStatus(job, JobStatus.CANCELED, null);
     return true;
   }
 
@@ -828,8 +947,9 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
 
   @Override
   public synchronized int releaseBusinessKeyHolds(List<String> nodeIds) {
+    var owners = nodeIds.stream().map(InMemoryJobStore::requiredNodeId).toList();
     int before = holds.size();
-    holds.values().removeIf(hold -> nodeIds.contains(hold.nodeId()));
+    holds.values().removeIf(hold -> owners.contains(hold.nodeId()));
     return before - holds.size();
   }
 
@@ -880,9 +1000,9 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
         exhausted.add(
             new ExhaustedOrphan(
                 job.getId(), job.getClaimSeq(), crashCount(job), job.getPickedBy()));
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         job.setPickedAt(now);
-        job.setUpdatedAt(now);
+        touch(job);
       }
     }
     return new OrphanRecovery(candidates.size(), reset, 0, exhausted);
@@ -890,13 +1010,11 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
 
   @Override
   public synchronized OrphanRecovery resetOrphanJobsForNode(String nodeId, int max, int limit) {
+    String owner = requiredNodeId(nodeId);
     if (limit <= 0) return OrphanRecovery.none();
     List<JobEntity> candidates =
         jobs.values().stream()
-            .filter(
-                job ->
-                    job.getStatus() == JobStatus.RUNNING
-                        && Objects.equals(nodeId, job.getPickedBy()))
+            .filter(job -> job.getStatus() == JobStatus.RUNNING && owner.equals(job.getPickedBy()))
             .sorted(
                 Comparator.comparing(
                     JobEntity::getPickedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
@@ -911,6 +1029,7 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
         reset++;
       } else {
         job.setPickedBy(null);
+        touch(job);
         released++;
       }
     }
@@ -935,16 +1054,362 @@ public class InMemoryJobStore extends ThrowingJobStoreBase {
     job.setStatus(JobStatus.PENDING);
     job.setPickedBy(null);
     job.setPickedAt(null);
-    job.setUpdatedAt(Instant.now());
+    touch(job);
   }
 
   private void closeOrphanExecutions(UUID jobId) {
     for (JobExecutionEntity execution : executions.getOrDefault(jobId, List.of())) {
       if (execution.getStatus() == ExecutionStatus.RUNNING) {
         execution.setStatus(ExecutionStatus.FAILED);
-        execution.setEndedAt(Instant.now());
+        execution.setEndedAt(clock.instant());
         execution.setErrorMessage(JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE);
       }
     }
+  }
+
+  private JobEntity restore(JobEntity row) {
+    JobEntity result = copy(row);
+    payloads.get(row.getId()).restore(result);
+    return result;
+  }
+
+  private static JobEntity copy(JobEntity source) {
+    JobEntity out = new JobEntity();
+    out.setId(source.getId());
+    out.setStatus(source.getStatus());
+    out.setPausedFromStatus(source.getPausedFromStatus());
+    out.setScheduledTime(source.getScheduledTime());
+    out.setJobType(source.getJobType());
+    out.setPriority(source.getPriority());
+    out.setAttempts(source.getAttempts());
+    out.setMaxRetries(source.getMaxRetries());
+    out.setBackoffPolicy(source.getBackoffPolicy());
+    out.setBackoffParamMs(source.getBackoffParamMs());
+    out.setTimeoutSec(source.getTimeoutSec());
+    out.setCronExpr(source.getCronExpr());
+    out.setZoneId(source.getZoneId());
+    out.setNextFire(source.getNextFire());
+    out.setPayload(source.getPayload());
+    out.setParams(source.getParams());
+    out.setEncryptedPayload(source.isEncryptedPayload());
+    out.setEncryptionKeyId(source.getEncryptionKeyId());
+    out.setTraceContext(source.getTraceContext());
+    out.setTargetClass(source.getTargetClass());
+    out.setMethodName(source.getMethodName());
+    out.setIdempotencyKey(source.getIdempotencyKey());
+    out.setBusinessKey(source.getBusinessKey());
+    out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
+    out.setResourceName(source.getResourceName());
+    out.setExecutionTarget(source.getExecutionTarget());
+    out.setOnSuccessPayload(source.getOnSuccessPayload());
+    out.setOnFailurePayload(source.getOnFailurePayload());
+    out.setRecurringMasterId(source.getRecurringMasterId());
+    out.setDependsOn(source.getDependsOn());
+    out.setSupersededBy(source.getSupersededBy());
+    out.setPickedBy(source.getPickedBy());
+    out.setPickedAt(source.getPickedAt());
+    out.setLastError(source.getLastError());
+    out.setCreatedAt(source.getCreatedAt());
+    out.setCallerPrincipal(source.getCallerPrincipal());
+    out.setUpdatedAt(source.getUpdatedAt());
+    out.setExecutionStartTime(source.getExecutionStartTime());
+    out.setExecutionEndTime(source.getExecutionEndTime());
+    out.setExecutionDurationMs(source.getExecutionDurationMs());
+    out.setQueueWaitMs(source.getQueueWaitMs());
+    out.setJobResult(source.getJobResult());
+    out.setResultType(source.getResultType());
+    out.setRowVersion(source.getRowVersion());
+    out.setClaimSeq(source.getClaimSeq());
+    out.setVersion(source.getVersion());
+    out.setSignalKey(source.getSignalKey());
+    out.setSignalTimeout(source.getSignalTimeout());
+    out.setSignalPayload(source.getSignalPayload());
+    out.setSignalPayloadType(source.getSignalPayloadType());
+    out.setSignalOutcome(source.getSignalOutcome());
+    out.setSignalRejectionReason(source.getSignalRejectionReason());
+    out.setSignalDeliveredAt(source.getSignalDeliveredAt());
+    out.setSignalDeliveredBy(source.getSignalDeliveredBy());
+    out.setSignalDeliveryId(source.getSignalDeliveryId());
+    out.setTerminalStatus(source.getTerminalStatus());
+    return out;
+  }
+
+  private static String requiredNodeId(String nodeId) {
+    return StringKeyNormalizer.required(nodeId, "node id");
+  }
+
+  private void touch(JobEntity job) {
+    job.setUpdatedAt(clock.instant());
+    job.setVersion(job.getVersion() == null ? 1 : job.getVersion() + 1);
+  }
+
+  private void setStatus(JobEntity job, JobStatus target, String error) {
+    if (target.isTerminal() && job.getStatus() == JobStatus.RUNNING) {
+      Instant end = clock.instant();
+      Instant start =
+          job.getExecutionStartTime() != null ? job.getExecutionStartTime() : job.getPickedAt();
+      if (start == null || start.isAfter(end)) start = end;
+      job.setExecutionStartTime(start);
+      job.setExecutionEndTime(end);
+      job.setExecutionDurationMs(Duration.between(start, end).toMillis());
+    }
+    recordCancelClaim(job, target);
+    job.setStatus(target);
+    job.setLastError(error);
+    touch(job);
+  }
+
+  private void checkBusinessKey(JobEntity job, JobStatus status) {
+    if (job.getBusinessKey() == null || status == null || status.isTerminal()) return;
+    var holder = findBusinessKeyHolder(job.getBusinessKey());
+    if (holder.isPresent() && !holder.get().id().equals(job.getId()))
+      throw new BusinessKeyReservationConflictException(job.getBusinessKey());
+  }
+
+  @Override
+  public synchronized List<JobEntity> findByIds(List<UUID> ids) {
+    return ids.stream()
+        .distinct()
+        .map(jobs::get)
+        .filter(Objects::nonNull)
+        .map(this::restore)
+        .toList();
+  }
+
+  @Override
+  public synchronized void delete(UUID id) {
+    if (holds.containsKey(id)) throw new IllegalStateException("Business key is held for " + id);
+    payloads.remove(id);
+    completionTokens.remove(id);
+    jobs.remove(id);
+    logs.removeIf(log -> id.equals(log.getJobId()));
+    executions.remove(id);
+    crashCounts.remove(id);
+    canceledClaims.remove(id);
+  }
+
+  @Override
+  public synchronized int deleteJobsByIds(List<UUID> ids) {
+    int count = 0;
+    for (UUID id : ids)
+      if (jobs.containsKey(id) && !holds.containsKey(id)) {
+        delete(id);
+        count++;
+      }
+    return count;
+  }
+
+  @Override
+  public synchronized int deleteTagsByJobId(UUID id) {
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getTags() == null || job.getTags().isEmpty()) return 0;
+    int n = job.getTags().size();
+    job.setTags(new ArrayList<>());
+    touch(job);
+    return n;
+  }
+
+  @Override
+  public synchronized void bulkInsert(List<JobEntity> batch) {
+    var ids = new LinkedHashSet<UUID>();
+    var iks = new LinkedHashSet<String>();
+    var bks = new LinkedHashSet<String>();
+    for (JobEntity job : batch) {
+      JobWriteSupport.assignIdIfMissing(job);
+      if (!ids.add(job.getId()) || jobs.containsKey(job.getId()))
+        throw new IllegalStateException("Duplicate job id " + job.getId());
+      checkBusinessKey(job, job.getStatus());
+      if (job.getBusinessKey() != null
+          && !job.getStatus().isTerminal()
+          && !bks.add(job.getBusinessKey()))
+        throw new BusinessKeyReservationConflictException(job.getBusinessKey());
+      if (job.getIdempotencyKey() != null
+          && (!iks.add(job.getIdempotencyKey())
+              || idempotencyKeys.containsKey(job.getIdempotencyKey())))
+        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey());
+    }
+    var stagedRows = new ArrayList<JobEntity>();
+    var stagedPayloads = new HashMap<UUID, StoredPayloads>();
+    for (JobEntity job : batch) {
+      prepareNewJob(job);
+      JobEntity row = copy(job);
+      stagedPayloads.put(row.getId(), StoredPayloads.capture(row));
+      stagedRows.add(row);
+    }
+    stagedRows.forEach(row -> publishNewJob(row, stagedPayloads.get(row.getId())));
+  }
+
+  @Override
+  public synchronized void updateJobStatus(UUID id, JobStatus status, String error) {
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus().isTerminal()) return;
+    if (status == JobStatus.CANCELED) cancelJob(id);
+    else if (status == JobStatus.FAILED) markJobFailedTerminal(id, error, 0, null);
+    else if (status == JobStatus.SUCCEEDED) markJobSucceededMinimal(id, null, null, null, null);
+    else setStatus(job, status, error);
+  }
+
+  @Override
+  public synchronized boolean tryPickUpJob(UUID id, String nodeId) {
+    String owner = requiredNodeId(nodeId);
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus() != JobStatus.PENDING) return false;
+    job.setPickedBy(owner);
+    job.setPickedAt(clock.instant());
+    job.setExecutionStartTime(clock.instant());
+    job.setClaimSeq(job.getClaimSeq() + 1);
+    setStatus(job, JobStatus.RUNNING, null);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean resetRunningJob(UUID id, String nodeId, long claim) {
+    String owner = requiredNodeId(nodeId);
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || job.getStatus() != JobStatus.RUNNING
+        || !owner.equals(job.getPickedBy())
+        || !Objects.equals(claim, job.getClaimSeq())) return false;
+    job.setPickedBy(null);
+    job.setPickedAt(null);
+    setStatus(job, JobStatus.PENDING, null);
+    return true;
+  }
+
+  @Override
+  public synchronized int cancelJobsByTag(String tag) {
+    int count = 0;
+    for (JobEntity job : jobs.values()) {
+      if (job.getStatus() != JobStatus.RUNNING
+          && !job.getStatus().isTerminal()
+          && job.getTags() != null
+          && job.getTags().contains(tag)
+          && cancelJob(job.getId())) count++;
+    }
+    return count;
+  }
+
+  @Override
+  public synchronized boolean scheduleJobRetry(
+      UUID id, String error, Instant time, int attempts, Long claim) {
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || (job.getStatus() != JobStatus.RUNNING && job.getStatus() != JobStatus.WAITING)
+        || (claim != null && !claim.equals(job.getClaimSeq()))) return false;
+    JobEntity parent = jobs.get(job.getDependsOn());
+    boolean paused =
+        job.getJobType() == JobExecutionType.BATCH_CHILD
+            && parent != null
+            && parent.getStatus() == JobStatus.PAUSED;
+    job.setPausedFromStatus(paused ? JobStatus.PENDING : null);
+    job.setPickedBy(null);
+    job.setPickedAt(null);
+    job.setScheduledTime(time);
+    job.setAttempts(attempts);
+    setStatus(job, paused ? JobStatus.PAUSED : JobStatus.PENDING, error);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean releaseClaim(
+      UUID id, String reason, Instant time, int attempts, long claim) {
+    JobEntity job = jobs.get(id);
+    return job != null
+        && job.getStatus() == JobStatus.RUNNING
+        && job.getAttempts() == attempts
+        && scheduleJobRetry(id, reason, time, attempts, claim);
+  }
+
+  @Override
+  public synchronized boolean resetFailedToPending(UUID id) {
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus() != JobStatus.FAILED) return false;
+    checkBusinessKey(job, JobStatus.PENDING);
+    crashCounts.remove(id);
+    job.setPausedFromStatus(null);
+    job.setAttempts(0);
+    job.setPickedAt(null);
+    job.setPickedBy(null);
+    job.setExecutionStartTime(null);
+    job.setExecutionEndTime(null);
+    job.setExecutionDurationMs(null);
+    job.setQueueWaitMs(null);
+    job.setScheduledTime(clock.instant());
+    setStatus(job, JobStatus.PENDING, null);
+    return true;
+  }
+
+  @Override
+  public synchronized int resetFailedToPending(JobFilter filter, int limit) {
+    JobFilter failed = BulkRetryFilters.normalize(filter, limit);
+    if (failed == null) return 0;
+    var selected = FailedJobSelection.select(jobs.values(), failed, limit);
+    var keys = new LinkedHashSet<String>();
+    for (JobEntity row : selected) {
+      checkBusinessKey(row, JobStatus.PENDING);
+      if (row.getBusinessKey() != null && !keys.add(row.getBusinessKey()))
+        throw new BusinessKeyReservationConflictException(row.getBusinessKey());
+    }
+    selected.forEach(row -> resetFailedToPending(row.getId()));
+    return selected.size();
+  }
+
+  @Override
+  public synchronized boolean markJobFailedTerminal(
+      UUID id, String error, int attempts, Long claim) {
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || job.getStatus() != JobStatus.RUNNING
+        || (claim != null && !claim.equals(job.getClaimSeq()))) return false;
+    job.setAttempts(attempts);
+    setStatus(job, JobStatus.FAILED, error);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean markJobSucceededAndUpdateBatch(
+      UUID id,
+      String json,
+      String type,
+      Instant start,
+      Instant end,
+      Long duration,
+      Long wait,
+      UUID batch) {
+    if (!jobs.containsKey(id) || jobs.get(id).getStatus() != JobStatus.RUNNING) return false;
+    throw new UnsupportedOperationException("Batch counters require a batch store");
+  }
+
+  @Override
+  public synchronized boolean transitionToPaused(UUID id, JobStatus expected) {
+    if (expected == JobStatus.PAUSED) throw new IllegalArgumentException("Already paused");
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || expected.isTerminal()
+        || expected == JobStatus.WAITING
+        || job.getStatus() != expected) return false;
+    job.setPausedFromStatus(expected);
+    setStatus(job, JobStatus.PAUSED, null);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean transitionFromPaused(UUID id, JobStatus target) {
+    if (target == JobStatus.PAUSED || target == JobStatus.WAITING || target.isTerminal())
+      throw new IllegalArgumentException("Invalid resume target: " + target);
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus() != JobStatus.PAUSED) return false;
+    job.setPausedFromStatus(null);
+    setStatus(job, target, null);
+    return true;
+  }
+
+  @Override
+  public synchronized JobStatus transitionFromPausedAtomic(UUID id) {
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus() != JobStatus.PAUSED) return null;
+    JobStatus target =
+        job.getPausedFromStatus() == null ? JobStatus.PENDING : job.getPausedFromStatus();
+    return transitionFromPaused(id, target) ? target : null;
   }
 }

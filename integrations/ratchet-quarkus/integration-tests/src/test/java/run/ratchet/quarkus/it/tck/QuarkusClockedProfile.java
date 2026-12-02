@@ -18,6 +18,7 @@ package run.ratchet.quarkus.it.tck;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import run.ratchet.quarkus.it.tck.clocked.InMemoryJobStore;
+import run.ratchet.quarkus.it.tck.clocked.QuarkusClockedAuditStore;
 import run.ratchet.quarkus.it.tck.clocked.QuarkusClockedTckRuntime;
 import run.ratchet.quarkus.it.tck.clocked.QuarkusSteppingTestClock;
 
@@ -28,6 +29,7 @@ public class QuarkusClockedProfile extends QuarkusRatchetTckProfile {
   public Set<Class<?>> getEnabledAlternatives() {
     Set<Class<?>> enabledAlternatives = new LinkedHashSet<>(super.getEnabledAlternatives());
     enabledAlternatives.add(InMemoryJobStore.class);
+    enabledAlternatives.add(QuarkusClockedAuditStore.class);
     enabledAlternatives.add(QuarkusClockedTckRuntime.class);
     enabledAlternatives.add(QuarkusSteppingTestClock.class);
     return Set.copyOf(enabledAlternatives);
