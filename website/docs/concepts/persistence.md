@@ -75,6 +75,9 @@ regardless of the checkpoint. Custom stores can implement this gate in `NodeStor
 
 ### Preview a proposed change to tag matching
 
+The `--tag-report` option is unreleased. For Ratchet 0.6.0 or 0.6.1, use the stored-key
+check described above.
+
 The optional tag report compares stored tags with Java `strip().toLowerCase(Locale.ROOT)`.
 Run it against a stopped database, using the JDBC or MongoDB environment variables documented
 above and a read-only account. SQL needs SELECT access to `scheduler_job_tag`, `scheduler_job`
