@@ -17,6 +17,7 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +67,16 @@ public abstract class AbstractIdempotencyKeyReservationContract implements JobSt
 
   protected boolean plainReadsUseTransactionSnapshot() {
     return false;
+  }
+
+  @Test
+  void caseDistinctIdempotencyKeysReserveDifferentJobs() {
+    var first = create(jobWithIdempotencyKey("Import-A"));
+    var second = create(jobWithIdempotencyKey("import-a"));
+
+    assertNotEquals(first.getId(), second.getId());
+    assertOwner("Import-A", first);
+    assertOwner("import-a", second);
   }
 
   @Test

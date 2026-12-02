@@ -535,26 +535,26 @@ public abstract class AbstractJobClaimStoreContract implements JobStoreContractF
 
   @Test
   void claimNextBatchOptimized_withRequireTags_onlyClaimsMatchingJobs() {
-    persist(newPendingJob("gpu"));
+    var tagged = persist(newPendingJob("gpu"));
     persist(newPendingJob());
 
-    NodeTagFilter filter = new NodeTagFilter(List.of("gpu"), List.of());
+    NodeTagFilter filter = new NodeTagFilter(List.of(" GPU "), List.of());
     List<JobClaimDto> claimed =
         store().claimNextBatchOptimized(JobExecutionType.SINGLE, 10, "node-req", filter);
 
-    assertEquals(1, claimed.size(), "requireTags should only claim job with matching tag");
+    assertEquals(List.of(tagged.getId()), claimed.stream().map(JobClaimDto::id).toList());
   }
 
   @Test
   void claimNextBatchOptimized_withExcludeTags_skipsExcludedJobs() {
     persist(newPendingJob("gpu"));
-    persist(newPendingJob());
+    var untagged = persist(newPendingJob());
 
-    NodeTagFilter filter = new NodeTagFilter(List.of(), List.of("gpu"));
+    NodeTagFilter filter = new NodeTagFilter(List.of(), List.of(" GPU "));
     List<JobClaimDto> claimed =
         store().claimNextBatchOptimized(JobExecutionType.SINGLE, 10, "node-exc", filter);
 
-    assertEquals(1, claimed.size(), "excludeTags should skip job tagged gpu");
+    assertEquals(List.of(untagged.getId()), claimed.stream().map(JobClaimDto::id).toList());
   }
 
   @Test
@@ -592,6 +592,24 @@ public abstract class AbstractJobClaimStoreContract implements JobStoreContractF
     List<JobEntity> claimed = store().claimNextBatch(10, "node-nb-req", filter);
 
     assertEquals(1, claimed.size(), "claimNextBatch requireTags should only claim matching job");
+  }
+
+  @Test
+  void liveAndTerminalReadsRetainExplicitExecutionTarget() {
+    JobEntity targeted = newPendingJob();
+    targeted.setExecutionTarget(ExecutorTargets.VIRTUAL);
+    UUID id = persist(targeted).getId();
+    assertEquals(ExecutorTargets.VIRTUAL, store().findById(id).orElseThrow().getExecutionTarget());
+
+    var claimed = store().claimNextBatch(1, "target-worker");
+    assertEquals(id, claimed.get(0).getId());
+    assertEquals(ExecutorTargets.VIRTUAL, claimed.get(0).getExecutionTarget());
+    assertTrue(store().markJobFailedTerminal(id, "failed", 1, null));
+    assertEquals(
+        ExecutorTargets.VIRTUAL, store().findByIdLatest(id).orElseThrow().getExecutionTarget());
+
+    UUID untargeted = persist(newPendingJob()).getId();
+    assertNull(store().findById(untargeted).orElseThrow().getExecutionTarget());
   }
 
   @Test

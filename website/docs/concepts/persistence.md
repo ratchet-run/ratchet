@@ -10,14 +10,57 @@ Ratchet persists all job state in the selected store backend. SQL stores use JPA
 
 ## Whitespace in keys
 
-Ratchet strips surrounding whitespace from node IDs, lock names, execution targets and signal keys,
-including when you call the store SPI directly. A supplied key must contain at least one
+Ratchet strips surrounding whitespace from node IDs, lock names and owners, execution targets and
+signal keys. A supplied key must contain at least one
 non-whitespace character. An absent optional execution target still uses the default executor.
 Business keys, idempotency keys, resource names, partition keys and tags also trim their input.
 
-Before upgrading an existing installation, reconcile any surrounding whitespace in stored keys and
-worker configuration. Where a store has separate rows for padded and unpadded spellings, decide which
-identity to keep before consolidating the rows.
+### Check the stopped database before migration
+
+Stop all writers, take a restorable backup and run the **0.6.0** check against that database
+before running migrations. Use the application's runtime classpath with the 0.6.0 store and its
+JDBC or MongoDB driver. The check only reads data. These commands also apply to externally
+managed migrations.
+
+For SQL, set `RATCHET_PREFLIGHT_JDBC_URL` to the Ratchet database and schema, and supply
+`RATCHET_PREFLIGHT_USER` and `RATCHET_PREFLIGHT_PASSWORD` through your credential mechanism.
+Pass `mysql`, `postgresql`, `sqlserver` or `oracle` as the last argument.
+
+```sh
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.migration.SqlStoredKeyCheck postgresql
+```
+
+For MongoDB, set `RATCHET_PREFLIGHT_MONGODB_URI` to a connection string naming the Ratchet
+database and run the following command.
+
+```sh
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.mongodb.MongoStoredKeyCheck
+```
+
+On failure, the check samples up to 10 matching rows per table or collection and reports up to
+20 distinct field values overall with their original and stripped spellings. Whitespace is printed
+as Unicode escapes. Long values are abbreviated to their first and last 32 code points. Check
+both spellings and all references with writers stopped. Two node IDs or lock names can refer to different owners even when stripping gives them
+the same spelling. Decide which identity and references to preserve. For waiting signals, reconcile
+the key with signal producers. For execution targets, reconcile the targets with worker
+configuration. Use the database's exact comparison to select each original value, update dependent
+references and primary keys consistently, and rerun the check until it passes. Keep a record of
+deliberately renamed or combined identities with the backup. The check never rewrites a key.
+
+Startup repeats the check after schema initialization and before registering recurring jobs,
+writing a heartbeat or polling. A startup failure can therefore leave schema migrations applied.
+On the first successful check the SQL stores update the `strip-stored-keys-v1` checkpoint in
+`ratchet_upgrade_check`. Include the bundled table and pending checkpoint row when applying SQL
+migrations externally, and give the worker role read and update access to this table. MongoDB
+requires read and upsert access to `scheduler_store_migration` to record the checkpoint.
+MongoDB checks the writable replica-set primary or uses a `mongos` router to read from shard
+primaries. A directly connected secondary rejects the preflight. The check reads local data, then
+verifies it at majority read concern in the same causally consistent session. The check uses the
+configured MongoDB client timeout while waiting for majority replication. Startup records the
+checkpoint with majority write concern. Later starts read the checkpoint. A failed check leaves
+verification pending. Allow time to
+scan retained history during the upgrade. The offline command always scans the 0.5.0 data
+regardless of the checkpoint. Custom stores can implement this gate in `NodeStore.validateStoredKeys()`.
 
 ## Terminal event outbox
 

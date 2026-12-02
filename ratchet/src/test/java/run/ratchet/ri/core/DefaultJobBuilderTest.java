@@ -104,6 +104,16 @@ class DefaultJobBuilderTest {
   }
 
   @Test
+  void awaitSignalStripsUnicodeWhitespaceAndPreservesCase() {
+    var builder = newBuilder();
+    var timeout = Duration.ofMinutes(1);
+    builder.awaitSignal("\u3000Approval-A\u3000", timeout);
+    assertEquals("Approval-A", builder.awaitSignalKey());
+    assertThrows(IllegalArgumentException.class, () -> builder.awaitSignal("\u3000", timeout));
+    assertEquals("Approval-A", builder.awaitSignalKey());
+  }
+
+  @Test
   void whenResultStoresExplicitPriority() {
     DefaultJobBuilder builder = newBuilder();
 

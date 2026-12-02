@@ -160,6 +160,13 @@ public class NodeLiveness {
     return false;
   }
 
+  /**
+   * Validate the existing database before recurring discovery or node registration writes to it.
+   */
+  public void validateStoredKeys() {
+    nodeStore.validateStoredKeys();
+  }
+
   /** Resolves the node ID, sends an initial heartbeat, and recovers startup claims. */
   public void init() {
     if (!initialized.compareAndSet(false, true)) {

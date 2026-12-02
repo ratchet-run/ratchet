@@ -39,7 +39,7 @@ class RatchetSchemaCatalogTest {
             .orElseThrow();
     assertEquals(LogicalType.INT64, canceledClaim.type());
     assertTrue(canceledClaim.nullable());
-    assertEquals(25, RatchetSchemaCatalog.CURRENT_VERSION);
+    assertEquals(27, RatchetSchemaCatalog.CURRENT_VERSION);
   }
 
   @Test
@@ -59,6 +59,14 @@ class RatchetSchemaCatalogTest {
               .orElseThrow()
               .nullable());
     }
+  }
+
+  @Test
+  void storedKeyUpgradeCheckDeclaresAKeyAndCompletionFlag() {
+    var check = table("ratchet_upgrade_check");
+    assertEquals(List.of("check_name"), check.primaryKey());
+    assertEquals(
+        List.of("check_name", "completed"), check.columns().stream().map(Column::name).toList());
   }
 
   @Test
@@ -180,10 +188,9 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        25,
+        27,
         RatchetSchemaCatalog.CURRENT_VERSION,
-        "catalog version should track the combined workflow, recurring, DLQ, and node schema"
-            + " revision");
+        "catalog version should include exact principal and extension comparisons");
   }
 
   @Test

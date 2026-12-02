@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.event.JobCompletedEvent;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobAuditStore;
@@ -50,9 +51,11 @@ import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.app.TestRuntimeConfig;
 import run.ratchet.testsuite.app.TransactionalUnitProbe;
 import run.ratchet.testsuite.app.TransactionalUnitProbe.Attempt;
+import run.ratchet.testsuite.observer.EventCapture;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.DataSourceStrategyFactory;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
+import run.ratchet.testsuite.util.WildflyDataSourceStrategy;
 
 /** A transactional unit must finish with one physical connection available. */
 @DisabledIfSystemProperty(named = "ratchet.test.db.type", matches = "mongodb")
@@ -60,6 +63,7 @@ class TransactionalCheckpointPoolPressureIT extends BaseRatchetIT {
   private static final String POOL_SIZE = "ratchet.test.pressure.pool-size";
 
   @Inject private TestJobService jobs;
+  @Inject private EventCapture events;
   @Inject private JobStore store;
   @Inject private JobAuditStore audit;
   @Inject private PayloadSerializer serializer;
@@ -70,17 +74,25 @@ class TransactionalCheckpointPoolPressureIT extends BaseRatchetIT {
   public static WebArchive createDeployment() {
     String dbType = System.getProperty("ratchet.test.db.type", "mysql");
     var datasource = DataSourceStrategyFactory.create();
-    return RatchetArchiveBuilder.create()
+    var deployment = RatchetArchiveBuilder.create();
+    deployment
         .addRatchetDependencies(System.getProperty("testsuite.profile", "wildfly-managed"), dbType)
         .addClasses(
-            TestJobService.class, TransactionalUnitProbe.class, Attempt.class, Reservations.class)
+            TestJobService.class,
+            TransactionalUnitProbe.class,
+            Attempt.class,
+            Reservations.class,
+            EventCapture.class)
         .addStoreInfrastructure()
         .addResource(
             RatchetArchiveBuilder.testRuntimeConfigContent(
                 dbType, Map.of(POOL_SIZE, Integer.toString(datasource.maximumPoolSize()))),
             "ratchet-testsuite.properties")
-        .addBeansXml()
-        .build();
+        .addBeansXml();
+    if (datasource instanceof WildflyDataSourceStrategy wildfly && !dbType.equals("mongodb")) {
+      wildfly.configurePressurePool(deployment, dbType);
+    }
+    return deployment.build();
   }
 
   @AfterEach
@@ -127,19 +139,22 @@ class TransactionalCheckpointPoolPressureIT extends BaseRatchetIT {
             .id();
     expected.put(id, key);
     try (Reservations reservations = new Reservations()) {
+      assertTrue(attempt.inside.await(30, TimeUnit.SECONDS), "Job did not reach the pressure gate");
       reservations.reserve(
           threadFactory, probe, sessionQuery(TestRuntimeConfig.dbType()), poolSize - 1);
-      // Submission can use more than one connection. Only checkpoint work runs under pressure.
+      // Observe the post-commit event without borrowing the only remaining session.
       attempt.release.countDown();
       await()
           .atMost(Duration.ofSeconds(25))
-          .untilAsserted(
+          .until(
               () ->
-                  assertEquals(JobStatus.SUCCEEDED, store.findById(id).orElseThrow().getStatus()));
+                  events.getEvents(JobCompletedEvent.class).stream()
+                      .anyMatch(event -> id.equals(event.getJobId())));
     } finally {
       attempt.release.countDown();
     }
 
+    assertEquals(JobStatus.SUCCEEDED, store.findById(id).orElseThrow().getStatus());
     var states = store.capability(JobStateStore.class).orElseThrow();
     expected.forEach(
         (jobId, checkpointKey) -> {

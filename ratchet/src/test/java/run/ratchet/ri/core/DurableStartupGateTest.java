@@ -174,7 +174,7 @@ class DurableStartupGateTest {
             mock(LogPurgeTimer.class),
             mock(PollerWakeupListener.class),
             executor,
-            mock(NodeIdentityProvider.class),
+            () -> "node",
             mock(NodeLiveness.class),
             mock(DrainController.class),
             options,

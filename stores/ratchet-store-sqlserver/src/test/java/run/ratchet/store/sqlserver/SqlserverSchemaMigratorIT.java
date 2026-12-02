@@ -17,6 +17,7 @@ package run.ratchet.store.sqlserver;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,7 +26,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
@@ -59,6 +62,97 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @AfterAll
   static void stop() {
     CONTAINER.stop();
+  }
+
+  @Test
+  void migratedPrincipalAndExtensionColumnsHaveBinaryCollations() throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                """
+                SELECT collation_name FROM information_schema.columns
+                WHERE table_schema = SCHEMA_NAME()
+                  AND ((column_name = 'caller_principal'
+                           AND table_name IN ('scheduler_job', 'scheduler_recurring_job', 'scheduler_recurring_job_archive'))
+                    OR (table_name = 'scheduler_job_properties' AND column_name IN ('property_key', 'value'))
+                    OR (table_name = 'scheduler_job_extension_state' AND column_name = 'namespace'))
+                """)) {
+      int count = 0;
+      while (rows.next()) {
+        String collation = rows.getString(1);
+        assertTrue(collation.endsWith("_BIN2") || collation.endsWith("_BIN2_UTF8"), collation);
+        count++;
+      }
+      assertEquals(6, count);
+    }
+  }
+
+  @Test
+  void exactComparisonMigrationOnlyRebuildsDependentStatistics() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    migrator.migrate();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate("DELETE FROM ratchet_schema_version WHERE version = '022'");
+      statement.executeUpdate(
+          "ALTER TABLE scheduler_job ALTER COLUMN caller_principal NVARCHAR(255) COLLATE"
+              + " Latin1_General_100_CI_AI NULL");
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job (job_id, job_type, payload, idempotency_key, business_key, caller_principal)
+          VALUES (0x01, 'SINGLE', '{}', 'fixture', 'catalog', 'Blue')
+          """);
+      statement.executeUpdate(
+          "CREATE STATISTICS fixture_direct ON scheduler_job (caller_principal) WITH FULLSCAN,"
+              + " NORECOMPUTE");
+      statement.executeUpdate(
+          "CREATE STATISTICS fixture_predicate ON scheduler_job (priority) WHERE caller_principal"
+              + " IS NOT NULL WITH FULLSCAN, NORECOMPUTE");
+      statement.executeUpdate(
+          "CREATE STATISTICS fixture_other ON scheduler_job (priority) WITH FULLSCAN, NORECOMPUTE");
+      statement.executeUpdate(
+          "CREATE STATISTICS fixture_other_filter ON scheduler_job (priority) WHERE business_key IS"
+              + " NOT NULL WITH FULLSCAN, NORECOMPUTE");
+      var before = fixtureStatisticTimes(statement);
+      assertEquals(
+          List.of("022"),
+          migrator.migrate().applied().stream()
+              .map(SchemaMigrator.MigrationScript::version)
+              .toList());
+      var after = fixtureStatisticTimes(statement);
+      assertEquals(before.keySet(), after.keySet());
+      assertNotEquals(before.get("fixture_direct"), after.get("fixture_direct"));
+      assertNotEquals(before.get("fixture_predicate"), after.get("fixture_predicate"));
+      assertEquals(before.get("fixture_other"), after.get("fixture_other"));
+      assertEquals(before.get("fixture_other_filter"), after.get("fixture_other_filter"));
+    }
+  }
+
+  private static Map<String, String> fixtureStatisticTimes(Statement statement)
+      throws SQLException {
+    try (var rows =
+        statement.executeQuery(
+            """
+            SELECT s.name, s.has_filter, s.no_recompute, CONVERT(VARCHAR(35), p.last_updated, 126)
+            FROM sys.stats s CROSS APPLY sys.dm_db_stats_properties(s.object_id, s.stats_id) p
+            WHERE s.object_id = OBJECT_ID('scheduler_job') AND s.user_created = 1
+            """)) {
+      Map<String, String> times = new HashMap<>();
+      while (rows.next()) {
+        String name = rows.getString(1);
+        assertEquals(
+            name.equals("fixture_predicate") || name.equals("fixture_other_filter"),
+            rows.getBoolean(2));
+        assertTrue(rows.getBoolean(3));
+        times.put(name, rows.getString(4));
+      }
+      assertEquals(4, times.size());
+      return times;
+    }
   }
 
   @Override
@@ -104,6 +198,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "scheduler_recurring_job_archive",
           "scheduler_recurring_job",
           "scheduler_resource_limit",
+          "ratchet_upgrade_check",
           "scheduler_lock",
           "scheduler_node",
           "ratchet_schema_version");
@@ -141,7 +236,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
         var statement = c.createStatement()) {
       statement.executeUpdate(
           """
-          ALTER TABLE scheduler_job ALTER COLUMN caller_principal VARCHAR(255)
+          ALTER TABLE scheduler_job_queue ALTER COLUMN signal_delivered_by VARCHAR(255)
           COLLATE Latin1_General_100_CS_AS NULL
           """);
       statement.executeUpdate(
@@ -175,7 +270,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020"),
+        List.of("018", "019", "020", "021", "022", "023"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
@@ -214,7 +309,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           statement.executeQuery(
               """
               SELECT TYPE_NAME(system_type_id), collation_name FROM sys.columns
-              WHERE object_id = OBJECT_ID('scheduler_job') AND name = 'caller_principal'
+              WHERE object_id = OBJECT_ID('scheduler_job_queue') AND name = 'signal_delivered_by'
               """)) {
         assertTrue(rows.next());
         assertEquals("nvarchar", rows.getString(1));
@@ -535,7 +630,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020"),
+        List.of("018", "019", "020", "021", "022", "023"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());

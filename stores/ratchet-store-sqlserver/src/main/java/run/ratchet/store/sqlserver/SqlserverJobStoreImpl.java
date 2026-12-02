@@ -65,6 +65,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
@@ -788,6 +789,12 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   }
 
   @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.SQLSERVER);
+  }
+
+  @Override
   public Instant getDatabaseTime() {
     return nodeLocks.getDatabaseTime();
   }
@@ -1155,7 +1162,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
     archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     auxiliary = new SqlserverAuxiliaryOperations(ctx);
     signals = new SqlserverSignalOperations(ctx);
-    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new SqlserverRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new SqlserverExtensionOperations(ctx);
   }
 

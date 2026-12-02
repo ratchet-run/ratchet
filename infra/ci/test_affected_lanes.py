@@ -359,6 +359,23 @@ class RealRepoTest(unittest.TestCase):
                 required.update(row_model(lane, row)[0])
         self.assertTrue(required <= set(graph.poms), 'Every lane root, trigger and store must be in the reactor')
 
+    def test_cache_warm_verifies_compatibility_baseline_on_shared_cache_miss(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  cache-warm:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        steps = job.group()
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", steps)
+        restore = re.search(r"(?m)^      - uses: actions/cache/restore@\S+\n        id: m2$", steps)
+        self.assertIsNotNone(restore)
+        baseline = re.search(
+            r"(?m)^      - uses: \./\.github/actions/compatibility-baseline\n"
+            r"        if: steps\.m2\.outputs\.cache-hit != 'true'$",
+            steps,
+        )
+        self.assertIsNotNone(baseline)
+        self.assertLess(restore.end(), baseline.start())
+        self.assertLess(baseline.end(), steps.index("\n        run: scripts/build-javadoc.sh"))
+
     def test_workflow_output_keys(self):
         keys = set(select(REPO)[0])
         refs = set(re.findall(r'needs\.changes\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
