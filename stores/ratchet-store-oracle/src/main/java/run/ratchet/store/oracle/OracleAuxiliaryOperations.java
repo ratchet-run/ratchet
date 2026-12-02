@@ -46,6 +46,7 @@ import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
@@ -129,14 +130,9 @@ final class OracleAuxiliaryOperations
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    // language=JPAQL
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts < :cutoff";
-    // ts is TIMESTAMP(6); floor the cutoff to microseconds so the boundary matches the column
-    // precision rather than Oracle's nanosecond-precision bind.
-    return ctx.em()
-        .createQuery(jpql)
-        .setParameter("cutoff", OracleTimestamps.floorMicros(cutoff))
-        .executeUpdate();
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
+    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
   }
 
   @Override
@@ -848,17 +844,19 @@ final class OracleAuxiliaryOperations
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(acquiredBefore);
       return ctx.em()
           .createNativeQuery(
               """
               DELETE FROM scheduler_resource_permit p
-              WHERE p.acquired_at < ? AND NOT EXISTS (
+              WHERE p.acquired_at %s ? AND NOT EXISTS (
                 SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
               AND NOT EXISTS (
                 SELECT 1 FROM scheduler_job_queue q
                 WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-              """)
-          .setParameter(1, OracleTimestamps.microTimestamp(acquiredBefore))
+              """
+                  .formatted(bound.operator()))
+          .setParameter(1, bound.timestamp())
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
