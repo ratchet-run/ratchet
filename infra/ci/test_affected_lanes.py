@@ -376,6 +376,22 @@ class RealRepoTest(unittest.TestCase):
         self.assertLess(restore.end(), baseline.start())
         self.assertLess(baseline.end(), steps.index("\n        run: scripts/build-javadoc.sh"))
 
+    def test_spotbugs_restores_compatibility_baseline_before_reactor(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  spotbugs:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        steps = job.group()
+        restore = steps.index("\n      - uses: actions/cache/restore@")
+        baseline = re.search(
+            r"(?m)^      - uses: \./\.github/actions/compatibility-baseline\n(?! {8}\S)",
+            steps,
+        )
+        self.assertIsNotNone(baseline)
+        build = steps.index("\n        run: mvn -B -ntp -DskipTests clean test-compile spotbugs:check")
+        self.assertLess(restore, baseline.start())
+        self.assertLess(baseline.end(), build)
+        self.assertNotIn("actions/cache/save@", steps)
+
     def test_workflow_output_keys(self):
         keys = set(select(REPO)[0])
         refs = set(re.findall(r'needs\.changes\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))

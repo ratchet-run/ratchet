@@ -331,6 +331,7 @@ jobs:
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
       # Single-pass reactor: test-compile builds every module so spotbugs:check
       # resolves siblings from the workspace, then the concurrency/correctness
       # gate runs once across all modules.
