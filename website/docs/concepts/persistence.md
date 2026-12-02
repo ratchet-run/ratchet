@@ -15,6 +15,23 @@ signal keys. A supplied key must contain at least one
 non-whitespace character. An absent optional execution target still uses the default executor.
 Business keys, idempotency keys, resource names, partition keys and tags also trim their input.
 
+The incubating `run.ratchet.api.KeyRule` API exposes the normal form and declared width of each
+key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
+`KeyRule.NODE_ID.maxLength()` returns 64 UTF-16 code units. Tag normalization uses Java's
+`trim()` and root-locale lowercasing. It retains U+3000 around an otherwise nonblank tag and
+preserves distinct composed and decomposed Unicode spellings.
+
+Business keys, idempotency keys, partition keys, resource names and configured node IDs enforce
+their width in Java. Existing tag, lock, signal and execution-target inputs can reach the store
+with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
+character set and column width settings.
+
+New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
+a tab or newline at either end. Other surrounding Unicode whitespace is still stripped. To
+deliver a signal to an existing wait that contains a control character, use its original key
+with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
+preserves embedded control characters in historical keys.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database
