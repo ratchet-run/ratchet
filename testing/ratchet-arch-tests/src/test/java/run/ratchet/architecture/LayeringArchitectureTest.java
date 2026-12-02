@@ -75,6 +75,7 @@ public class LayeringArchitectureTest {
     assertPackageNonEmpty(imported, "run.ratchet.api");
     assertPackageNonEmpty(imported, "run.ratchet.spi");
     assertPackageNonEmpty(imported, "run.ratchet.store");
+    assertPackageNonEmpty(imported, "run.ratchet.store.sql");
     assertPackageNonEmpty(imported, "run.ratchet.store.mysql");
     assertPackageNonEmpty(imported, "run.ratchet.store.postgresql");
     assertPackageNonEmpty(imported, "run.ratchet.store.mongodb");
@@ -106,7 +107,11 @@ public class LayeringArchitectureTest {
   }
 
   private static void assertPackageNonEmpty(JavaClasses imported, String packageName) {
-    long count = imported.stream().filter(c -> c.getPackageName().startsWith(packageName)).count();
+    long count =
+        imported.stream()
+            .map(c -> c.getPackageName())
+            .filter(name -> name.equals(packageName) || name.startsWith(packageName + "."))
+            .count();
     assertTrue(count > 0, "expected at least one class in " + packageName + ", found 0");
   }
 

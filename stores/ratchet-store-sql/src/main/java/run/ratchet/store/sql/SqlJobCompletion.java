@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
@@ -33,6 +33,7 @@ import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.util.RowValues;
 
 /** Applies a completion within the calling SQL store's REQUIRED transaction. */
 public final class SqlJobCompletion {

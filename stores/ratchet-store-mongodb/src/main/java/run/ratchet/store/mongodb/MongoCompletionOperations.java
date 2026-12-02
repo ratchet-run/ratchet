@@ -24,6 +24,8 @@ import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
+import jakarta.json.JsonObject;
+import java.io.StringReader;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -35,6 +37,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
+import run.ratchet.store.util.JsonProviderHolder;
 
 /** All durable consequences of one terminal transition share this explicit session. */
 final class MongoCompletionOperations {
@@ -151,8 +154,18 @@ final class MongoCompletionOperations {
       changes.add(set(UPDATED_AT, DocumentMapper.toDate(now)));
       changes.add(inc(VERSION, 1));
       if (dep.payload() != null) {
-        changes.add(set("payload", dep.payload()));
-        changes.add(set("encryption_key_id", dep.encryptionKeyId()));
+        changes.add(set(PAYLOAD, dep.payload()));
+        changes.add(set(ENCRYPTION_KEY_ID, dep.encryptionKeyId()));
+        if (!dep.payload().isEmpty()) {
+          // The payload keeps routing fields in cleartext even when arguments are encrypted.
+          try (var reader =
+              JsonProviderHolder.provider().createReader(new StringReader(dep.payload()))) {
+            if (reader.readValue() instanceof JsonObject routing) {
+              changes.add(set(TARGET_CLASS, routing.getString("target", null)));
+              changes.add(set(METHOD_NAME, routing.getString("method", null)));
+            }
+          }
+        }
       }
       if (dep.status() == JobStatus.CANCELED)
         changes.add(set(TERMINATED_AT, DocumentMapper.toDate(now)));

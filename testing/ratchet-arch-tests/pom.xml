@@ -77,6 +77,11 @@
     </dependency>
     <dependency>
       <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-store-sql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
       <artifactId>ratchet-store-mysql</artifactId>
       <scope>test</scope>
     </dependency>

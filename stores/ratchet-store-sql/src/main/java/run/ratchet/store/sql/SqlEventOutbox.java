@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
@@ -30,6 +30,7 @@ import run.ratchet.api.JobType;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.OutboxEventType;
+import run.ratchet.store.util.RowValues;
 
 /** Native SQL outbox operations shared by the four SQL stores. Uses the caller's transaction. */
 public final class SqlEventOutbox {

@@ -26,6 +26,12 @@ their width in Java. Existing tag, lock, signal and execution-target inputs can 
 with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
+New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
+a tab or newline at either end. Other surrounding Unicode whitespace is still stripped. To
+deliver a signal to an existing wait that contains a control character, use its original key
+with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
+preserves embedded control characters in historical keys.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database

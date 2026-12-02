@@ -101,6 +101,7 @@ jobs:
       - name: Copy store reports into Docusaurus docs
         if: github.event_name == 'workflow_run'
         run: |
+          # Conformance reports belong to providers. store-core and store-sql have no provider.
           for entry in "mysql:MySQL" "postgresql:PostgreSQL" "oracle:Oracle" "sqlserver:SQL Server" "mongodb:MongoDB"; do
             store="${entry%%:*}"
             label="${entry##*:}"
