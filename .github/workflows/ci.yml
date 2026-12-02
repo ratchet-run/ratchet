@@ -1265,6 +1265,18 @@ jobs:
           restore-keys: |
             m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-native-v2-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete native v2 miss,
+      # restore shared dependencies at the main warmer's path before moving them.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Seed the native repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-micronaut-native-repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"
