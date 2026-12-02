@@ -102,10 +102,14 @@ public final class CdiStoreTransactionProbe {
   }
 
   public void checkCompletion(UserTransaction user) {
+    checkCompletion(rollbackWith(user));
+  }
+
+  public void checkCompletion(Consumer<Runnable> rollback) {
     var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
     var missing = assertThrows(TransactionalException.class, completion::requireJoinedTransaction);
     assertInstanceOf(TransactionRequiredException.class, missing.getCause());
-    SqlStoreCompletionTransaction.verify(store, rollbackWith(user));
+    SqlStoreCompletionTransaction.verify(store, rollback);
   }
 
   private static Consumer<Runnable> rollbackWith(UserTransaction user) {

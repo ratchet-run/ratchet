@@ -143,7 +143,7 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
 
   @Test
   void completionSelfCallsJoinTheOwner() throws NamingException {
-    probe().checkCompletion(userTransaction);
+    probe().checkCompletion(caller::runRollbackOnly);
   }
 
   @Test
