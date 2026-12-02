@@ -7,12 +7,20 @@ description: Run Ratchet on Oracle Database 23ai. Covers prerequisites, schema s
 
 Ratchet on Oracle Database 23ai.
 
+With Ratchet 0.6.0 and 0.6.1, use `AL32UTF8` for full Unicode coverage in scheduler keys.
+The bundled key columns inherit the creating session's length semantics, usually `BYTE`.
+With byte semantics, a multibyte key can exhaust the column's byte limit with fewer characters
+than the declared width.
+
+::: warning Upcoming Oracle migration (V022)
+Starting with the first Ratchet release that ships V022, the migration and worker startup
+require `AL32UTF8`, including when you manage the schema externally. Check the target PDB with
+`SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'`.
+:::
+
 ## Prerequisites
 
 - Oracle Database 23ai or later. The schema uses the native `BOOLEAN` type and `CREATE TABLE IF NOT EXISTS`, both of which arrived in 23ai.
-- An `AL32UTF8` database character set for the Ratchet schema. Check the target PDB with
-  `SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'`.
-  Oracle V022 and worker startup check this setting, including externally managed worker deployments.
 - The Oracle JDBC driver (`ojdbc11`). Ratchet does not bundle it: Oracle publishes it under the Free Use Terms and Conditions, which is not an OSI-approved license, so the store keeps it test-scoped and you supply your own at runtime. Add it to your application or server module path.
 - `sqlplus` (or SQLcl) to apply the schema.
 
@@ -38,9 +46,10 @@ flyway migrate
 
 ### Upgrading a 0.6.0 schema
 
-Oracle migration V022 changes scheduler key columns to explicit character widths. For example,
-`scheduler_node.node_id` holds 64 characters and `scheduler_job_queue.signal_key` holds 255
-regardless of the session's `NLS_LENGTH_SEMANTICS`. The same widths apply to fresh installations.
+Use this procedure when upgrading to the first release that ships V022. The migration changes
+scheduler key columns to explicit character widths. For example, `scheduler_node.node_id` holds 64 characters
+and `scheduler_job_queue.signal_key` holds 255 regardless of the session's
+`NLS_LENGTH_SEMANTICS`. Fresh installations using that release use the same character widths.
 Business keys, resource names, idempotency keys and partition set keys keep their existing ASCII
 rules. Oracle counts Unicode code points for a `CHAR` width. A supplementary code point uses two
 Java UTF-16 units and fits within that column's character budget.
