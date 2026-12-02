@@ -56,7 +56,14 @@ final class HibernateReturningMutation {
           "Hibernate returning mutation cleanup requires a joined stateful session");
     }
     // Same order as Hibernate's native executeUpdate, with separate read and write dependencies.
-    invoke(access.autoFlush, session, Set.copyOf(flushSpaces));
+    try {
+      invoke(access.autoFlush, session, Set.copyOf(flushSpaces));
+    } catch (RuntimeException failure) {
+      // Native select execution converts provider exceptions and applies its JPA rollback rules.
+      if (!access.hibernateException.isInstance(failure)) throw failure;
+      Object converter = invoke(access.exceptionConverter, session);
+      throw (RuntimeException) invoke(access.convert, converter, failure, access.noLocks);
+    }
     invoke(access.schedule, null, session, writeSpaces);
     if (!directCollectionRoles.isEmpty()) {
       HibernateReturningCollectionCleanup.enlist(
@@ -85,6 +92,10 @@ final class HibernateReturningMutation {
     private final Method eventSource;
     private final Method active;
     private final Method autoFlush;
+    private final Class<?> hibernateException;
+    private final Method exceptionConverter;
+    private final Method convert;
+    private final Object noLocks;
     private final Method schedule;
 
     Access(ClassLoader loader) throws ReflectiveOperationException {
@@ -93,6 +104,12 @@ final class HibernateReturningMutation {
       eventSource = sessionType.getMethod("isEventSource");
       active = sessionType.getMethod("isTransactionInProgress");
       autoFlush = sessionType.getMethod("autoFlushIfRequired", Set.class);
+      hibernateException = Class.forName("org.hibernate.HibernateException", false, loader);
+      exceptionConverter = sessionType.getMethod("getExceptionConverter");
+      Class<?> lockOptions = Class.forName("org.hibernate.LockOptions", false, loader);
+      convert =
+          exceptionConverter.getReturnType().getMethod("convert", hibernateException, lockOptions);
+      noLocks = lockOptions.getField("NONE").get(null);
       // Hibernate has no JPA or public provider API to enlist the bulk cleanup for a result query.
       Class<?> type =
           Class.forName("org.hibernate.action.internal.BulkOperationCleanupAction", false, loader);

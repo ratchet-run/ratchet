@@ -19,8 +19,6 @@ import jakarta.persistence.EntityManager;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -53,14 +51,10 @@ final class HibernateReturningCollectionCleanup {
     List<RegionLock> locks = new ArrayList<>();
     // Register first so transaction completion releases even a partially acquired set.
     access.completion().register(session, () -> release(access, locks));
-    Set<Object> seenRegions = Collections.newSetFromMap(new IdentityHashMap<>());
     for (Object cache : cacheAccesses) {
-      Object region = invoke(access.region(), cache);
-      if (seenRegions.add(region)) {
-        Object token = invoke(access.lock(), cache);
-        locks.add(new RegionLock(cache, token));
-        invoke(access.removeAll(), cache, session);
-      }
+      Object token = invoke(access.lock(), cache);
+      locks.add(new RegionLock(cache, token));
+      invoke(access.removeAll(), cache, session);
     }
   }
 
@@ -71,7 +65,7 @@ final class HibernateReturningCollectionCleanup {
         invoke(access.unlock(), lock.cache(), lock.token());
       } catch (RuntimeException failure) {
         if (error == null) error = failure;
-        else error.addSuppressed(failure);
+        else if (failure != error) error.addSuppressed(failure);
       }
     }
     if (error != null) throw error;
@@ -83,8 +77,7 @@ final class HibernateReturningCollectionCleanup {
 
   private record RegionLock(Object cache, Object token) {}
 
-  private record Access(
-      Completion completion, Method region, Method lock, Method removeAll, Method unlock) {
+  private record Access(Completion completion, Method lock, Method removeAll, Method unlock) {
     Access(Class<?> sessionType) throws ReflectiveOperationException {
       this(
           HibernateReturningCollectionCleanup.completion(sessionType),
@@ -96,7 +89,6 @@ final class HibernateReturningCollectionCleanup {
         throws ReflectiveOperationException {
       this(
           completion,
-          cacheType.getMethod("getRegion"),
           cacheType.getMethod("lockRegion"),
           cacheType.getMethod("removeAll", sessionType),
           cacheType.getMethod(

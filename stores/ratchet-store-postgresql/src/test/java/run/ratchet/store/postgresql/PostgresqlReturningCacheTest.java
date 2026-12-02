@@ -35,8 +35,10 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.Persistence;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -102,6 +104,55 @@ class PostgresqlReturningCacheTest {
         assertBatch(emf, statements, id, 1, true);
         assertQueue(emf, statements, id, false);
       } finally {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+        fixture.cleanupStore();
+      }
+    }
+  }
+
+  @Test
+  void returningPreflushConvertsOptimisticLockFailureBeforeMutation() {
+    var fixture = new PostgresqlTestFixture();
+    var statements = new ArrayList<String>();
+    try (EntityManagerFactory emf = cachedFactory(fixture, statements);
+        EntityManager em = emf.createEntityManager();
+        EntityManager concurrent = emf.createEntityManager()) {
+      var store = new PostgresqlJobStoreImpl(() -> em, null, RatchetOptions.defaults());
+      store.checkIsolationLevel();
+      try {
+        em.getTransaction().begin();
+        UUID id = store.create(fixture.newPendingJob()).getId();
+        BatchEntity batch = new BatchEntity();
+        batch.setId(id);
+        batch.setTotalItems(4);
+        store.saveBatch(batch);
+        em.getTransaction().commit();
+
+        em.getTransaction().begin();
+        em.find(BatchRow.class, id).completed = 3;
+        concurrent.getTransaction().begin();
+        assertEquals(
+            1,
+            concurrent
+                .createNativeQuery(
+                    "UPDATE scheduler_batch SET completed_items = 2, version = version + 1"
+                        + " WHERE batch_id = ?")
+                .setParameter(1, id)
+                .executeUpdate());
+        concurrent.getTransaction().commit();
+
+        statements.clear();
+        assertThrows(OptimisticLockException.class, () -> store.incrementCompletedAtomic(id));
+        assertTrue(em.getTransaction().isActive());
+        assertTrue(em.getTransaction().getRollbackOnly());
+        assertTrue(statements.stream().anyMatch(sql -> sql.startsWith("update ")));
+        assertTrue(
+            statements.stream()
+                .noneMatch(sql -> sql.toUpperCase(Locale.ROOT).contains("RETURNING")));
+        em.getTransaction().rollback();
+        assertBatch(emf, statements, id, 2, true);
+      } finally {
+        if (concurrent.getTransaction().isActive()) concurrent.getTransaction().rollback();
         if (em.getTransaction().isActive()) em.getTransaction().rollback();
         fixture.cleanupStore();
       }
@@ -256,6 +307,8 @@ class PostgresqlReturningCacheTest {
 
     @Column(name = "completed_items")
     int completed;
+
+    @Version int version;
   }
 
   @Entity
