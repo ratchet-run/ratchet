@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -330,7 +332,7 @@ final class PostgresqlJobQueryOperations {
   @SuppressWarnings("unchecked")
   List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
-    int safeLimit = Math.min(limit, MAX_RESULT_LIMIT);
+    int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
     // A valid cursor uses keyset pagination, so offset applies only without a usable cursor.
     int effectiveOffset = cursor != null ? 0 : offset;

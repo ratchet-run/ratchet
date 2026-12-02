@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -313,7 +315,7 @@ final class MysqlJobQueryOperations {
   List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     try {
       boolean archive = useArchive(filter);
-      int safeLimit = Math.min(limit, MAX_IN_CLAUSE);
+      int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
       int effectiveOffset = (filter != null && filter.cursor() != null) ? 0 : offset;
 
       List<Object> params = new ArrayList<>();
