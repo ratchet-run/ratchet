@@ -329,6 +329,20 @@ class RealRepoTest(unittest.TestCase):
         self.assertTrue(paths, "The compatibility fixture must stage published JARs")
         self.assertCountEqual(paths, manifest)
 
+    def test_license_gate_verifies_compatibility_baseline_before_install(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  license-gate:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        order = re.search(
+            r"(?ms)^      - uses: actions/cache/restore@\S+\n"
+            r".*?^      - uses: \./\.github/actions/compatibility-baseline\n"
+            r"(?P<baseline_options>.*?)(?=^      - )"
+            r".*?^      - name: Install reactor\b",
+            job.group(),
+        )
+        self.assertIsNotNone(order)
+        self.assertNotRegex(order.group("baseline_options"), r"(?m)^        if:")
+
     def test_store_ignore_invariants(self):
         pom = read_pom(REPO / 'integrations/ratchet-spring-boot/ratchet-spring-boot-autoconfigure-jpa/pom.xml')
         deps = {d.findtext('artifactId'): d for d in pom.findall('dependencies/dependency')}
