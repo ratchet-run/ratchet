@@ -160,29 +160,43 @@ final class SqlserverTagOperations implements TagStore {
   @SuppressWarnings("unchecked")
   Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
+      String pathLiteral = jsonPathLiteral(paramKey);
+      // BIN2 preserves case and accents. Byte length distinguishes otherwise space-padded values.
       // language=SQL Server
       String sql =
           """
-          SELECT param_value, COUNT(*) FROM (
-            SELECT JSON_VALUE(j.params, '$."' + ? + '"') AS param_value
-            FROM scheduler_job j
-            JOIN scheduler_job_tag t ON j.job_id = t.job_id
-            WHERE t.tag = ? AND JSON_VALUE(j.params, '$."' + ? + '"') IS NOT NULL
-          ) x
-          GROUP BY param_value
-          ORDER BY param_value
-          """;
-      List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
-              .setParameter(1, paramKey)
-              .setParameter(2, tag)
-              .setParameter(3, paramKey)
-              .getResultList();
+          SELECT p.param_value COLLATE Latin1_General_100_BIN2, COUNT(*)
+          FROM scheduler_job j
+          JOIN scheduler_job_tag t ON j.job_id = t.job_id
+          CROSS APPLY OPENJSON(j.params) WITH (param_value NVARCHAR(MAX) %s) p
+          WHERE t.tag = ? AND p.param_value IS NOT NULL
+          GROUP BY p.param_value COLLATE Latin1_General_100_BIN2, DATALENGTH(p.param_value)
+          """
+              .formatted(pathLiteral);
+      List<Object[]> rows = ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultList();
       return toStringCountMap(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by param for tag", e);
     }
+  }
+
+  // OPENJSON's column path has to be a SQL literal. Escape the JSON field and then the SQL quotes.
+  private static String jsonPathLiteral(String fieldName) {
+    StringBuilder path = new StringBuilder("$.\"");
+    for (int i = 0; i < fieldName.length(); i++) {
+      char character = fieldName.charAt(i);
+      switch (character) {
+        case '\\' -> path.append("\\\\");
+        case '"' -> path.append("\\\"");
+        case '\b' -> path.append("\\b");
+        case '\f' -> path.append("\\f");
+        case '\n' -> path.append("\\n");
+        case '\r' -> path.append("\\r");
+        case '\t' -> path.append("\\t");
+        default -> path.append(character);
+      }
+    }
+    return "N'" + path.append('"').toString().replace("'", "''") + "'";
   }
 
   @SuppressWarnings("unchecked")
