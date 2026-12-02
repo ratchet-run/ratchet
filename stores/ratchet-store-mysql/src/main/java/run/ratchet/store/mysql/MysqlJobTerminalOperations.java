@@ -57,19 +57,7 @@ final class MysqlJobTerminalOperations {
         () -> {
           try {
             if (MysqlJobRowMapper.isLiveStatus(status)) {
-              // language=MySQL
-              String sql =
-                  """
-                  UPDATE scheduler_job_queue
-                  SET status = ?, last_error = ?, updated_at = NOW(3), version = version + 1
-                  WHERE job_id = ?
-                  """;
-              return ctx.em()
-                  .createNativeQuery(sql)
-                  .setParameter(1, status.name())
-                  .setParameter(2, errorMessage)
-                  .setParameter(3, UuidByteArrayConverter.toBytes(id))
-                  .executeUpdate();
+              return writeLiveStatus(id, status, null, errorMessage);
             }
             if (status == JobStatus.CANCELED) {
               return cancelJob(id) ? 1 : 0;
@@ -98,21 +86,7 @@ final class MysqlJobTerminalOperations {
                   "compareAndSwapStatus expected must be a live status; got " + expected);
             }
             if (MysqlJobRowMapper.isLiveStatus(newStatus)) {
-              // language=MySQL
-              String casSql =
-                  """
-                  UPDATE scheduler_job_queue
-                  SET status = ?, last_error = ?, updated_at = NOW(3), version = version + 1
-                  WHERE job_id = ? AND status = ?
-                  """;
-              return ctx.em()
-                      .createNativeQuery(casSql)
-                      .setParameter(1, newStatus.name())
-                      .setParameter(2, error)
-                      .setParameter(3, UuidByteArrayConverter.toBytes(id))
-                      .setParameter(4, expected.name())
-                      .executeUpdate()
-                  > 0;
+              return writeLiveStatus(id, newStatus, expected, error) > 0;
             }
             if (newStatus == JobStatus.CANCELED) {
               return lockExpectedQueueStatusForTerminalCas(id, expected) && cancelJob(id);
@@ -129,6 +103,30 @@ final class MysqlJobTerminalOperations {
           }
         },
         updated -> updated ? "updated" : "miss");
+  }
+
+  private int writeLiveStatus(
+      UUID id, JobStatus status, @Nullable JobStatus expected, @Nullable String error) {
+    // language=MySQL
+    String sql =
+        """
+        UPDATE scheduler_job_queue
+        SET status = ?, %supdated_at = NOW(3), version = version + 1
+        WHERE job_id = ?%s
+        """
+            .formatted(
+                error == null ? "" : "last_error = ?, ", expected == null ? "" : " AND status = ?");
+    Query update = ctx.em().createNativeQuery(sql).setParameter(1, status.name());
+    int jobIdParameter = 2;
+    if (error != null) {
+      update.setParameter(2, error);
+      jobIdParameter++;
+    }
+    update.setParameter(jobIdParameter, UuidByteArrayConverter.toBytes(id));
+    if (expected != null) {
+      update.setParameter(jobIdParameter + 1, expected.name());
+    }
+    return update.executeUpdate();
   }
 
   int incrementRetryAttempt(
