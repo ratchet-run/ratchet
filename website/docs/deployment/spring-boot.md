@@ -16,7 +16,7 @@ compatibility target. Set the Ratchet version in your application's Maven proper
 ```xml
 <properties>
   <java.version>17</java.version>
-  <ratchet.version>0.6.0</ratchet.version>
+  <ratchet.version>0.6.1</ratchet.version>
 </properties>
 ```
 
