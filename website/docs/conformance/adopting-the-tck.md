@@ -46,7 +46,7 @@ Import the Ratchet BOM so the TCK, API, and store artifacts use one version:
     <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-bom</artifactId>
-      <version>0.5.0</version>
+      <version>0.6.1</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -182,6 +182,15 @@ mvn test
 When at least one recognized store contract runs, the listener writes
 `target/tck-conformance-report.md`. Check the final claim in that file; running one passing
 contract is not enough, because the report marks unexecuted required contracts as `MISSING`.
+
+### Recurring occurrence placement
+
+Stores implementing `RecurringJobStore.commitRecurringExecutions` must persist the union of
+each child's supplied tags and the stored tags of its claimed master in the same transaction as
+the child insert and master advance or archival. Apply this to every catch-up child. Preserve
+each master's own tags when a batch contains multiple masters. A stale claim or failed insert
+must roll back every child and tag written by that batch. The recurring store contract exercises
+these requirements with real filtered worker claims.
 
 ### Business-key reservation contract
 

@@ -48,6 +48,7 @@ public final class StoreCallGate {
           "getJobStatus",
           "wasCanceledUnderClaim",
           "incrementRetryAttempt",
+          "retryWaitingAfterSignalTimeout",
           "scheduleJobRetry",
           "releaseBusinessKeyHold");
   private static final Duration MAX_PAUSE = Duration.ofSeconds(60);

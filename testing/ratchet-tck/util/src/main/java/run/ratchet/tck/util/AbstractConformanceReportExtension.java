@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
+import org.junit.platform.commons.JUnitException;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.ClassSource;
 import org.junit.platform.engine.support.descriptor.MethodSource;
@@ -50,12 +51,24 @@ public abstract class AbstractConformanceReportExtension implements TestExecutio
   private final Map<String, ContractResult> results = new LinkedHashMap<>();
   private Map<String, String> contractIndex; // simpleClassName → group label
 
-  private static String resolveClassName(TestIdentifier id) {
+  private String resolveContractName(TestIdentifier id) {
     return id.getSource()
         .map(
             source -> {
-              if (source instanceof MethodSource ms) return ms.getClassName();
-              if (source instanceof ClassSource cs) return cs.getClassName();
+              if (source instanceof ClassSource cs) return findContractName(cs.getClassName());
+              if (source instanceof MethodSource ms) {
+                String fixtureContract = findContractName(ms.getClassName());
+                if (fixtureContract == null) return null;
+                // Inherited tests still verify their declaring contract when the fixture also
+                // extends a more specialized contract. Fixture-specific cases use the nearest one.
+                try {
+                  String owner = ms.getJavaMethod().getDeclaringClass().getSimpleName();
+                  if (contractIndex.containsKey(owner)) return owner;
+                } catch (JUnitException | LinkageError ignored) {
+                  // A source supplied only by name may not resolve to a method in this loader.
+                }
+                return fixtureContract;
+              }
               return null;
             })
         .orElse(null);
@@ -77,9 +90,7 @@ public abstract class AbstractConformanceReportExtension implements TestExecutio
   @Override
   public void executionFinished(TestIdentifier id, TestExecutionResult result) {
     if (!id.isTest()) return;
-    String className = resolveClassName(id);
-    if (className == null) return;
-    String contractName = findContractName(className);
+    String contractName = resolveContractName(id);
     if (contractName == null) return;
     results.computeIfAbsent(contractName, k -> new ContractResult()).record(result.getStatus());
   }

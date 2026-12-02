@@ -30,7 +30,7 @@ or sharded cluster even when an application does not currently assign business k
 <dependency>
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-store-mongodb</artifactId>
-  <version>0.5.0</version>
+  <version>0.6.1</version>
 </dependency>
 ```
 
@@ -45,9 +45,11 @@ operation is idempotent and safe to run on every boot.
 For Spring Boot or Micronaut with `ratchet.schema.auto-migrate=false`, stop all Ratchet writers and run
 `mongosh <database> --file ddl/mongodb-init.js` using the script from the current store JAR. It
 provisions an empty database and can be rerun once the migration ledger exists. A populated
-Ratchet database missing the permanent idempotency migration must go through the store initializer
-with migration enabled during a coordinated upgrade. It backfills key reservations before recording
-completion. Resume validate-only startup after the migration succeeds.
+database with legacy idempotency data or existing job tags missing their migration markers must go
+through the store initializer with migration enabled during a coordinated upgrade. The initializer
+backfills key reservations and normalizes tag arrays on both `scheduler_job` and
+`scheduler_recurring_job`. It records `permanent-idempotency-v1` and `normalize-job-tags-v1`
+in `scheduler_store_migration`. Resume validate-only startup after the migration succeeds.
 
 ## Collections
 

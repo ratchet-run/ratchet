@@ -13,12 +13,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.api.internal;
+package run.ratchet.spi.internal;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.KeyRule;
 
 /** Normalizes application-facing job tags. Store SPI calls use the keys they receive. */
 public final class TagNormalizer {
@@ -31,7 +34,23 @@ public final class TagNormalizer {
    * @return the normalized tag, or null when the input is null
    */
   public static String normalize(String tag) {
-    return tag == null ? null : tag.trim().toLowerCase(Locale.ROOT);
+    return KeyRule.TAG.normalize(tag);
+  }
+
+  /**
+   * Applies the tag rule used by the 0.6.0 data migration, preserving the encounter order of
+   * distinct tags. Keep the migration's trim and root-locale casing semantics when adding new
+   * rules.
+   *
+   * @param tags non-null tags supplied by a node or present in storage
+   * @return immutable list of normalized tags
+   */
+  public static List<String> normalizeTags(List<String> tags) {
+    return tags.stream()
+        .map(Objects::requireNonNull)
+        .map(TagNormalizer::normalize)
+        .distinct()
+        .toList();
   }
 
   /**

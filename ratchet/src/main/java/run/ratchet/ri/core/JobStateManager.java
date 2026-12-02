@@ -22,6 +22,7 @@ import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.spi.NodeIdentityProvider;
+import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobBatchStatusStore;
 
@@ -75,14 +76,18 @@ public class JobStateManager {
     try {
       boolean reset =
           jobBatchStatusStore.resetRunningJob(
-              jobId, nodeIdentityProvider.getNodeId(), expectedClaimSeq);
+              jobId,
+              StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"),
+              expectedClaimSeq);
       if (reset) {
         return true;
       }
 
       log.warnf(
           "Rejected owner write for job %s, stale claimSeq %s, node %s",
-          jobId, expectedClaimSeq, nodeIdentityProvider.getNodeId());
+          jobId,
+          expectedClaimSeq,
+          StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
     } catch (Exception e) {
       log.errorf(e, "Reset to PENDING error for job %s", jobId);
       throw new IllegalStateException("Failed to reset job " + jobId + " to PENDING", e);
@@ -97,6 +102,7 @@ public class JobStateManager {
    * <p>Transaction attribute: REQUIRED.
    */
   public int resetRunningJobsForNode() {
-    return jobBatchStatusStore.resetRunningJobs(nodeIdentityProvider.getNodeId());
+    return jobBatchStatusStore.resetRunningJobs(
+        StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
   }
 }

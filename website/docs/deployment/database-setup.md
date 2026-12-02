@@ -39,7 +39,7 @@ The DDL file is at `stores/ratchet-store-postgresql/src/main/resources/ddl/postg
 psql -U ratchet -d ratchet -f stores/ratchet-store-postgresql/src/main/resources/ddl/postgresql-schema.sql
 
 # Or extract from the JAR
-jar xf ratchet-store-postgresql-0.5.0.jar ddl/postgresql-schema.sql
+jar xf ratchet-store-postgresql-0.6.1.jar ddl/postgresql-schema.sql
 psql -U ratchet -d ratchet -f ddl/postgresql-schema.sql
 ```
 
@@ -163,7 +163,7 @@ FLUSH PRIVILEGES;
 mysql -u ratchet -p ratchet < stores/ratchet-store-mysql/src/main/resources/ddl/mysql-schema.sql
 
 # Or extract from the JAR
-jar xf ratchet-store-mysql-0.5.0.jar ddl/mysql-schema.sql
+jar xf ratchet-store-mysql-0.6.1.jar ddl/mysql-schema.sql
 mysql -u ratchet -p ratchet < ddl/mysql-schema.sql
 ```
 
@@ -243,7 +243,7 @@ sqlplus ratchet/your-secure-password@//localhost:1521/FREEPDB1 \
   @stores/ratchet-store-oracle/src/main/resources/ddl/oracle-schema.sql
 
 # Or extract from the JAR
-jar xf ratchet-store-oracle-0.5.0.jar ddl/oracle-schema.sql
+jar xf ratchet-store-oracle-0.6.1.jar ddl/oracle-schema.sql
 sqlplus ratchet/your-secure-password@//localhost:1521/FREEPDB1 @ddl/oracle-schema.sql
 ```
 
@@ -310,7 +310,7 @@ jar xf "$RATCHET_MONGODB_STORE_JAR" ddl/mongodb-init.js
 mongosh "mongodb://localhost:27017/ratchet?authSource=ratchet" --username ratchet --file ddl/mongodb-init.js
 ```
 
-The script creates the required collections and indexes and records `permanent-idempotency-v1` in `scheduler_store_migration`. Validation-only startup requires this marker. For a populated Ratchet database missing the marker, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and records completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
+The script creates the required collections and indexes and records `permanent-idempotency-v1` and `normalize-job-tags-v1` in `scheduler_store_migration`. Validation-only startup requires both markers. For a populated Ratchet database with unmigrated idempotency keys or job tags, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and rewrites legacy one-off and recurring tags before recording completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
 
 ### Connection Configuration
 
@@ -389,6 +389,8 @@ Since Ratchet does not bundle a Flyway/Liquibase runtime dependency, you are fre
 For SQL stores, Ratchet ships a built-in startup migrator. It applies the `V###__description.sql` scripts each SQL store JAR carries under `ddl/migrations/<dialect>`, for example `ddl/migrations/postgresql`. **Spring Boot and Micronaut enable it by default** for their SQL integrations. Jakarta EE and Quarkus use the CDI lifecycle hook, where it is **OFF by default**; production deployments commonly keep that default and run migrations through their existing pipelines. Enable it there with a single configuration value for development, CI, or embedded deployments.
 
 When using Spring Boot or Micronaut with `ratchet.schema.auto-migrate=false`, follow the migration-ledger guidance in the [Spring Boot](/deployment/spring-boot#transactions-and-schema) or [Micronaut](/deployment/micronaut#transactions-and-schema) guide after applying the supplied SQL scripts. The scripts create an empty `ratchet_schema_version` ledger, which must be dropped when an external tool owns migration history; retain any populated ledger.
+
+External SQL migration tools must also execute the [Java job-tag data migration](./rolling-upgrades.md#migrate-stored-job-tags) when upgrading a populated 0.5.0 database.
 
 ### Enable
 

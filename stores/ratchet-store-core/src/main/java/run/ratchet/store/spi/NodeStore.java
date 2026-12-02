@@ -25,6 +25,12 @@ import run.ratchet.store.entity.NodeEntity;
 /** Cluster node registration and health monitoring operations. */
 @Incubating
 public interface NodeStore {
+  /**
+   * Fails before workers start if stored keys require reconciliation. Bundled stores record
+   * successful verification once per database. Custom stores may override this startup hook.
+   * Transaction attribute: {@code REQUIRES_NEW}.
+   */
+  default void validateStoredKeys() {}
 
   /**
    * Inserts or updates a node heartbeat. Transaction attribute: {@code REQUIRED}.

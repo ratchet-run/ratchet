@@ -62,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -463,7 +464,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
         this,
         this,
         plan,
-        false,
+        SqlJobCompletion.Dialect.MYSQL,
         UuidByteArrayConverter::toBytes,
         dependency ->
             em.createNativeQuery(
@@ -538,6 +539,13 @@ class MysqlJobStoreImpl implements MysqlJobStore {
       int attempts,
       @Nullable Long expectedClaimSeq) {
     return lifecycle.scheduleJobRetry(id, error, newScheduledTime, attempts, expectedClaimSeq);
+  }
+
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
+    return lifecycle.retryWaitingAfterSignalTimeout(
+        id, error, scheduledTime, expectedAttempts, expectedVersion);
   }
 
   @Override
@@ -766,6 +774,12 @@ class MysqlJobStoreImpl implements MysqlJobStore {
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void validateStoredKeys() {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.MYSQL);
   }
 
   @Override
@@ -1087,7 +1101,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
     archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     auxiliary = new MysqlAuxiliaryOperations(ctx);
     signals = new MysqlSignalOperations(ctx);
-    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, this::bulkInsert);
+    recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, this::bulkInsert);
     extensions = new MysqlExtensionOperations(ctx);
   }
 

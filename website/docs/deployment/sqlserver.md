@@ -14,6 +14,14 @@ Ratchet on Microsoft SQL Server 2022.
 - The Microsoft JDBC driver (`mssql-jdbc`). Ratchet does not bundle it: the store keeps it test-scoped so you control the driver version, and you supply your own at runtime. Add it to your application or server module path.
 - `sqlcmd` (or Azure Data Studio / SSMS) to apply the schema.
 
+## Principal and extension comparisons
+
+V022 uses binary comparisons for caller principals on jobs, recurring masters and recurring
+archives, extension property keys and values, and extension state namespaces. Exact case and
+accents are significant. SQL Server still ignores trailing spaces in equality comparisons. Review
+applications that previously relied on a case-insensitive or accent-insensitive match. The migrator rebuilds
+the extension indexes and constraints in the same transaction. It preserves the code page of each `VARCHAR` column.
+
 ## Schema setup
 
 ### Create the database with row-versioning
@@ -31,7 +39,7 @@ sqlcmd -S localhost,1433 -U ratchet -P 'secret' -d ratchet -C \
   -i stores/ratchet-store-sqlserver/src/main/resources/ddl/sqlserver-schema.sql
 
 # Or extract from the JAR
-jar xf ratchet-store-sqlserver-0.5.0.jar ddl/sqlserver-schema.sql
+jar xf ratchet-store-sqlserver-0.6.1.jar ddl/sqlserver-schema.sql
 sqlcmd -S localhost,1433 -U ratchet -P 'secret' -d ratchet -C -i ddl/sqlserver-schema.sql
 ```
 

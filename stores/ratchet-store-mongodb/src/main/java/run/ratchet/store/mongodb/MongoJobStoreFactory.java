@@ -30,10 +30,12 @@ public final class MongoJobStoreFactory {
   /**
    * Creates and initializes a MongoDB store without creating a Mongo client.
    *
-   * <p>The session supplier must open sessions for the same deployment as {@code database}. It is
-   * used only for Ratchet's multi-document transactions; collection access and UUID codec
-   * validation use the supplied database. The returned composite advertises the mandatory {@code
-   * JobStore} contract and every MongoDB optional store capability.
+   * <p>The session supplier must open sessions with the same client as {@code database}. Ratchet
+   * uses these sessions for multi-document transactions and the first startup verification of
+   * stored keys. That verification requires a causally consistent session, the default for {@code
+   * client::startSession}. Collection access and UUID codec validation use the supplied database.
+   * The returned composite advertises the mandatory {@code JobStore} contract and every MongoDB
+   * optional store capability.
    */
   public static MongoJobStore create(
       MongoDatabase database,
@@ -47,7 +49,8 @@ public final class MongoJobStoreFactory {
    * Creates a store with an explicit collection startup mode for framework integrations.
    *
    * <p>Direct and CDI store construction retains the historic create-and-backfill behavior. An
-   * integration that exposes validation-only startup passes {@code false} explicitly.
+   * integration that exposes validation-only startup passes {@code false} explicitly. The session
+   * supplier has the same requirements as the four-argument overload.
    */
   public static MongoJobStore create(
       MongoDatabase database,

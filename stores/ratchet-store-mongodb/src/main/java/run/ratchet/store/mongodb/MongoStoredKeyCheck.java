@@ -1,0 +1,157 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.store.mongodb;
+
+import com.mongodb.ConnectionString;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
+import com.mongodb.WriteConcern;
+import com.mongodb.client.ClientSession;
+import com.mongodb.client.MongoClients;
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Projections;
+import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Updates;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Objects;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.bson.Document;
+import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
+import run.ratchet.store.migration.SchemaMigrationException;
+import run.ratchet.store.migration.StoredKeyCheck;
+
+/** Checks stored keys and records successful startup verification in the migration collection. */
+public final class MongoStoredKeyCheck {
+  private static final Logger log = Logger.getLogger(MongoStoredKeyCheck.class);
+
+  private MongoStoredKeyCheck() {}
+
+  private static final String WHITESPACE =
+      StoredKeyCheck.whitespace().mapToObj(Character::toString).collect(Collectors.joining());
+  private static final Pattern PADDED =
+      Pattern.compile("\\A[" + WHITESPACE + "]|[" + WHITESPACE + "]\\z|\\A\\z");
+
+  private static final String CHECK = "strip-stored-keys-v1";
+
+  static void validateOnce(MongoDatabase database, Supplier<ClientSession> sessions) {
+    verify(database, sessions, true);
+  }
+
+  public static void validate(MongoDatabase database, Supplier<ClientSession> sessions) {
+    verify(database, sessions, false);
+  }
+
+  private static void verify(
+      MongoDatabase database, Supplier<ClientSession> sessions, boolean recordCompletion) {
+    var primary = database.withReadPreference(ReadPreference.primary());
+    ObjectId initialElection = requireWritablePrimary(primary);
+    var durable = primary.withReadConcern(ReadConcern.MAJORITY);
+    var migrations =
+        durable.getCollection("scheduler_store_migration").withWriteConcern(WriteConcern.MAJORITY);
+    var marker = Filters.eq("_id", CHECK);
+    boolean alreadyVerified = recordCompletion && migrations.find(marker).first() != null;
+    if (!alreadyVerified) {
+      try (var session = sessions.get()) {
+        if (!session.isCausallyConsistent()) {
+          throw new SchemaMigrationException(
+              "MongoDB stored-key verification requires a causally consistent client session.");
+        }
+        // A majority snapshot can lag a recent w:1 insert. A local repair can still roll back.
+        // Observe every collection on its primary, then require a durable view at or after
+        // the operation time observed by the session, including when routing through mongos.
+        scan(primary.withReadConcern(ReadConcern.LOCAL), session);
+        if (session.getOperationTime() == null) {
+          throw new SchemaMigrationException(
+              "MongoDB did not return an operation time for stored-key verification.");
+        }
+        scan(durable, session);
+      }
+    }
+    if (!Objects.equals(initialElection, requireWritablePrimary(primary))) {
+      throw new SchemaMigrationException(
+          "MongoDB primary changed during stored-key verification. Retry the check.");
+    }
+    if (recordCompletion && !alreadyVerified) {
+      migrations.updateOne(
+          marker,
+          Updates.setOnInsert("completed_at", new Date()),
+          new UpdateOptions().upsert(true));
+    }
+  }
+
+  private static ObjectId requireWritablePrimary(MongoDatabase primary) {
+    // The driver sends primaryPreferred for a direct connection, including to a secondary.
+    var hello = primary.runCommand(new Document("hello", 1), ReadPreference.primary());
+    if (!Boolean.TRUE.equals(hello.getBoolean("isWritablePrimary"))) {
+      throw new SchemaMigrationException(
+          "MongoDB stored-key verification requires the replica-set primary or a mongos router.");
+    }
+    // A mongos has no electionId. Its primary read preference routes finds to shard primaries.
+    return hello.getObjectId("electionId");
+  }
+
+  private static void scan(MongoDatabase database, ClientSession session) {
+    var check = new StoredKeyCheck();
+    inspect(check, database, session, "scheduler_node", "_id");
+    inspect(check, database, session, "scheduler_lock", "_id", "owner_node");
+    inspect(
+        check, database, session, "scheduler_job", "execution_target", "picked_by", "signal_key");
+    inspect(check, database, session, "scheduler_recurring_job", "execution_target");
+    inspect(check, database, session, "scheduler_recurring_job_archive", "execution_target");
+    inspect(check, database, session, "scheduler_job_execution", "node_id");
+    inspect(check, database, session, "scheduler_resource_permit", "node_id");
+    inspect(check, database, session, "scheduler_business_key_reservation", "held_by_node");
+    inspect(check, database, session, "scheduler_event_outbox", "node_id");
+    check.requireClean();
+  }
+
+  private static void inspect(
+      StoredKeyCheck check,
+      MongoDatabase db,
+      ClientSession session,
+      String collection,
+      String... fields) {
+    var filter =
+        Filters.or(Arrays.stream(fields).map(field -> Filters.regex(field, PADDED)).toList());
+    try (var matches =
+        db.getCollection(collection)
+            .find(session, filter)
+            .projection(Projections.include(fields))
+            .limit(StoredKeyCheck.SAMPLE_LIMIT)
+            .iterator()) {
+      while (matches.hasNext()) {
+        var doc = matches.next();
+        for (String field : fields) check.inspect(collection, field, doc.getString(field));
+      }
+    }
+  }
+
+  /** CLI for the stopped database. The URI must name the Ratchet database. */
+  public static void main(String[] args) {
+    var uri = new ConnectionString(System.getenv("RATCHET_PREFLIGHT_MONGODB_URI"));
+    if (uri.getDatabase() == null)
+      throw new IllegalArgumentException("MongoDB URI must specify the Ratchet database");
+    try (var client = MongoClients.create(uri)) {
+      validate(client.getDatabase(uri.getDatabase()), client::startSession);
+    }
+    log.info("Stored keys passed the whitespace check.");
+  }
+}

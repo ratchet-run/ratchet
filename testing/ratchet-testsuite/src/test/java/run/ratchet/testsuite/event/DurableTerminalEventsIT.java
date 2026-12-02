@@ -198,7 +198,9 @@ class DurableTerminalEventsIT extends BaseRatchetIT {
             plan.dependencies(),
             plan.expectedClaimSeq(),
             plan.expectedAttempts(),
-            List.of(TerminalEventMapper.toRow(event, old)));
+            List.of(TerminalEventMapper.toRow(event, old)),
+            plan.commitToken(),
+            plan.expectedWaitingVersion());
     List<Object> seen = new CopyOnWriteArrayList<>();
     Consumer<Object> listener = seen::add;
     scheduler.addEventListener(listener);

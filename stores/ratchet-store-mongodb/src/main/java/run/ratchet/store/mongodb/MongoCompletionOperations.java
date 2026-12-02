@@ -61,7 +61,10 @@ final class MongoCompletionOperations {
     if (plan.expectedClaimSeq() != null)
       filter = and(filter, eq(CLAIM_SEQ, plan.expectedClaimSeq()));
     if (plan.expectedAttempts() != null)
-      filter = and(filter, eq(ATTEMPTS, plan.expectedAttempts()));
+      filter = and(filter, MongoStoreContext.matchesCounter(ATTEMPTS, plan.expectedAttempts()));
+    if (plan.expectedWaitingVersion() != null)
+      filter =
+          and(filter, MongoStoreContext.matchesCounter(VERSION, plan.expectedWaitingVersion()));
     Instant now = Instant.now();
     Document current =
         plan.terminalStatus() == JobStatus.CANCELED && plan.expectedStatus() == JobStatus.RUNNING

@@ -20,7 +20,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import org.testcontainers.oracle.OracleContainer;
-import run.ratchet.tck.store.AbstractSchemaConformanceContract;
+import run.ratchet.tck.store.AbstractBundledSqlSchemaContract;
 import run.ratchet.tck.store.schema.DialectTypeMapper;
 
 /**
@@ -29,7 +29,7 @@ import run.ratchet.tck.store.schema.DialectTypeMapper;
  * uses {@code withReuse(true)} so it is shared across test classes when Testcontainers reuse is
  * enabled.
  */
-class OracleSchemaConformanceContractTest extends AbstractSchemaConformanceContract {
+class OracleSchemaConformanceContractTest extends AbstractBundledSqlSchemaContract {
 
   @SuppressWarnings({"resource", "rawtypes"})
   private static final OracleContainer CONTAINER =

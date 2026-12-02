@@ -185,7 +185,9 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
             List.of(transition),
             null,
             null,
-            List.of());
+            List.of(),
+            null,
+            null);
 
     assertTrue(store().commitCompletion(plan).committed());
 

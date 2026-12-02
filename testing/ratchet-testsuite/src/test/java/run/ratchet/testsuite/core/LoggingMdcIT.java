@@ -26,9 +26,12 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobHandle;
+import run.ratchet.ri.core.JobExecutorService;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.testsuite.app.MdcCapturingJob;
 import run.ratchet.testsuite.app.StubCallerPrincipalProvider;
@@ -43,6 +46,10 @@ class LoggingMdcIT extends BaseRatchetIT {
   @Inject private TestJobService jobService;
 
   @Inject private JobCrudStore jobCrudStore;
+  @Inject private JobExecutorService executor;
+  @Inject private JobAuditStore audit;
+
+  private JobHandle handle;
 
   @Deployment
   public static WebArchive createDeployment() {
@@ -62,9 +69,27 @@ class LoggingMdcIT extends BaseRatchetIT {
     MdcCapturingJob.reset();
   }
 
+  @Override
+  @AfterEach
+  protected void cleanupAfterEach() throws Exception {
+    if (handle != null) {
+      // Cancellation can make the job terminal while its worker is still writing history.
+      assertTrue(executor.awaitIdle(Duration.ofSeconds(30)), "MDC job worker did not exit");
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .until(
+              () ->
+                  audit
+                      .findLatestExecution(handle.id())
+                      .filter(e -> e.getEndedAt() != null)
+                      .isPresent());
+    }
+    super.cleanupAfterEach();
+  }
+
   @Test
   void mdcKeysArePopulatedDuringJobExecution() {
-    JobHandle handle = jobService.enqueueNow(MdcCapturingJob::execute);
+    handle = jobService.enqueueNow(MdcCapturingJob::execute);
 
     assertNotNull(handle);
     JobAssertions.assertJobCompleted(jobCrudStore, handle);
@@ -74,8 +99,7 @@ class LoggingMdcIT extends BaseRatchetIT {
 
   @Test
   void mdcKeysArePopulatedWhenJobFails() {
-    JobHandle handle =
-        jobService.enqueue(MdcCapturingJob::executeAndFail).withMaxRetries(0).submit();
+    handle = jobService.enqueue(MdcCapturingJob::executeAndFail).withMaxRetries(0).submit();
 
     assertNotNull(handle);
     JobAssertions.assertJobFailed(jobCrudStore, handle);
@@ -87,7 +111,7 @@ class LoggingMdcIT extends BaseRatchetIT {
   void mdcKeysArePopulatedWhenJobTimesOut() {
     MdcCapturingJob.setSleepMs(60_000);
 
-    JobHandle handle =
+    handle =
         jobService
             .enqueue(MdcCapturingJob::executeSlow)
             .withTimeout(Duration.ofSeconds(1))
@@ -103,7 +127,7 @@ class LoggingMdcIT extends BaseRatchetIT {
   void mdcKeysArePopulatedWhenRunningJobIsCanceled() {
     MdcCapturingJob.setSleepMs(5_000);
 
-    JobHandle handle = jobService.enqueueNow(MdcCapturingJob::executeSlow);
+    handle = jobService.enqueueNow(MdcCapturingJob::executeSlow);
 
     assertNotNull(handle);
     await()

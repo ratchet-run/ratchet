@@ -33,6 +33,7 @@ import run.ratchet.api.JobPage;
 import run.ratchet.api.JobProgress;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.KeyRange;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.PartitionSetSummary;
 import run.ratchet.api.PartitionStatus;
 import run.ratchet.api.RatchetOptions;
@@ -156,19 +157,7 @@ public class PartitionService {
   }
 
   static String normalizeKey(String value) {
-    String normalized = value == null ? null : value.trim();
-    if (normalized == null || normalized.isBlank())
-      throw new IllegalArgumentException("Partition key must not be blank");
-    if (normalized.length() > 36)
-      throw new IllegalArgumentException(
-          "Partition key must be at most 36 characters, got " + normalized.length());
-    for (int i = 0; i < normalized.length(); i++) {
-      char c = normalized.charAt(i);
-      if (c < 0x20 || c > 0x7E)
-        throw new IllegalArgumentException(
-            "Partition key must contain only printable ASCII characters (U+0020-U+007E)");
-    }
-    return normalized;
+    return KeyRule.PARTITION_SET_KEY.normalize(value);
   }
 
   private static boolean terminal(JobStatus status) {
