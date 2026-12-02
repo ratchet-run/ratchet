@@ -40,6 +40,8 @@ jobs:
             m2-shared-
             m2-
 
+      - uses: ./.github/actions/compatibility-baseline
+
       - name: Build and stage resolved dependencies
         id: stage
         run: |
