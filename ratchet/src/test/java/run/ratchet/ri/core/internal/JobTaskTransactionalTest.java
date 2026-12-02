@@ -103,6 +103,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.spi.TransactionalCompletionStore;
+import run.ratchet.tck.api.ManualScheduler;
 
 class JobTaskTransactionalTest {
   private static final Instant NOW = Instant.parse("2026-11-13T12:00:00Z");
@@ -803,7 +804,11 @@ class JobTaskTransactionalTest {
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenThrow(new IllegalStateException(new SQLTransientException("deadlock")))
         .thenReturn(completion);
+    var scheduler = new ManualScheduler(NOW);
+    task.setRetrySleeper(scheduler::sleep);
     task.call();
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    assertTrue(waitedMs >= 25 && waitedMs <= 50, "one transaction backoff: " + waitedMs);
     assertEquals(2, bodies.get());
     verify(carrier, times(2)).run(any());
     verify(store, never()).incrementRetryAttempt(any(), any(), any());
@@ -1106,7 +1111,11 @@ class JobTaskTransactionalTest {
     when(transactions.terminalOutcome(job.getId(), 7L))
         .thenThrow(new IllegalStateException(new SQLTransientException("read unavailable")))
         .thenReturn(TerminalOutcome.COMMITTED);
+    var scheduler = new ManualScheduler(NOW);
+    task.setRetrySleeper(scheduler::sleep);
     task.call();
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    assertTrue(waitedMs >= 25 && waitedMs <= 50, "one transaction backoff: " + waitedMs);
     verify(transactions, times(2)).terminalOutcome(job.getId(), 7L);
     verify(carrier).run(any());
     verify(lifecycle).runFollowups(completion);

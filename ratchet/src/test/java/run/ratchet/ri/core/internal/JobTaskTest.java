@@ -6124,6 +6124,8 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     job.setResourceName("gpu");
     initJobTaskWithDefaultStubs(job);
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
     when(resourcePermitService.tryAcquire("gpu", JOB_UUID, 0L, "node-1"))
@@ -6143,6 +6145,9 @@ class JobTaskTest {
         .thenReturn(true);
 
     jobTask.call();
+
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    Assertions.assertTrue(waitedMs >= 20 && waitedMs <= 100, "one permit backoff: " + waitedMs);
 
     verify(resourcePermitService, times(2)).tryAcquire("gpu", JOB_UUID, 0L, "node-1");
     verify(resilienceStrategy).execute(anyString(), any(), any(Callable.class));
@@ -6902,6 +6907,8 @@ class JobTaskTest {
   @Test
   void reschedule_refusedHandoffKeepsWorkerUntilWriteSucceeds() throws Exception {
     prepareClaimReschedule();
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     doThrow(new RatchetTransientStoreException("unavailable"))
         .doThrow(new RatchetTransientStoreException("unavailable"))
         .doThrow(new RatchetTransientStoreException("unavailable"))
@@ -6913,6 +6920,9 @@ class JobTaskTest {
         .when(jobStore)
         .releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
     invokeClaimReschedule();
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    Assertions.assertTrue(
+        waitedMs >= 5_040 && waitedMs <= 5_200, "two quick backoffs and one fallback: " + waitedMs);
     verify(jobStore, times(4)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
     verify(claimReschedules)
         .handOff(
