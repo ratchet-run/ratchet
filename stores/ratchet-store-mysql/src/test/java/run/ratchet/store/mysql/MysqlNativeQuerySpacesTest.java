@@ -16,10 +16,16 @@
 package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Persistence;
 import jakarta.persistence.Table;
 import java.sql.Connection;
@@ -29,10 +35,12 @@ import java.util.HashMap;
 import java.util.List;
 import org.hibernate.Session;
 import org.hibernate.cfg.AvailableSettings;
+import org.hibernate.query.NativeQuery;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.internal.NativeQueries;
 
 class MysqlNativeQuerySpacesTest {
   private final MysqlTestFixture fixture = new MysqlTestFixture();
@@ -90,6 +98,27 @@ class MysqlNativeQuerySpacesTest {
     }
   }
 
+  @Test
+  void usesRenderedSpacesForQualifiedNativeTablesAndCollectionMappings() {
+    var properties = new HashMap<String, Object>(fixture.jpaProperties());
+    properties.put("jakarta.persistence.jdbc.url", MysqlTestFixture.jdbcUrl());
+    properties.put("jakarta.persistence.jdbc.user", MysqlTestFixture.username());
+    properties.put("jakarta.persistence.jdbc.password", MysqlTestFixture.password());
+    properties.put(
+        AvailableSettings.LOADED_CLASSES,
+        List.of(ApplicationRecord.class, QualifiedStateMapping.class));
+
+    try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+        var em = emf.createEntityManager()) {
+      var query = NativeQueries.create(em, "SELECT 1 FROM scheduler_job_extension_state");
+      var spaces = query.unwrap(NativeQuery.class).getSynchronizedQuerySpaces();
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_extension_state"), spaces::toString);
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_tag"), spaces::toString);
+      assertTrue(spaces.contains("scheduler_partition_set"), spaces::toString);
+      assertFalse(spaces.contains("test_application_record"), spaces::toString);
+    }
+  }
+
   private void executeSql(String sql) throws SQLException {
     try (var connection = fixture.openConnection();
         var statement = connection.createStatement()) {
@@ -109,5 +138,23 @@ class MysqlNativeQuerySpacesTest {
   @Table(name = "test_application_record")
   static class ApplicationRecord {
     @Id int id;
+  }
+
+  // No production JPA entity maps the state table. This models a shared unit adding its own
+  // mapping.
+  @Entity
+  @Table(name = "scheduler_job_extension_state", catalog = "ratchet_test")
+  static class QualifiedStateMapping {
+    @Id
+    @Column(name = "job_id")
+    int id;
+
+    @ElementCollection
+    @CollectionTable(
+        name = "scheduler_job_tag",
+        catalog = "ratchet_test",
+        joinColumns = @JoinColumn(name = "job_id"))
+    @Column(name = "tag")
+    List<String> tags;
   }
 }
