@@ -44,6 +44,9 @@ import run.ratchet.api.Incubating;
  * transaction boundary on post-execution handlers ensures stale writes do not invalidate the
  * completion ack recorded by the current holder.
  *
+ * <p>Successful lease acquisitions, renewals, and releases in the bundled SQL stores survive a
+ * rollback of the caller's transaction.
+ *
  * <h2>Clock source</h2>
  *
  * <p>Implementations SHOULD derive expiry timestamps from a server-side clock (for example, SQL
