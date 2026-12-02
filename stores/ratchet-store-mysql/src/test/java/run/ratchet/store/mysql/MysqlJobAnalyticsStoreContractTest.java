@@ -15,13 +15,19 @@
  */
 package run.ratchet.store.mysql;
 
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
+import run.ratchet.tck.store.AbstractSqlJobAnalyticsStoreContract;
 
-class MysqlJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContract {
+class MysqlJobAnalyticsStoreContractTest extends AbstractSqlJobAnalyticsStoreContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+
+  @Test
+  void readyCountUsesInclusiveMicrosecondCutoffs() {
+    assertInclusiveReadyCutoffs();
+  }
 
   @Override
   public JobStore store() {

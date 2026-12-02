@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
@@ -96,21 +97,11 @@ final class PostgresqlJobCountOperations {
   }
 
   long countStuckJobs(Instant stuckThreshold) {
-    return countRunningJobsPickedBefore(stuckThreshold);
+    return ctx.countRunningJobsPickedBefore(Objects.requireNonNull(stuckThreshold));
   }
 
   long countLongRunningJobs(Instant threshold) {
-    return countRunningJobsPickedBefore(threshold);
-  }
-
-  private long countRunningJobsPickedBefore(Instant threshold) {
-    // language=PostgreSQL
-    String sql =
-        """
-        SELECT COUNT(*) FROM scheduler_job_queue
-        WHERE status = 'RUNNING' AND picked_at < ?
-        """;
-    return ctx.countByNative(sql, Timestamp.from(threshold));
+    return ctx.countRunningJobsPickedBefore(Objects.requireNonNull(threshold));
   }
 
   long countPendingBatchChildren() {
