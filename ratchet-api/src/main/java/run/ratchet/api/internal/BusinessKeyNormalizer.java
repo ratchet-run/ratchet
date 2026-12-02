@@ -15,6 +15,8 @@
  */
 package run.ratchet.api.internal;
 
+import run.ratchet.api.KeyRule;
+
 /**
  * Normalizes business keys to the subset supported identically by every bundled store.
  *
@@ -25,33 +27,11 @@ package run.ratchet.api.internal;
  */
 public final class BusinessKeyNormalizer {
 
-  public static final int MAX_LENGTH = 255;
-
-  private static final char FIRST_PRINTABLE_ASCII = 0x20;
-  private static final char LAST_PRINTABLE_ASCII = 0x7e;
+  public static final int MAX_LENGTH = KeyRule.BUSINESS_KEY.maxLength();
 
   private BusinessKeyNormalizer() {}
 
   public static String normalize(String key) {
-    if (key == null || key.isBlank()) {
-      return null;
-    }
-
-    String normalized = key.trim();
-    if (normalized.isEmpty()) {
-      return null;
-    }
-    if (normalized.length() > MAX_LENGTH) {
-      throw new IllegalArgumentException(
-          "Business key must be at most " + MAX_LENGTH + " characters, got " + normalized.length());
-    }
-    for (int i = 0; i < normalized.length(); i++) {
-      char current = normalized.charAt(i);
-      if (current < FIRST_PRINTABLE_ASCII || current > LAST_PRINTABLE_ASCII) {
-        throw new IllegalArgumentException(
-            "Business key must contain only printable ASCII characters (U+0020-U+007E)");
-      }
-    }
-    return normalized;
+    return KeyRule.BUSINESS_KEY.normalize(key);
   }
 }

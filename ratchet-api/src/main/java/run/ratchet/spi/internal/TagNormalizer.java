@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.KeyRule;
 
 /** Normalizes application-facing job tags. Store SPI calls use the keys they receive. */
 public final class TagNormalizer {
@@ -33,7 +34,7 @@ public final class TagNormalizer {
    * @return the normalized tag, or null when the input is null
    */
   public static String normalize(String tag) {
-    return tag == null ? null : tag.trim().toLowerCase(Locale.ROOT);
+    return KeyRule.TAG.normalize(tag);
   }
 
   /**
