@@ -25,12 +25,12 @@ matching Quarkus JDBC driver.
 <dependency>
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-quarkus</artifactId>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
 </dependency>
 <dependency>
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-store-postgresql</artifactId>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
 </dependency>
 <dependency>
   <groupId>io.quarkus</groupId>
@@ -172,7 +172,7 @@ extension. Each Ratchet release sets its own dependency versions.
     <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-quarkus-parent</artifactId>
-      <version>0.6.0</version>
+      <version>0.6.1</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -268,12 +268,12 @@ and no schema DDL to apply, so the setup is shorter than the SQL flavor.
 <dependency>
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-quarkus-mongodb</artifactId>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
 </dependency>
 <dependency>
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-store-mongodb</artifactId>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
 </dependency>
 ```
 
