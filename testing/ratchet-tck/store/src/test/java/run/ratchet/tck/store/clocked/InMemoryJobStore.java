@@ -20,6 +20,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
+import jakarta.json.JsonException;
+import jakarta.json.JsonObject;
+import java.io.StringReader;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +50,7 @@ import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -62,6 +66,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.BulkRetryFilters;
 import run.ratchet.store.util.JobWriteSupport;
+import run.ratchet.store.util.JsonProviderHolder;
 
 /** Monitor-protected, clock-driven implementation of the mandatory job store contract. */
 // @Priority is what enables this alternative on some app servers even though
@@ -79,6 +84,27 @@ public class InMemoryJobStore implements JobStore {
       RatchetOptions.defaults().store().priorityBoostIntervalMinutes();
 
   private record BusinessKeyHold(Long claimSeq, String nodeId, Instant expiresAt) {}
+
+  private record DependencyRouting(String targetClass, String methodName) {
+    static DependencyRouting read(String stored) {
+      // SQL derives these columns from the envelope, which keeps routing metadata in cleartext.
+      try (var parser = JsonProviderHolder.provider().createParser(new StringReader(stored))) {
+        if (!parser.hasNext()) {
+          throw new JsonException("Missing dependency payload JSON");
+        }
+        parser.next();
+        var value = parser.getValue();
+        if (parser.hasNext()) {
+          throw new JsonException("Trailing data after dependency payload JSON");
+        }
+        if (value instanceof JsonObject object) {
+          return new DependencyRouting(
+              object.getString("target", null), object.getString("method", null));
+        }
+        return new DependencyRouting(null, null);
+      }
+    }
+  }
 
   private final Map<UUID, StoredPayloads> payloads = new HashMap<>();
   private final Map<UUID, UUID> completionTokens = new HashMap<>();
@@ -469,7 +495,13 @@ public class InMemoryJobStore implements JobStore {
         throw new RatchetTransientStoreException("Dependency changed");
       }
     }
-    // Validate every guard before mutating any entity; the monitor is this fixture's transaction.
+    // Stage routing for every replacement before writing any rows.
+    var replacementRouting = new HashMap<DependencyTransition, DependencyRouting>();
+    for (var change : plan.dependencies()) {
+      if (change.status() != JobStatus.CANCELED && change.payload() != null) {
+        replacementRouting.put(change, DependencyRouting.read(change.payload()));
+      }
+    }
     recordCancelClaim(job, plan.terminalStatus());
     job.setStatus(plan.terminalStatus());
     job.setAttempts(plan.attempts());
@@ -489,12 +521,16 @@ public class InMemoryJobStore implements JobStore {
       if (change.status() != JobStatus.CANCELED) {
         dependent.setScheduledTime(change.scheduledTime());
         dependent.setJobType(change.jobType());
-      }
-      if (change.payload() != null) {
-        var old = payloads.get(dependent.getId());
-        payloads.put(
-            dependent.getId(), new StoredPayloads(change.payload(), old.success(), old.failure()));
-        dependent.setEncryptionKeyId(change.encryptionKeyId());
+        var routing = replacementRouting.get(change);
+        if (routing != null) {
+          var old = payloads.get(dependent.getId());
+          payloads.put(
+              dependent.getId(),
+              new StoredPayloads(change.payload(), old.success(), old.failure()));
+          dependent.setTargetClass(routing.targetClass());
+          dependent.setMethodName(routing.methodName());
+          dependent.setEncryptionKeyId(change.encryptionKeyId());
+        }
       }
       touch(dependent);
     }
@@ -555,6 +591,7 @@ public class InMemoryJobStore implements JobStore {
     var history = executions.computeIfAbsent(jobId, k -> new ArrayList<>());
     history.removeIf(previous -> previous.getId().equals(execution.getId()));
     history.add(copyExecution(execution));
+    history.sort(Comparator.comparingInt(JobExecutionEntity::getAttempt));
     return execution;
   }
 
@@ -973,13 +1010,11 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized OrphanRecovery resetOrphanJobsForNode(String nodeId, int max, int limit) {
+    String owner = requiredNodeId(nodeId);
     if (limit <= 0) return OrphanRecovery.none();
     List<JobEntity> candidates =
         jobs.values().stream()
-            .filter(
-                job ->
-                    job.getStatus() == JobStatus.RUNNING
-                        && Objects.equals(nodeId, job.getPickedBy()))
+            .filter(job -> job.getStatus() == JobStatus.RUNNING && owner.equals(job.getPickedBy()))
             .sorted(
                 Comparator.comparing(
                     JobEntity::getPickedAt, Comparator.nullsFirst(Comparator.naturalOrder())))

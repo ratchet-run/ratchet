@@ -16,10 +16,12 @@
 package run.ratchet.tck.store.clocked;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.json.JsonException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,11 +34,23 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
+import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.store.converter.PayloadSerializerHolder;
+import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.JobEncryption;
+import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.tck.store.AbstractActiveBusinessKeyContract;
 import run.ratchet.tck.store.AbstractBusinessKeyReservationContract;
 import run.ratchet.tck.store.AbstractCoreOnlyStoreContract;
@@ -87,9 +101,157 @@ class InMemoryCoreContractsTest {
           Stream.of(left.get(5, TimeUnit.SECONDS), right.get(5, TimeUnit.SECONDS))
               .sorted()
               .toList());
+      assertEquals(1, memory.findById(job.getId()).orElseThrow().getAttempts());
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  void executionHistoryRemainsOrderedWhenAnEarlierAttemptIsUpdated() {
+    var job = memory.create(new JobEntity());
+    var first = memory.saveExecution(JobExecutionEntity.start(job.getId(), 1, "node"));
+    var second = memory.saveExecution(JobExecutionEntity.start(job.getId(), 2, "node"));
+    first.setStatus(ExecutionStatus.FAILED);
+    memory.saveExecution(first);
+
+    var page = memory.findExecutionsByJobId(job.getId(), 2, 0);
+    assertEquals(
+        List.of(first.getId(), second.getId()),
+        page.stream().map(JobExecutionEntity::getId).toList());
+    assertEquals(ExecutionStatus.FAILED, page.get(0).getStatus());
+    assertEquals(second.getId(), memory.findExecutionsByJobId(job.getId(), 1, 1).get(0).getId());
+    assertEquals(second.getId(), memory.findLatestExecution(job.getId()).orElseThrow().getId());
+    assertEquals(2, memory.countExecutionAttempts(job.getId()));
+  }
+
+  @Test
+  void startupOrphanRecoveryNormalizesTheClaimOwner() {
+    var job = memory.create(new JobEntity());
+    var other = memory.create(new JobEntity());
+    assertTrue(memory.tryPickUpJob(job.getId(), "  worker  "));
+    assertTrue(memory.tryPickUpJob(other.getId(), "worker-other"));
+    assertEquals("worker", memory.findById(job.getId()).orElseThrow().getPickedBy());
+
+    assertEquals(
+        new OrphanRecovery(1, 1, 0, List.of()), memory.resetOrphanJobsForNode("  worker  ", 2, 10));
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(job.getId()));
+    assertEquals(JobStatus.RUNNING, memory.getJobStatus(other.getId()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"{broken", "{} {}"})
+  void malformedReplacementLeavesTheWholeCompletionUnchanged(String malformed) {
+    var parent = memory.create(new JobEntity());
+    assertTrue(memory.tryPickUpJob(parent.getId(), "worker"));
+    var first = dependentOf(parent);
+    var second = dependentOf(parent);
+    var plan =
+        completion(
+            parent,
+            transition(first, JobStatus.WAITING, serializedReplacement(), null),
+            transition(second, JobStatus.WAITING, malformed, null));
+
+    assertThrows(JsonException.class, () -> memory.commitCompletion(plan));
+
+    assertEquals(JobStatus.RUNNING, memory.getJobStatus(parent.getId()));
+    assertFalse(
+        memory.wasCompletionCommitted(
+            parent.getId(), JobStatus.SUCCEEDED, plan.expectedClaimSeq(), plan.commitToken()));
+    for (JobEntity original : List.of(first, second)) {
+      var current = memory.findById(original.getId()).orElseThrow();
+      assertEquals(original.getStatus(), current.getStatus());
+      assertEquals(original.getVersion(), current.getVersion());
+      assertEquals(original.getPayload().target(), current.getPayload().target());
+      assertEquals(original.getTargetClass(), current.getTargetClass());
+    }
+  }
+
+  @Test
+  void noReplacementAndCanceledTransitionsRetainExistingPayloads() {
+    var parent = memory.create(new JobEntity());
+    assertTrue(memory.tryPickUpJob(parent.getId(), "worker"));
+    var retained = dependentOf(parent);
+    var canceled = dependentOf(parent);
+
+    assertTrue(
+        memory
+            .commitCompletion(
+                completion(
+                    parent,
+                    transition(retained, JobStatus.WAITING, null, null),
+                    transition(canceled, JobStatus.CANCELED, "{ignored", "ignored-key")))
+            .committed());
+
+    assertEquals(JobStatus.WAITING, memory.getJobStatus(retained.getId()));
+    assertEquals(JobStatus.CANCELED, memory.getJobStatus(canceled.getId()));
+    for (JobEntity original : List.of(retained, canceled)) {
+      var current = memory.findById(original.getId()).orElseThrow();
+      assertEquals(original.getTargetClass(), current.getTargetClass());
+      assertEquals(original.getMethodName(), current.getMethodName());
+      assertEquals(original.getEncryptionKeyId(), current.getEncryptionKeyId());
+      assertEquals(original.getPayload().target(), current.getPayload().target());
+    }
+  }
+
+  private JobEntity dependentOf(JobEntity parent) {
+    var dependent = new JobEntity();
+    dependent.setDependsOn(parent.getId());
+    dependent.setJobType(JobExecutionType.SINGLE);
+    dependent.setScheduledTime(Instant.parse("2020-01-01T00:00:00Z"));
+    dependent.setPayload(new JobPayload("example.Original", "run", "()V", false, List.of(), null));
+    return memory.findById(memory.create(dependent).getId()).orElseThrow();
+  }
+
+  private JobCompletionPlan completion(JobEntity parent, DependencyTransition... dependencies) {
+    var claim = memory.currentClaim(parent.getId()).orElseThrow();
+    var now = Instant.now();
+    return new JobCompletionPlan(
+        parent.getId(),
+        JobStatus.RUNNING,
+        JobStatus.SUCCEEDED,
+        null,
+        null,
+        null,
+        claim.attempts(),
+        now,
+        now,
+        0L,
+        0L,
+        null,
+        null,
+        List.of(dependencies),
+        claim.claimSeq(),
+        claim.attempts(),
+        List.of(),
+        UUID.randomUUID(),
+        null);
+  }
+
+  private static DependencyTransition transition(
+      JobEntity job, JobStatus status, String payload, String keyId) {
+    return new DependencyTransition(
+        job.getId(),
+        job.getStatus(),
+        job.getVersion(),
+        job.getScheduledTime(),
+        status,
+        job.getScheduledTime(),
+        job.getJobType(),
+        payload,
+        keyId);
+  }
+
+  private static String serializedReplacement() {
+    return PayloadSerializerHolder.get()
+        .serialize(
+            new JobPayload(
+                "example.Replacement",
+                "accept",
+                "(Ljava/lang/String;)V",
+                true,
+                List.of("bound-argument"),
+                null));
   }
 
   @Test
@@ -292,6 +454,32 @@ class InMemoryCoreContractsTest {
 
   @Nested
   class PayloadEncryptionStore extends AbstractPayloadEncryptionStoreContract implements Binding {
+    @Test
+    void completionUpdatesRoutingForAnEncryptedReplacement() {
+      var parent = memory.create(new JobEntity());
+      assertTrue(memory.tryPickUpJob(parent.getId(), "worker"));
+      var child = dependentOf(parent);
+      String stored =
+          PayloadEncryptor.encryptArgs(
+              serializedReplacement(),
+              true,
+              EncryptionTarget.rowBound(ProtectedSurface.PAYLOAD_ARGS, child.getId()));
+      assertFalse(stored.contains("bound-argument"));
+
+      assertTrue(
+          memory
+              .commitCompletion(
+                  completion(
+                      parent,
+                      transition(child, JobStatus.PENDING, stored, JobEncryption.keyId(true))))
+              .committed());
+
+      var updated = memory.findById(child.getId()).orElseThrow();
+      assertEquals("example.Replacement", updated.getTargetClass());
+      assertEquals("accept", updated.getMethodName());
+      assertEquals(List.of("bound-argument"), updated.getPayload().args());
+    }
+
     @Override
     public InMemoryJobStore store() {
       return memory;
