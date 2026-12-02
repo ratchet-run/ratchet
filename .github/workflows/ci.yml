@@ -884,6 +884,18 @@ jobs:
           restore-keys: |
             m2-chaos-${{ runner.os }}-${{ matrix.store }}-
             m2-chaos-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete chaos miss,
+      # restore shared dependencies at the main warmer's path before moving them.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Seed the lane repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-chaos-repository"
       - name: Remove cached Ratchet artifacts
         run: rm -rf "$RUNNER_TEMP/ratchet-chaos-repository/run/ratchet"
       - name: Stage current Spring artifacts

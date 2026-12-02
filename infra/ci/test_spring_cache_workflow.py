@@ -50,6 +50,37 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(setting(save, 'if'), "github.event_name == 'push' && "
                                  "github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'")
 
+    def test_chaos_uses_shared_cache_only_after_both_chaos_prefixes_miss(self):
+        steps = job_steps('chaos')
+        primary, shared = [step for step in steps if step.startswith('uses: actions/cache/restore')]
+        warmer = next(step for step in job_steps('cache-warm')
+                      if step.startswith('uses: actions/cache/restore'))
+        prefix = 'm2-chaos-${{ runner.os }}-'
+        store_prefix = prefix + '${{ matrix.store }}-'
+        self.assertEqual(setting(primary, 'key'), store_prefix + "${{ hashFiles('**/pom.xml') }}")
+        prefixes = re.findall(r'(?m)^ {12}(\S.*)$', primary.split('restore-keys: |')[1])
+        self.assertEqual(prefixes, [store_prefix, prefix])
+        self.assertEqual(setting(shared, 'if'), "steps.m2.outputs.cache-matched-key == ''")
+        self.assertEqual(setting(shared, 'path'), setting(warmer, 'path'))
+        self.assertEqual(setting(shared, 'key'), setting(warmer, 'key'))
+        self.assertEqual(setting(shared, 'restore-keys'), 'm2-shared-')
+
+        seed = next(step for step in steps if step.startswith('name: Seed the lane'))
+        cleanup = next(step for step in steps if step.startswith('name: Remove cached Ratchet artifacts'))
+        stage = next(step for step in steps if step.startswith('name: Stage current Spring artifacts'))
+        verify = next(step for step in steps if step.startswith('name: Verify chaos scenarios'))
+        prune = next(step for step in steps if step.startswith('name: Keep Ratchet artifacts out'))
+        save, = [step for step in steps if step.startswith('uses: actions/cache/save')]
+        order = [steps.index(step) for step in (primary, shared, seed, cleanup, stage, verify, prune, save)]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(setting(seed, 'if'), "steps.shared-m2.outputs.cache-matched-key != ''")
+        writer_guard = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                        "steps.m2.outputs.cache-hit != 'true'")
+        self.assertEqual(setting(prune, 'if'), writer_guard)
+        self.assertEqual(setting(save, 'if'), writer_guard)
+        self.assertEqual(setting(save, 'path'), setting(primary, 'path'))
+        self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
+
     @patch('subprocess.run')
     def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
         steps = job_steps('cache-warm')
@@ -65,7 +96,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         ])
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
-        for lane in ('runtime', 'micrometer'):
+        for job, lane in (('spring-boot-runtime', 'runtime'), ('spring-boot-micrometer', 'micrometer'),
+                          ('chaos', 'chaos')):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
                 shared = root / '.m2/repository'
@@ -74,7 +106,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 sibling.mkdir(parents=True)
                 (shared / 'run/ratchet').mkdir(parents=True)
                 (shared / 'dependency.pom').write_bytes(b'third-party')
-                steps = job_steps('spring-boot-' + lane)
+                steps = job_steps(job)
                 names = ('Seed the lane', 'Remove cached Ratchet artifacts',
                          'Keep Ratchet artifacts out')
                 for name in names:
