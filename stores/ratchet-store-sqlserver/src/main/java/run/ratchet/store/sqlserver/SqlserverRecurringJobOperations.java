@@ -38,11 +38,13 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
 import run.ratchet.store.util.RowValues;
+import run.ratchet.store.util.SqlRecurringTags;
 
 /**
  * SQL Server implementation of {@link RecurringJobStore} against the dedicated {@code
@@ -68,14 +70,17 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
 
+  private final TagStore tags;
   private final Consumer<List<JobEntity>> insertChildren;
 
   SqlserverRecurringJobOperations(
       SqlserverStoreContext ctx,
       SqlserverBusinessKeyReservations reservations,
+      TagStore tags,
       Consumer<List<JobEntity>> insertChildren) {
     this.ctx = ctx;
     this.reservations = reservations;
+    this.tags = tags;
     this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
   }
 
@@ -121,6 +126,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
+      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, UuidByteArrayConverter::toBytes);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();

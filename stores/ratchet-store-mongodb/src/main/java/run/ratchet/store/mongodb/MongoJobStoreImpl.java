@@ -752,6 +752,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public void validateStoredKeys() {
+    MongoStoredKeyCheck.validateOnce(database, ctx::startSession);
+  }
+
+  @Override
   public Instant getDatabaseTime() {
     return nodeLocks.getDatabaseTime();
   }

@@ -590,7 +590,7 @@ public class ExecutorClassLoaderTest {
               mock(LogPurgeTimer.class),
               mock(PollerWakeupListener.class),
               provider,
-              mock(NodeIdentityProvider.class),
+              () -> "node",
               mock(NodeLiveness.class),
               mock(DrainController.class),
               RatchetOptions.defaults(),

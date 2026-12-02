@@ -21,6 +21,9 @@ import static org.mockito.Mockito.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -45,6 +48,42 @@ class DefaultNodeIdentityProviderTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new DefaultNodeIdentityProvider(executorProvider, " "));
+  }
+
+  @Test
+  void longHostnameOnlyShortensTheHostPortionOfTheGeneratedId() {
+    var provider = providerForHost("a".repeat(100));
+    String generated = provider.getNodeId();
+    assertEquals(64, generated.length());
+    assertTrue(
+        generated.matches("a+-" + ProcessHandle.current().pid() + "-[0-9a-f]{8}"), generated);
+    assertEquals(generated, provider.getNodeId());
+  }
+
+  @Test
+  void shorteningAHostnameDoesNotSplitASupplementaryCharacter() {
+    int hostBudget = 64 - Long.toString(ProcessHandle.current().pid()).length() - 10;
+    String prefix = "a".repeat(hostBudget - 1);
+    String id = providerForHost(prefix + "🐈more").getNodeId();
+    assertTrue(id.startsWith(prefix + "-"));
+    assertEquals(63, id.length());
+  }
+
+  private DefaultNodeIdentityProvider providerForHost(String host) {
+    var dns = mock(ExecutorService.class);
+    when(executorProvider.getJobExecutor()).thenReturn(dns);
+    doReturn(CompletableFuture.completedFuture(host)).when(dns).submit(any(Callable.class));
+    return new DefaultNodeIdentityProvider(executorProvider, null);
+  }
+
+  @Test
+  void explicitIdRejectsMoreThan64Utf16Units() {
+    String max = "🐈".repeat(32);
+    assertEquals(
+        max, new DefaultNodeIdentityProvider(executorProvider, " " + max + " ").getNodeId());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new DefaultNodeIdentityProvider(executorProvider, max + "x"));
   }
 
   @Test

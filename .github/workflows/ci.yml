@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   merge_group:
-  # Lets release.yml and snapshot.yml reuse the full matrix as their verify gate.
+  # The Release workflow calls this matrix before publishing to Maven Central.
   workflow_call:
 
 # Ryuk, the Testcontainers resource reaper, is unnecessary on ephemeral GitHub runners — the VM is
@@ -21,7 +21,7 @@ env:
   MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
 
 # A new push to a PR cancels that PR's older run, so superseded commits don't hold runners the
-# current head is waiting for. Every other event (main pushes, merge queue, release/snapshot calls)
+# current head is waiting for. Every other event (main pushes, merge queue, release calls)
 # gets a group of its own run id: it is never cancelled, and never replaced while pending.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -237,21 +237,34 @@ jobs:
         run: |
           case "$SCOPE" in
             all)
-              mvn clean test -B
+              mvn clean test -B -P ri-unit-coverage
               ;;
             modules)
               mvn -B -ntp clean install -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -Dmaven.javadoc.skip=true -Djacoco.skip=true -Dcyclonedx.skip=true -pl "$MODULES" -am
-              mvn -B -ntp test -pl "$MODULES"
+              mvn -B -ntp -P ri-unit-coverage test -pl "$MODULES"
               ;;
             none)
               echo "No affected modules to test."
               ;;
           esac
+          if [[ "$SCOPE" == all || ( "$SCOPE" == modules && ",${MODULES:-}," == *,ratchet,* ) ]]; then
+            echo "ri-coverage=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: unit-tests
+      - name: Generate RI unit test coverage
+        id: unit-coverage
+        if: steps.unit-tests.outputs.ri-coverage == 'true'
+        run: |
+          test -s ratchet/target/jacoco.exec
+          mvn -B -ntp -f ratchet/pom.xml jacoco:report
+          test -s ratchet/target/site/jacoco/index.html
       - name: Upload unit test coverage
+        if: steps.unit-coverage.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: unit-coverage
           path: ratchet/target/site/jacoco/
+          if-no-files-found: error
       - name: Upload TCK conformance reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -768,7 +781,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-jdk17-format-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-
             m2-spring-boot-consumer-${{ runner.os }}-
@@ -782,6 +795,15 @@ jobs:
           -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
           -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-store-${{ matrix.store }}
           -Pgithub -am install
+      # The writer stages on Java 17 and verifies on Java 21. Spotless resolves a
+      # different removeUnusedImports formatter on each JVM at execution time.
+      - name: Warm Spring consumer formatting on Java 17
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.java == 21 && matrix.provider == 'default'
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
+          -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql
+          -pl :sql-consumer -am spotless:check
       - uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
@@ -1157,7 +1179,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ matrix.lane == 'mn5' && format('{0}-', hashFiles('infra/ci/warm-micronaut5-mysql.sh')) || '' }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
@@ -1191,6 +1213,13 @@ jobs:
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-staged-repository" jvm
+      # go-offline follows the driver's declared protobuf version. The consumer lifecycle
+      # resolves the one selected by the Micronaut 5 platform's dependency management.
+      - name: Warm the managed Micronaut 5 MySQL consumer dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn5'
+        run: >-
+          bash infra/ci/warm-micronaut5-mysql.sh
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
       - name: Keep Ratchet artifacts out of the saved cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"

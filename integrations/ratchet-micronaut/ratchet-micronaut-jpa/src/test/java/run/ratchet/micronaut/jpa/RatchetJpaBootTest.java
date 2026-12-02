@@ -57,6 +57,7 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.schema.RatchetJpaModel;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
+import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 
 /**
  * Boots Micronaut's real Hibernate infrastructure against migrated PostgreSQL, without a poller.
@@ -107,6 +108,17 @@ class RatchetJpaBootTest {
             RatchetJpaModel.ENTITY_CLASS_NAMES.size(), factory.getMetamodel().getEntities().size());
         assertTrue(count(dataSource, "select count(*) from ratchet_schema_version") > 0);
         assertEquals(JobEntity.class, factory.getMetamodel().entity(JobEntity.class).getJavaType());
+
+        SqlStoreCompletionTransaction.verify(
+            store,
+            work ->
+                transactions.execute(
+                    TransactionDefinition.DEFAULT,
+                    status -> {
+                      work.run();
+                      status.setRollbackOnly();
+                      return null;
+                    }));
 
         JobEntity job = job();
         String nodeId = "tx-" + UUID.randomUUID();

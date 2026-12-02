@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Modifier;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -33,6 +34,28 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.spi.CallerPrincipalResolver;
 
 class RatchetOptionsTest {
+
+  @Test
+  void nodeTagFilterUsesApplicationTagRules() {
+    NodeTagFilter filter = new NodeTagFilter(List.of(" GPU ", "gpu", "İ"), List.of(" BLUE ", "ΟΣ"));
+    assertEquals(List.of("gpu", "i\u0307"), filter.requireTags());
+    assertEquals(List.of("blue", "ος"), filter.excludeTags());
+    assertEquals(
+        List.of("\u2003gpu\u2003"),
+        new NodeTagFilter(List.of("\u2003GPU\u2003"), List.of()).requireTags());
+    NodeTagFilter blanks = new NodeTagFilter(List.of(" "), List.of());
+    assertFalse(blanks.isUnfiltered());
+    assertThrows(NullPointerException.class, () -> new NodeTagFilter(null, List.of()));
+    assertThrows(
+        NullPointerException.class, () -> new NodeTagFilter(List.of(), Arrays.asList("gpu", null)));
+    assertEquals(List.of(""), blanks.requireTags());
+    RatchetOptions options =
+        RatchetOptions.builder()
+            .node(node -> node.requireTags(" GPU ").excludeTags(" BLUE "))
+            .build();
+    assertEquals(List.of("gpu"), options.node().tagFilter().requireTags());
+    assertEquals(List.of("blue"), options.node().tagFilter().excludeTags());
+  }
 
   @Test
   void releaseThreadsDefaultValidationAndCopy() {
