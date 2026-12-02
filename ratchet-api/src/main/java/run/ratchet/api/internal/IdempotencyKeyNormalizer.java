@@ -15,6 +15,8 @@
  */
 package run.ratchet.api.internal;
 
+import run.ratchet.api.KeyRule;
+
 /**
  * Normalizes idempotency keys to the UUID-sized subset supported identically by every bundled
  * store.
@@ -26,31 +28,9 @@ package run.ratchet.api.internal;
  */
 public final class IdempotencyKeyNormalizer {
 
-  private static final char FIRST_PRINTABLE_ASCII = 0x20;
-  private static final char LAST_PRINTABLE_ASCII = 0x7e;
-
   private IdempotencyKeyNormalizer() {}
 
   public static String normalize(String key) {
-    if (key == null) {
-      return null;
-    }
-    // trim() also strips control characters that isBlank() does not count as blank.
-    String normalized = key.trim();
-    if (normalized.isBlank()) {
-      return null;
-    }
-    if (normalized.length() > 36) {
-      throw new IllegalArgumentException(
-          "Idempotency key must be at most 36 characters, got " + normalized.length());
-    }
-    for (int i = 0; i < normalized.length(); i++) {
-      char current = normalized.charAt(i);
-      if (current < FIRST_PRINTABLE_ASCII || current > LAST_PRINTABLE_ASCII) {
-        throw new IllegalArgumentException(
-            "Idempotency key must contain only printable ASCII characters (U+0020-U+007E)");
-      }
-    }
-    return normalized;
+    return KeyRule.IDEMPOTENCY_KEY.normalize(key);
   }
 }
