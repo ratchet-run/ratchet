@@ -123,6 +123,11 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     assertEquals(1L, counts.get("node-b"));
   }
 
+  /** Checks how the store represents a job written without parameters. */
+  protected void assertParamsAbsentAfterNullWrite(JobEntity job) {
+    assertNull(job.getParams());
+  }
+
   @Test
   void taggedParamCountsDoNotDropLongStoredStrings() {
     String key = "probe.value";
@@ -146,7 +151,7 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     nullParams.setParams(null);
     nullParams = persist(nullParams);
     store().insertTags(nullParams.getId(), List.of(tag, nullTag));
-    assertNull(store().findById(nullParams.getId()).orElseThrow().getParams());
+    assertParamsAbsentAfterNullWrite(store().findById(nullParams.getId()).orElseThrow());
 
     var missingKey = newPendingJob();
     missingKey.setParams(Map.of("other-key", "other-value"));

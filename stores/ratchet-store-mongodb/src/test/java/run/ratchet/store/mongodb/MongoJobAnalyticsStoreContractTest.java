@@ -15,6 +15,12 @@
  */
 package run.ratchet.store.mongodb;
 
+import static com.mongodb.client.model.Filters.eq;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.util.Map;
+import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
@@ -28,6 +34,15 @@ class MongoJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContra
   @AfterAll
   static void closeFixture() {
     fixture.close();
+  }
+
+  @Override
+  protected void assertParamsAbsentAfterNullWrite(JobEntity job) {
+    assertEquals(Map.of(), job.getParams());
+    var stored =
+        fixture.database().getCollection("scheduler_job").find(eq("_id", job.getId())).first();
+    assertNotNull(stored);
+    assertEquals(new Document(), stored.get("params"));
   }
 
   @Override
