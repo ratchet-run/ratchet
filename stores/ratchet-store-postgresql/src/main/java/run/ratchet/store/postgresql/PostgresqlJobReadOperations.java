@@ -195,11 +195,13 @@ final class PostgresqlJobReadOperations {
       if (ids.isEmpty()) {
         return List.of();
       }
-      List<JobEntity> jobs = new ArrayList<>(ids.size());
-      for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
+      List<UUID> uniqueIds = ids.stream().distinct().toList();
+      List<JobEntity> jobs = new ArrayList<>(uniqueIds.size());
+      for (int start = 0; start < uniqueIds.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
         jobs.addAll(
             findByIdsChunk(
-                ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size()))));
+                uniqueIds.subList(
+                    start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size()))));
       }
       tags.hydrateTagsBatch(jobs);
       return jobs;
