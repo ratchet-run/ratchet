@@ -52,6 +52,8 @@ jobs:
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: steps.m2.outputs.cache-hit != 'true'
       - name: Compile and verify aggregate Javadoc
         if: steps.m2.outputs.cache-hit != 'true'
         run: scripts/build-javadoc.sh
