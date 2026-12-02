@@ -36,6 +36,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
@@ -300,7 +301,7 @@ final class MysqlJobQueryOperations {
               + buildOrderBy(filter)
               + " LIMIT "
               + Math.min(limit, MAX_IN_CLAUSE);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(MysqlJobRowMapper::uuidOrNull).toList();
@@ -334,7 +335,7 @@ final class MysqlJobQueryOperations {
                 + effectiveOffset;
       }
 
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -383,7 +384,7 @@ final class MysqlJobQueryOperations {
         // language=MySQL
         sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
       }
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {

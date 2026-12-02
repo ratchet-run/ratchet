@@ -179,6 +179,10 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
+When Ratchet shares a Hibernate persistence unit with your application, Ratchet's native
+queries declare its own tables. This preserves unrelated second-level cache regions,
+and unrelated pending changes alone do not trigger an early flush before a store statement.
+
 ### Database timezone
 
 For SQL stores, configure the JDBC connection so it agrees with the database server on UTC.

@@ -31,6 +31,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.RecurringSqlQuery;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
@@ -103,7 +104,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
               + tagSql
               + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC"
               + " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       int p = 1;
       p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
       q.setParameter(p, limit);
@@ -142,8 +143,8 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
 
   private void assertClaimCurrent(RecurringClaim claim) {
     if (claim.token() != null
-        || ctx.em()
-            .createNativeQuery(
+        || NativeQueries.create(
+                ctx.em(),
                 "SELECT id FROM scheduler_recurring_job WITH (UPDLOCK, ROWLOCK) WHERE id = ? AND next_fire = ? AND is_paused = 0")
             .setParameter(1, UuidByteArrayConverter.toBytes(claim.definition().id()))
             .setParameter(2, Timestamp.from(claim.definition().nextFire()))
@@ -157,8 +158,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
   public void advanceNextFire(UUID id, Instant nextFire) {
     // language=SQL Server
     String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(nextFire))
         .setParameter(2, UuidByteArrayConverter.toBytes(id))
         .executeUpdate();
@@ -169,7 +169,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
   public Optional<Instant> findEarliestRecurringNextFire() {
     // language=SQL Server
     String sql = "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = 0";
-    List<?> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     if (rows.isEmpty() || rows.get(0) == null) {
       return Optional.empty();
     }
@@ -182,8 +182,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     String sql =
         "UPDATE scheduler_recurring_job SET is_paused = 1, paused_at = SYSUTCDATETIME()"
             + " WHERE id = ? AND is_paused = 0";
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .executeUpdate()
         > 0;
@@ -195,8 +194,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     String sql =
         "UPDATE scheduler_recurring_job SET is_paused = 0, paused_at = NULL"
             + " WHERE id = ? AND is_paused = 1";
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .executeUpdate()
         > 0;
@@ -214,8 +212,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     String sql =
         "SELECT " + ARCHIVE_SELECT_COLUMNS + " FROM scheduler_recurring_job_archive WHERE id = ?";
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .getResultList();
     if (rows.isEmpty()) {
@@ -240,7 +237,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
             : " AND r.business_key NOT IN ("
                 + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
                 + ")";
-    Query q = ctx.em().createNativeQuery(baseSql + suffix);
+    Query q = NativeQueries.create(ctx.em(), baseSql + suffix);
     int p = 1;
     q.setParameter(p++, Timestamp.from(nodeStartTime));
     q.setParameter(p++, RecurringJobStore.ANNOTATION_TAG);
@@ -261,7 +258,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
             + " JOIN scheduler_job_tag t ON t.job_id = r.id"
             + " WHERE t.tag = ?";
     @SuppressWarnings("unchecked")
-    List<Object> raw = ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultList();
+    List<Object> raw = NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultList();
     return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
   }
 
@@ -279,7 +276,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     // language=SQL Server
     String sql =
         "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int p = 1;
     for (String key : businessKeys) {
       q.setParameter(p++, key);
@@ -303,7 +300,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
             + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     Instant created = d.createdAt() != null ? d.createdAt() : Instant.now();
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int i = 1;
     q.setParameter(i++, UuidByteArrayConverter.toBytes(d.id()));
     q.setParameter(i++, d.priority());
@@ -365,7 +362,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
             + " misfire_policy = ?, max_catch_up_executions = ?"
             + " WHERE id = ?";
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int i = 1;
     q.setParameter(i++, d.priority());
     q.setParameter(i++, d.maxRetries());
@@ -402,8 +399,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     // language=SQL Server
     String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE id = ?";
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .getResultList();
     if (rows.isEmpty()) {
@@ -419,7 +415,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     String sql =
         "SELECT TOP 1 " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE business_key = ?";
     List<Object[]> rows =
-        ctx.em().createNativeQuery(sql).setParameter(1, businessKey).getResultList();
+        NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
     if (rows.isEmpty()) {
       return Optional.empty();
     }
@@ -431,7 +427,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
   public List<RecurringJobDefinition> listAll() {
     // language=SQL Server
     String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job";
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     List<RecurringJobDefinition> defs = new ArrayList<>(rows.size());
     for (Object[] row : rows) {
       defs.add(hydrate(row));
@@ -490,7 +486,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
             + ")"
             + " AND NOT EXISTS (SELECT 1 FROM scheduler_recurring_job_archive a"
             + " WHERE a.id = r.id)";
-    Query archiveQ = ctx.em().createNativeQuery(archiveSql);
+    Query archiveQ = NativeQueries.create(ctx.em(), archiveSql);
     int p = 1;
     archiveQ.setParameter(p++, reason.name());
     for (UUID id : ids) {
@@ -504,7 +500,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     // delete recurring master tag rows explicitly so they don't outlive the master row.
     // language=SQL Server
     String tagDeleteSql = "DELETE FROM scheduler_job_tag WHERE job_id IN (" + placeholders + ")";
-    Query tagDeleteQ = ctx.em().createNativeQuery(tagDeleteSql);
+    Query tagDeleteQ = NativeQueries.create(ctx.em(), tagDeleteSql);
     int tp = 1;
     for (UUID id : ids) {
       tagDeleteQ.setParameter(tp++, UuidByteArrayConverter.toBytes(id));
@@ -513,7 +509,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
 
     // language=SQL Server
     String deleteSql = "DELETE FROM scheduler_recurring_job WHERE id IN (" + placeholders + ")";
-    Query deleteQ = ctx.em().createNativeQuery(deleteSql);
+    Query deleteQ = NativeQueries.create(ctx.em(), deleteSql);
     p = 1;
     for (UUID id : ids) {
       deleteQ.setParameter(p++, UuidByteArrayConverter.toBytes(id));

@@ -42,6 +42,7 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.ResourcePermitStore;
@@ -155,8 +156,7 @@ final class MysqlAuxiliaryOperations
           definition_order = VALUES(definition_order),
           created_at = VALUES(created_at)
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(condition.getId()))
         .setParameter(2, UuidByteArrayConverter.toBytes(condition.getParentJobId()))
         .setParameter(3, UuidByteArrayConverter.toBytes(condition.getChildJobId()))
@@ -213,24 +213,23 @@ final class MysqlAuxiliaryOperations
 
   @Override
   public void deleteConditionById(UUID id) {
-    ctx.em()
-        .createNativeQuery("DELETE FROM scheduler_workflow_condition WHERE id = ?")
+    NativeQueries.create(ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE id = ?")
         .setParameter(1, UuidByteArrayConverter.toBytes(id))
         .executeUpdate();
   }
 
   @Override
   public void deleteConditionsByParentJobId(UUID parentJobId) {
-    ctx.em()
-        .createNativeQuery("DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?")
+    NativeQueries.create(
+            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?")
         .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
         .executeUpdate();
   }
 
   @Override
   public void deleteConditionsByChildJobId(UUID childJobId) {
-    ctx.em()
-        .createNativeQuery("DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?")
+    NativeQueries.create(
+            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?")
         .setParameter(1, UuidByteArrayConverter.toBytes(childJobId))
         .executeUpdate();
   }
@@ -238,8 +237,8 @@ final class MysqlAuxiliaryOperations
   @Override
   public long countConditionsByParentJobId(UUID parentJobId) {
     Object result =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 "SELECT COUNT(*) FROM scheduler_workflow_condition WHERE parent_job_id = ?")
             .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
             .getSingleResult();
@@ -255,15 +254,16 @@ final class MysqlAuxiliaryOperations
           SELECT max_concurrent, retry_delay_ms FROM scheduler_resource_limit
           WHERE resource_name = ? FOR UPDATE
           """;
-      List<?> limits = ctx.em().createNativeQuery(sql).setParameter(1, resource).getResultList();
+      List<?> limits =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getResultList();
       if (limits.isEmpty()) {
         throw new ResourceNotConfiguredException(resource);
       }
       // This must be the first consistent read after locking the resource (REPEATABLE READ).
       // language=MySQL
       List<?> claims =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT q.status, q.claim_seq, q.priority, q.scheduled_time,
                          w.priority, w.wait_since, w.resource_name, q.picked_by
@@ -291,8 +291,8 @@ final class MysqlAuxiliaryOperations
       // locks on idx_resource_permit_resource, blocking other resources' inserts and deadlocking.
       // language=MySQL
       List<?> permits =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT id FROM scheduler_resource_permit
                   WHERE resource_name = ?
@@ -341,8 +341,7 @@ final class MysqlAuxiliaryOperations
             OR (w.priority = ? AND w.wait_since = ? AND w.job_id < ?))
         ORDER BY w.priority DESC, w.wait_since ASC, w.job_id ASC LIMIT ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, resource)
         .setParameter(2, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(3, priority)
@@ -369,8 +368,7 @@ final class MysqlAuxiliaryOperations
         WHERE job_id = ? AND status = 'RUNNING' AND claim_seq = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, paused ? "PAUSED" : "PENDING")
             .setParameter(2, paused ? "PENDING" : null)
             .setParameter(3, "Waiting for resource: " + resource)
@@ -391,8 +389,7 @@ final class MysqlAuxiliaryOperations
         SELECT resource_name FROM scheduler_job WHERE job_id = ? FOR UPDATE SKIP LOCKED
         """;
     List<?> resources =
-        ctx.em()
-            .createNativeQuery(currentResource)
+        NativeQueries.create(ctx.em(), currentResource)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (resources.isEmpty() || !resource.equals(resources.get(0))) {
@@ -411,8 +408,7 @@ final class MysqlAuxiliaryOperations
           WHERE job_id = ?
           """;
       renewed =
-          ctx.em()
-              .createNativeQuery(renew)
+          NativeQueries.create(ctx.em(), renew)
               .setParameter(1, leaseMicros)
               .setParameter(2, resource)
               .setParameter(3, claim[4] != null && resource.equals(claim[6]) ? claim[4] : claim[2])
@@ -430,8 +426,7 @@ final class MysqlAuxiliaryOperations
             (job_id, resource_name, priority, wait_since, lease_until)
           VALUES (?, ?, ?, ?, TIMESTAMPADD(MICROSECOND, ?, NOW(3)))
           """;
-      ctx.em()
-          .createNativeQuery(insert)
+      NativeQueries.create(ctx.em(), insert)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .setParameter(2, resource)
           .setParameter(3, claim[4] != null && resource.equals(claim[6]) ? claim[4] : claim[2])
@@ -448,8 +443,7 @@ final class MysqlAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(2, resource)
         .executeUpdate();
@@ -464,7 +458,8 @@ final class MysqlAuxiliaryOperations
           SELECT max_concurrent, retry_delay_ms FROM scheduler_resource_limit
           WHERE resource_name = ? FOR UPDATE
           """;
-      List<?> limits = ctx.em().createNativeQuery(lock).setParameter(1, resource).getResultList();
+      List<?> limits =
+          NativeQueries.create(ctx.em(), lock).setParameter(1, resource).getResultList();
       if (limits.isEmpty()) {
         return List.of();
       }
@@ -479,8 +474,7 @@ final class MysqlAuxiliaryOperations
           ORDER BY w.priority DESC, w.wait_since ASC, w.job_id ASC LIMIT ?
           """;
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(heads)
+          NativeQueries.create(ctx.em(), heads)
               .setParameter(1, resource)
               .setParameter(2, max)
               .getResultList();
@@ -498,7 +492,9 @@ final class MysqlAuxiliaryOperations
       int free =
           max
               - ((Number)
-                      ctx.em().createNativeQuery(held).setParameter(1, resource).getSingleResult())
+                      NativeQueries.create(ctx.em(), held)
+                          .setParameter(1, resource)
+                          .getSingleResult())
                   .intValue();
       if (free <= 0) {
         return List.of();
@@ -524,7 +520,7 @@ final class MysqlAuxiliaryOperations
           WHERE q.job_id IN (%s) AND q.status = 'PENDING' FOR UPDATE SKIP LOCKED
           """
               .formatted(placeholders);
-      Query availableQuery = ctx.em().createNativeQuery(available);
+      Query availableQuery = NativeQueries.create(ctx.em(), available);
       for (int i = 0; i < pending.size(); i++) {
         availableQuery.setParameter(i + 1, pending.get(i)[0]);
       }
@@ -552,8 +548,7 @@ final class MysqlAuxiliaryOperations
             UPDATE scheduler_job_queue SET scheduled_time = ?, updated_at = NOW(3), version = version + 1
             WHERE job_id = ? AND status = 'PENDING'
             """;
-        if (ctx.em()
-                .createNativeQuery(wake)
+        if (NativeQueries.create(ctx.em(), wake)
                 .setParameter(1, row[4])
                 .setParameter(2, row[0])
                 .executeUpdate()
@@ -592,7 +587,7 @@ final class MysqlAuxiliaryOperations
           """;
     }
     try {
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       if (after != null) {
         query.setParameter(1, after);
         query.setParameter(2, limit);
@@ -626,7 +621,7 @@ final class MysqlAuxiliaryOperations
         WHERE q.job_id IS NULL OR q.status NOT IN ('PENDING', 'RUNNING', 'PAUSED') LIMIT ?
         """;
     try {
-      List<?> ids = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+      List<?> ids = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
       int deleted = 0;
       // Fenced on the lease read above: a park that renewed the row after the read keeps it.
       for (Object value : ids) {
@@ -645,8 +640,7 @@ final class MysqlAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND lease_until = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, jobId)
         .setParameter(2, leaseUntil)
         .executeUpdate();
@@ -660,8 +654,7 @@ final class MysqlAuxiliaryOperations
           """
           DELETE FROM scheduler_resource_permit WHERE id = ? AND resource_name = ? AND job_id = ?
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(
               1,
               UuidByteArrayConverter.toBytes(ResourcePermitEntity.idFor(resource, jobId, claimSeq)))
@@ -678,8 +671,7 @@ final class MysqlAuxiliaryOperations
     try {
       // language=MySQL
       String sql = "DELETE FROM scheduler_resource_permit WHERE job_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -692,7 +684,8 @@ final class MysqlAuxiliaryOperations
     try {
       // language=MySQL
       String sql = "SELECT retry_delay_ms FROM scheduler_resource_limit WHERE resource_name = ?";
-      return ((Number) ctx.em().createNativeQuery(sql).setParameter(1, resource).getSingleResult())
+      return ((Number)
+              NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult())
           .intValue();
     } catch (NoResultException e) {
       return ResourceLimitEntity.DEFAULT_RETRY_DELAY_MS;
@@ -711,7 +704,7 @@ final class MysqlAuxiliaryOperations
           FROM scheduler_resource_limit WHERE resource_name = ?
           """;
       Object[] row =
-          (Object[]) ctx.em().createNativeQuery(sql).setParameter(1, name).getSingleResult();
+          (Object[]) NativeQueries.create(ctx.em(), sql).setParameter(1, name).getSingleResult();
       return Optional.of(mapResourceLimit(row));
     } catch (NoResultException e) {
       return Optional.empty();
@@ -729,7 +722,7 @@ final class MysqlAuxiliaryOperations
           SELECT resource_name, max_concurrent, retry_delay_ms, description
           FROM scheduler_resource_limit
           """;
-      List<?> rows = ctx.em().createNativeQuery(sql).getResultList();
+      List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
       List<ResourceLimit> limits = new ArrayList<>(rows.size());
       for (Object row : rows) {
         limits.add(mapResourceLimit((Object[]) row));
@@ -764,8 +757,7 @@ final class MysqlAuxiliaryOperations
             description = VALUES(description),
             updated_at = NOW(3)
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, name)
           .setParameter(2, maxConcurrent)
           .setParameter(3, retryDelayMs)
@@ -794,8 +786,8 @@ final class MysqlAuxiliaryOperations
       // Keep scheduler_node out of locking statements to avoid heartbeat-upsert gap locks.
       List<String> missing =
           ((List<?>)
-                  ctx.em()
-                      .createNativeQuery(
+                  NativeQueries.create(
+                          ctx.em(),
                           """
                           SELECT DISTINCT p.node_id FROM scheduler_resource_permit p
                           LEFT JOIN scheduler_node n ON n.node_id = p.node_id
@@ -813,13 +805,13 @@ final class MysqlAuxiliaryOperations
   private List<String> discoverPermitResources(List<String> staleNodeIds) {
     String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
     Query discovery =
-        ctx.em()
-            .createNativeQuery(
-                """
+        NativeQueries.create(
+            ctx.em(),
+            """
                 SELECT DISTINCT resource_name FROM scheduler_resource_permit
                 WHERE node_id IN (%s)
                 """
-                    .formatted(placeholders));
+                .formatted(placeholders));
     for (int i = 0; i < staleNodeIds.size(); i++) {
       discovery.setParameter(i + 1, staleNodeIds.get(i));
     }
@@ -840,13 +832,13 @@ final class MysqlAuxiliaryOperations
     if (!resources.isEmpty()) {
       String placeholders = String.join(",", Collections.nCopies(resources.size(), "?"));
       Query keys =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT resource_name FROM scheduler_resource_limit
                   WHERE resource_name IN (%s)
                   """
-                      .formatted(placeholders));
+                  .formatted(placeholders));
       for (int i = 0; i < resources.size(); i++) {
         keys.setParameter(i + 1, resources.get(i));
       }
@@ -862,8 +854,8 @@ final class MysqlAuxiliaryOperations
     // Late permits are removed by the next stale-node sweep while the row remains, or the
     // missing-node sweep after the row is gone and the permit is older than its cutoff.
     for (String resource : storedKeys) {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               SELECT resource_name FROM scheduler_resource_limit
               WHERE resource_name = ? FOR UPDATE
@@ -881,20 +873,20 @@ final class MysqlAuxiliaryOperations
     for (List<String> chunk : chunks) {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       Query deletable =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT p.id FROM scheduler_resource_permit p
                   LEFT JOIN scheduler_job_queue q
                     ON q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id
                   WHERE p.node_id IN (%s)
                   """
-                          .formatted(placeholders)
-                      + (acquiredBefore == null ? "" : "AND p.acquired_at < ?\n")
-                      + """
+                      .formatted(placeholders)
+                  + (acquiredBefore == null ? "" : "AND p.acquired_at < ?\n")
+                  + """
                       AND p.resource_name IN (%s) AND q.job_id IS NULL
                       """
-                          .formatted(resourcePlaceholders));
+                      .formatted(resourcePlaceholders));
       int parameter = 1;
       for (String nodeId : chunk) {
         deletable.setParameter(parameter++, nodeId);
@@ -913,12 +905,12 @@ final class MysqlAuxiliaryOperations
           deletableIds.subList(
               start, Math.min(start + PERMIT_CLEANUP_CHUNK_SIZE, deletableIds.size()));
       Query delete =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   DELETE FROM scheduler_resource_permit WHERE id IN (%s)
                   """
-                      .formatted(String.join(",", Collections.nCopies(ids.size(), "?"))));
+                  .formatted(String.join(",", Collections.nCopies(ids.size(), "?"))));
       for (int i = 0; i < ids.size(); i++) {
         delete.setParameter(i + 1, ids.get(i));
       }
@@ -963,13 +955,13 @@ final class MysqlAuxiliaryOperations
         FROM scheduler_workflow_condition
         """;
     Query query =
-        ctx.em()
-            .createNativeQuery(
-                sqlPrefix
-                    + whereClause
-                    + " "
-                    + orderClause
-                    + (sharedLock ? " LOCK IN SHARE MODE" : ""));
+        NativeQueries.create(
+            ctx.em(),
+            sqlPrefix
+                + whereClause
+                + " "
+                + orderClause
+                + (sharedLock ? " LOCK IN SHARE MODE" : ""));
     for (int i = 0; i < params.size(); i++) {
       query.setParameter(i + 1, params.get(i));
     }

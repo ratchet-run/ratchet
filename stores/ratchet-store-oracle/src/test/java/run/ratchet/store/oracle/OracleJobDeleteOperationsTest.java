@@ -85,6 +85,7 @@ class OracleJobDeleteOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
+                case "setHint" -> proxy;
                 case "setParameter" -> {
                   parameters.put((Integer) args[0], args[1]);
                   yield proxy;

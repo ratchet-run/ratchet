@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
@@ -67,8 +68,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
           INSERT (job_id, property_key, value)
           VALUES (s.job_id, s.property_key, s.value)
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidRawConverter.toBytes(jobId))
         .setParameter(2, key)
         .setParameter(3, value)
@@ -87,8 +87,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .setParameter(2, key)
             .getResultList();
@@ -113,8 +112,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .setParameter(2, escapeLike(prefix) + "%")
             .getResultList();
@@ -141,8 +139,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .getResultList();
@@ -182,8 +179,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         VALUES (?, ?, ?, ?, ?, 0, ?)
         """;
     try {
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidRawConverter.toBytes(jobId))
           .setParameter(2, namespace)
           .setParameter(3, stored)
@@ -224,8 +220,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -258,8 +253,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -281,8 +275,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         """;
     try {
       int inserted =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .setParameter(3, active)
@@ -296,8 +289,8 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
       }
       // Bind the CLOB only in plain UPDATE SET. The guarded insert and payload update share
       // the caller's REQUIRED transaction, so the empty locator is never published separately.
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_job_extension_state SET state = ?
               WHERE job_id = ? AND namespace = ?
@@ -340,8 +333,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
           """;
       try {
         int inserted =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, UuidRawConverter.toBytes(jobId))
                 .setParameter(2, namespace)
                 .setParameter(3, active)
@@ -357,8 +349,8 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         }
         // Bind the CLOB only in plain UPDATE SET. The guarded insert and payload update share
         // the caller's REQUIRED transaction, so the empty locator is never published separately.
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 UPDATE scheduler_job_extension_state SET state = ?
                 WHERE job_id = ? AND namespace = ?
@@ -406,8 +398,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
                         WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -431,8 +422,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -458,8 +448,7 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));

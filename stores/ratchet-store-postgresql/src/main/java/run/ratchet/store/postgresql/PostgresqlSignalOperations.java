@@ -26,6 +26,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.util.RowValues;
 
@@ -79,8 +80,7 @@ final class PostgresqlSignalOperations implements SignalStore {
           ORDER BY q.signal_timeout ASC, q.job_id ASC
           """;
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(now))
               .setMaxResults(limit)
               .getResultList();
@@ -146,8 +146,7 @@ final class PostgresqlSignalOperations implements SignalStore {
           WHERE job_id = ? AND status = 'WAITING'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, payload)
               .setParameter(2, payloadType)
               .setParameter(3, outcome)
@@ -191,8 +190,7 @@ final class PostgresqlSignalOperations implements SignalStore {
           WHERE signal_key = ? AND status = 'WAITING'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, payload)
               .setParameter(2, payloadType)
               .setParameter(3, outcome)
@@ -222,7 +220,7 @@ final class PostgresqlSignalOperations implements SignalStore {
               + " FROM scheduler_job c LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id"
               + " WHERE q.signal_delivery_id = ?";
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, deliveryId).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, deliveryId).getResultList();
       return PostgresqlJobRowMapper.hydrateRows(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs by signal delivery id", e);

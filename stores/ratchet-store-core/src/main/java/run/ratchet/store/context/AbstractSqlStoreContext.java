@@ -17,6 +17,7 @@ package run.ratchet.store.context;
 
 import jakarta.persistence.EntityManager;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.internal.NativeQueries;
 
 /**
  * Shared scaffolding for the JDBC/JPA store dialects (MySQL, PostgreSQL, Oracle, SQL Server).
@@ -47,7 +48,7 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
   @SuppressWarnings("SqlSourceToSinkFlow")
   public long countByNative(String sql, Object... params) {
     try {
-      var query = em.createNativeQuery(sql);
+      var query = NativeQueries.create(em, sql);
       for (int i = 0; i < params.length; i++) {
         query.setParameter(i + 1, params[i]);
       }
@@ -65,7 +66,7 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
   @SuppressWarnings("SqlSourceToSinkFlow")
   public double doubleByNativeOrZero(String sql, Object... params) {
     try {
-      var query = em.createNativeQuery(sql);
+      var query = NativeQueries.create(em, sql);
       for (int i = 0; i < params.length; i++) {
         query.setParameter(i + 1, params[i]);
       }

@@ -106,6 +106,7 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, operation, parameters) -> {
                         switch (operation.getName()) {
+                          case "setHint":
                           case "setParameter":
                             return query;
                           case "getResultList":
@@ -184,6 +185,8 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         switch (queryMethod.getName()) {
+                          case "setHint":
+                            return query;
                           case "setParameter":
                             if (statement == 2 && Integer.valueOf(4).equals(parameters[0])) {
                               assertEquals(7, parameters[1]);
@@ -269,7 +272,7 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         return switch (queryMethod.getName()) {
-                          case "setParameter" -> query;
+                          case "setHint", "setParameter" -> query;
                           case "getResultList" ->
                               reads.getAndIncrement() == 0
                                   ? List.of(JOB_ID)
@@ -510,7 +513,7 @@ class OracleTransientExceptionTranslationTest {
                 throw failure;
               }
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "getResultList" -> rows;
                 default -> throw new UnsupportedOperationException(method.getName());
               };
@@ -561,7 +564,7 @@ class OracleTransientExceptionTranslationTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "executeUpdate" -> {
                   if (executeFailure != null) {
                     throw executeFailure;

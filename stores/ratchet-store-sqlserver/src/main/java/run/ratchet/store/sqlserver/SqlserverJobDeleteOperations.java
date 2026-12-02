@@ -31,6 +31,7 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -57,8 +58,7 @@ final class SqlserverJobDeleteOperations {
       reservations.deleteReservationByOwner(id);
       // language=SQL Server
       String sql = "DELETE FROM scheduler_job WHERE job_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(id))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -77,13 +77,13 @@ final class SqlserverJobDeleteOperations {
                 start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ordered.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query query =
-            ctx.em()
-                .createNativeQuery(
-                    "SELECT job_id FROM "
-                        + table
-                        + " WITH (UPDLOCK, ROWLOCK) WHERE job_id IN ("
-                        + placeholders
-                        + ") ORDER BY job_id");
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT job_id FROM "
+                    + table
+                    + " WITH (UPDLOCK, ROWLOCK) WHERE job_id IN ("
+                    + placeholders
+                    + ") ORDER BY job_id");
         int parameter = 1;
         for (UUID id : chunk) query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
         query.getResultList();
@@ -107,9 +107,8 @@ final class SqlserverJobDeleteOperations {
             ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query jobDelete =
-            ctx.em()
-                .createNativeQuery(
-                    "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
+            NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
         bindUuidList(jobDelete, chunk, 1);
         deleted += jobDelete.executeUpdate();
       }
@@ -131,7 +130,7 @@ final class SqlserverJobDeleteOperations {
           "DELETE FROM scheduler_job WHERE job_id IN ("
               + placeholders
               + ") AND terminal_status IS NOT NULL";
-      Query jobDelete = ctx.em().createNativeQuery(sql);
+      Query jobDelete = NativeQueries.create(ctx.em(), sql);
       bindUuidParameters(jobDelete, ids);
       return jobDelete.executeUpdate();
     } catch (RuntimeException e) {
@@ -152,8 +151,7 @@ final class SqlserverJobDeleteOperations {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
           """;
-      return ctx.em()
-          .createNativeQuery(deleteSql)
+      return NativeQueries.create(ctx.em(), deleteSql)
           .setParameter(1, SqlserverTimestamps.microTimestamp(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -177,8 +175,7 @@ final class SqlserverJobDeleteOperations {
         WHERE j.job_id = ?
         """;
     List<?> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -221,7 +218,7 @@ final class SqlserverJobDeleteOperations {
           )
           """;
       Timestamp cutoffTimestamp = SqlserverTimestamps.microTimestamp(cutoff);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, STALE_EXECUTION_ERROR_MESSAGE);
       query.setParameter(2, limit);
       query.setParameter(3, cutoffTimestamp);
@@ -292,13 +289,13 @@ final class SqlserverJobDeleteOperations {
       List<ExhaustedOrphan> exhausted = new ArrayList<>();
       int released = 0;
       Query candidates =
-          ctx.em()
-              .createNativeQuery(
-                  "SELECT TOP ("
-                      + limit
-                      + ") job_id FROM scheduler_job_queue WITH (INDEX(idx_queue_orphan)) WHERE "
-                      + predicate
-                      + " ORDER BY picked_at");
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT TOP ("
+                  + limit
+                  + ") job_id FROM scheduler_job_queue WITH (INDEX(idx_queue_orphan)) WHERE "
+                  + predicate
+                  + " ORDER BY picked_at");
       bindPredicate(candidates, parameters, 1);
       List<?> candidateRows = candidates.getResultList();
       if (candidateRows.isEmpty()) {
@@ -320,22 +317,22 @@ final class SqlserverJobDeleteOperations {
               """;
       String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
       Query lock =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT job_id, claim_seq, crash_count, picked_by,
                   """
-                      + ownerCheck
-                      + " "
-                      + """
+                  + ownerCheck
+                  + " "
+                  + """
                       FROM scheduler_job_queue
                           WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_scheduler_job_queue(job_id)))
                       WHERE job_id IN (
                       """
-                      + placeholders
-                      + ") AND "
-                      + predicate
-                      + " ORDER BY job_id");
+                  + placeholders
+                  + ") AND "
+                  + predicate
+                  + " ORDER BY job_id");
       int index = 1;
       if (liveSince != null) lock.setParameter(index++, liveSince);
       bindUuidList(lock, ids, index);
@@ -365,23 +362,23 @@ final class SqlserverJobDeleteOperations {
         return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
       Query close =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   UPDATE scheduler_job_execution
                   SET status = 'FAILED', ended_at = SYSUTCDATETIME(), error_message = ?
                   WHERE status = 'RUNNING' AND job_id IN (
                   """
-                      + String.join(",", Collections.nCopies(confirmed.size(), "?"))
-                      + ")");
+                  + String.join(",", Collections.nCopies(confirmed.size(), "?"))
+                  + ")");
       close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
       bindUuidList(close, confirmed, 2);
       close.executeUpdate();
       if (!resettable.isEmpty()) {
         Query reset =
-            ctx.em()
-                .createNativeQuery(
-                    """
+            NativeQueries.create(
+                ctx.em(),
+                """
                     UPDATE q
                     SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
                         crash_count = crash_count + 1, updated_at = SYSUTCDATETIME(),
@@ -389,37 +386,37 @@ final class SqlserverJobDeleteOperations {
                     FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
                     WHERE q.job_id IN (
                     """
-                        + String.join(",", Collections.nCopies(resettable.size(), "?"))
-                        + ") AND q.status = 'RUNNING'");
+                    + String.join(",", Collections.nCopies(resettable.size(), "?"))
+                    + ") AND q.status = 'RUNNING'");
         bindUuidList(reset, resettable, 1);
         count += reset.executeUpdate();
       }
       if (releaseOwner && !exhaustedIds.isEmpty()) {
         Query release =
-            ctx.em()
-                .createNativeQuery(
-                    """
+            NativeQueries.create(
+                ctx.em(),
+                """
                     UPDATE q SET picked_by = NULL, version = q.version + 1
                     FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
                     WHERE q.job_id IN (
                     """
-                        + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
-                        + ")");
+                    + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
+                    + ")");
         bindUuidList(release, exhaustedIds, 1);
         released = release.executeUpdate();
       }
 
       if (!releaseOwner && !exhaustedIds.isEmpty()) {
         Query defer =
-            ctx.em()
-                .createNativeQuery(
-                    """
+            NativeQueries.create(
+                ctx.em(),
+                """
                     UPDATE q SET picked_at = ?, updated_at = ?, version = q.version + 1
                     FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
                     WHERE q.job_id IN (
                     """
-                        + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
-                        + ")");
+                    + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
+                    + ")");
         Timestamp now = SqlserverTimestamps.microTimestamp(Instant.now());
         defer.setParameter(1, now);
         defer.setParameter(2, now);

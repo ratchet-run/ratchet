@@ -30,6 +30,7 @@ import run.ratchet.api.JobType;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.OutboxEventType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
 /** Native SQL outbox operations shared by the four SQL stores. Uses the caller's transaction. */
@@ -45,7 +46,8 @@ public final class SqlEventOutbox {
   public static void insert(
       EntityManager em, OutboxEvent event, boolean sqlServer, Function<UUID, Object> uuid) {
     String recurringMaster = sqlServer ? "CAST(? AS BINARY(16))" : "?";
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             """
             INSERT INTO scheduler_event_outbox
               (event_id, event_type, job_id, business_key, recurring_master_id, job_type,
@@ -75,7 +77,8 @@ public final class SqlEventOutbox {
     Objects.requireNonNull(cutoff, "cutoff");
     if (limit < 1) throw new IllegalArgumentException("limit must be at least one");
     List<?> rows =
-        em.createNativeQuery(
+        NativeQueries.create(
+                em,
                 """
                 SELECT event_id, event_type, job_id, business_key, recurring_master_id, job_type,
                        priority, node_id, event_ts, execution_time_ms, error_message, retry_attempt, created_at
@@ -121,8 +124,8 @@ public final class SqlEventOutbox {
     String parameters =
         IntStream.range(0, values.size()).mapToObj(i -> "?").collect(Collectors.joining(", "));
     var query =
-        em.createNativeQuery(
-            "DELETE FROM scheduler_event_outbox WHERE event_id IN (" + parameters + ")");
+        NativeQueries.create(
+            em, "DELETE FROM scheduler_event_outbox WHERE event_id IN (" + parameters + ")");
     for (int i = 0; i < values.size(); i++) query.setParameter(i + 1, uuid.apply(values.get(i)));
     return query.executeUpdate();
   }

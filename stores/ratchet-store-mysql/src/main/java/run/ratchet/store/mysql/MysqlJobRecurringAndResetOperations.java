@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
@@ -51,8 +52,7 @@ final class MysqlJobRecurringAndResetOperations {
     return ctx.timedStoreOperation(
             "reset_running_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, UuidByteArrayConverter.toBytes(id))
                     .setParameter(2, nodeId)
                     .setParameter(3, expectedClaimSeq)
@@ -73,8 +73,8 @@ final class MysqlJobRecurringAndResetOperations {
     return ctx.timedStoreOperation(
         "reset_running_jobs",
         () -> {
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_job_execution
                   SET status = 'FAILED', ended_at = NOW(3),
@@ -87,7 +87,7 @@ final class MysqlJobRecurringAndResetOperations {
               .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE)
               .setParameter(2, nodeId)
               .executeUpdate();
-          return ctx.em().createNativeQuery(sql).setParameter(1, nodeId).executeUpdate();
+          return NativeQueries.create(ctx.em(), sql).setParameter(1, nodeId).executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");
   }
@@ -111,7 +111,7 @@ final class MysqlJobRecurringAndResetOperations {
         """;
     List<UUID> candidates = new ArrayList<>();
     for (Object row :
-        ctx.em().createNativeQuery(candidatesSql).setParameter(1, tag).getResultList()) {
+        NativeQueries.create(ctx.em(), candidatesSql).setParameter(1, tag).getResultList()) {
       candidates.add(MysqlJobRowMapper.uuidOrNull(row));
     }
     // Lock queue rows first so a poller cannot claim them between the cold update and hot delete.
@@ -175,7 +175,7 @@ final class MysqlJobRecurringAndResetOperations {
   }
 
   private Query bindIds(String sql, List<UUID> ids) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
     return query;

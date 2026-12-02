@@ -27,6 +27,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.util.ArchiveExtensionData;
@@ -89,7 +90,7 @@ final class OracleArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = ctx.em().createNativeQuery(INSERT_ARCHIVE_SQL);
+      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
       ArchiveParameterBinder.bind(query, archive, 1, UuidRawConverter::toBytes);
       query.executeUpdate();
       return archive;
@@ -131,13 +132,13 @@ final class OracleArchiveOperations implements ArchiveStore {
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   INSERT INTO scheduler_job_archive (%s)
                   VALUES %s
                   """
-                      .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
+                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
       int parameter = 1;
       for (ArchivedJobEntity archive : archives) {
         parameter =
@@ -160,7 +161,7 @@ final class OracleArchiveOperations implements ArchiveStore {
     // language=Oracle
     String sql =
         "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = ctx.em().createNativeQuery(sql);
+    Query lock = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       lock.setParameter(parameter++, UuidRawConverter.toBytes(id));
@@ -192,8 +193,7 @@ final class OracleArchiveOperations implements ArchiveStore {
           """
               .formatted(OracleJobRowMapper.HYDRATION_SELECT);
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
               .setParameter(2, limit)
               .getResultList();
@@ -229,8 +229,7 @@ final class OracleArchiveOperations implements ArchiveStore {
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
           """;
       Object result =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
               .getSingleResult();
       return ((Number) result).longValue();
@@ -251,7 +250,7 @@ final class OracleArchiveOperations implements ArchiveStore {
           FETCH FIRST 1 ROWS ONLY
           """
               .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, UuidRawConverter.toBytes(originalJobId));
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -285,7 +284,7 @@ final class OracleArchiveOperations implements ArchiveStore {
       // The shared builder emits MySQL/PostgreSQL "LIMIT ?"; Oracle uses the row-limiting clause.
       // The limit bind stays the trailing parameter, so bindParameters' ordering is unaffected.
       String sql = searchQuery.sql().replace("LIMIT ?", "FETCH FIRST ? ROWS ONLY");
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       ArchiveQuerySupport.bindParameters(query, searchQuery);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -300,8 +299,7 @@ final class OracleArchiveOperations implements ArchiveStore {
     try {
       // language=Oracle
       String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
           .executeUpdate();
     } catch (RuntimeException e) {

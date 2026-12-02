@@ -33,6 +33,7 @@ import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.util.List;
@@ -195,6 +196,22 @@ public class ModuleHygieneArchitectureTest {
           .because(
               "JPA is a store-layer detail; the API, RI, and coordinators reach persistence only "
                   + "through the store SPI and must stay free of jakarta.persistence");
+
+  @ArchTest
+  static final ArchRule storeNativeQueriesUseSynchronizedSpaces =
+      noClasses()
+          .that()
+          .resideInAPackage(STORE_CORE)
+          .and()
+          .doNotHaveFullyQualifiedName("run.ratchet.store.internal.NativeQueries")
+          .should()
+          .callMethodWhere(
+              DescribedPredicate.describe(
+                  "call any EntityManager.createNativeQuery overload",
+                  call ->
+                      call.getTarget().getName().equals("createNativeQuery")
+                          && call.getTargetOwner().isAssignableTo(EntityManager.class)))
+          .because("NativeQueries declares Ratchet's synchronized query spaces");
 
   // --- 3. Serializable-lambda types stay in ratchet-api ---
 

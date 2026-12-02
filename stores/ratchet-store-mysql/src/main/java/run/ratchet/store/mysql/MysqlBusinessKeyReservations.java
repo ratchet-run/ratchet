@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
 
@@ -72,8 +73,7 @@ final class MysqlBusinessKeyReservations {
           (business_key, owner_job_id, owner_table, reserved_at)
         VALUES (?, ?, ?, NOW(3))
         """;
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, businessKey)
             .setParameter(2, UuidByteArrayConverter.toBytes(ownerJobId))
             .setParameter(3, ownerTable)
@@ -91,8 +91,7 @@ final class MysqlBusinessKeyReservations {
           (business_key, owner_job_id, owner_table, reserved_at)
         VALUES (?, ?, ?, NOW(3))
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, businessKey)
         .setParameter(2, UuidByteArrayConverter.toBytes(ownerJobId))
         .setParameter(3, ownerTable)
@@ -103,8 +102,7 @@ final class MysqlBusinessKeyReservations {
   int deleteReservationByOwner(UUID ownerJobId) {
     // language=MySQL
     String sql = "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id = ?";
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(ownerJobId))
         .executeUpdate();
   }
@@ -117,14 +115,14 @@ final class MysqlBusinessKeyReservations {
           ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT owner_job_id FROM scheduler_business_key_reservation
                   WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
                   FOR UPDATE
                   """
-                      .formatted(placeholders));
+                  .formatted(placeholders));
       int parameter = 1;
       for (UUID id : chunk) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -154,7 +152,7 @@ final class MysqlBusinessKeyReservations {
         "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN ("
             + placeholders
             + ")";
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID ownerJobId : ownerJobIds) {
       query.setParameter(parameter++, UuidByteArrayConverter.toBytes(ownerJobId));
@@ -182,8 +180,7 @@ final class MysqlBusinessKeyReservations {
         SET held_until = ?, held_by_node = ?, held_claim_seq = ?
         WHERE owner_job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(until))
         .setParameter(2, nodeId)
         .setParameter(3, claimSeq)
@@ -204,8 +201,7 @@ final class MysqlBusinessKeyReservations {
                 WHERE owner_job_id = ? AND held_claim_seq = ? AND held_until IS NOT NULL
                 """;
             List<?> keys =
-                ctx.em()
-                    .createNativeQuery(selectSql)
+                NativeQueries.create(ctx.em(), selectSql)
                     .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
                     .setParameter(2, claimSeq)
                     .getResultList();
@@ -219,8 +215,7 @@ final class MysqlBusinessKeyReservations {
                 WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
                   AND held_until IS NOT NULL
                 """;
-            return ctx.em()
-                    .createNativeQuery(deleteSql)
+            return NativeQueries.create(ctx.em(), deleteSql)
                     .setParameter(1, keys.get(0))
                     .setParameter(2, UuidByteArrayConverter.toBytes(jobId))
                     .setParameter(3, claimSeq)
@@ -249,14 +244,14 @@ final class MysqlBusinessKeyReservations {
                       + String.join(",", Collections.nCopies(chunk.size(), "?"))
                       + ")";
               Query select =
-                  ctx.em()
-                      .createNativeQuery(
-                          """
+                  NativeQueries.create(
+                      ctx.em(),
+                      """
                           SELECT business_key, owner_job_id, held_claim_seq
                           FROM scheduler_business_key_reservation
                           WHERE %s
                           """
-                              .formatted(predicate));
+                          .formatted(predicate));
               for (int i = 0; i < chunk.size(); i++) {
                 select.setParameter(i + 1, chunk.get(i));
               }
@@ -265,8 +260,8 @@ final class MysqlBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 Query delete =
-                    ctx.em()
-                        .createNativeQuery(
+                    NativeQueries.create(
+                            ctx.em(),
                             """
                             DELETE FROM scheduler_business_key_reservation
                             WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
@@ -322,8 +317,7 @@ final class MysqlBusinessKeyReservations {
             for (int page = 0; page < EXPIRED_HOLD_PAGES && deleted < limit; page++) {
               int size = limit - deleted;
               List<?> keys =
-                  ctx.em()
-                      .createNativeQuery(selectSql)
+                  NativeQueries.create(ctx.em(), selectSql)
                       .setParameter(1, Timestamp.from(now))
                       .setParameter(2, size)
                       .setParameter(3, skipped)
@@ -337,8 +331,7 @@ final class MysqlBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 pageDeleted +=
-                    ctx.em()
-                        .createNativeQuery(deleteSql)
+                    NativeQueries.create(ctx.em(), deleteSql)
                         .setParameter(1, key)
                         .setParameter(
                             2, UuidByteArrayConverter.toBytes(locked.get(key).ownerJobId()))
@@ -385,7 +378,7 @@ final class MysqlBusinessKeyReservations {
           FOR UPDATE SKIP LOCKED
           """
               .formatted(placeholders, predicate);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (Object key : chunk) {
         query.setParameter(parameter++, ((Object[]) key)[0]);

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.NodeStore;
 
@@ -62,8 +63,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
           VALUES (?, ?, NOW(6), DATE_ADD(NOW(6), INTERVAL ? MICROSECOND))
           ON DUPLICATE KEY UPDATE lock_name = lock_name
           """;
-      ctx.em()
-          .createNativeQuery(ensureRowSql)
+      NativeQueries.create(ctx.em(), ensureRowSql)
           .setParameter(1, name)
           .setParameter(2, nodeId)
           .setParameter(3, ttlMicros)
@@ -83,8 +83,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
             AND (expires_at < NOW(6) OR owner_node = ?)
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, nodeId)
               .setParameter(2, ttlMicros)
               .setParameter(3, name)
@@ -103,7 +102,10 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
       Objects.requireNonNull(nodeId, "nodeId");
       // language=MySQL
       String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, name).setParameter(2, nodeId).executeUpdate();
+      NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, name)
+          .setParameter(2, nodeId)
+          .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("unlock", e);
     }
@@ -122,8 +124,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
           WHERE lock_name = ? AND owner_node = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, durationMicros(extension))
               .setParameter(2, name)
               .setParameter(3, nodeId)
@@ -145,8 +146,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
           VALUES (?, ?, ?)
           ON DUPLICATE KEY UPDATE heartbeat_ts = VALUES(heartbeat_ts)
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, tsTs)
           .setParameter(3, tsTs)
@@ -171,8 +171,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
     try {
       // language=MySQL
       String sql = "SELECT * FROM scheduler_node WHERE heartbeat_ts < ? LIMIT ?";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, Timestamp.from(cutoff))
           .setParameter(2, MAX_INACTIVE_NODES)
           .getResultList();
@@ -190,8 +189,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
     try {
       // language=MySQL
       String sql = "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC LIMIT ?";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, limit)
           .getResultList();
     } catch (RuntimeException e) {
@@ -204,8 +202,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
     try {
       // language=MySQL
       String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, Timestamp.from(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -230,7 +227,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
           """
               + placeholders
               + ")";
-      var heldQuery = ctx.em().createNativeQuery(heldSql);
+      var heldQuery = NativeQueries.create(ctx.em(), heldSql);
       int parameter = 1;
       for (String nodeId : remaining) {
         heldQuery.setParameter(parameter++, nodeId);
@@ -244,7 +241,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
       placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
       // language=MySQL
       String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
-      var query = ctx.em().createNativeQuery(sql);
+      var query = NativeQueries.create(ctx.em(), sql);
       parameter = 1;
       for (String nodeId : remaining) {
         query.setParameter(parameter++, nodeId);
@@ -260,7 +257,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
     try {
       // language=MySQL
       String sql = "SELECT CAST(ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS SIGNED)";
-      Object epochMillis = ctx.em().createNativeQuery(sql).getSingleResult();
+      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
       if (epochMillis instanceof Number n) {
         return Instant.ofEpochMilli(n.longValue());
       }

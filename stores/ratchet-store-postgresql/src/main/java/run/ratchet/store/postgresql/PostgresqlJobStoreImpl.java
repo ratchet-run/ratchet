@@ -62,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -471,7 +472,8 @@ class PostgresqlJobStoreImpl implements PostgresqlJobStore {
         SqlJobCompletion.Dialect.POSTGRESQL,
         id -> id,
         dependency ->
-            em.createNativeQuery(
+            NativeQueries.create(
+                    em,
                     """
                     UPDATE scheduler_job SET row_version = row_version + 1, payload = CAST(? AS jsonb), encryption_key_id = ? WHERE job_id = ?
                     """)

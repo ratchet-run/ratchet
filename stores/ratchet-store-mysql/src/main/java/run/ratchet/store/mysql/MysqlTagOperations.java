@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.TagStore;
 
@@ -66,7 +67,7 @@ final class MysqlTagOperations implements TagStore {
       String placeholders = String.join(",", Collections.nCopies(tags.size(), "(?,?)"));
       String sql = "INSERT IGNORE INTO scheduler_job_tag (job_id, tag) VALUES " + placeholders;
       byte[] jobIdBytes = UuidByteArrayConverter.toBytes(jobId);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int param = 1;
       for (String tag : tags) {
         query.setParameter(param++, jobIdBytes);
@@ -83,8 +84,7 @@ final class MysqlTagOperations implements TagStore {
     try {
       // language=MySQL
       String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -100,8 +100,7 @@ final class MysqlTagOperations implements TagStore {
       String sql =
           "SELECT job_id FROM scheduler_job_tag WHERE tag = ? ORDER BY job_id LIMIT ? OFFSET ?";
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, tag)
               .setParameter(2, limit)
               .setParameter(3, offset)
@@ -130,7 +129,10 @@ final class MysqlTagOperations implements TagStore {
           ) u GROUP BY s
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
       for (Object[] row : rows) {
         counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -157,8 +159,7 @@ final class MysqlTagOperations implements TagStore {
           ORDER BY param_value
           """;
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, jsonPath)
               .setParameter(2, tag)
               .setParameter(3, jsonPath)
@@ -196,7 +197,10 @@ final class MysqlTagOperations implements TagStore {
           ) u GROUP BY node ORDER BY node
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       return toStringCountMap(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
@@ -210,8 +214,7 @@ final class MysqlTagOperations implements TagStore {
       // language=MySQL
       String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
       List<String> tags =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(job.getId()))
               .getResultList();
       if (!tags.isEmpty()) {
@@ -240,7 +243,7 @@ final class MysqlTagOperations implements TagStore {
           "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
               + placeholders
               + ") ORDER BY job_id";
-      Query tagQuery = ctx.em().createNativeQuery(sql);
+      Query tagQuery = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : ids) {
         tagQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));

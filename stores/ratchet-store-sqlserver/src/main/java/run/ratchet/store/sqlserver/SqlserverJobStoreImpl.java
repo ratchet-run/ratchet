@@ -65,6 +65,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
@@ -479,7 +480,8 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
         SqlJobCompletion.Dialect.SQLSERVER,
         UuidByteArrayConverter::toBytes,
         dependency ->
-            em.createNativeQuery(
+            NativeQueries.create(
+                    em,
                     """
                     UPDATE scheduler_job SET row_version = row_version + 1, payload = ?, encryption_key_id = ? WHERE job_id = ?
                     """)
@@ -1107,7 +1109,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
     if (mode != IsolationCheckMode.DISABLE) {
       try {
         // OpenLiberty leaks a JTA transaction when this @PostConstruct runs two native queries.
-        settings = (Object[]) em.createNativeQuery(STARTUP_PROBE_SQL).getSingleResult();
+        settings = (Object[]) NativeQueries.create(em, STARTUP_PROBE_SQL).getSingleResult();
       } catch (PersistenceException | IllegalStateException e) {
         log.debug("Could not check SQL Server startup settings", e);
       }

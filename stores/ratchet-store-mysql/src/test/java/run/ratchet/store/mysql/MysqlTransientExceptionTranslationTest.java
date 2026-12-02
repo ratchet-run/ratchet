@@ -115,6 +115,7 @@ class MysqlTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, operation, parameters) -> {
                         switch (operation.getName()) {
+                          case "setHint":
                           case "setParameter":
                             return query;
                           case "getResultList":
@@ -191,6 +192,8 @@ class MysqlTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         switch (queryMethod.getName()) {
+                          case "setHint":
+                            return query;
                           case "setParameter":
                             if (statement == 2 && Integer.valueOf(4).equals(parameters[0])) {
                               assertEquals(7, parameters[1]);
@@ -278,7 +281,7 @@ class MysqlTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         return switch (queryMethod.getName()) {
-                          case "setParameter" -> query;
+                          case "setHint", "setParameter" -> query;
                           case "getResultList" ->
                               reads.getAndIncrement() == 0
                                   ? List.of(JOB_ID)
@@ -595,7 +598,7 @@ class MysqlTransientExceptionTranslationTest {
                 throw failure;
               }
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 // A queue-row lock finds the expected claim, so the write itself runs.
                 case "getResultList" -> List.<Object[]>of(new Object[] {"node", 1L});
                 default -> throw new UnsupportedOperationException(method.getName());
@@ -647,7 +650,7 @@ class MysqlTransientExceptionTranslationTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "executeUpdate" -> {
                   if (executeFailure != null) {
                     throw executeFailure;

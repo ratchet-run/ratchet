@@ -62,6 +62,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
@@ -470,7 +471,8 @@ class OracleJobStoreImpl implements OracleJobStore {
         SqlJobCompletion.Dialect.ORACLE,
         UuidRawConverter::toBytes,
         dependency ->
-            em.createNativeQuery(
+            NativeQueries.create(
+                    em,
                     """
                     UPDATE scheduler_job SET row_version = row_version + 1, payload = ?, encryption_key_id = ? WHERE job_id = ?
                     """)
