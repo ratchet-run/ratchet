@@ -30,6 +30,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
 import run.ratchet.store.query.internal.SqlserverPropertyFilter;
+import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.spi.RecurringJobDefinition;
 
 /** Shared, parameterized recurring-master predicates and pagination for SQL backends. */
@@ -146,7 +147,7 @@ public final class RecurringSqlQuery {
                 }
                 if (dialect == Dialect.SQLSERVER) {
                   p.and("r.id IN (" + SqlserverPropertyFilter.matchingJobIds(values.size()) + ")");
-                  p.values.addAll(values);
+                  p.values.addAll(values.stream().map(SqlserverPropertyValue::parameter).toList());
                   p.values.add(key);
                   return;
                 }

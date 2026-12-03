@@ -40,6 +40,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.query.internal.SqlserverPropertyFilter;
+import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -660,7 +661,7 @@ final class SqlserverJobQueryOperations {
       and(
           where,
           "c.job_id IN (" + SqlserverPropertyFilter.matchingJobIds(entry.getValue().size()) + ")");
-      params.addAll(entry.getValue());
+      params.addAll(entry.getValue().stream().map(SqlserverPropertyValue::parameter).toList());
       params.add(entry.getKey());
     }
   }
