@@ -39,6 +39,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -55,7 +56,7 @@ import run.ratchet.store.util.RowValues;
  * same result set. See MySQL counterpart for column-mapping details; the SQL Server projection is
  * identical in structure.
  */
-final class SqlserverJobQueryOperations {
+final class SqlserverJobQueryOperations implements SqlOperations.Queries {
 
   /*
    * Keep this builder dialect-local. It mirrors the MySQL builder in shape, but the common-looking
@@ -331,7 +332,7 @@ final class SqlserverJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
     int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
@@ -378,7 +379,7 @@ final class SqlserverJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     boolean archive = useArchive(filter);
     List<Object> params = new ArrayList<>();
     String sql;

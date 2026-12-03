@@ -16,7 +16,7 @@
 module run.ratchet.store.oracle {
   requires run.ratchet.api;
   requires run.ratchet.store.core;
-  requires run.ratchet.store.sql;
+  requires transitive run.ratchet.store.sql;
   requires jakarta.annotation;
   requires jakarta.cdi;
   requires jakarta.inject;
@@ -24,6 +24,9 @@ module run.ratchet.store.oracle {
   requires jakarta.transaction;
   requires java.sql;
   requires org.jboss.logging;
+
+  provides run.ratchet.store.sql.SqlDialectProvider with
+      run.ratchet.store.oracle.OracleSqlDialectProvider;
 
   exports run.ratchet.store.oracle;
 

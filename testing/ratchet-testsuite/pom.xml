@@ -49,7 +49,7 @@
       UuidRepresentation.STANDARD. Declared scope=provided so TestMongoProducer
       compiles regardless of active DB profile, but ratchet-store-mongodb does
       NOT land in the test war's WEB-INF/lib under non-mongodb profiles —
-      otherwise both MongoJobStoreImpl and MysqlJobStoreImpl ship together and
+      otherwise both MongoJobStoreImpl and SqlJobStoreImpl ship together and
       Weld trips WELD-001409 on every JobCrudStore injection (Payara/strict;
       WildFly happens to tolerate it). The mongodb profile re-declares the
       dependency at default scope so it ships with the war when active.
@@ -1591,6 +1591,12 @@
         <dependency>
           <groupId>run.ratchet</groupId>
           <artifactId>ratchet-store-postgresql</artifactId>
+        </dependency>
+        <!-- Only the mixed-dialect client fixture packages this additional store into its WAR/EAR. -->
+        <dependency>
+          <groupId>run.ratchet</groupId>
+          <artifactId>ratchet-store-mysql</artifactId>
+          <scope>test</scope>
         </dependency>
         <!-- Test-jar carries PostgresqlDialectTestSupport (ServiceLoader-discovered by the testsuite). -->
         <dependency>

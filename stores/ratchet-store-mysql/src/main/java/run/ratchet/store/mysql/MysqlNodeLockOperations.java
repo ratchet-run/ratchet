@@ -29,10 +29,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
-import run.ratchet.store.spi.LockStore;
-import run.ratchet.store.spi.NodeStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class MysqlNodeLockOperations implements NodeStore, LockStore {
+final class MysqlNodeLockOperations implements SqlOperations.NodeLocks {
 
   private static final int MAX_INACTIVE_NODES = 1000;
 
@@ -45,7 +44,7 @@ final class MysqlNodeLockOperations implements NodeStore, LockStore {
   @Override
   public boolean tryLock(String name, Duration ttl, String nodeId) {
     /*
-     * MysqlJobStoreImpl runs both statements in one REQUIRES_NEW transaction. The no-op
+     * SqlJobStoreImpl runs both statements in one REQUIRES_NEW transaction. The no-op
      * upsert takes an exclusive record lock even when another node owns the lease. Only
      * the conditional UPDATE decides ownership; upsert counts depend on CLIENT_FOUND_ROWS.
      */

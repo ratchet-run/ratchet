@@ -292,7 +292,7 @@ public class ModuleHygieneArchitectureTest {
               "run.ratchet.store.sqlserver..")
           .should()
           .dependOnClassesThat()
-          .resideInAPackage("run.ratchet.store.sql..");
+          .resideInAPackage("run.ratchet.store.sql");
 
   @ArchTest
   static final ArchRule sharedSqlIsIndependentOfStoreImplementations =
