@@ -36,6 +36,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 /**
@@ -166,10 +167,8 @@ class SqlserverBoostedClaimRcsiOffTest {
     }
   }
 
-  private static SqlserverJobStoreImpl store(EntityManager em) {
-    var store = new SqlserverJobStoreImpl(() -> em, mock(MetricsCollector.class), OPTIONS);
-    store.checkIsolationLevel();
-    return store;
+  private static SqlJobStore store(EntityManager em) {
+    return SqlserverJobStoreFactory.create(em, OPTIONS, mock(MetricsCollector.class));
   }
 
   private static void closeSession(EntityManager em) {

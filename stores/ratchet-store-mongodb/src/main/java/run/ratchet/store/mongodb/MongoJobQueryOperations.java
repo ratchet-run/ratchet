@@ -30,6 +30,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_TYPE;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
 
 import com.mongodb.client.ClientSession;
 import java.time.Instant;
@@ -347,7 +348,7 @@ final class MongoJobQueryOperations {
   // ── Sort builders ────────────────────────────────────────────────────────
 
   List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
-    int safeLimit = Math.min(limit, MAX_LIMIT);
+    int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     boolean archive = useArchive(filter);
     if (offset > OFFSET_WARNING_THRESHOLD && (filter == null || filter.cursor() == null)) {
       log.warnf(

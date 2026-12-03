@@ -120,7 +120,7 @@ final class OracleJobStatusTransitions {
 
   JobStatus transitionFromPausedAtomic(UUID id) {
     /*
-     * Transaction contract: OracleJobStoreImpl calls this through REQUIRED, so the SELECT ... FOR
+     * Transaction contract: SqlJobStoreImpl calls this through REQUIRED, so the SELECT ... FOR
      * UPDATE lock spans the following UPDATE.
      */
     try {

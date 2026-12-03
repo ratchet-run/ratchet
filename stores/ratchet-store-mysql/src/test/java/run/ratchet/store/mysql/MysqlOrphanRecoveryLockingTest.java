@@ -34,6 +34,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 class MysqlOrphanRecoveryLockingTest {
   private final MysqlTestFixture fixture = new MysqlTestFixture();
@@ -49,11 +50,8 @@ class MysqlOrphanRecoveryLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-mysql-tck", props);
   }
 
-  private MysqlJobStoreImpl store(EntityManager em) {
-    var store =
-        new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em) {
+    return MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
   }
 
   @AfterEach
@@ -205,7 +203,7 @@ class MysqlOrphanRecoveryLockingTest {
     }
   }
 
-  private UUID runningJob(MysqlJobStoreImpl store, String owner, Instant pickedAt) {
+  private UUID runningJob(SqlJobStore store, String owner, Instant pickedAt) {
     var job = store.create(fixture.newPendingJob());
     job.setStatus(JobStatus.RUNNING);
     job.setPickedBy(owner);

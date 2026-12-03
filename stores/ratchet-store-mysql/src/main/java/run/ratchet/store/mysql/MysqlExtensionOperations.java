@@ -32,6 +32,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
@@ -45,7 +46,7 @@ import run.ratchet.store.util.RowValues;
  * state} column holds a ciphertext frame bound to {@code (job_id, namespace)}; otherwise plaintext
  * with {@code encrypted_state = FALSE}.
  */
-final class MysqlExtensionOperations implements JobPropertyStore, JobStateStore {
+final class MysqlExtensionOperations implements SqlOperations.Extensions {
 
   private final MysqlStoreContext ctx;
 
@@ -231,7 +232,7 @@ final class MysqlExtensionOperations implements JobPropertyStore, JobStateStore 
     }
   }
 
-  StateWriteResult writeClaimState(
+  public StateWriteResult writeClaimState(
       UUID jobId, String namespace, String initialState, Integer expectedVersion) {
     Optional<Boolean> encryptedPayload = encryptedPayloadForClaimStateWrite(jobId);
     if (encryptedPayload.isEmpty()) {

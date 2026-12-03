@@ -17,6 +17,7 @@ package run.ratchet.ri.cdi.internal;
 
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -50,6 +51,7 @@ import run.ratchet.spi.ExecutorProvider;
  * recurring scheduler.
  */
 class DefaultRatchetLifecycleDeferredStartTest {
+  private final RatchetOptions options = spy(quietOptions());
   private final ExecutorProvider executors = executorProviderWithScheduler();
 
   @AfterEach
@@ -66,6 +68,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
 
     lifecycle.onStartup(new Object());
 
+    verifyNoInteractions(options);
     verifyNoInteractions(poller);
     verifyNoInteractions(recurringScheduler);
   }
@@ -113,6 +116,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
       var order = inOrder(executors, poller);
       order.verify(executors).initializeApplicationClassLoader(application);
       order.verify(poller).init();
+      verify(options).shutdownTimeout();
       verify(executors, times(1)).initializeApplicationClassLoader(application);
     } finally {
       Thread.currentThread().setContextClassLoader(previous);
@@ -137,7 +141,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
         () -> "test-node",
         mock(NodeLiveness.class),
         mock(DrainController.class),
-        quietOptions(),
+        options,
         mock(JobExecutionCoordinator.class),
         mock(ClusterCoordinator.class));
   }

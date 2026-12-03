@@ -82,8 +82,7 @@ class MysqlNativeQuerySpacesTest {
         var em = emf.createEntityManager();
         var observer = fixture.openConnection()) {
       var store =
-          new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-      store.checkIsolationLevel();
+          MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
 
       var tx = em.getTransaction();
       try {
@@ -148,9 +147,8 @@ class MysqlNativeQuerySpacesTest {
     try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
         var writer = emf.createEntityManager()) {
       var store =
-          new MysqlJobStoreImpl(
-              () -> writer, mock(MetricsCollector.class), RatchetOptions.defaults());
-      store.checkIsolationLevel();
+          MysqlJobStoreFactory.create(
+              writer, RatchetOptions.defaults(), mock(MetricsCollector.class));
       var tx = writer.getTransaction();
       try {
         tx.begin();

@@ -213,6 +213,7 @@ final class MysqlJobCountOperations {
 
   double getRetryRateStats(Instant since) {
     Timestamp sinceTs = Timestamp.from(since);
+    // The floating-point literal makes division independent of div_precision_increment.
     // language=MySQL
     String sql =
         """
@@ -220,7 +221,7 @@ final class MysqlJobCountOperations {
           ((SELECT COUNT(*) FROM scheduler_job_queue
               WHERE attempts > 0 AND updated_at >= ?)
            + (SELECT COUNT(*) FROM scheduler_job
-              WHERE total_attempts > 0 AND terminated_at >= ?))
+              WHERE total_attempts > 0 AND terminated_at >= ?)) * 1e0
           / NULLIF(
             ((SELECT COUNT(*) FROM scheduler_job_queue WHERE updated_at >= ?)
              + (SELECT COUNT(*) FROM scheduler_job

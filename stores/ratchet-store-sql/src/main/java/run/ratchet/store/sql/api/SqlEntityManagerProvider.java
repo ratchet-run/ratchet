@@ -13,16 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.sqlserver;
+package run.ratchet.store.sql.api;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
 
-/** Default SQL Server EntityManager provider using the deployment's unnamed persistence context. */
+/** Default SQL EntityManager provider using the deployment's unnamed persistence context. */
 @ApplicationScoped
-class SqlserverEntityManagerProvider implements RatchetEntityManagerProvider {
+class SqlEntityManagerProvider implements RatchetEntityManagerProvider {
 
   @PersistenceContext private EntityManager em;
 

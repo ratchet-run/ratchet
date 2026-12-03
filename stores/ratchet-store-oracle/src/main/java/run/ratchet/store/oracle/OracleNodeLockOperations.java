@@ -30,10 +30,9 @@ import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.LockStore;
-import run.ratchet.store.spi.NodeStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class OracleNodeLockOperations implements NodeStore, LockStore {
+final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
 
   private static final int MAX_INACTIVE_NODES = 1000;
 
@@ -46,8 +45,8 @@ final class OracleNodeLockOperations implements NodeStore, LockStore {
   @Override
   public boolean tryLock(String name, Duration ttl, String nodeId) {
     /*
-     * Transaction contract: OracleJobStoreImpl invokes this under REQUIRED, keeping the UPDATE and
-     * fallback INSERT IGNORE in one transaction. The INSERT row count still decides the race.
+     * SqlJobStoreImpl runs the UPDATE and fallback INSERT in the same REQUIRES_NEW transaction.
+     * The INSERT row count still decides the race.
      */
     try {
       requireLockName(name);

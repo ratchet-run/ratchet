@@ -28,9 +28,9 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class PostgresqlTagOperations implements TagStore {
+final class PostgresqlTagOperations implements SqlOperations.Tags {
 
   private static final int MAX_TAG_HYDRATION_IDS = 250;
   private static final int INSERT_TAG_BATCH_SIZE = 250;
@@ -99,7 +99,7 @@ final class PostgresqlTagOperations implements TagStore {
   }
 
   @SuppressWarnings("unchecked")
-  List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
+  public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // language=PostgreSQL
       String sql =

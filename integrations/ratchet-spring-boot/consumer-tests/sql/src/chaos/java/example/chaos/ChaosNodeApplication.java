@@ -49,6 +49,7 @@ import run.ratchet.api.event.JobDlqEvent;
 import run.ratchet.api.exception.AttemptSupersededException;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.consumer.chaos.DbClock;
+import run.ratchet.ri.core.internal.OrphanRecoveryTimer;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
@@ -157,11 +158,23 @@ public class ChaosNodeApplication {
     private final JobSchedulerService scheduler;
     private final Worker worker;
     private final JdbcTemplate jdbc;
+    private final OrphanRecoveryTimer orphanRecovery;
 
-    Control(JobSchedulerService scheduler, Worker worker, JdbcTemplate jdbc) {
+    Control(
+        JobSchedulerService scheduler,
+        Worker worker,
+        JdbcTemplate jdbc,
+        OrphanRecoveryTimer orphanRecovery) {
       this.scheduler = scheduler;
       this.worker = worker;
       this.jdbc = jdbc;
+      this.orphanRecovery = orphanRecovery;
+    }
+
+    /** Run the real recovery scan without racing the fault controller's process stop. */
+    @PostMapping("/recover-orphans")
+    public void recoverOrphans() {
+      orphanRecovery.recoverNow();
     }
 
     @PostMapping("/submit")

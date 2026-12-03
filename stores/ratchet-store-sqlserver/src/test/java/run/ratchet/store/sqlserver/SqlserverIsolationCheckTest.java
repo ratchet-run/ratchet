@@ -51,7 +51,7 @@ class SqlserverIsolationCheckTest {
   void setUp() {
     em = mock(EntityManager.class);
     probe = mock(Query.class);
-    when(em.createNativeQuery(SqlserverJobStoreImpl.STARTUP_PROBE_SQL)).thenReturn(probe);
+    when(em.createNativeQuery(SqlserverSqlDialectProvider.STARTUP_PROBE_SQL)).thenReturn(probe);
     when(probe.getSingleResult()).thenReturn(new Object[] {"read committed", "off"});
   }
 
@@ -59,8 +59,7 @@ class SqlserverIsolationCheckTest {
   void rcsiOffFailsWithRemediation() {
     IsolationCheckFailedException failure =
         assertThrows(
-            IsolationCheckFailedException.class,
-            () -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+            IsolationCheckFailedException.class, () -> initialize(IsolationCheckMode.FAIL));
 
     assertRcsiRemediation(failure.getMessage());
   }
@@ -68,7 +67,7 @@ class SqlserverIsolationCheckTest {
   @Test
   void rcsiOffWarnsAndContinues() {
     try (LogCapture logs = new LogCapture()) {
-      assertDoesNotThrow(() -> store(IsolationCheckMode.WARN).checkIsolationLevel());
+      assertDoesNotThrow(() -> initialize(IsolationCheckMode.WARN));
 
       List<LogRecord> warnings =
           logs.records.stream().filter(r -> r.getLevel().equals(Level.WARNING)).toList();
@@ -79,7 +78,7 @@ class SqlserverIsolationCheckTest {
 
   @Test
   void disableSkipsProbe() {
-    store(IsolationCheckMode.DISABLE).checkIsolationLevel();
+    initialize(IsolationCheckMode.DISABLE);
 
     verify(em, never()).createNativeQuery(anyString());
   }
@@ -88,7 +87,7 @@ class SqlserverIsolationCheckTest {
   void throwingProbeLogsDetectionFailureAndContinues() {
     when(probe.getSingleResult()).thenThrow(new PersistenceException("probe unavailable"));
     try (LogCapture logs = new LogCapture()) {
-      assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+      assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
 
       assertTrue(
           logs.records.stream()
@@ -106,7 +105,7 @@ class SqlserverIsolationCheckTest {
   void rcsiOnPassesWithSupportedIsolation() {
     when(probe.getSingleResult()).thenReturn(new Object[] {"read committed", "on"});
 
-    assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+    assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
 
     verify(probe).getSingleResult();
   }
@@ -115,7 +114,7 @@ class SqlserverIsolationCheckTest {
   void startupUsesExactlyOneNativeQuery() {
     when(probe.getSingleResult()).thenReturn(new Object[] {"read committed", "on"});
 
-    store(IsolationCheckMode.FAIL).checkIsolationLevel();
+    initialize(IsolationCheckMode.FAIL);
 
     // OpenLiberty leaks a JTA transaction when this @PostConstruct runs two native queries.
     verify(em, times(1)).createNativeQuery(anyString());
@@ -128,8 +127,7 @@ class SqlserverIsolationCheckTest {
 
     IsolationCheckFailedException failure =
         assertThrows(
-            IsolationCheckFailedException.class,
-            () -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+            IsolationCheckFailedException.class, () -> initialize(IsolationCheckMode.FAIL));
 
     assertTrue(failure.getMessage().contains("SQL Server session isolation is 'serializable'"));
     assertTrue(failure.getMessage().contains("Clear any connection-pool isolation override"));
@@ -139,7 +137,7 @@ class SqlserverIsolationCheckTest {
   void nullProbeLogsDetectionFailureAndContinues() {
     when(probe.getSingleResult()).thenReturn(null);
     try (LogCapture logs = new LogCapture()) {
-      assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+      assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
 
       assertTrue(
           logs.records.stream()
@@ -158,8 +156,7 @@ class SqlserverIsolationCheckTest {
 
     IsolationCheckFailedException failure =
         assertThrows(
-            IsolationCheckFailedException.class,
-            () -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+            IsolationCheckFailedException.class, () -> initialize(IsolationCheckMode.FAIL));
 
     assertRcsiRemediation(failure.getMessage());
   }
@@ -168,36 +165,36 @@ class SqlserverIsolationCheckTest {
   void nullRcsiSkipsOnlyRcsiCheck() {
     when(probe.getSingleResult()).thenReturn(new Object[] {"read committed", null});
 
-    assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+    assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
   }
 
   @Test
   void illegalStateProbeFailureIsSkipped() {
     when(probe.getSingleResult()).thenThrow(new IllegalStateException("probe unavailable"));
 
-    assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+    assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
   }
 
   @Test
   void queryCreationFailureIsSkipped() {
-    when(em.createNativeQuery(SqlserverJobStoreImpl.STARTUP_PROBE_SQL))
+    when(em.createNativeQuery(SqlserverSqlDialectProvider.STARTUP_PROBE_SQL))
         .thenThrow(new PersistenceException("probe unavailable"));
 
-    assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+    assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
   }
 
   @Test
   void normalizesBothValues() {
     when(probe.getSingleResult()).thenReturn(new Object[] {" READ-COMMITTED ", " ON "});
 
-    assertDoesNotThrow(() -> store(IsolationCheckMode.FAIL).checkIsolationLevel());
+    assertDoesNotThrow(() -> initialize(IsolationCheckMode.FAIL));
   }
 
   @Test
   void warnsOnBothUnsupportedValues() {
     when(probe.getSingleResult()).thenReturn(new Object[] {"serializable", "off"});
     try (LogCapture logs = new LogCapture()) {
-      assertDoesNotThrow(() -> store(IsolationCheckMode.WARN).checkIsolationLevel());
+      assertDoesNotThrow(() -> initialize(IsolationCheckMode.WARN));
 
       List<LogRecord> warnings =
           logs.records.stream().filter(r -> r.getLevel().equals(Level.WARNING)).toList();
@@ -232,11 +229,11 @@ class SqlserverIsolationCheckTest {
     verify(probe).getSingleResult();
   }
 
-  private SqlserverJobStoreImpl store(IsolationCheckMode mode) {
-    return new SqlserverJobStoreImpl(
-        () -> em,
-        mock(MetricsCollector.class),
-        RatchetOptions.builder().store(s -> s.isolationCheckMode(mode)).build());
+  private void initialize(IsolationCheckMode mode) {
+    SqlserverJobStoreFactory.create(
+        em,
+        RatchetOptions.builder().store(s -> s.isolationCheckMode(mode)).build(),
+        mock(MetricsCollector.class));
   }
 
   private static void assertRcsiRemediation(String message) {
