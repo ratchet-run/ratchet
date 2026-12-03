@@ -44,8 +44,8 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   @Override
   public boolean tryLock(String name, Duration ttl, String nodeId) {
     /*
-     * Transaction contract: SqlJobStoreImpl invokes this under REQUIRED, keeping the UPDATE and
-     * fallback INSERT IGNORE in one transaction. The INSERT row count still decides the race.
+     * SqlJobStoreImpl runs the UPDATE and fallback INSERT in the same REQUIRES_NEW transaction.
+     * The INSERT row count still decides the race.
      */
     try {
       requireLockName(name);
