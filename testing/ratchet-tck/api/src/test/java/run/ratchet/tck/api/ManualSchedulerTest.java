@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 class ManualSchedulerTest {
   private final ManualScheduler scheduler = new ManualScheduler(Instant.EPOCH);
@@ -61,6 +62,94 @@ class ManualSchedulerTest {
     assertFalse(scheduler.await(latch, MILLISECONDS.toNanos(3)));
     assertTrue(scheduler.await(latch, MILLISECONDS.toNanos(20)));
     assertEquals(MILLISECONDS.toNanos(4), scheduler.nanoTime());
+  }
+
+  @Test
+  void sleepThrowsWhenScheduledWorkInterruptsTheCaller() {
+    scheduler.schedule(() -> Thread.currentThread().interrupt(), 1, MILLISECONDS);
+    var later = scheduler.schedule(() -> {}, 2, MILLISECONDS);
+
+    assertWaitInterrupted(() -> scheduler.sleep(20));
+
+    assertEquals(MILLISECONDS.toNanos(1), scheduler.nanoTime());
+    assertFalse(later.isDone());
+    scheduler.advance(Duration.ofMillis(1));
+    assertTrue(later.isDone());
+  }
+
+  @Test
+  void awaitThrowsWhenScheduledWorkInterruptsAsItOpensTheLatch() {
+    var latch = new CountDownLatch(1);
+    scheduler.schedule(
+        () -> {
+          latch.countDown();
+          Thread.currentThread().interrupt();
+        },
+        1,
+        MILLISECONDS);
+
+    assertWaitInterrupted(() -> scheduler.await(latch, MILLISECONDS.toNanos(20)));
+
+    assertEquals(0, latch.getCount());
+    assertEquals(MILLISECONDS.toNanos(1), scheduler.nanoTime());
+  }
+
+  @Test
+  void awaitTerminationThrowsWhenTheFinalTaskInterruptsTheCaller() {
+    scheduler.schedule(() -> Thread.currentThread().interrupt(), 1, MILLISECONDS);
+    scheduler.shutdown();
+
+    assertWaitInterrupted(() -> scheduler.awaitTermination(20, MILLISECONDS));
+
+    assertTrue(scheduler.isTerminated());
+    assertEquals(MILLISECONDS.toNanos(1), scheduler.nanoTime());
+  }
+
+  @Test
+  void advanceContinuesWhenScheduledWorkInterruptsTheCaller() {
+    scheduler.schedule(() -> Thread.currentThread().interrupt(), 1, MILLISECONDS);
+    var later = scheduler.schedule(() -> {}, 2, MILLISECONDS);
+    try {
+      scheduler.advance(Duration.ofMillis(5));
+
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertTrue(later.isDone());
+      assertEquals(MILLISECONDS.toNanos(5), scheduler.nanoTime());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void advanceKeepsItsOriginalDeadlineWhenAPeriodicTaskMovesTheClock() {
+    List<Long> starts = new ArrayList<>();
+    scheduler.scheduleAtFixedRate(
+        () -> {
+          starts.add(scheduler.nanoTime());
+          scheduler.advance(Duration.ofMillis(10));
+        },
+        1,
+        6,
+        MILLISECONDS);
+
+    scheduler.advance(Duration.ofMillis(5));
+
+    assertEquals(List.of(MILLISECONDS.toNanos(1)), starts);
+    assertEquals(MILLISECONDS.toNanos(11), scheduler.nanoTime());
+
+    scheduler.advance(Duration.ZERO);
+
+    assertEquals(List.of(MILLISECONDS.toNanos(1), MILLISECONDS.toNanos(11)), starts);
+    assertEquals(MILLISECONDS.toNanos(21), scheduler.nanoTime());
+  }
+
+  private static void assertWaitInterrupted(Executable wait) {
+    try {
+      assertThrows(InterruptedException.class, wait);
+      assertFalse(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   @Test

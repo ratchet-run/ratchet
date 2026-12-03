@@ -60,21 +60,42 @@ public final class ManualScheduler extends AbstractExecutorService
     return Duration.between(origin, clock.instant()).toNanos();
   }
 
+  /**
+   * Runs work due by the deadline computed at entry. If a task advances the clock beyond that
+   * deadline, work still queued with later deadlines waits for a subsequent advance.
+   */
   public void advance(Duration by) {
-    if (by.isNegative()) throw new IllegalArgumentException("Time cannot move backwards");
-    advanceUntil(Math.addExact(nanoTime(), by.toNanos()), () -> false);
+    advanceUntil(deadlineAfter(by), () -> false);
   }
 
   /** Advances through scheduled work instead of sleeping the test thread. */
   public void sleep(long millis) throws InterruptedException {
-    if (Thread.interrupted()) throw new InterruptedException();
-    advance(Duration.ofMillis(millis));
+    checkInterrupted();
+    advanceInterruptibly(deadlineAfter(Duration.ofMillis(millis)), () -> false);
   }
 
   /** Runs until the latch opens or the timeout elapses on the manual clock. */
   public boolean await(CountDownLatch latch, long nanos) throws InterruptedException {
+    checkInterrupted();
+    return advanceInterruptibly(
+        Math.addExact(nanoTime(), Math.max(0, nanos)), () -> latch.getCount() == 0);
+  }
+
+  private long deadlineAfter(Duration by) {
+    if (by.isNegative()) throw new IllegalArgumentException("Time cannot move backwards");
+    return Math.addExact(nanoTime(), by.toNanos());
+  }
+
+  private boolean advanceInterruptibly(long target, BooleanSupplier done)
+      throws InterruptedException {
+    boolean completed =
+        advanceUntil(target, () -> Thread.currentThread().isInterrupted() || done.getAsBoolean());
+    checkInterrupted();
+    return completed;
+  }
+
+  private static void checkInterrupted() throws InterruptedException {
     if (Thread.interrupted()) throw new InterruptedException();
-    return advanceUntil(Math.addExact(nanoTime(), Math.max(0, nanos)), () -> latch.getCount() == 0);
   }
 
   private boolean advanceUntil(long target, BooleanSupplier done) {
@@ -160,8 +181,8 @@ public final class ManualScheduler extends AbstractExecutorService
 
   @Override
   public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
-    if (Thread.interrupted()) throw new InterruptedException();
-    return advanceUntil(
+    checkInterrupted();
+    return advanceInterruptibly(
         Math.addExact(nanoTime(), Math.max(0, unit.toNanos(timeout))), this::isTerminated);
   }
 
