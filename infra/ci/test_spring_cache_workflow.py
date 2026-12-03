@@ -29,7 +29,9 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         for lane in ('consumer', 'runtime', 'micrometer'):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
-                primary, shared = [s for s in steps if s.startswith('uses: actions/cache/restore')]
+                restores = [s for s in steps if 'uses: actions/cache/restore' in s]
+                self.assertEqual(len(restores), 3 if lane == 'consumer' else 2)
+                primary, shared = restores[:2]
                 # Each prefix must pin the requested Boot BOM. A different mode
                 # at the same version can still seed the Micrometer lane.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
@@ -57,7 +59,13 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
                     stage = next(s for s in steps if s.startswith('name: Stage Spring Boot artifacts'))
                     verify = next(s for s in steps if s.startswith('name: Verify independent Boot consumer'))
-                    expected_order = (primary, shared, move, purge, stage, formatter, verify, cleanup, save)
+                    last_resort = restores[2]
+                    self.assertEqual(setting(last_resort, 'if'), "steps.m2.outputs.cache-matched-key == '' && "
+                                     "steps.shared-m2.outputs.cache-matched-key == ''")
+                    self.assertEqual(setting(last_resort, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
+                    self.assertEqual(setting(last_resort, 'restore-keys'), 'm2-spring-boot-consumer-${{ runner.os }}-')
+                    self.assertEqual(setting(last_resort, 'path'), setting(primary, 'path'))
+                    expected_order = (primary, shared, move, last_resort, purge, stage, formatter, verify, cleanup, save)
                     order = [steps.index(s) for s in expected_order]
                     self.assertEqual(order, sorted(order))
                 self.assertEqual(setting(save, 'if'), writer_guard)

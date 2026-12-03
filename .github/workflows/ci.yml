@@ -814,6 +814,13 @@ jobs:
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
         run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"
+      - name: Restore another Boot version as a last resort
+        if: steps.m2.outputs.cache-matched-key == '' && steps.shared-m2.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-staged-repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
+          restore-keys: m2-spring-boot-consumer-${{ runner.os }}-
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"
