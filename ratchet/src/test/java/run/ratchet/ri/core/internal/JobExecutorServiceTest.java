@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -57,8 +58,11 @@ import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.ExecutionResult;
+import run.ratchet.ri.core.JobStateManager;
+import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
@@ -312,6 +316,70 @@ class JobExecutorServiceTest {
     queued.getValue().run();
     verify(pool).releasePermit(JobExecutionType.SINGLE);
     assertTrue(service.awaitIdle(Duration.ZERO));
+  }
+
+  @Test
+  void shutdownLetsAnAcceptedJobFinishBeforeResettingClaims() throws Exception {
+    CountDownLatch bodyStarted = new CountDownLatch(1);
+    CountDownLatch finishBody = new CountDownLatch(1);
+    CountDownLatch drainStarted = new CountDownLatch(1);
+    RetryBufferDrainer drainer = mock(RetryBufferDrainer.class);
+    JobStateManager state = mock(JobStateManager.class);
+    JobExecutionCoordinator coordinator =
+        new JobExecutionCoordinator(
+            mock(JobSubmissionService.class), state, drainer, service, mock(JobStateFlusher.class));
+    doAnswer(
+            invocation -> {
+              drainStarted.countDown();
+              return null;
+            })
+        .when(drainer)
+        .shutdown();
+    when(poolRegistry.pool(any())).thenReturn(pool);
+    when(pool.getExecutor()).thenReturn(jobExecutor);
+    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+
+    ExecutorService workers = Executors.newSingleThreadExecutor();
+    ExecutorService shutdown = Executors.newSingleThreadExecutor();
+    doAnswer(
+            invocation -> {
+              workers.execute(invocation.getArgument(0));
+              return null;
+            })
+        .when(jobExecutor)
+        .execute(any(Runnable.class));
+    try {
+      ExecutionResult result =
+          invokeExecute(
+              () -> {
+                bodyStarted.countDown();
+                assertTrue(finishBody.await(5, TimeUnit.SECONDS));
+                return null;
+              },
+              new AtomicReference<>());
+      assertFalse(result.isRejected());
+      assertTrue(bodyStarted.await(5, TimeUnit.SECONDS));
+      assertFalse(service.awaitIdle(Duration.ZERO));
+      when(state.resetRunningJobsForNode())
+          .thenAnswer(
+              invocation -> {
+                assertTrue(result.future().isDone());
+                assertFalse(result.future().isCancelled());
+                return 0;
+              });
+
+      Future<?> stopping = shutdown.submit(() -> coordinator.shutdown(Duration.ofSeconds(5)));
+      assertTrue(drainStarted.await(5, TimeUnit.SECONDS));
+      finishBody.countDown();
+
+      stopping.get(5, TimeUnit.SECONDS);
+      result.future().get(5, TimeUnit.SECONDS);
+      verify(state).resetRunningJobsForNode();
+    } finally {
+      finishBody.countDown();
+      shutdown.shutdownNow();
+      workers.shutdownNow();
+    }
   }
 
   @Test

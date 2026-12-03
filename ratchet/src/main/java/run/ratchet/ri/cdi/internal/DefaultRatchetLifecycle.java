@@ -186,6 +186,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
               if (lifecycleHooks != null) lifecycleHooks.destroy(hook);
             },
             () -> {});
+    runtime.setShutdownTimeout(options.shutdownTimeout());
   }
 
   void onStartup(

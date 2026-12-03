@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import run.ratchet.api.internal.NodeIdNormalizer;
+import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.spi.CallerPrincipalResolver;
 import run.ratchet.spi.internal.TagNormalizer;
 
@@ -47,6 +48,7 @@ public class RatchetOptions {
 
   private final PollingOptions polling;
   private final ExecutionOptions execution;
+  private final Duration shutdownTimeout;
   private final NodeOptions node;
   private final RecurringOptions recurring;
   private final RetryBufferOptions retryBuffer;
@@ -70,6 +72,7 @@ public class RatchetOptions {
   protected RatchetOptions() {
     this.polling = null;
     this.execution = null;
+    this.shutdownTimeout = null;
     this.node = null;
     this.recurring = null;
     this.retryBuffer = null;
@@ -114,7 +117,8 @@ public class RatchetOptions {
         circuitBreaker,
         encryption,
         /* callerPrincipalResolver */ null,
-        new EventOptions(false));
+        new EventOptions(false),
+        RatchetConfigKeys.SHUTDOWN_TIMEOUT.defaultValue());
   }
 
   private RatchetOptions(
@@ -132,9 +136,11 @@ public class RatchetOptions {
       CircuitBreakerOptions circuitBreaker,
       EncryptionOptions encryption,
       CallerPrincipalResolver callerPrincipalResolver,
-      EventOptions events) {
+      EventOptions events,
+      Duration shutdownTimeout) {
     this.polling = Objects.requireNonNull(polling, "polling must not be null");
     this.execution = Objects.requireNonNull(execution, "execution must not be null");
+    this.shutdownTimeout = shutdownTimeout;
     this.node = Objects.requireNonNull(node, "node must not be null");
     this.recurring = Objects.requireNonNull(recurring, "recurring must not be null");
     this.retryBuffer = Objects.requireNonNull(retryBuffer, "retryBuffer must not be null");
@@ -195,6 +201,8 @@ public class RatchetOptions {
     builder.execution.releaseThreads = execution.releaseThreads();
     builder.execution.virtualExecutorJndi = execution.virtualExecutorJndi();
     builder.execution.virtualCounterAccounting = execution.virtualCounterAccounting();
+
+    builder.shutdownTimeout = shutdownTimeout;
 
     builder.node.nodeId = node.nodeId();
     builder.node.heartbeatIntervalSeconds = node.heartbeatIntervalSeconds();
@@ -382,6 +390,11 @@ public class RatchetOptions {
     return execution;
   }
 
+  /** Returns the CDI shutdown drain timeout. Zero skips waiting for accepted work. */
+  public Duration shutdownTimeout() {
+    return shutdownTimeout;
+  }
+
   /** Returns the node configuration. */
   public NodeOptions node() {
     return node;
@@ -486,7 +499,8 @@ public class RatchetOptions {
         circuitBreaker,
         encryption,
         resolver,
-        events);
+        events,
+        shutdownTimeout);
   }
 
   public enum IsolationCheckMode {
@@ -979,6 +993,7 @@ public class RatchetOptions {
 
     private final PollingBuilder polling = new PollingBuilder();
     private final ExecutionBuilder execution = new ExecutionBuilder();
+    private Duration shutdownTimeout = RatchetConfigKeys.SHUTDOWN_TIMEOUT.defaultValue();
     private final NodeBuilder node = new NodeBuilder();
     private final RecurringBuilder recurring = new RecurringBuilder();
     private final RetryBufferBuilder retryBuffer = new RetryBufferBuilder();
@@ -1001,6 +1016,12 @@ public class RatchetOptions {
 
     public Builder execution(Consumer<ExecutionBuilder> customizer) {
       customizer.accept(execution);
+      return this;
+    }
+
+    /** Sets the CDI shutdown drain timeout. Zero skips waiting for accepted work. */
+    public Builder shutdownTimeout(Duration shutdownTimeout) {
+      this.shutdownTimeout = RatchetConfigKeys.validateShutdownTimeout(shutdownTimeout);
       return this;
     }
 
@@ -1091,7 +1112,8 @@ public class RatchetOptions {
           circuitBreaker.build(),
           encryption.build(),
           callerPrincipalResolver,
-          events.build());
+          events.build(),
+          shutdownTimeout);
     }
   }
 
