@@ -17,6 +17,7 @@ package run.ratchet.store.postgresql;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -92,7 +93,8 @@ final class PostgresqlJobCountOperations {
         SELECT COUNT(*) FROM scheduler_job_queue
         WHERE status = 'PENDING' AND scheduled_time <= ?
         """;
-    return ctx.countByNative(sql, Timestamp.from(now));
+    // Floor the bind so PostgreSQL's microsecond rounding cannot include a later row.
+    return ctx.countByNative(sql, Timestamp.from(now.truncatedTo(ChronoUnit.MICROS)));
   }
 
   long countStuckJobs(Instant stuckThreshold) {
