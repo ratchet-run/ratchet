@@ -238,6 +238,12 @@ DDL, not a datasource.
 | `virtualThreadLimit(String, int)` | unset | Backpressure limit for virtual-thread execution |
 | `rateLimitPerMinute(String, int)` | unset | Per-execution-type rate limit |
 
+### CDI shutdown
+
+During application shutdown, Ratchet stops polling and gives accepted jobs up to 30 seconds (`PT30S`) to finish. If jobs are still running when the drain ends, Ratchet releases their claims and requests cancellation.
+
+Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT` to an ISO-8601 duration such as `PT10S`. For a programmatic producer, use `RatchetOptions.builder().shutdownTimeout(Duration.ofSeconds(10))`. Use `PT0S` to skip the wait and proceed directly to shutdown cleanup. Spring Boot and Micronaut use their own `ratchet.shutdown-timeout` property.
+
 ### Node and store
 
 | Builder method | Default | Description |
