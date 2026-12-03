@@ -509,6 +509,7 @@ class RatchetExecutionConfiguration {
       SingletonLeaseService leases,
       ErrorSanitizer sanitizer,
       PreExecutionValidator validationFacade,
+      RetryPolicy retryPolicy,
       JobPayloadInvoker payloadInvoker,
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade) {
@@ -536,7 +537,9 @@ class RatchetExecutionConfiguration {
             clock,
             sanitizer),
         options.timeout().signalTimeoutLeaseTtlSeconds(),
-        options.events().durable());
+        options.events().durable(),
+        retryPolicy,
+        validationFacade::shouldNotRetry);
   }
 
   @Bean(destroyMethod = "")
