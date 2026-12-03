@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.sql.SqlOperations;
@@ -61,7 +62,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
     String sql =
         """
         MERGE scheduler_job_properties AS t
-        USING (VALUES (?, ?, ?)) AS s(job_id, property_key, value)
+        USING (VALUES (?, ?, CONVERT(NVARCHAR(MAX), ?))) AS s(job_id, property_key, value)
           ON t.job_id = s.job_id AND t.property_key = s.property_key
         WHEN MATCHED THEN UPDATE SET t.value = s.value
         WHEN NOT MATCHED THEN INSERT (job_id, property_key, value)
@@ -71,7 +72,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         .createNativeQuery(sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(2, key)
-        .setParameter(3, value)
+        .setParameter(3, SqlserverPropertyValue.parameter(value))
         .executeUpdate();
   }
 
