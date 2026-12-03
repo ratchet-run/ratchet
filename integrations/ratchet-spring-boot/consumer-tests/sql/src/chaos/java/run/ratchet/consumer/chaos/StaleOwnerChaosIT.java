@@ -48,14 +48,7 @@ class StaleOwnerChaosIT {
         }
         Thread.sleep(50);
       }
-      cluster.node((owner + 1) % cluster.nodes().size()).post("/recover-orphans");
-      // B reaching its body proves orphan recovery reset and redelivered the same job.
-      var b =
-          cluster.gates.awaitHit(
-              "body",
-              job,
-              incarnation -> !incarnation.equals(a.incarnation()),
-              Duration.ofNanos(recoveryDeadline - System.nanoTime()));
+      var b = recoverReplacement(cluster, a, owner, recoveryDeadline);
       cluster.resume(owner);
       cluster.gates.release(a.hitId());
       long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
@@ -88,5 +81,30 @@ class StaleOwnerChaosIT {
       assertEquals(
           "true", current.get(0).currentAttempt(), "New owner must observe its live claim");
     }
+  }
+
+  private static Gates.Hit recoverReplacement(
+      ChaosCluster cluster, Gates.Hit original, int owner, long deadline) throws Exception {
+    int nodeCount = cluster.nodes().size();
+    int offset = 1;
+    long remaining;
+    while ((remaining = deadline - System.nanoTime()) > 0) {
+      // A successful POST can mean the scan skipped a held lease. Wait for the actual new owner.
+      cluster
+          .node((owner + offset) % nodeCount)
+          .post(
+              "/recover-orphans",
+              Duration.ofNanos(Math.min(remaining, TimeUnit.SECONDS.toNanos(20))));
+      var replacement =
+          cluster.gates.pollHit(
+              "body",
+              original.jobId(),
+              incarnation -> !incarnation.equals(original.incarnation()),
+              Duration.ofNanos(
+                  Math.min(deadline - System.nanoTime(), TimeUnit.SECONDS.toNanos(1))));
+      if (replacement.isPresent()) return replacement.orElseThrow();
+      offset = offset % (nodeCount - 1) + 1;
+    }
+    throw new AssertionError("No replacement worker reached the body gate: " + original.jobId());
   }
 }
