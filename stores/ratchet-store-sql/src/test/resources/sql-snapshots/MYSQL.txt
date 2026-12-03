@@ -1,0 +1,87 @@
+SQL [SELECT status, version, scheduled_time, attempts, claim_seq FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT status, version, scheduled_time, attempts, claim_seq FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE]
+1 = byte[]:27abcdef987654328102030405060708
+SQL [SELECT total_items, completed_items, failed_items, completion_processed FROM scheduler_batch WHERE batch_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [UPDATE scheduler_job_queue SET attempts = ?, version = version + 1 WHERE job_id = ?]
+1 = Integer:2
+2 = byte[]:1076543298abcdef8123456789abcdef
+SQL [UPDATE scheduler_job SET completion_token = ? WHERE job_id = ?]
+1 = byte[]:27abcdef987654328102030405060708
+2 = byte[]:1076543298abcdef8123456789abcdef
+SQL [UPDATE scheduler_job_queue SET status = ?, scheduled_time = ?, job_type = ?, version = version + 1, updated_at = NOW(3) WHERE job_id = ?]
+1 = String:PENDING
+2 = Timestamp:2026-01-02T03:04:10.123456Z
+3 = String:CHAIN_STEP
+4 = byte[]:27abcdef987654328102030405060708
+SQL [UPDATE scheduler_job
+SET job_type = ?, row_version = row_version + 1
+WHERE job_id = ?
+]
+1 = String:CHAIN_STEP
+2 = byte[]:27abcdef987654328102030405060708
+SQL [INSERT INTO scheduler_event_outbox
+  (event_id, event_type, job_id, business_key, recurring_master_id, job_type,
+   priority, node_id, event_ts, execution_time_ms, error_message, retry_attempt, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+]
+1 = byte[]:27abcdef987654328102030405060708
+2 = String:JOB_COMPLETED
+3 = byte[]:1076543298abcdef8123456789abcdef
+4 = String:business
+5 = null
+6 = null
+7 = null
+8 = String:node
+9 = Timestamp:2026-01-02T03:04:05.123456Z
+10 = Long:15
+11 = null
+12 = Integer:1
+13 = Timestamp:2026-01-02T03:04:05.123456Z
+SQL [SELECT status, claim_seq FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT status, claim_seq FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT terminal_status, claim_seq, canceled_claim_seq FROM scheduler_job WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT job_id FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT terminal_status, claim_seq, completion_token FROM scheduler_job WHERE job_id = ? FOR UPDATE]
+1 = byte[]:1076543298abcdef8123456789abcdef
+SQL [INSERT INTO scheduler_event_outbox
+  (event_id, event_type, job_id, business_key, recurring_master_id, job_type,
+   priority, node_id, event_ts, execution_time_ms, error_message, retry_attempt, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+]
+1 = byte[]:27abcdef987654328102030405060708
+2 = String:JOB_FAILED
+3 = byte[]:1076543298abcdef8123456789abcdef
+4 = null
+5 = byte[]:27abcdef987654328102030405060708
+6 = null
+7 = null
+8 = null
+9 = Timestamp:2026-01-02T03:04:05.123456Z
+10 = null
+11 = String:error
+12 = Integer:2
+13 = Timestamp:2026-01-02T03:04:05.123456Z
+SQL [DELETE FROM scheduler_event_outbox WHERE event_id IN (?, ?)]
+1 = byte[]:27abcdef987654328102030405060708
+2 = byte[]:1076543298abcdef8123456789abcdef
+SQL [SELECT event_id, event_type, job_id, business_key, recurring_master_id, job_type,
+       priority, node_id, event_ts, execution_time_ms, error_message, retry_attempt, created_at
+FROM scheduler_event_outbox
+WHERE created_at < ?
+ORDER BY created_at, event_id
+]
+1 = Timestamp:2026-01-02T03:04:05.123456Z
+maxResults = 15
+SQL [INSERT INTO scheduler_idempotency_key (idempotency_key, original_job_id, reserved_at) VALUES (?, ?, ?),(?, ?, ?)]
+1 = String:a
+2 = byte[]:1076543298abcdef8123456789abcdef
+3 = Timestamp:2026-01-02T03:04:05.123456Z
+4 = String:b
+5 = byte[]:27abcdef987654328102030405060708
+6 = Timestamp:2026-01-02T03:04:05.123456Z

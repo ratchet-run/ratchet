@@ -1323,10 +1323,22 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-${{ runner.os }}-
+            m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-
+            m2-micronaut-native-v2-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete native v2 miss,
+      # restore shared dependencies at the main warmer's path before moving them.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Seed the native repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-micronaut-native-repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"
@@ -1357,6 +1369,14 @@ jobs:
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-micronaut-native-repository" native
+      # Either native lane's cache can serve as the other lane's fallback.
+      # Resolve the versions managed by the MN5 MySQL consumer before saving either one.
+      - name: Warm managed dependencies for the Micronaut 5 native MySQL consumer
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        run: >-
+          bash infra/ci/warm-micronaut5-mysql.sh
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository"
+          -Pnative -Dgoogle-java-format.version=1.35.0
       - name: Keep Ratchet artifacts out of the saved cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"

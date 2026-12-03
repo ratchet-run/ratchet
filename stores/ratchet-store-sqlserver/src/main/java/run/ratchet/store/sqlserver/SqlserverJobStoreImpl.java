@@ -77,6 +77,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlEventOutbox;
 import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -151,8 +152,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(
-        em, jobId, claimSeq, true, UuidByteArrayConverter::toBytes);
+    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, SqlDialectCodec.SQLSERVER);
   }
 
   @Override
@@ -169,8 +169,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(
-        em, jobId, expectedClaimSeq, true, UuidByteArrayConverter::toBytes)) {
+    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, SqlDialectCodec.SQLSERVER)) {
       return StateWriteResult.SUPERSEDED;
     }
     return extensions.writeClaimState(jobId, namespace, state, expectedVersion);
@@ -466,7 +465,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, true, UuidByteArrayConverter::toBytes);
+        em, jobId, status, claimSeq, commitToken, SqlDialectCodec.SQLSERVER);
   }
 
   @Override
@@ -476,8 +475,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
         this,
         this,
         plan,
-        SqlJobCompletion.Dialect.SQLSERVER,
-        UuidByteArrayConverter::toBytes,
+        SqlDialectCodec.SQLSERVER,
         dependency ->
             em.createNativeQuery(
                     """
@@ -1259,7 +1257,7 @@ class SqlserverJobStoreImpl implements SqlserverJobStore {
 
   @Override
   public int deleteEvents(Collection<UUID> eventIds) {
-    return SqlEventOutbox.delete(em, eventIds, UuidByteArrayConverter::toBytes);
+    return SqlEventOutbox.delete(em, eventIds, SqlDialectCodec.SQLSERVER);
   }
 
   // ---------- JobStateStore delegates ----------
