@@ -26,7 +26,7 @@ def setting(step, name):
 class SpringCacheWorkflowTest(unittest.TestCase):
     def test_shared_fallback_runs_after_same_boot_cache_misses(self):
         warmer = next(s for s in job_steps('cache-warm') if s.startswith('uses: actions/cache/restore'))
-        for lane in ('runtime', 'micrometer'):
+        for lane in ('consumer', 'runtime', 'micrometer'):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
                 primary, shared = [s for s in steps if s.startswith('uses: actions/cache/restore')]
@@ -47,8 +47,20 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
                 cleanup = next(s for s in steps if s.startswith('name: Keep Ratchet artifacts out'))
                 self.assertEqual(setting(save, 'if'), setting(cleanup, 'if'))
-                self.assertEqual(setting(save, 'if'), "github.event_name == 'push' && "
-                                 "github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'")
+                writer_guard = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                                "steps.m2.outputs.cache-hit != 'true'")
+                if lane == 'consumer':
+                    writer_guard += (" && matrix.store == 'postgresql' && matrix.java == 21"
+                                     " && matrix.provider == 'default'")
+                    formatter = next(s for s in steps if s.startswith('name: Warm Spring consumer formatting'))
+                    self.assertEqual(setting(formatter, 'if'), writer_guard)
+                    purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
+                    stage = next(s for s in steps if s.startswith('name: Stage Spring Boot artifacts'))
+                    verify = next(s for s in steps if s.startswith('name: Verify independent Boot consumer'))
+                    expected_order = (primary, shared, move, purge, stage, formatter, verify, cleanup, save)
+                    order = [steps.index(s) for s in expected_order]
+                    self.assertEqual(order, sorted(order))
+                self.assertEqual(setting(save, 'if'), writer_guard)
 
     def test_chaos_uses_shared_cache_only_after_both_chaos_prefixes_miss(self):
         steps = job_steps('chaos')
@@ -96,7 +108,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         ])
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
-        for job, lane in (('spring-boot-runtime', 'runtime'), ('spring-boot-micrometer', 'micrometer'),
+        for job, lane in (('spring-boot-consumer', 'staged'), ('spring-boot-runtime', 'runtime'),
+                          ('spring-boot-micrometer', 'micrometer'),
                           ('chaos', 'chaos')):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
