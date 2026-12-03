@@ -132,7 +132,7 @@ class SqlEventOutboxTest {
   @Test
   void emptyDeleteDoesNotContactDatabase() {
     var em = mock(EntityManager.class);
-    assertEquals(0, SqlEventOutbox.delete(em, List.of(), id -> id));
+    assertEquals(0, SqlEventOutbox.delete(em, List.of(), SqlDialectCodec.POSTGRESQL));
     verifyNoInteractions(em);
   }
 
@@ -140,7 +140,9 @@ class SqlEventOutboxTest {
   void invalidBoundsAreRejectedBeforeDatabaseCalls() {
     var em = mock(EntityManager.class);
     List<UUID> ids = IntStream.range(0, 501).mapToObj(i -> UUID.randomUUID()).toList();
-    assertThrows(IllegalArgumentException.class, () -> SqlEventOutbox.delete(em, ids, id -> id));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SqlEventOutbox.delete(em, ids, SqlDialectCodec.POSTGRESQL));
     assertThrows(IllegalArgumentException.class, () -> SqlEventOutbox.find(em, Instant.now(), 0));
     verifyNoInteractions(em);
   }

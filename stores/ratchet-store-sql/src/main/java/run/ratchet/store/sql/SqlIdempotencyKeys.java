@@ -13,15 +13,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.util.RowValues;
 
 /** Permanent key reservations; callers must join the job creation transaction. */
 public final class SqlIdempotencyKeys {
@@ -42,33 +42,14 @@ public final class SqlIdempotencyKeys {
   }
 
   public static void reserve(
-      AbstractSqlStoreContext ctx,
-      List<JobEntity> jobs,
-      Timestamp now,
-      Function<UUID, Object> encodeId,
-      boolean oracle) {
+      AbstractSqlStoreContext ctx, List<JobEntity> jobs, Timestamp now, SqlDialectCodec dialect) {
     for (int start = 0; start < jobs.size(); start += 500) {
       List<JobEntity> chunk = jobs.subList(start, Math.min(start + 500, jobs.size()));
-      StringBuilder sql =
-          new StringBuilder(
-              oracle
-                  ? "INSERT ALL "
-                  : "INSERT INTO scheduler_idempotency_key (idempotency_key, original_job_id, reserved_at) VALUES ");
-      for (int n = 0; n < chunk.size(); n++) {
-        if (oracle)
-          sql.append(
-              "INTO scheduler_idempotency_key (idempotency_key, original_job_id, reserved_at) VALUES (?, ?, ?) ");
-        else {
-          if (n > 0) sql.append(",");
-          sql.append("(?, ?, ?)");
-        }
-      }
-      if (oracle) sql.append("SELECT 1 FROM dual");
-      var query = ctx.em().createNativeQuery(sql.toString());
+      var query = ctx.em().createNativeQuery(dialect.reservationInsert(chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         query.setParameter(parameter++, job.getIdempotencyKey());
-        query.setParameter(parameter++, encodeId.apply(job.getId()));
+        query.setParameter(parameter++, dialect.uuid(job.getId()));
         query.setParameter(parameter++, now);
       }
       query.executeUpdate();

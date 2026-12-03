@@ -46,6 +46,7 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
@@ -606,7 +607,7 @@ final class PostgresqlAuxiliaryOperations
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     try {
       return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, id -> id);
+          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.POSTGRESQL::uuid);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }

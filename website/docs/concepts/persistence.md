@@ -32,6 +32,13 @@ deliver a signal to an existing wait that contains a control character, use its 
 with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
 preserves embedded control characters in historical keys.
 
+New node IDs also reject ISO control characters. Set a control-free ID before upgrading a
+node whose configured ID contains one, including when a custom provider supplies the ID.
+The new ID registers a separate node. Orphan recovery can read the old heartbeat, release
+its holds and clean up that node when its grace period expires. In a rolling deployment,
+listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
+a blank configuration property supplies no explicit ID and the default provider generates one.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database

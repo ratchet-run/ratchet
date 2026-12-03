@@ -39,6 +39,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
@@ -126,7 +127,7 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, UuidByteArrayConverter::toBytes);
+      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.SQLSERVER::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
@@ -448,14 +449,14 @@ final class SqlserverRecurringJobOperations implements RecurringJobStore {
         limit,
         offset,
         RecurringSqlQuery.Dialect.SQLSERVER,
-        UuidByteArrayConverter::toBytes,
+        SqlDialectCodec.SQLSERVER::uuid,
         SqlserverRecurringJobOperations::hydrate);
   }
 
   @Override
   public long countRecurring(JobFilter filter) {
     return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.SQLSERVER, UuidByteArrayConverter::toBytes);
+        ctx.em(), filter, RecurringSqlQuery.Dialect.SQLSERVER, SqlDialectCodec.SQLSERVER::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {

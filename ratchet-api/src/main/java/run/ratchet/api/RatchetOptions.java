@@ -1345,6 +1345,7 @@ public class RatchetOptions {
     }
 
     public NodeBuilder nodeId(String nodeId) {
+      KeyRule.NODE_ID.rejectControls(nodeId);
       this.nodeId = requireText("nodeId", nodeId);
       return this;
     }

@@ -98,6 +98,25 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void retainedControlBearingNodeCanBeReadAndCleanedByExactOwner() {
+    String old = "old\tnode";
+    String other = "oldnode";
+    var ttl = Duration.ofMinutes(5);
+    store().upsertHeartbeat(old, Instant.now().minusSeconds(120));
+    store().upsertHeartbeat(other, Instant.now());
+    assertEquals(old, store().findNodeById(old).orElseThrow().getId());
+    assertEquals(other, store().findNodeById(other).orElseThrow().getId());
+    assertTrue(lockStore().tryLock("lease", ttl, old));
+    lockStore().unlock("lease", other);
+    assertFalse(lockStore().tryLock("lease", ttl, other));
+    lockStore().unlock("lease", old);
+    assertTrue(lockStore().tryLock("lease", ttl, other));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(old)));
+    assertTrue(store().findNodeById(old).isEmpty());
+    assertTrue(store().findNodeById(other).isPresent());
+  }
+
+  @Test
   void signalWriteAndDeliveryUseTheTrimmedKey() {
     var signals = signalStore();
     var waiting = newPendingJob();

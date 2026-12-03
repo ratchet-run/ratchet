@@ -1839,7 +1839,7 @@ public class JobTask implements Callable<Void> {
     job.setAttempts(attempt);
     logIfTimeout(ex);
 
-    boolean retry = attempt <= job.getMaxRetries() && retryPolicy.shouldRetry(attempt, ex);
+    boolean retry = AttemptRetryRule.allows(retryPolicy, job.getMaxRetries(), attempt, ex);
     if (retry) {
       try {
         retry = batchAllowsRetry();
@@ -2001,7 +2001,7 @@ public class JobTask implements Callable<Void> {
         snapshot.setAttempts(charged);
         if (state.scheduled == null) {
           boolean retry =
-              state.accepted || (charged <= maxRetries && policy.shouldRetry(charged, failure));
+              state.accepted || AttemptRetryRule.allows(policy, maxRetries, charged, failure);
           if (!retry) {
             state.forcedFailure =
                 forcedFailureFinisher(
@@ -2019,14 +2019,8 @@ public class JobTask implements Callable<Void> {
                     });
           } else {
             state.accepted = true;
-            Duration delay =
-                Objects.requireNonNull(
-                    policy.getDelay(charged),
-                    "RetryPolicy.getDelay must not return null (attempt=" + charged + ")");
             long backoff =
-                delay.isZero()
-                    ? BackoffPolicyHandler.computeDelay(backoffPolicy, backoffParam, charged)
-                    : delay.toMillis();
+                AttemptRetryRule.delayMillis(policy, backoffPolicy, backoffParam, charged);
             state.scheduled = failureInstant.plusMillis(backoff);
           }
         }
@@ -3117,15 +3111,9 @@ public class JobTask implements Callable<Void> {
     Instant timestamp;
     Instant newScheduledTime;
     try {
-      Duration policyDelay =
-          Objects.requireNonNull(
-              retryPolicy.getDelay(attempt),
-              "RetryPolicy.getDelay must not return null (attempt=" + attempt + ")");
       backoff =
-          policyDelay.isZero()
-              ? BackoffPolicyHandler.computeDelay(
-                  job.getBackoffPolicy(), job.getBackoffParamMs(), attempt)
-              : policyDelay.toMillis();
+          AttemptRetryRule.delayMillis(
+              retryPolicy, job.getBackoffPolicy(), job.getBackoffParamMs(), attempt);
       timestamp = effective().instant();
       newScheduledTime = timestamp.plusMillis(backoff);
     } catch (RuntimeException failure) {
