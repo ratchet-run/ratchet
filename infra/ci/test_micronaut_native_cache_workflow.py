@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import call, patch
+
+from affected_lanes import MICRONAUT_VERSIONS
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
@@ -20,6 +24,21 @@ def setting(step, name):
 
 
 class MicronautNativeCacheWorkflowTest(unittest.TestCase):
+    @patch("subprocess.run")
+    def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
+        steps = job_steps("cache-warm")
+        warm = [step for step in steps if "run: python3 infra/ci/warm_micronaut_models.py" in step]
+        self.assertEqual(len(warm), 1, "the shared cache must warm the Micronaut consumer models")
+        save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
+        self.assertEqual(setting(warm[0], "if"), "steps.m2.outputs.cache-hit != 'true'")
+        self.assertLess(steps.index(warm[0]), steps.index(save))
+        runpy.run_module("warm_micronaut_models", run_name="__main__")
+        self.assertEqual(run.call_args_list, [
+            call(["mvn", "-B", "-ntp", "-N", "-f", "integrations/ratchet-micronaut/consumer-tests/pom.xml",
+                  "-P" + lane, "-Denforcer.skip=true", "validate"], check=True)
+            for lane, _ in MICRONAUT_VERSIONS
+        ])
+
     def test_shared_cache_only_seeds_a_complete_native_miss(self):
         steps = job_steps("micronaut-native")
         native, shared = [step for step in steps if step.startswith("uses: actions/cache/restore")]

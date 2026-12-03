@@ -75,6 +75,9 @@ jobs:
       - name: Warm Spring consumer BOMs
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_spring_models.py
+      - name: Warm Micronaut consumer BOMs
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_micronaut_models.py
       - name: Resolve the surefire test provider
         # A run that matches no tests returns before surefire resolves its JUnit Platform
         # provider, so run one fast test that needs no containers.
@@ -179,7 +182,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: cache-key
         env:
-          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
         run: echo "key=$M2_SHARED_KEY" >> "$GITHUB_OUTPUT"
       - name: Select affected lanes
         id: select
@@ -207,7 +210,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -245,7 +248,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -314,7 +317,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -340,7 +343,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -441,7 +444,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -557,7 +560,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -612,7 +615,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -906,7 +909,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -982,7 +985,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1170,7 +1173,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1334,7 +1337,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the native repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''

@@ -324,17 +324,19 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
-    def test_shared_maven_cache_keys_include_the_version_inventory_and_spring_model_warmer(self):
+    def test_shared_maven_cache_keys_include_the_version_inventory_and_model_warmers(self):
         keys = {}
         workflows = REPO / '.github/workflows'
         for workflow in workflows.glob('*.yml'):
             for number, line in enumerate(workflow.read_text().splitlines(), 1):
-                if line.strip().startswith('key: m2-shared-'):
-                    keys[f'{workflow.name}:{number}'] = line.strip()
+                setting = line.strip()
+                if setting.startswith(('key: m2-shared-', 'M2_SHARED_KEY: m2-shared-')):
+                    keys[f'{workflow.name}:{number}'] = setting.split(': ', 1)[1]
         self.assertTrue(keys)
         self.assertEqual(len(set(keys.values())), 1, keys)
         key = next(iter(keys.values()))
-        for path in ("**/pom.xml", "infra/ci/affected_lanes.py", "infra/ci/warm_spring_models.py"):
+        for path in ("**/pom.xml", "infra/ci/affected_lanes.py", "infra/ci/warm_spring_models.py",
+                     "infra/ci/warm_micronaut_models.py"):
             self.assertIn(f"'{path}'", key)
 
     def test_published_compatibility_cache_matches_staged_jars(self):
