@@ -39,6 +39,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.query.internal.SqlserverPropertyFilter;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -655,17 +656,12 @@ final class SqlserverJobQueryOperations {
     if (propertyFilters == null || propertyFilters.isEmpty()) {
       return;
     }
-    // One EXISTS per key (AND across keys); IN over the allowed values, served by the
-    // (property_key, value) index on scheduler_job_properties.
     for (Map.Entry<String, Set<String>> entry : propertyFilters.entrySet()) {
       and(
           where,
-          "EXISTS (SELECT 1 FROM scheduler_job_properties p"
-              + " WHERE p.job_id = c.job_id AND p.property_key = ? AND p.value IN ("
-              + placeholders(entry.getValue().size())
-              + "))");
-      params.add(entry.getKey());
+          "c.job_id IN (" + SqlserverPropertyFilter.matchingJobIds(entry.getValue().size()) + ")");
       params.addAll(entry.getValue());
+      params.add(entry.getKey());
     }
   }
 
