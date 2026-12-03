@@ -15,7 +15,7 @@ exclude:
       - testing/ratchet-testsuite/src/main/java/run/ratchet/testsuite/app
       - stores/ratchet-store-core/src/main/java/run/ratchet/store/converter
       # This helper borrows the store context's EntityManager; the caller owns its lifecycle.
-      - stores/ratchet-store-core/src/main/java/run/ratchet/store/util/SqlIdempotencyKeys.java
+      - stores/ratchet-store-sql/src/main/java/run/ratchet/store/sql/SqlIdempotencyKeys.java
       # ExecutorService is used as a test resource
       - testing/ratchet-tck/util/src/main/java/run/ratchet/tck/util/ConcurrentTestRunner.java
       # Jsonb is held as an application-scoped serializer and closed in @PreDestroy.
@@ -35,17 +35,14 @@ exclude:
       - ratchet/src/main/java/run/ratchet/ri/core
       - ratchet/src/main/java/run/ratchet/ri/resilience
       - ratchet/src/main/java/run/ratchet/ri/security
-      - stores/ratchet-store-mysql/src/main/java/run/ratchet/store/mysql/MysqlJobStoreImpl.java
-      - stores/ratchet-store-postgresql/src/main/java/run/ratchet/store/postgresql/PostgresqlJobStoreImpl.java
-      - stores/ratchet-store-oracle/src/main/java/run/ratchet/store/oracle/OracleJobStoreImpl.java
-      - stores/ratchet-store-sqlserver/src/main/java/run/ratchet/store/sqlserver/SqlserverJobStoreImpl.java
+      - stores/ratchet-store-sql/src/main/java/run/ratchet/store/sql/api/SqlJobStoreImpl.java
 
   - name: SqlSourceToSinkFlow
     paths:
       # SQL text here is assembled from bundled migrations, fixed dialect templates, or enum-backed
       # query-builder fragments; runtime values are still bound through parameters.
       - stores/ratchet-store-core/src/main/java/run/ratchet/store/migration/SchemaMigrator.java
-      - stores/ratchet-store-core/src/main/java/run/ratchet/store/util/IsolationCheck.java
+      - stores/ratchet-store-sql/src/main/java/run/ratchet/store/sql/IsolationCheck.java
       - stores/ratchet-store-mysql/src/main/java/run/ratchet/store/mysql/MysqlJobQueryOperations.java
       - stores/ratchet-store-postgresql/src/main/java/run/ratchet/store/postgresql/PostgresqlJobQueryOperations.java
       - stores/ratchet-store-postgresql/src/main/java/run/ratchet/store/postgresql/PostgresqlStoreContext.java

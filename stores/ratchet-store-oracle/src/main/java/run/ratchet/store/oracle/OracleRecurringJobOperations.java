@@ -41,6 +41,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
@@ -163,7 +164,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, UuidRawConverter::toBytes);
+      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.ORACLE::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
@@ -499,14 +500,14 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
         limit,
         offset,
         RecurringSqlQuery.Dialect.ORACLE,
-        UuidRawConverter::toBytes,
+        SqlDialectCodec.ORACLE::uuid,
         OracleRecurringJobOperations::hydrate);
   }
 
   @Override
   public long countRecurring(JobFilter filter) {
     return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.ORACLE, UuidRawConverter::toBytes);
+        ctx.em(), filter, RecurringSqlQuery.Dialect.ORACLE, SqlDialectCodec.ORACLE::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {

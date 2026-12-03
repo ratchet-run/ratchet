@@ -43,6 +43,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 class MysqlResourcePermitLockingTest {
   private final MysqlTestFixture fixture = new MysqlTestFixture();
@@ -58,11 +59,8 @@ class MysqlResourcePermitLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-mysql-tck", props);
   }
 
-  private MysqlJobStoreImpl store(EntityManager em) {
-    var store =
-        new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em) {
+    return MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
   }
 
   @AfterEach

@@ -18,23 +18,44 @@ package run.ratchet.consumer.chaos;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class StaleOwnerChaosIT {
+  private static final Duration ORPHAN_GRACE = Duration.ofSeconds(3);
+
   @Test
   void staleIncarnationCannotCommitNewOwnersJob() throws Exception {
-    try (var cluster = new ChaosCluster()) {
+    // Leave periodic scans outside this scenario. Stopping an entire JVM during a scan
+    // can freeze an uncommitted database lease write even after the logical lease expires.
+    try (var cluster =
+        new ChaosCluster(
+            3,
+            Map.of(
+                "ratchet.node.orphan-grace-seconds", ORPHAN_GRACE.toSeconds(),
+                "ratchet.node.orphan-scan-interval-seconds", Duration.ofMinutes(5).toSeconds()))) {
       String job = cluster.submitGated("stale-owner", 0, 0, "body", 2);
       var a = cluster.gates.awaitHit("body", job, incarnation -> true, Duration.ofSeconds(30));
       int owner = cluster.index(a.incarnation());
       cluster.stop(owner);
+      long recoveryDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+      long staleAt = cluster.clock.now() + TimeUnit.NANOSECONDS.toMicros(ORPHAN_GRACE.toNanos());
+      while (cluster.clock.now() <= staleAt) {
+        if (System.nanoTime() >= recoveryDeadline) {
+          throw new AssertionError(
+              "Database clock did not pass the stopped owner's heartbeat grace");
+        }
+        Thread.sleep(50);
+      }
+      cluster.node((owner + 1) % cluster.nodes().size()).post("/recover-orphans");
       // B reaching its body proves orphan recovery reset and redelivered the same job.
       var b =
           cluster.gates.awaitHit(
               "body",
               job,
               incarnation -> !incarnation.equals(a.incarnation()),
-              Duration.ofSeconds(60));
+              Duration.ofNanos(recoveryDeadline - System.nanoTime()));
       cluster.resume(owner);
       cluster.gates.release(a.hitId());
       long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();

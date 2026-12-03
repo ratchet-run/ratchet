@@ -19,6 +19,7 @@ module run.ratchet.store.mongodb {
   requires jakarta.annotation;
   requires jakarta.cdi;
   requires jakarta.inject;
+  requires jakarta.json;
   requires org.jboss.logging;
   requires org.mongodb.bson;
   requires org.mongodb.driver.core;

@@ -26,6 +26,19 @@ their width in Java. Existing tag, lock, signal and execution-target inputs can 
 with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
 
+New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
+a tab or newline at either end. Other surrounding Unicode whitespace is still stripped. To
+deliver a signal to an existing wait that contains a control character, use its original key
+with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
+preserves embedded control characters in historical keys.
+
+New node IDs also reject ISO control characters. Set a control-free ID before upgrading a
+node whose configured ID contains one, including when a custom provider supplies the ID.
+The new ID registers a separate node. Orphan recovery can read the old heartbeat, release
+its holds and clean up that node when its grace period expires. In a rolling deployment,
+listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
+a blank configuration property supplies no explicit ID and the default provider generates one.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database

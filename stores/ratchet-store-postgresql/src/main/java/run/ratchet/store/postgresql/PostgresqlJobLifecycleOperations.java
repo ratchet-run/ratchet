@@ -21,13 +21,10 @@ import java.util.UUID;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
-import run.ratchet.store.spi.JobBatchStatusStore;
-import run.ratchet.store.spi.JobPauseStore;
-import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.BulkRetryFilters;
 
-final class PostgresqlJobLifecycleOperations
-    implements JobBatchStatusStore, JobRetryStore, JobPauseStore {
+final class PostgresqlJobLifecycleOperations implements SqlOperations.Lifecycle {
 
   private final PostgresqlJobStatusTransitions transitions;
   private final PostgresqlJobTerminalOperations terminals;

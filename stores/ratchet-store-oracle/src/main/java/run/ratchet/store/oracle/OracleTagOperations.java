@@ -25,12 +25,14 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
-import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.util.RowValues;
 
-final class OracleTagOperations implements TagStore {
+final class OracleTagOperations implements SqlOperations.Tags {
 
   private final OracleStoreContext ctx;
 
@@ -103,7 +105,7 @@ final class OracleTagOperations implements TagStore {
     }
   }
 
-  List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
+  public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // ORDER BY job_id makes the "ordered" contract explicit in the query rather than relying on
       // the (tag, job_id) index returning rows in id order, which a plan change could break.
@@ -156,29 +158,41 @@ final class OracleTagOperations implements TagStore {
   @SuppressWarnings("unchecked")
   Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
-      // Oracle requires the JSON_VALUE path to be a literal, not a bind variable (ORA-40454), so
-      // the
-      // path is inlined as a SQL string literal. toJsonFieldPath already escapes the field name for
-      // JSON; single quotes are doubled here to keep the SQL literal safe. JSON_VALUE replaces
-      // MySQL's JSON_UNQUOTE(JSON_EXTRACT(...)), and because Oracle cannot GROUP BY a select-list
-      // alias, the extraction happens in an inline view that the grouping wraps.
+      // Oracle requires a path literal. Escape its JSON property name and then its SQL quotes.
       String pathLiteral = "'" + toJsonFieldPath(paramKey).replace("'", "''") + "'";
+      // Group short values in Oracle. CLOBs cannot be grouped, so carry the IDs of overflow
+      // rows and extract their full values in the same statement snapshot.
       // language=Oracle
       String sql =
-          ("SELECT param_value, COUNT(*) FROM ("
-              + " SELECT JSON_VALUE(j.params, "
-              + pathLiteral
-              + ") AS param_value"
-              + " FROM scheduler_job j"
-              + " JOIN scheduler_job_tag t ON j.job_id = t.job_id"
-              + " WHERE t.tag = ?"
-              + " AND JSON_VALUE(j.params, "
-              + pathLiteral
-              + ") IS NOT NULL)"
-              + " GROUP BY param_value"
-              + " ORDER BY param_value");
-      List<Object[]> rows = ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultList();
-      return toStringCountMap(rows);
+          """
+          WITH matched AS (
+            SELECT j.job_id, JSON_VALUE(j.params, %1$s) AS short_value
+            FROM scheduler_job j
+            JOIN scheduler_job_tag t ON j.job_id = t.job_id
+            WHERE t.tag = ? AND JSON_EXISTS(j.params, %1$s)
+          ), counted AS (
+            SELECT short_value, CASE WHEN short_value IS NULL THEN job_id END AS overflow_id,
+                   COUNT(*) AS value_count
+            FROM matched
+            GROUP BY short_value, CASE WHEN short_value IS NULL THEN job_id END
+          )
+          SELECT c.short_value, JSON_VALUE(j.params, %1$s RETURNING CLOB), c.value_count
+          FROM counted c
+          LEFT JOIN scheduler_job j ON j.job_id = c.overflow_id
+          """
+              .formatted(pathLiteral);
+      Map<String, Long> counts = new TreeMap<>();
+      try (Stream<Object[]> rows =
+          ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultStream()) {
+        rows.forEach(
+            row -> {
+              String value = RowValues.stringOrNull(row[0] != null ? row[0] : row[1]);
+              if (value != null && !value.isBlank()) {
+                counts.merge(value, ((Number) row[2]).longValue(), Long::sum);
+              }
+            });
+      }
+      return counts;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by param for tag", e);
     }
