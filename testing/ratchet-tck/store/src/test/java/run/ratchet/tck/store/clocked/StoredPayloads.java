@@ -34,20 +34,35 @@ record StoredPayloads(String body, String success, String failure) {
 
   static StoredPayloads capture(JobEntity row) {
     boolean active = JobEncryption.activeFor(row);
-    var columns =
-        new StoredPayloads(
-            encode(row, row.getPayload(), ProtectedSurface.PAYLOAD_ARGS, active),
-            encode(row, row.getOnSuccessPayload(), ProtectedSurface.ON_SUCCESS_PAYLOAD, active),
-            encode(row, row.getOnFailurePayload(), ProtectedSurface.ON_FAILURE_PAYLOAD, active));
+    String body = encode(row, row.getPayload(), ProtectedSurface.PAYLOAD_ARGS, active);
     if (row.getPayload() != null) {
       row.setTargetClass(row.getPayload().target());
       row.setMethodName(row.getPayload().method());
     }
+    row.setEncryptedPayload(active);
+    row.setEncryptionKeyId(JobEncryption.keyId(active));
+    return captureMutable(row, body, active);
+  }
+
+  StoredPayloads withSavedFields(JobEntity row, JobEntity previous) {
+    boolean active = JobEncryption.activeFor(row);
+    row.setTargetClass(previous.getTargetClass());
+    row.setMethodName(previous.getMethodName());
+    row.setEncryptedPayload(previous.isEncryptedPayload());
+    row.setEncryptionKeyId(previous.getEncryptionKeyId());
+    return captureMutable(row, body, active);
+  }
+
+  private static StoredPayloads captureMutable(JobEntity row, String body, boolean active) {
+    var columns =
+        new StoredPayloads(
+            body,
+            encode(row, row.getOnSuccessPayload(), ProtectedSurface.ON_SUCCESS_PAYLOAD, active),
+            encode(row, row.getOnFailurePayload(), ProtectedSurface.ON_FAILURE_PAYLOAD, active));
     row.setPayload(null);
     row.setOnSuccessPayload(null);
     row.setOnFailurePayload(null);
     row.setParams(transformParams(row, active, true));
-    row.setEncryptionKeyId(JobEncryption.keyId(active));
     return columns;
   }
 
