@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 0c37ad94a08c3c5a315a7043c3b53b46b071cf4f
+          ref: 01703eed91a0a3ca506afdd99a5e66f5be0cc188
       - id: select
         run: python3 infra/ci/affected_lanes.py --full
 
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 0c37ad94a08c3c5a315a7043c3b53b46b071cf4f
+          ref: 01703eed91a0a3ca506afdd99a5e66f5be0cc188
       - uses: actions/setup-java@v6
         with:
           java-version: '21'
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -120,6 +120,43 @@ jobs:
         # already covers them. The pom ignores -Dsurefire.skip, hence the
         # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
         run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+      - name: Verify transaction and deployment evidence
+        if: matrix.database != 'mongodb'
+        env:
+          SERVER: ${{ matrix.server }}
+          DATABASE: ${{ matrix.database }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("testing/ratchet-testsuite/target/failsafe-reports")
+
+          def require(class_name, methods):
+              report = reports / f"TEST-run.ratchet.testsuite.{class_name}.xml"
+              cases = ET.parse(report).findall("testcase")
+              passed = {
+                  case.attrib["name"].partition("(")[0] for case in cases
+                  if not any(child.tag in {"skipped", "failure", "error"} for child in case)
+              }
+              missing = set(methods) - passed
+              if missing:
+                  raise SystemExit(f"{report.name}: missing passing tests {', '.join(sorted(missing))}")
+              print(f"{report.name}: verified {len(methods)} passing tests")
+
+          require("transaction.SqlStoreTransactionBindingsIT", (
+              "lifecycleCallbackKeepsCallerTransaction",
+              "completionSelfCallsJoinTheOwner",
+              "resolvesEveryStoreMethodInsideRealJtaBoundary",
+              "honorsRollbackExceptionsOnCreateAndCreateOrAdvance",
+          ))
+          if (os.environ["SERVER"], os.environ["DATABASE"]) == ("wildfly-ee11-managed", "postgresql"):
+              require("deployment.MultipleSqlDialectDeploymentsIT", (
+                  "warRejectsBothDialects",
+                  "earRejectsBothDialects",
+              ))
+          PYTHON
       - name: Thread-dump surviving JVMs
         if: failure()
         run: |
