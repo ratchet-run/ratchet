@@ -359,6 +359,66 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
         "Page 1 and Page 2 should not overlap");
   }
 
+  @Test
+  void pagination_returnsLookaheadAtMaximumPageSize() {
+    var jobs = new ArrayList<JobEntity>();
+    UUID anchor = new UUID(0x5041474500000000L, 0);
+    for (int i = 1; i <= 1001; i++) {
+      var job = newPendingJob();
+      job.setId(new UUID(anchor.getMostSignificantBits(), i));
+      job.setCallerPrincipal("page-lookahead");
+      job.setPriority(JobPriority.NORMAL);
+      jobs.add(job);
+    }
+
+    var base =
+        JobFilter.builder()
+            .callerPrincipal("page-lookahead")
+            .sortField(JobQuerySortField.PRIORITY)
+            .sortAscending(true)
+            .build();
+    var noCount = base.toBuilder().skipCount(true).build();
+    var startCursor =
+        new JobQueryCursor(
+                JobQuerySortField.PRIORITY,
+                true,
+                Integer.toString(JobPriority.NORMAL.persistedCode()),
+                anchor)
+            .encode();
+    var keyed = base.toBuilder().cursor(startCursor).build();
+    var expectedIds = jobs.stream().map(JobEntity::getId).toList();
+
+    store().bulkInsert(jobs.subList(0, 1000));
+    assertEquals(1000, queryStore().countJobs(base));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(noCount, 1001, 0)));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(keyed, 1001, 0)));
+
+    store().create(jobs.get(1000));
+    store().insertTags(expectedIds.get(1000), List.of("lookahead-tag"));
+    assertEquals(1001, queryStore().countJobs(base));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(base, 1000, 0)));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(noCount, 1000, 0)));
+    var withLookahead = queryStore().searchJobs(noCount, 1001, 0);
+    assertEquals(expectedIds, ids(withLookahead));
+    assertEquals(List.of("lookahead-tag"), withLookahead.get(1000).getTags());
+    assertEquals(expectedIds, ids(queryStore().searchJobs(keyed, 1001, 0)));
+
+    var tailCursor =
+        new JobQueryCursor(
+                JobQuerySortField.PRIORITY,
+                true,
+                Integer.toString(JobPriority.NORMAL.persistedCode()),
+                expectedIds.get(999))
+            .encode();
+    assertEquals(
+        expectedIds.subList(1000, 1001),
+        ids(queryStore().searchJobs(base.toBuilder().cursor(tailCursor).build(), 1001, 0)));
+  }
+
+  private static List<UUID> ids(List<JobEntity> jobs) {
+    return jobs.stream().map(JobEntity::getId).toList();
+  }
+
   // ── Count ──────────────────────────────────────────────────────────────
 
   @Test
