@@ -43,6 +43,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
@@ -158,7 +159,7 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, UuidByteArrayConverter::toBytes);
+      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.MYSQL::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
@@ -515,14 +516,14 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
         limit,
         offset,
         RecurringSqlQuery.Dialect.MYSQL,
-        UuidByteArrayConverter::toBytes,
+        SqlDialectCodec.MYSQL::uuid,
         MysqlRecurringJobOperations::hydrate);
   }
 
   @Override
   public long countRecurring(JobFilter filter) {
     return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.MYSQL, UuidByteArrayConverter::toBytes);
+        ctx.em(), filter, RecurringSqlQuery.Dialect.MYSQL, SqlDialectCodec.MYSQL::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {
@@ -540,22 +541,22 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
 
   private int archiveAndDeleteChunk(List<UUID> ids, ArchiveReason reason) {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // 1. Insert archive rows from live rows. INSERT IGNORE keeps cancel idempotent under
-    // concurrent cancels for the same id: the loser of the race silently skips the duplicate
-    // archive row, and the DELETE below is naturally idempotent (0 rows affected on a row
-    // someone else already removed).
+    // Lock each live master while checking for an archive of that exact id. A concurrent
+    // cancellation waits for the owner and then finds its live row gone.
     // language=MySQL
     String archiveSql =
-        "INSERT IGNORE INTO scheduler_recurring_job_archive ("
-            + "id, cron_expr, zone_id, payload, on_success_payload, on_failure_payload,"
-            + " business_key, execution_target, created_at, caller_principal, archived_at,"
-            + " archive_reason)"
-            + " SELECT id, cron_expr, zone_id, payload, on_success_payload,"
-            + " on_failure_payload, business_key, execution_target, created_at,"
-            + " caller_principal, NOW(3), ?"
-            + " FROM scheduler_recurring_job WHERE id IN ("
-            + placeholders
-            + ")";
+        """
+        INSERT INTO scheduler_recurring_job_archive (
+          id, cron_expr, zone_id, payload, on_success_payload, on_failure_payload,
+          business_key, execution_target, created_at, caller_principal, archived_at, archive_reason)
+        SELECT r.id, r.cron_expr, r.zone_id, r.payload, r.on_success_payload, r.on_failure_payload,
+               r.business_key, r.execution_target, r.created_at, r.caller_principal, NOW(3), ?
+        FROM scheduler_recurring_job r
+        LEFT JOIN scheduler_recurring_job_archive a ON a.id = r.id
+        WHERE r.id IN (%s) AND a.id IS NULL
+        FOR UPDATE OF r
+        """
+            .formatted(placeholders);
     Query archiveQ = ctx.em().createNativeQuery(archiveSql);
     int p = 1;
     archiveQ.setParameter(p++, reason.name());

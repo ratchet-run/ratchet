@@ -215,6 +215,8 @@ def select(repo_root, paths=None):
         roots, profiles, owned = row_model(lane, row)
         # Unowned stores can only break compilation here; the always-on build compiles the whole reactor.
         ignored = {module for store, module in STORE_MODULES.items() if store not in owned}
+        if owned == {"mongodb"}:
+            ignored.add("stores/ratchet-store-sql")
         return bool((graph.closure(roots, profiles) & changed) - ignored)
 
     for lane, rows in LANES.items():

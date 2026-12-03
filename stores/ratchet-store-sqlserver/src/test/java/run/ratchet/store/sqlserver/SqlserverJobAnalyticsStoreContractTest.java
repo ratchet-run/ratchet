@@ -15,6 +15,11 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
@@ -41,5 +46,21 @@ class SqlserverJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreCo
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Test
+  void taggedParamCountsPreserveCaseAccentsAndTrailingSpace() {
+    String key = "identity\tkey";
+    String tag = "tagged-param-identity";
+    for (String value : List.of("café", "CAFE", "cafe", "café ", "café")) {
+      var job = newPendingJob();
+      job.setParams(Map.of(key, value, "identity key", "unrelated"));
+      job = persist(job);
+      store().insertTags(job.getId(), List.of(tag));
+    }
+
+    assertEquals(
+        Map.of("café", 2L, "CAFE", 1L, "cafe", 1L, "café ", 1L),
+        analyticsStore().countJobsByParamForTag(tag, key));
   }
 }

@@ -74,10 +74,11 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlEventOutbox;
+import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.util.ExtensionValidation;
-import run.ratchet.store.util.IsolationCheck;
-import run.ratchet.store.util.SqlEventOutbox;
-import run.ratchet.store.util.SqlJobCompletion;
 
 /**
  * Package-private Oracle CDI implementation behind the public {@link OracleJobStore} type.
@@ -143,7 +144,7 @@ class OracleJobStoreImpl implements OracleJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, false, UuidRawConverter::toBytes);
+    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, SqlDialectCodec.ORACLE);
   }
 
   @Override
@@ -160,8 +161,7 @@ class OracleJobStoreImpl implements OracleJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(
-        em, jobId, expectedClaimSeq, false, UuidRawConverter::toBytes)) {
+    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, SqlDialectCodec.ORACLE)) {
       return StateWriteResult.SUPERSEDED;
     }
     return extensions.writeClaimState(jobId, namespace, state, expectedVersion);
@@ -457,7 +457,7 @@ class OracleJobStoreImpl implements OracleJobStore {
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, false, UuidRawConverter::toBytes);
+        em, jobId, status, claimSeq, commitToken, SqlDialectCodec.ORACLE);
   }
 
   @Override
@@ -467,8 +467,7 @@ class OracleJobStoreImpl implements OracleJobStore {
         this,
         this,
         plan,
-        SqlJobCompletion.Dialect.ORACLE,
-        UuidRawConverter::toBytes,
+        SqlDialectCodec.ORACLE,
         dependency ->
             em.createNativeQuery(
                     """
@@ -1223,7 +1222,7 @@ class OracleJobStoreImpl implements OracleJobStore {
 
   @Override
   public int deleteEvents(Collection<UUID> eventIds) {
-    return SqlEventOutbox.delete(em, eventIds, UuidRawConverter::toBytes);
+    return SqlEventOutbox.delete(em, eventIds, SqlDialectCodec.ORACLE);
   }
 
   // ---------- JobStateStore delegates ----------

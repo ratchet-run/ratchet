@@ -58,7 +58,7 @@ public interface ResourcePermitStore {
   /**
    * Returns at most {@code limit} distinct resource names that have waiter rows, in ascending
    * order, strictly greater than {@code after} (all names when {@code after} is null). One indexed
-   * read. Transaction attribute: {@code SUPPORTS}.
+   * read. Transaction attribute: {@code REQUIRED}.
    */
   List<String> findResourcesWithWaiters(@Nullable String after, int limit);
 
@@ -170,9 +170,10 @@ public interface ResourcePermitStore {
   /**
    * Reads the retry delay for a resource.
    *
+   * <p>Transaction attribute: {@code REQUIRED}.
+   *
    * @param resource configured resource name to query
    * @return the configured delay, or the store default delay when {@code resource} is unknown
-   *     <p>Transaction attribute: {@code SUPPORTS}.
    */
   int getPermitRetryDelay(String resource);
 

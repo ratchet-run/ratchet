@@ -66,7 +66,8 @@ class InMemoryJobStoreTest {
     store.save(job);
     var claim = store.findById(job.getId()).orElseThrow();
     int baseline = claim.getAttempts();
-    job.setAttempts(baseline + 1);
+    assertEquals(
+        baseline + 1, store.incrementRetryAttempt(job.getId(), claim.getClaimSeq(), baseline));
     for (JobStatus terminal : List.of(JobStatus.SUCCEEDED, JobStatus.FAILED)) {
       var plan =
           new JobCompletionPlan(

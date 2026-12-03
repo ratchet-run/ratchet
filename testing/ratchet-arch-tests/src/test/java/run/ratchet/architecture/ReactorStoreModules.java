@@ -174,7 +174,7 @@ final class ReactorStoreModules {
   record StoreModule(String artifactId, String modulePath, Set<String> productionPackages) {
 
     boolean isImplementation() {
-      return !artifactId.equals("ratchet-store-core");
+      return !artifactId.equals("ratchet-store-core") && !artifactId.equals("ratchet-store-sql");
     }
 
     Set<String> implementationPackageRoots() {
