@@ -169,7 +169,7 @@ class OracleJobDeleteOperationsTest {
     when(em.createNativeQuery(anyString()))
         .thenAnswer(
             invocation -> {
-              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              String sql = invocation.<String>getArgument(0).replaceAll("\\s+", " ").trim();
               assertFalse(
                   sql.contains("scheduler_job_queue"), "DLQ must not lock absent queue keys");
               if (sql.endsWith("ORDER BY job_id FOR UPDATE")) {
