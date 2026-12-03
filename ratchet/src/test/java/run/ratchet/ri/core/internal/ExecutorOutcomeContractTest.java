@@ -39,10 +39,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import jakarta.json.Json;
+import java.io.StringReader;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -422,10 +426,15 @@ public class ExecutorOutcomeContractTest {
     assertEquals(Duration.ofMillis(100).toNanos(), scheduler.nanoTime());
     var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
     verify(store, atLeastOnce()).commitCompletion(plan.capture());
-    assertNotNull(plan.getAllValues().get(0).commitToken());
-    verify(store, atLeastOnce())
+    UUID originalToken = plan.getAllValues().get(0).commitToken();
+    assertNotNull(originalToken);
+    var confirmationTokens = ArgumentCaptor.forClass(UUID.class);
+    // All confirmation reads, including the three that throw, address the original claim.
+    verify(store, times(4)).wasCompletionCommitted(any(), any(), anyLong(), any());
+    verify(store, times(4))
         .wasCompletionCommitted(
-            id, JobStatus.SUCCEEDED, claim.claimSeq(), plan.getAllValues().get(0).commitToken());
+            eq(id), eq(JobStatus.SUCCEEDED), eq(claim.claimSeq()), confirmationTokens.capture());
+    assertEquals(Collections.nCopies(4, originalToken), confirmationTokens.getAllValues());
     if (takeoverWins) {
       assertEquals(0, callbacks.get());
       assertOutcome(
@@ -463,14 +472,23 @@ public class ExecutorOutcomeContractTest {
 
   @Test
   void continuationPersistsCounterAndReleasesWithoutCharging() {
+    record StateKey(UUID jobId, String namespace) {}
+
+    String namespace = "ratchet.continuation";
+    var rows = new HashMap<StateKey, JobStateStore.VersionedState>();
     var state = mock(JobStateStore.class);
-    var stamp = new AtomicReference<String>();
     doReturn(Optional.of(state)).when(store).capability(JobStateStore.class);
-    when(state.initState(any(), eq("ratchet.continuation"), anyString(), anyLong()))
+    when(state.getState(any(), anyString()))
+        .thenAnswer(
+            i -> Optional.ofNullable(rows.get(new StateKey(i.getArgument(0), i.getArgument(1)))));
+    when(state.initState(any(), anyString(), anyString(), anyLong()))
         .thenAnswer(
             i -> {
-              stamp.set(i.getArgument(2));
-              return JobStateStore.StateWriteResult.UPDATED;
+              var key = new StateKey(i.getArgument(0), i.getArgument(1));
+              var row = new JobStateStore.VersionedState(i.getArgument(2), 0);
+              return rows.putIfAbsent(key, row) == null
+                  ? JobStateStore.StateWriteResult.UPDATED
+                  : JobStateStore.StateWriteResult.VERSION_CONFLICT;
             });
     submit(2, () -> JobContext.current().requestContinuation(Duration.ofSeconds(4)));
     runWorker();
@@ -482,7 +500,14 @@ public class ExecutorOutcomeContractTest {
         JobStartedEvent.class);
     assertEquals(
         clock.instant().plusSeconds(4), store.findById(id).orElseThrow().getScheduledTime());
-    assertTrue(stamp.get().contains("\"count\":1"));
+    verify(state).initState(eq(id), eq(namespace), anyString(), eq(claim.claimSeq()));
+    var counter = state.getState(id, namespace).orElseThrow();
+    assertEquals(0, counter.version());
+    try (var reader = Json.createReader(new StringReader(counter.json()))) {
+      var stamp = reader.readObject();
+      assertEquals(1L, stamp.getJsonNumber("count").longValueExact());
+      assertEquals(claim.claimSeq(), stamp.getJsonNumber("claimSeq").longValueExact());
+    }
     assertEquals(0, callbacks.get());
   }
 
