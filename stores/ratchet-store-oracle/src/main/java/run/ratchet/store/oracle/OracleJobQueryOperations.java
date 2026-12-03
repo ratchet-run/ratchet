@@ -41,6 +41,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -58,7 +59,7 @@ import run.ratchet.store.util.RowValues;
  * queue fields). Filters on fields absent from archives exclude the archive branch; see {@link
  * ArchiveSearch#includesArchive(JobFilter)}.
  */
-final class OracleJobQueryOperations {
+final class OracleJobQueryOperations implements SqlOperations.Queries {
 
   private static final Logger log = Logger.getLogger(OracleJobQueryOperations.class);
 
@@ -314,7 +315,7 @@ final class OracleJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     try {
       boolean archive = useArchive(filter);
       int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
@@ -368,7 +369,7 @@ final class OracleJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     try {
       boolean archive = useArchive(filter);
       List<Object> params = new ArrayList<>();

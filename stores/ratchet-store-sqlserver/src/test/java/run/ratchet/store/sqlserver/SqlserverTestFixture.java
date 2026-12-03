@@ -102,10 +102,7 @@ public class SqlserverTestFixture extends JpaContainerFixture {
 
   @Override
   protected JobStore createStore(EntityManager em, MetricsCollector metrics) {
-    SqlserverJobStoreImpl store =
-        new SqlserverJobStoreImpl(() -> em, metrics, RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+    return SqlserverJobStoreFactory.create(em, RatchetOptions.defaults(), metrics);
   }
 
   /** Sets the isolation level on the JDBC connection of the calling thread's transaction. */

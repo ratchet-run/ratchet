@@ -28,9 +28,9 @@ import java.util.stream.Collectors;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
-import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class MysqlTagOperations implements TagStore {
+final class MysqlTagOperations implements SqlOperations.Tags {
 
   private final MysqlStoreContext ctx;
 
@@ -92,7 +92,7 @@ final class MysqlTagOperations implements TagStore {
     }
   }
 
-  List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
+  public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // ORDER BY job_id makes the "ordered" contract explicit in the query rather than relying on
       // the (tag, job_id) index returning rows in id order, which a plan change could break.

@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
@@ -43,7 +44,7 @@ import run.ratchet.store.util.RowValues;
  * state} column holds a ciphertext frame bound to {@code (job_id, namespace)}; otherwise plaintext
  * with {@code encrypted_state = FALSE}.
  */
-final class PostgresqlExtensionOperations implements JobPropertyStore, JobStateStore {
+final class PostgresqlExtensionOperations implements SqlOperations.Extensions {
 
   private final PostgresqlStoreContext ctx;
 
@@ -231,7 +232,7 @@ final class PostgresqlExtensionOperations implements JobPropertyStore, JobStateS
     }
   }
 
-  StateWriteResult writeClaimState(
+  public StateWriteResult writeClaimState(
       UUID jobId, String namespace, String initialState, Integer expectedVersion) {
     Optional<Boolean> encryptedPayload = encryptedPayload(jobId);
     if (encryptedPayload.isEmpty()) {

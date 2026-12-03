@@ -36,6 +36,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 class MysqlBatchSweepLockingTest {
   private final MysqlTestFixture fixture = new MysqlTestFixture();
@@ -51,11 +52,8 @@ class MysqlBatchSweepLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-mysql-tck", props);
   }
 
-  private MysqlJobStoreImpl store(EntityManager em) {
-    var store =
-        new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em) {
+    return MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
   }
 
   @AfterEach
@@ -135,7 +133,7 @@ class MysqlBatchSweepLockingTest {
     }
   }
 
-  private int change(MysqlJobStoreImpl store, UUID parent, String operation) {
+  private int change(SqlJobStore store, UUID parent, String operation) {
     return switch (operation) {
       case "pause" -> store.pauseBatchChildren(parent);
       case "resume" -> store.resumeBatchChildren(parent);

@@ -1,0 +1,120 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.store.postgresql;
+
+import jakarta.persistence.EntityManager;
+import java.util.List;
+import java.util.function.Consumer;
+import run.ratchet.api.RatchetOptions;
+import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.migration.SqlStoredKeyCheck;
+import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlOperations;
+
+/**
+ * Creates the Postgresql operations and supplies its database-specific startup and payload
+ * statements.
+ */
+public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
+  @Override
+  public SqlDialectCodec codec() {
+    return SqlDialectCodec.POSTGRESQL;
+  }
+
+  @Override
+  public void checkIsolation(EntityManager em, RatchetOptions options) {
+    IsolationCheck.verifyReadCommitted(
+        em,
+        "PostgreSQL",
+        List.of("SHOW transaction_isolation"),
+        "read committed",
+        "SERIALIZABLE and REPEATABLE READ both surface SQLState 40001 serialization failures on"
+            + " concurrent job claims, which Ratchet's claim loop does not retry. Set"
+            + " default_transaction_isolation = 'read committed' in postgresql.conf or unset any"
+            + " connection pool isolation override.",
+        options.store().isolationCheckMode());
+  }
+
+  @Override
+  public void validateStoredKeys(EntityManager em) {
+    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.POSTGRESQL);
+  }
+
+  @Override
+  public void writeDependencyPayload(
+      EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
+    em.createNativeQuery(
+            """
+            UPDATE scheduler_job SET row_version = row_version + 1, payload = CAST(? AS jsonb), encryption_key_id = ? WHERE job_id = ?
+            """)
+        .setParameter(1, dependency.payload())
+        .setParameter(2, dependency.encryptionKeyId())
+        .setParameter(3, dependency.jobId())
+        .executeUpdate();
+  }
+
+  @Override
+  public SqlOperations operations(
+      EntityManager em,
+      RatchetOptions options,
+      MetricsCollector metricsCollector,
+      Consumer<List<JobEntity>> insertChildren) {
+    var ctx =
+        new PostgresqlStoreContext(
+            em, metricsCollector, options.store().priorityBoostIntervalMinutes());
+    var reservations = new PostgresqlBusinessKeyReservations(ctx);
+    var tags = new PostgresqlTagOperations(ctx);
+    PostgresqlJobReadOperations reads = new PostgresqlJobReadOperations(ctx, tags);
+    PostgresqlJobDeleteOperations deletes = new PostgresqlJobDeleteOperations(ctx, reservations);
+    var jobs =
+        new PostgresqlJobCrudOperations(
+            reads,
+            new PostgresqlJobCountOperations(ctx),
+            deletes,
+            new PostgresqlJobWriteOperations(ctx, reservations, tags),
+            tags);
+    var query = new PostgresqlJobQueryOperations(ctx, tags);
+    var batches = new PostgresqlBatchOperations(ctx);
+    var partitions = new PostgresqlPartitionOperations(ctx, jobs, batches);
+    var claims = new PostgresqlJobClaimOperations(ctx, reads);
+    var lifecycle = new PostgresqlJobLifecycleOperations(ctx, reservations, batches, query);
+    var nodeLocks = new PostgresqlNodeLockOperations(ctx);
+    var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
+    var auxiliary = new PostgresqlAuxiliaryOperations(ctx);
+    var signals = new PostgresqlSignalOperations(ctx);
+    var recurringJobs =
+        new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
+    var extensions = new PostgresqlExtensionOperations(ctx);
+    return new SqlOperations(
+        jobs,
+        query,
+        claims,
+        lifecycle,
+        partitions,
+        batches,
+        nodeLocks,
+        archives,
+        auxiliary,
+        tags,
+        signals,
+        recurringJobs,
+        extensions);
+  }
+}
