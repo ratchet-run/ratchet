@@ -24,6 +24,32 @@ def setting(step, name):
 
 
 class MicronautNativeCacheWorkflowTest(unittest.TestCase):
+    def test_each_native_writer_resolves_every_store_for_both_lanes(self):
+        script = Path(__file__).with_name("warm-consumer-cache.sh").resolve()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            maven = root / "mvn"
+            maven.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$MAVEN_LOG"\n')
+            maven.chmod(0o755)
+            log = root / "maven.log"
+            for writer, _ in MICRONAUT_VERSIONS:
+                with self.subTest(writer=writer):
+                    log.write_text("")
+                    subprocess.run(["bash", str(script), "micronaut", writer, "native-repo", "native"],
+                                   check=True, env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                                                    "MAVEN_LOG": str(log)})
+                    install, *resolves = log.read_text().splitlines()
+                    self.assertIn(" -Pgithub -am install ", install)
+                    self.assertCountEqual(resolves, [
+                        "-B -ntp -Dmaven.repo.local=native-repo "
+                        "-f integrations/ratchet-micronaut/consumer-tests/pom.xml "
+                        f"-Dgoogle-java-format.version=1.35.0 -pl :{module}-consumer -am "
+                        f"-Dstore={store} -P{lane},native dependency:go-offline"
+                        for lane, _ in MICRONAUT_VERSIONS
+                        for store, module in (("mysql", "sql"), ("postgresql", "sql"), ("mongodb", "mongodb"),
+                                              ("oracle", "sql"), ("sqlserver", "sql"))
+                    ])
+
     @patch("subprocess.run")
     def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
         steps = job_steps("cache-warm")
@@ -44,7 +70,7 @@ class MicronautNativeCacheWorkflowTest(unittest.TestCase):
         native, shared = [step for step in steps if step.startswith("uses: actions/cache/restore")]
         warmer = next(step for step in job_steps("cache-warm")
                       if step.startswith("uses: actions/cache/restore"))
-        lane_prefix = "m2-micronaut-native-v2-${{ runner.os }}-"
+        lane_prefix = "m2-micronaut-native-v3-${{ runner.os }}-"
         self.assertEqual(setting(native, "key"),
                          lane_prefix + "${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', "
                          "'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}")

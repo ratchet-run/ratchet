@@ -1339,11 +1339,11 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+          key: m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-v2-${{ runner.os }}-
-      # Cache versions include the archived path. On a complete native v2 miss,
+            m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-
+            m2-micronaut-native-v3-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete native cache miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
         if: steps.m2.outputs.cache-matched-key == ''
@@ -1378,7 +1378,7 @@ jobs:
             -P${{ matrix.lane }},native "${selection[@]}" clean verify \
             -Dgoogle-java-format.version=1.35.0 \
             -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee micronaut-native-build.log
-      - name: Warm the cache for every store
+      - name: Warm the cache for every store in both Micronaut lanes
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         env:
           CONSUMER_VERSION: ${{ matrix.lane }}
