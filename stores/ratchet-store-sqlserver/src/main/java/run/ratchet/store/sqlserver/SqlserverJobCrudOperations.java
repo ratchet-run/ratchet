@@ -57,8 +57,7 @@ final class SqlserverJobCrudOperations implements JobCrudStore, JobBulkStore, Jo
 
   @Override
   public JobEntity create(JobEntity job) {
-    writes.saveInsert(job);
-    return job;
+    return writes.create(job);
   }
 
   void reservePartitionParentKey(JobEntity parent) {

@@ -36,7 +36,9 @@ public interface JobCrudStore {
   int DEFAULT_PAGE_LIMIT = 100;
 
   /**
-   * Inserts a new job row and returns the persisted entity view.
+   * Inserts a new job row and returns the persisted entity view, including the creation timestamp
+   * at the precision the store retains. Stores may assign their own creation time even when the
+   * input entity supplies one.
    *
    * <p>The business-key reservation is written before the idempotency key and job rows. If the key
    * is already held, throws {@link BusinessKeyReservationConflictException} without writing

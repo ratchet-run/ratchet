@@ -578,6 +578,20 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   }
 
   @Test
+  void create_returnsThePersistedCreationTime() {
+    var supplied = newPendingJob();
+    supplied.setCreatedAt(Instant.parse("2011-02-03T04:05:06.123456789Z"));
+    var generated = newPendingJob();
+    generated.setCreatedAt(null);
+    for (var job : List.of(supplied, generated)) {
+      var created = store().create(job);
+      var persisted = store().findById(created.getId()).orElseThrow();
+      assertNotNull(created.getCreatedAt());
+      assertEquals(persisted.getCreatedAt(), created.getCreatedAt());
+    }
+  }
+
+  @Test
   void create_setsCreatedAt() {
     JobEntity job = newPendingJob();
 

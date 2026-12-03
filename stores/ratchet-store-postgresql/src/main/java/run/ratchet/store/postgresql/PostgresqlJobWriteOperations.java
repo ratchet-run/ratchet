@@ -21,6 +21,7 @@ import static run.ratchet.store.util.JobWriteSupport.checkHotField;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -177,13 +178,32 @@ final class PostgresqlJobWriteOperations {
         });
   }
 
+  JobEntity create(JobEntity job) {
+    assignIdIfMissing(job);
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    saveInsert(job, false, now);
+    // Only a supplied sub-microsecond value needs the database's precision conversion.
+    if (job.getCreatedAt().getNano() % 1_000 != 0) {
+      Object stored =
+          ctx.em()
+              .createNativeQuery("SELECT created_at FROM scheduler_job WHERE job_id = ?")
+              .setParameter(1, job.getId())
+              .getSingleResult();
+      job.setCreatedAt(Objects.requireNonNull(RowValues.instantOrNull(stored)));
+    }
+    return job;
+  }
+
   void saveInsert(JobEntity job) {
     saveInsert(job, false);
   }
 
   void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
     assignIdIfMissing(job);
-    Instant now = Instant.now();
+    saveInsert(job, idempotencyKeyReserved, Instant.now());
+  }
+
+  private void saveInsert(JobEntity job, boolean idempotencyKeyReserved, Instant now) {
     Timestamp nowTs = Timestamp.from(now);
     if (job.getCreatedAt() == null) {
       job.setCreatedAt(now);
