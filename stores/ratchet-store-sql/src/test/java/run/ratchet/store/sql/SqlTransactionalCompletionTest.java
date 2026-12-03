@@ -23,12 +23,15 @@ import static org.mockito.Mockito.when;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.spi.TerminalOutcome;
 
 class SqlTransactionalCompletionTest {
+  private static final UUID ID = UUID.fromString("ace00000-0000-7000-8000-000000000123");
+
   @Test
   void outcomeTableLocksHotThenColdForBothSqlForms() {
     // A cold row without terminal status and without a hot row violates the store invariant and
@@ -53,7 +56,8 @@ class SqlTransactionalCompletionTest {
             new OutcomeCase(null, new Object[] {"FAILED", 7L}, TerminalOutcome.SUPERSEDED),
             new OutcomeCase(null, new Object[] {null, 7L}, TerminalOutcome.SUPERSEDED),
             new OutcomeCase(null, null, TerminalOutcome.SUPERSEDED));
-    for (boolean sqlServer : List.of(false, true)) {
+    for (var dialect : SqlDialectCodec.values()) {
+      boolean sqlServer = dialect == SqlDialectCodec.SQLSERVER;
       for (OutcomeCase test : cases) {
         EntityManager em = mock(EntityManager.class);
         Query hot = mock(Query.class, RETURNS_SELF);
@@ -74,16 +78,14 @@ class SqlTransactionalCompletionTest {
         when(em.createNativeQuery(coldSql)).thenReturn(cold);
         when(hot.getResultList()).thenReturn(rows(test.hot()));
         when(cold.getResultList()).thenReturn(rows(test.cold()));
-        UUID id = UUID.randomUUID();
-        assertEquals(
-            test.outcome(),
-            SqlJobCompletion.terminalOutcome(em, id, 7L, sqlServer, value -> value));
+        Object expected = expectedId(dialect);
+        assertEquals(test.outcome(), SqlJobCompletion.terminalOutcome(em, ID, 7L, dialect));
         var order = inOrder(em, hot, cold);
         order.verify(em).createNativeQuery(hotSql);
-        order.verify(hot).setParameter(1, id);
+        order.verify(hot).setParameter(1, expected);
         order.verify(hot).getResultList();
         order.verify(em).createNativeQuery(coldSql);
-        order.verify(cold).setParameter(1, id);
+        order.verify(cold).setParameter(1, expected);
         order.verify(cold).getResultList();
       }
     }
@@ -97,7 +99,8 @@ class SqlTransactionalCompletionTest {
             new ClaimCase(null, false),
             new ClaimCase(new Object[] {"PENDING", 7L}, false),
             new ClaimCase(new Object[] {"RUNNING", 8L}, false));
-    for (boolean sqlServer : List.of(false, true)) {
+    for (var dialect : SqlDialectCodec.values()) {
+      boolean sqlServer = dialect == SqlDialectCodec.SQLSERVER;
       for (ClaimCase test : cases) {
         EntityManager em = mock(EntityManager.class);
         Query query = mock(Query.class, RETURNS_SELF);
@@ -108,27 +111,22 @@ class SqlTransactionalCompletionTest {
                 + (sqlServer ? "" : " FOR UPDATE");
         when(em.createNativeQuery(sql)).thenReturn(query);
         when(query.getResultList()).thenReturn(rows(test.row()));
-        UUID id = UUID.randomUUID();
-        byte[] converted = new byte[] {1, 2, 3};
-        assertEquals(
-            test.live(),
-            SqlJobCompletion.lockLiveClaim(
-                em,
-                id,
-                7L,
-                sqlServer,
-                value -> {
-                  assertEquals(id, value);
-                  return converted;
-                }));
+        Object expected = expectedId(dialect);
+        assertEquals(test.live(), SqlJobCompletion.lockLiveClaim(em, ID, 7L, dialect));
         var order = inOrder(em, query);
         order.verify(em).flush();
         order.verify(em).createNativeQuery(sql);
-        order.verify(query).setParameter(1, converted);
+        order.verify(query).setParameter(1, expected);
         order.verify(query).getResultList();
         order.verifyNoMoreInteractions();
       }
     }
+  }
+
+  private static Object expectedId(SqlDialectCodec dialect) {
+    return dialect == SqlDialectCodec.POSTGRESQL
+        ? ID
+        : HexFormat.of().parseHex("ace00000000070008000000000000123");
   }
 
   private record ClaimCase(Object[] row, boolean live) {}

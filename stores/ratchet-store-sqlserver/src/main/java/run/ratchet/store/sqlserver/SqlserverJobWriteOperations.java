@@ -34,11 +34,12 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 
 final class SqlserverJobWriteOperations {
 
@@ -157,8 +158,7 @@ final class SqlserverJobWriteOperations {
       try {
         // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
         executeBusinessKeyBulkInsert(jobs);
-        SqlIdempotencyKeys.reserve(
-            ctx, jobs, nowTs, id -> UuidByteArrayConverter.toBytes(id), false);
+        SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.SQLSERVER);
         executeColdBulkInsert(jobs, nowTs);
         executeHotBulkInsert(jobs, nowTs);
         executeTerminalBackfills(jobs, nowTs);

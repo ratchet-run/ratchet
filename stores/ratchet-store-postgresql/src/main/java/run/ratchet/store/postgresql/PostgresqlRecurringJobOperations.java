@@ -40,6 +40,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
@@ -125,7 +126,8 @@ final class PostgresqlRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, id -> id);
+      SqlRecurringTags.insertForChildren(
+          ctx.em(), children, tags, SqlDialectCodec.POSTGRESQL::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
@@ -437,14 +439,14 @@ final class PostgresqlRecurringJobOperations implements RecurringJobStore {
         limit,
         offset,
         RecurringSqlQuery.Dialect.POSTGRESQL,
-        id -> id,
+        SqlDialectCodec.POSTGRESQL::uuid,
         PostgresqlRecurringJobOperations::hydrate);
   }
 
   @Override
   public long countRecurring(JobFilter filter) {
     return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.POSTGRESQL, id -> id);
+        ctx.em(), filter, RecurringSqlQuery.Dialect.POSTGRESQL, SqlDialectCodec.POSTGRESQL::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {

@@ -15,18 +15,16 @@
  */
 package run.ratchet.store.sql;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static run.ratchet.store.sql.SqlJobCompletion.Dialect.POSTGRESQL;
+import static run.ratchet.store.sql.SqlDialectCodec.POSTGRESQL;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -71,8 +69,7 @@ class SqlJobCompletionTest {
             null,
             null);
 
-    var result =
-        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid);
+    var result = SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL);
     assertFalse(result.committed());
     assertFalse(result.durable());
     verify(em, never()).createNativeQuery(startsWith("UPDATE "));
@@ -121,18 +118,11 @@ class SqlJobCompletionTest {
             List.of(),
             null,
             null);
-    List<UUID> lockOrder = new ArrayList<>();
-    SqlJobCompletion.commit(
-        em,
-        store,
-        mock(BatchStore.class),
-        plan,
-        POSTGRESQL,
-        uuid -> {
-          lockOrder.add(uuid);
-          return uuid;
-        });
-    assertEquals(List.of(child, id), lockOrder);
+    SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL);
+    var locks = inOrder(query);
+    locks.verify(query).setParameter(1, child);
+    locks.verify(query).setParameter(1, id);
+    verify(query, times(2)).setParameter(eq(1), any(UUID.class));
   }
 
   @Test
@@ -212,13 +202,11 @@ class SqlJobCompletionTest {
       assertThrows(
           RatchetTransientStoreException.class,
           () ->
-              SqlJobCompletion.commit(
-                  em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid, writer));
+              SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, writer));
       verify(writer, never()).accept(any());
     } else {
       assertTrue(
-          SqlJobCompletion.commit(
-                  em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid, writer)
+          SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, writer)
               .committed());
       verify(writer).accept(dependency);
       verify(em)
@@ -265,8 +253,7 @@ class SqlJobCompletionTest {
             null,
             null);
 
-    var result =
-        SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL, uuid -> uuid);
+    var result = SqlJobCompletion.commit(em, store, mock(BatchStore.class), plan, POSTGRESQL);
     assertTrue(result.committed());
     assertFalse(result.durable());
 
