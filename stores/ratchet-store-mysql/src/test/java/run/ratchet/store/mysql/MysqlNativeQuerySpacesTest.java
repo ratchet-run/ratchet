@@ -20,29 +20,55 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
+import jakarta.persistence.Cacheable;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
+import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Persistence;
+import jakarta.persistence.SharedCacheMode;
 import jakarta.persistence.Table;
+import java.io.Serial;
+import java.io.Serializable;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.hibernate.Session;
+import org.hibernate.SessionFactory;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.boot.spi.SessionFactoryOptions;
+import org.hibernate.cache.cfg.spi.DomainDataRegionBuildingContext;
+import org.hibernate.cache.cfg.spi.DomainDataRegionConfig;
+import org.hibernate.cache.spi.DomainDataRegion;
+import org.hibernate.cache.spi.support.DomainDataRegionImpl;
+import org.hibernate.cache.spi.support.DomainDataStorageAccess;
+import org.hibernate.cache.spi.support.RegionFactoryTemplate;
+import org.hibernate.cache.spi.support.StorageAccess;
 import org.hibernate.cfg.AvailableSettings;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.query.NativeQuery;
+import org.hibernate.type.SqlTypes;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.spi.JobStateStore.VersionedState;
 
 class MysqlNativeQuerySpacesTest {
+  private static final String CHECKPOINT = "ratchet.checkpoint";
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
   @Test
@@ -50,11 +76,7 @@ class MysqlNativeQuerySpacesTest {
       throws SQLException {
     fixture.cleanupStore();
     executeSql("CREATE TABLE test_application_record (id INT PRIMARY KEY)");
-    var properties = new HashMap<String, Object>(fixture.jpaProperties());
-    properties.put("jakarta.persistence.jdbc.url", MysqlTestFixture.jdbcUrl());
-    properties.put("jakarta.persistence.jdbc.user", MysqlTestFixture.username());
-    properties.put("jakarta.persistence.jdbc.password", MysqlTestFixture.password());
-    properties.put(AvailableSettings.LOADED_CLASSES, List.of(ApplicationRecord.class));
+    var properties = propertiesFor(ApplicationRecord.class);
 
     try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
         var em = emf.createEntityManager();
@@ -100,13 +122,7 @@ class MysqlNativeQuerySpacesTest {
 
   @Test
   void usesRenderedSpacesForQualifiedNativeTablesAndCollectionMappings() {
-    var properties = new HashMap<String, Object>(fixture.jpaProperties());
-    properties.put("jakarta.persistence.jdbc.url", MysqlTestFixture.jdbcUrl());
-    properties.put("jakarta.persistence.jdbc.user", MysqlTestFixture.username());
-    properties.put("jakarta.persistence.jdbc.password", MysqlTestFixture.password());
-    properties.put(
-        AvailableSettings.LOADED_CLASSES,
-        List.of(ApplicationRecord.class, QualifiedStateMapping.class));
+    var properties = propertiesFor(ApplicationRecord.class, QualifiedStateMapping.class);
 
     try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
         var em = emf.createEntityManager()) {
@@ -117,6 +133,93 @@ class MysqlNativeQuerySpacesTest {
       assertTrue(spaces.contains("scheduler_partition_set"), spaces::toString);
       assertFalse(spaces.contains("test_application_record"), spaces::toString);
     }
+  }
+
+  @Test
+  void checkpointRefreshesQualifiedStateAndKeepsUnrelatedCacheWarm() throws SQLException {
+    fixture.cleanupStore();
+    executeSql("CREATE TABLE test_application_record (id INT PRIMARY KEY)");
+    var properties = propertiesFor(ApplicationRecord.class, CachedCheckpoint.class);
+    properties.put(AvailableSettings.JAKARTA_SHARED_CACHE_MODE, SharedCacheMode.ENABLE_SELECTIVE);
+    properties.put(AvailableSettings.USE_SECOND_LEVEL_CACHE, true);
+    properties.put(AvailableSettings.CACHE_REGION_FACTORY, LocalCache.class.getName());
+    properties.put(AvailableSettings.GENERATE_STATISTICS, true);
+
+    try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+        var writer = emf.createEntityManager()) {
+      var store =
+          new MysqlJobStoreImpl(
+              () -> writer, mock(MetricsCollector.class), RatchetOptions.defaults());
+      store.checkIsolationLevel();
+      var tx = writer.getTransaction();
+      try {
+        tx.begin();
+        var id = store.create(fixture.newPendingJob()).getId();
+        assertTrue(store.tryPickUpJob(id, "checkpoint-cache-node"));
+        long claim = store.currentClaim(id).orElseThrow().claimSeq();
+        assertEquals(
+            StateWriteResult.UPDATED,
+            store.writeClaimState(id, CHECKPOINT, "old-state", claim, null));
+        var witness = new ApplicationRecord();
+        witness.id = 1;
+        writer.persist(witness);
+        tx.commit();
+
+        var key = new CheckpointId(id, CHECKPOINT);
+        var statistics = emf.unwrap(SessionFactory.class).getStatistics();
+        try (var reader = emf.createEntityManager()) {
+          assertEquals("old-state", reader.find(CachedCheckpoint.class, key).state);
+          assertEquals(1, reader.find(ApplicationRecord.class, 1).id);
+        }
+        statistics.clear();
+        try (var reader = emf.createEntityManager()) {
+          assertEquals("old-state", reader.find(CachedCheckpoint.class, key).state);
+          assertEquals(1, reader.find(ApplicationRecord.class, 1).id);
+        }
+        assertEquals(2, statistics.getSecondLevelCacheHitCount());
+        assertEquals(0, statistics.getPrepareStatementCount());
+
+        tx.begin();
+        assertEquals(
+            StateWriteResult.UPDATED, store.writeClaimState(id, CHECKPOINT, "new-state", claim, 0));
+        tx.commit();
+        assertEquals(
+            new VersionedState("new-state", 1), store.getState(id, CHECKPOINT).orElseThrow());
+
+        statistics.clear();
+        try (var reader = emf.createEntityManager()) {
+          assertEquals(1, reader.find(ApplicationRecord.class, 1).id);
+          assertEquals(1, statistics.getSecondLevelCacheHitCount());
+          assertEquals(0, statistics.getPrepareStatementCount());
+          var checkpoint = reader.find(CachedCheckpoint.class, key);
+          assertEquals(
+              "new-state",
+              checkpoint.state,
+              () ->
+                  "Fresh checkpoint after commit, SQL statements="
+                      + statistics.getPrepareStatementCount()
+                      + ", total L2 hits="
+                      + statistics.getSecondLevelCacheHitCount());
+          assertEquals(1, checkpoint.version);
+          assertEquals(1, statistics.getSecondLevelCacheHitCount());
+          assertEquals(1, statistics.getPrepareStatementCount());
+        }
+      } finally {
+        if (tx.isActive()) tx.rollback();
+      }
+    } finally {
+      executeSql("DROP TABLE test_application_record");
+      fixture.cleanupStore();
+    }
+  }
+
+  private Map<String, Object> propertiesFor(Class<?>... mappedClasses) {
+    var properties = new HashMap<String, Object>(fixture.jpaProperties());
+    properties.put("jakarta.persistence.jdbc.url", MysqlTestFixture.jdbcUrl());
+    properties.put("jakarta.persistence.jdbc.user", MysqlTestFixture.username());
+    properties.put("jakarta.persistence.jdbc.password", MysqlTestFixture.password());
+    properties.put(AvailableSettings.LOADED_CLASSES, List.of(mappedClasses));
+    return properties;
   }
 
   private void executeSql(String sql) throws SQLException {
@@ -135,6 +238,7 @@ class MysqlNativeQuerySpacesTest {
   }
 
   @Entity
+  @Cacheable
   @Table(name = "test_application_record")
   static class ApplicationRecord {
     @Id int id;
@@ -156,5 +260,105 @@ class MysqlNativeQuerySpacesTest {
         joinColumns = @JoinColumn(name = "job_id"))
     @Column(name = "tag")
     List<String> tags;
+  }
+
+  @Entity
+  @Cacheable
+  @Table(name = "scheduler_job_extension_state", catalog = "ratchet_test")
+  static class CachedCheckpoint {
+    @EmbeddedId CheckpointId id;
+    String state;
+    int version;
+  }
+
+  @Embeddable
+  public static class CheckpointId implements Serializable {
+    @Serial private static final long serialVersionUID = 1L;
+
+    @JdbcTypeCode(SqlTypes.BINARY)
+    @Column(name = "job_id")
+    UUID jobId;
+
+    String namespace;
+
+    public CheckpointId() {}
+
+    CheckpointId(UUID jobId, String namespace) {
+      this.jobId = jobId;
+      this.namespace = namespace;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof CheckpointId id
+          && Objects.equals(jobId, id.jobId)
+          && Objects.equals(namespace, id.namespace);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(jobId, namespace);
+    }
+  }
+
+  /** Test-local storage for Hibernate's real region access, invalidation and statistics. */
+  public static class LocalCache extends RegionFactoryTemplate {
+    @Override
+    protected void prepareForUse(SessionFactoryOptions options, Map<String, Object> config) {}
+
+    @Override
+    protected void releaseFromUse() {}
+
+    @Override
+    public DomainDataRegion buildDomainDataRegion(
+        DomainDataRegionConfig config, DomainDataRegionBuildingContext context) {
+      return new DomainDataRegionImpl(config, this, new Storage(), null, context);
+    }
+
+    @Override
+    protected StorageAccess createQueryResultsRegionStorageAccess(
+        String name, SessionFactoryImplementor factory) {
+      return new Storage();
+    }
+
+    @Override
+    protected StorageAccess createTimestampsRegionStorageAccess(
+        String name, SessionFactoryImplementor factory) {
+      return new Storage();
+    }
+  }
+
+  private static class Storage implements DomainDataStorageAccess {
+    private final Map<Object, Object> values = new ConcurrentHashMap<>();
+
+    @Override
+    public Object getFromCache(Object key, SharedSessionContractImplementor session) {
+      return values.get(key);
+    }
+
+    @Override
+    public void putIntoCache(Object key, Object value, SharedSessionContractImplementor session) {
+      values.put(key, value);
+    }
+
+    @Override
+    public boolean contains(Object key) {
+      return values.containsKey(key);
+    }
+
+    @Override
+    public void evictData() {
+      values.clear();
+    }
+
+    @Override
+    public void evictData(Object key) {
+      values.remove(key);
+    }
+
+    @Override
+    public void release() {
+      values.clear();
+    }
   }
 }
