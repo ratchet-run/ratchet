@@ -29,12 +29,10 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
-import run.ratchet.store.spi.JobAnalyticsStore;
-import run.ratchet.store.spi.JobBulkStore;
-import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlOperations;
 
-final class OracleJobCrudOperations implements JobCrudStore, JobBulkStore, JobAnalyticsStore {
+final class OracleJobCrudOperations implements SqlOperations.Jobs {
 
   private final OracleJobReadOperations reads;
   private final OracleJobCountOperations counts;
@@ -297,5 +295,23 @@ final class OracleJobCrudOperations implements JobCrudStore, JobBulkStore, JobAn
   @Override
   public Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids) {
     return reads.findStatusesByIds(ids);
+  }
+
+  @Override
+  public Optional<JobEntity> findByIdForCompletion(UUID id) {
+    // READ COMMITTED already reads current committed rows per statement.
+    return findById(id);
+  }
+
+  @Override
+  public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
+    // READ COMMITTED already reads current committed rows per statement.
+    return findByIds(ids);
+  }
+
+  @Override
+  public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
+    // READ COMMITTED already reads current committed rows per statement.
+    return findDependants(parentJobId, limit, offset);
   }
 }

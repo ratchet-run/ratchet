@@ -392,7 +392,11 @@ class PostgresqlExceptionTranslationTest {
     var deletes =
         new PostgresqlJobDeleteOperations(
             new PostgresqlStoreContext(
-                entityManager(queryReturning(List.of(JOB_ID)), queryThrowingOnExecute())),
+                entityManager(
+                    queryReturning(List.of(JOB_ID)),
+                    queryReturning(List.of(JOB_ID)),
+                    queryReturning(List.of(JOB_ID)),
+                    queryThrowingOnExecute())),
             new PostgresqlBusinessKeyReservations(
                 new PostgresqlStoreContext(entityManager(queryReturningUpdate(1)))));
 

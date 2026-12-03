@@ -359,6 +359,66 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
         "Page 1 and Page 2 should not overlap");
   }
 
+  @Test
+  void pagination_returnsLookaheadAtMaximumPageSize() {
+    var jobs = new ArrayList<JobEntity>();
+    UUID anchor = new UUID(0x5041474500000000L, 0);
+    for (int i = 1; i <= 1001; i++) {
+      var job = newPendingJob();
+      job.setId(new UUID(anchor.getMostSignificantBits(), i));
+      job.setCallerPrincipal("page-lookahead");
+      job.setPriority(JobPriority.NORMAL);
+      jobs.add(job);
+    }
+
+    var base =
+        JobFilter.builder()
+            .callerPrincipal("page-lookahead")
+            .sortField(JobQuerySortField.PRIORITY)
+            .sortAscending(true)
+            .build();
+    var noCount = base.toBuilder().skipCount(true).build();
+    var startCursor =
+        new JobQueryCursor(
+                JobQuerySortField.PRIORITY,
+                true,
+                Integer.toString(JobPriority.NORMAL.persistedCode()),
+                anchor)
+            .encode();
+    var keyed = base.toBuilder().cursor(startCursor).build();
+    var expectedIds = jobs.stream().map(JobEntity::getId).toList();
+
+    store().bulkInsert(jobs.subList(0, 1000));
+    assertEquals(1000, queryStore().countJobs(base));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(noCount, 1001, 0)));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(keyed, 1001, 0)));
+
+    store().create(jobs.get(1000));
+    store().insertTags(expectedIds.get(1000), List.of("lookahead-tag"));
+    assertEquals(1001, queryStore().countJobs(base));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(base, 1000, 0)));
+    assertEquals(expectedIds.subList(0, 1000), ids(queryStore().searchJobs(noCount, 1000, 0)));
+    var withLookahead = queryStore().searchJobs(noCount, 1001, 0);
+    assertEquals(expectedIds, ids(withLookahead));
+    assertEquals(List.of("lookahead-tag"), withLookahead.get(1000).getTags());
+    assertEquals(expectedIds, ids(queryStore().searchJobs(keyed, 1001, 0)));
+
+    var tailCursor =
+        new JobQueryCursor(
+                JobQuerySortField.PRIORITY,
+                true,
+                Integer.toString(JobPriority.NORMAL.persistedCode()),
+                expectedIds.get(999))
+            .encode();
+    assertEquals(
+        expectedIds.subList(1000, 1001),
+        ids(queryStore().searchJobs(base.toBuilder().cursor(tailCursor).build(), 1001, 0)));
+  }
+
+  private static List<UUID> ids(List<JobEntity> jobs) {
+    return jobs.stream().map(JobEntity::getId).toList();
+  }
+
   // ── Count ──────────────────────────────────────────────────────────────
 
   @Test
@@ -625,6 +685,53 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
         ids.size(),
         new HashSet<>(ids).size(),
         "An archived job must appear once, not duplicated across the live/archive UNION");
+  }
+
+  @Test
+  void searchIncludeArchived_preservesTagsOnUnarchivedJobs() {
+    List<String> pendingTags = List.of("pending-alpha", "pending-beta");
+    List<String> terminalTags = List.of("terminal-alpha", "terminal-beta");
+    Set<String> archivedTags = Set.of("archive-alpha", "archive-beta");
+    JobEntity pending = persist(newPendingJob(pendingTags.toArray(String[]::new)));
+    JobEntity terminal = succeed(newPendingJob(terminalTags.toArray(String[]::new)));
+    JobEntity archived = succeed(newPendingJob(archivedTags.toArray(String[]::new)));
+    assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(archived), "tck", "tck"));
+    assertTrue(store().findById(archived.getId()).isEmpty());
+    var snapshot = archiveStore().findArchivedJob(archived.getId()).orElseThrow();
+    assertEquals(archivedTags, Set.of(snapshot.getTags().split(",")));
+
+    var ordinary = JobFilter.builder().statuses(JobStatus.PENDING, JobStatus.SUCCEEDED).build();
+    var inclusive = ordinary.toBuilder().includeArchived(true).build();
+    var withoutArchive =
+        queryStore().searchJobs(ordinary, 100, 0).stream()
+            .collect(Collectors.toMap(JobEntity::getId, job -> job));
+    var withArchive =
+        queryStore().searchJobs(inclusive, 100, 0).stream()
+            .collect(Collectors.toMap(JobEntity::getId, job -> job));
+
+    assertEquals(Set.of(pending.getId(), terminal.getId()), withoutArchive.keySet());
+    assertEquals(Set.of(pending.getId(), terminal.getId(), archived.getId()), withArchive.keySet());
+    assertEquals(JobStatus.SUCCEEDED, withArchive.get(archived.getId()).getStatus());
+    assertArchivedSearchTags(withArchive.get(archived.getId()), archivedTags);
+    for (var result : List.of(withoutArchive, withArchive)) {
+      JobEntity pendingResult = result.get(pending.getId());
+      JobEntity terminalResult = result.get(terminal.getId());
+      assertEquals(JobStatus.PENDING, pendingResult.getStatus());
+      assertEquals(JobStatus.SUCCEEDED, terminalResult.getStatus());
+      assertEquals(pendingTags, sortedTags(pendingResult), "pending job tags");
+      assertEquals(terminalTags, sortedTags(terminalResult), "terminal job tags");
+    }
+  }
+
+  private static List<String> sortedTags(JobEntity job) {
+    return job.getTags() == null ? List.of() : job.getTags().stream().sorted().toList();
+  }
+
+  /** Verifies the stored tag set when the search exposes tags on an archived result. */
+  protected void assertArchivedSearchTags(JobEntity archived, Set<String> storedTags) {
+    if (archived.getTags() != null) {
+      assertEquals(storedTags, Set.copyOf(archived.getTags()));
+    }
   }
 
   @Test
@@ -956,17 +1063,21 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
         "A cursor minted for a different sort must be ignored, not applied as a seek");
   }
 
+  private JobEntity succeed(JobEntity pending) {
+    UUID id = persist(pending).getId();
+    store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
+    store()
+        .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
+    return store().findById(id).orElseThrow();
+  }
+
   /**
    * Creates a terminal job, archives it, and deletes the live cold row so the job exists only in
    * the archive table — the state an archive-inclusive search must surface from the archive branch.
    */
   private UUID archiveOnly(JobEntity pending) {
-    JobEntity saved = persist(pending);
-    UUID id = saved.getId();
-    store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
-    store()
-        .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
-    JobEntity completed = store().findById(id).orElseThrow();
+    JobEntity completed = succeed(pending);
+    UUID id = completed.getId();
     archiveStore().archiveJob(completed, "tck-archive-search", "tck");
     store().deleteJobsByIds(List.of(id));
     return id;

@@ -43,17 +43,15 @@ import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class MysqlAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -610,7 +608,7 @@ final class MysqlAuxiliaryOperations
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     try {
       return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, UuidByteArrayConverter::toBytes);
+          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.MYSQL::uuid);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }
@@ -980,5 +978,10 @@ final class MysqlAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(MysqlAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    return findConditionsByParentJobId(parentJobId, true);
   }
 }

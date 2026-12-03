@@ -324,6 +324,21 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
+    def test_shared_maven_cache_keys_include_the_version_inventory_and_model_warmers(self):
+        keys = {}
+        workflows = REPO / '.github/workflows'
+        for workflow in workflows.glob('*.yml'):
+            for number, line in enumerate(workflow.read_text().splitlines(), 1):
+                setting = line.strip()
+                if setting.startswith(('key: m2-shared-', 'M2_SHARED_KEY: m2-shared-')):
+                    keys[f'{workflow.name}:{number}'] = setting.split(': ', 1)[1]
+        self.assertTrue(keys)
+        self.assertEqual(len(set(keys.values())), 1, keys)
+        key = next(iter(keys.values()))
+        for path in ("**/pom.xml", "infra/ci/affected_lanes.py", "infra/ci/warm_spring_models.py",
+                     "infra/ci/warm_micronaut_models.py"):
+            self.assertIn(f"'{path}'", key)
+
     def test_published_compatibility_cache_matches_staged_jars(self):
         module = REPO / "testing/ratchet-version-compatibility"
         pom = read_pom(module / "pom.xml")
@@ -376,6 +391,39 @@ class RealRepoTest(unittest.TestCase):
             for row in rows:
                 required.update(row_model(lane, row)[0])
         self.assertTrue(required <= set(graph.poms), 'Every lane root, trigger and store must be in the reactor')
+
+    def test_cache_warm_verifies_compatibility_baseline_on_shared_cache_miss(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  cache-warm:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        steps = job.group()
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", steps)
+        restore = re.search(r"(?m)^      - uses: actions/cache/restore@\S+\n        id: m2$", steps)
+        self.assertIsNotNone(restore)
+        baseline = re.search(
+            r"(?m)^      - uses: \./\.github/actions/compatibility-baseline\n"
+            r"        if: steps\.m2\.outputs\.cache-hit != 'true'$",
+            steps,
+        )
+        self.assertIsNotNone(baseline)
+        self.assertLess(restore.end(), baseline.start())
+        self.assertLess(baseline.end(), steps.index("\n        run: scripts/build-javadoc.sh"))
+
+    def test_spotbugs_restores_compatibility_baseline_before_reactor(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"(?ms)^  spotbugs:\n.*?(?=^  [\w-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        steps = job.group()
+        restore = steps.index("\n      - uses: actions/cache/restore@")
+        baseline = re.search(
+            r"(?m)^      - uses: \./\.github/actions/compatibility-baseline\n(?! {8}\S)",
+            steps,
+        )
+        self.assertIsNotNone(baseline)
+        build = steps.index("\n        run: mvn -B -ntp -DskipTests clean test-compile spotbugs:check")
+        self.assertLess(restore, baseline.start())
+        self.assertLess(baseline.end(), build)
+        self.assertNotIn("actions/cache/save@", steps)
 
     def test_workflow_output_keys(self):
         keys = set(select(REPO)[0])

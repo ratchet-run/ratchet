@@ -29,10 +29,10 @@ import java.util.stream.Stream;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
-import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
-final class OracleTagOperations implements TagStore {
+final class OracleTagOperations implements SqlOperations.Tags {
 
   private final OracleStoreContext ctx;
 
@@ -105,7 +105,7 @@ final class OracleTagOperations implements TagStore {
     }
   }
 
-  List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
+  public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // ORDER BY job_id makes the "ordered" contract explicit in the query rather than relying on
       // the (tag, job_id) index returning rows in id order, which a plan change could break.

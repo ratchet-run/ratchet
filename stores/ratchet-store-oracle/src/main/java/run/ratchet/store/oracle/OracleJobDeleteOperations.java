@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -137,14 +138,13 @@ final class OracleJobDeleteOperations {
 
   int deleteDlqOlderThan(Instant cutoff) {
     /*
-     * Transaction contract: this method is reached through OracleJobStoreImpl's REQUIRED boundary.
+     * Transaction contract: this method is reached through SqlJobStoreImpl's REQUIRED boundary.
      * The reservation cleanup and cold-row delete must commit or roll back together.
      */
     try {
       // language=Oracle
-      String selectSql =
+      String eligibility =
           """
-          SELECT job_id FROM scheduler_job
           WHERE terminal_status = 'FAILED'
             AND terminated_at < ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
@@ -152,26 +152,66 @@ final class OracleJobDeleteOperations {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
           """;
-      @SuppressWarnings("unchecked")
+      Timestamp cutoffTimestamp = OracleTimestamps.microTimestamp(cutoff);
       List<?> idRows =
           ctx.em()
-              .createNativeQuery(selectSql)
-              .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
+              .createNativeQuery("SELECT job_id FROM scheduler_job " + eligibility)
+              .setParameter(1, cutoffTimestamp)
               .getResultList();
       if (idRows.isEmpty()) {
         return 0;
       }
-      List<UUID> ids = new ArrayList<>(idRows.size());
-      for (Object n : idRows) {
-        ids.add(OracleJobRowMapper.uuidOrNull(n));
+      List<UUID> ids =
+          idRows.stream()
+              .map(OracleJobRowMapper::uuidOrNull)
+              .sorted(Comparator.comparing(UUID::toString))
+              .toList();
+      // FAILED rows have no live queue entry. Use the same cold-row lock as retry before it
+      // inserts a queue row, and avoid locking a missing queue key.
+      List<UUID> eligible = new ArrayList<>();
+      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
+        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query recheck =
+            ctx.em()
+                .createNativeQuery(
+                    "SELECT job_id FROM scheduler_job "
+                        + eligibility
+                        + " AND job_id IN ("
+                        + placeholders
+                        + ") ORDER BY job_id FOR UPDATE");
+        recheck.setParameter(1, cutoffTimestamp);
+        bindUuidList(recheck, chunk, 2);
+        for (Object row : recheck.getResultList()) {
+          eligible.add(OracleJobRowMapper.uuidOrNull(row));
+        }
       }
-      reservations.deleteReservationsByOwners(ids);
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=Oracle
-      String jobSql = "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")";
-      Query jobDelete = ctx.em().createNativeQuery(jobSql);
-      bindUuidList(jobDelete, ids, 1);
-      return jobDelete.executeUpdate();
+
+      int deleted = 0;
+      for (int start = 0; start < eligible.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            eligible.subList(
+                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, eligible.size()));
+        reservations.deleteReservationsByOwners(chunk);
+        String eligiblePlaceholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query jobDelete =
+            ctx.em()
+                .createNativeQuery(
+                    "DELETE FROM scheduler_job "
+                        + eligibility
+                        + " AND job_id IN ("
+                        + eligiblePlaceholders
+                        + ")");
+        jobDelete.setParameter(1, cutoffTimestamp);
+        bindUuidList(jobDelete, chunk, 2);
+        int chunkDeleted = jobDelete.executeUpdate();
+        if (chunkDeleted != chunk.size()) {
+          throw new RatchetTransientStoreException("DLQ purge eligibility changed during deletion");
+        }
+        deleted += chunkDeleted;
+      }
+      return deleted;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than", e);
     }
@@ -316,26 +356,54 @@ final class OracleJobDeleteOperations {
       for (Object row : candidateRows) {
         ids.add(OracleJobRowMapper.uuidOrNull(row));
       }
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      String restricted = predicate + " AND job_id IN (" + placeholders + ")";
-      List<Object> restrictedParameters = new ArrayList<>(parameters);
-      for (UUID id : ids) {
-        restrictedParameters.add(UuidRawConverter.toBytes(id));
+      Query lock =
+          ctx.em()
+              .createNativeQuery(
+                  "SELECT job_id FROM scheduler_job_queue WHERE status = 'RUNNING' AND "
+                      + jobIdsFilter(ids.size())
+                      + " ORDER BY job_id FOR UPDATE");
+      bindPredicate(lock, ids.stream().map(UuidRawConverter::toBytes).toList(), 1);
+      List<?> lockedRows = lock.getResultList();
+      if (lockedRows.isEmpty()) {
+        ctx.em().clear();
+        return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
-      // Close first: reset removes the predicate. Each statement rechecks the full orphan
-      // condition, so an intervening heartbeat keeps its job.
+
+      // Confirm eligibility after acquiring the queue locks in the same order as terminal
+      // writes. Use that locked set for both writes even if a heartbeat commits afterward.
+      Query confirm =
+          ctx.em()
+              .createNativeQuery(
+                  "SELECT job_id FROM scheduler_job_queue "
+                      + predicate
+                      + " AND "
+                      + jobIdsFilter(lockedRows.size()));
+      bindPredicate(confirm, parameters, 1);
+      List<UUID> lockedIds = lockedRows.stream().map(OracleJobRowMapper::uuidOrNull).toList();
+      bindPredicate(
+          confirm,
+          lockedIds.stream().map(UuidRawConverter::toBytes).toList(),
+          parameters.size() + 1);
+      List<?> confirmedRows = confirm.getResultList();
+      if (confirmedRows.isEmpty()) {
+        ctx.em().clear();
+        return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
+      }
+      List<UUID> confirmedIds = confirmedRows.stream().map(OracleJobRowMapper::uuidOrNull).toList();
+      List<?> confirmedParameters = confirmedIds.stream().map(UuidRawConverter::toBytes).toList();
+      String confirmedFilter = jobIdsFilter(confirmedIds.size());
+      String restricted = "WHERE status = 'RUNNING' AND " + confirmedFilter;
       Query close =
           ctx.em()
               .createNativeQuery(
                   """
                   UPDATE scheduler_job_execution
                   SET status = 'FAILED', ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), error_message = ?
-                  WHERE status = 'RUNNING' AND job_id IN (SELECT job_id FROM scheduler_job_queue
+                  WHERE status = 'RUNNING' AND
                   """
-                      + restricted
-                      + ")");
+                      + confirmedFilter);
       close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindPredicate(close, restrictedParameters, 2);
+      bindPredicate(close, confirmedParameters, 2);
       close.executeUpdate();
       Query reset =
           ctx.em()
@@ -348,7 +416,7 @@ final class OracleJobDeleteOperations {
                   """
                       + restricted
                       + " AND crash_count < ?");
-      bindRecovery(reset, restrictedParameters, maxCrashRedeliveries);
+      bindRecovery(reset, confirmedParameters, maxCrashRedeliveries);
       int count = reset.executeUpdate();
       int released = 0;
       List<ExhaustedOrphan> exhausted = new ArrayList<>();
@@ -359,7 +427,7 @@ final class OracleJobDeleteOperations {
                     "UPDATE scheduler_job_queue SET picked_by = NULL, version = version + 1 "
                         + restricted
                         + " AND crash_count >= ?");
-        bindRecovery(release, restrictedParameters, maxCrashRedeliveries);
+        bindRecovery(release, confirmedParameters, maxCrashRedeliveries);
         released = release.executeUpdate();
       } else {
         Query select =
@@ -367,8 +435,8 @@ final class OracleJobDeleteOperations {
                 .createNativeQuery(
                     "SELECT job_id, claim_seq, crash_count, picked_by FROM scheduler_job_queue "
                         + restricted
-                        + " AND crash_count >= ? FOR UPDATE");
-        bindRecovery(select, restrictedParameters, maxCrashRedeliveries);
+                        + " AND crash_count >= ?");
+        bindRecovery(select, confirmedParameters, maxCrashRedeliveries);
         List<?> deferredRows = select.getResultList();
         for (Object result : deferredRows) {
           Object[] row = (Object[]) result;
@@ -406,6 +474,10 @@ final class OracleJobDeleteOperations {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("recover orphan jobs", e);
     }
+  }
+
+  private static String jobIdsFilter(int size) {
+    return "job_id IN (" + String.join(",", Collections.nCopies(size, "?")) + ")";
   }
 
   private static void bindRecovery(Query query, List<?> parameters, int maxCrashRedeliveries) {

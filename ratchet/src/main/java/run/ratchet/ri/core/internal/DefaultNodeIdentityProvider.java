@@ -63,6 +63,7 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
     if (explicitNodeId != null) {
       return explicitNodeId;
     }
+    String generated;
     try {
       String host = resolveHostnameWithTimeout();
       String suffix =
@@ -71,11 +72,12 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
       if (hostLength > 0 && Character.isHighSurrogate(host.charAt(hostLength - 1))) {
         hostLength--;
       }
-      return host.substring(0, hostLength) + suffix;
+      generated = host.substring(0, hostLength) + suffix;
     } catch (Exception e) {
       log.warnf(e, "Hostname resolution error, using UUID fallback: %s", e.getMessage());
       return UUID.randomUUID().toString();
     }
+    return NodeIdNormalizer.normalize(generated);
   }
 
   private String resolveHostnameWithTimeout() throws Exception {

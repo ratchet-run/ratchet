@@ -23,17 +23,14 @@ import javax.sql.DataSource;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.migration.SchemaMigrationDialect;
-import run.ratchet.store.mysql.MysqlJobStore;
 import run.ratchet.store.mysql.MysqlJobStoreFactory;
 import run.ratchet.store.mysql.MysqlSchemaMigrationDialect;
-import run.ratchet.store.oracle.OracleJobStore;
 import run.ratchet.store.oracle.OracleJobStoreFactory;
 import run.ratchet.store.oracle.OracleSchemaMigrationDialect;
-import run.ratchet.store.postgresql.PostgresqlJobStore;
 import run.ratchet.store.postgresql.PostgresqlJobStoreFactory;
 import run.ratchet.store.postgresql.PostgresqlSchemaMigrationDialect;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.store.sqlserver.SqlserverJobStore;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.SqlserverJobStoreFactory;
 import run.ratchet.store.sqlserver.SqlserverSchemaMigrationDialect;
 
@@ -66,17 +63,6 @@ enum SqlStoreVendor {
     }
   }
 
-  String storeClassName() {
-    String title =
-        switch (this) {
-          case POSTGRESQL -> "Postgresql";
-          case MYSQL -> "Mysql";
-          case ORACLE -> "Oracle";
-          case SQLSERVER -> "Sqlserver";
-        };
-    return "run.ratchet.store." + name().toLowerCase(Locale.ROOT) + "." + title + "JobStore";
-  }
-
   String adapterClassName() {
     return SqlStoreVendor.class.getName()
         + "$"
@@ -101,7 +87,7 @@ enum SqlStoreVendor {
   }
 
   Class<? extends JobStore> storeType() {
-    return requireVendor("store interface", () -> adapter().storeType());
+    return SqlJobStore.class;
   }
 
   SchemaMigrationDialect migrationDialect() {
@@ -114,7 +100,6 @@ enum SqlStoreVendor {
   }
 
   interface Vendor {
-    Class<? extends JobStore> storeType();
 
     SchemaMigrationDialect migrationDialect();
 
@@ -147,10 +132,6 @@ enum SqlStoreVendor {
   }
 
   static final class PostgresqlVendor implements Vendor {
-    public Class<? extends JobStore> storeType() {
-      return PostgresqlJobStore.class;
-    }
-
     public SchemaMigrationDialect migrationDialect() {
       return new PostgresqlSchemaMigrationDialect();
     }
@@ -162,10 +143,6 @@ enum SqlStoreVendor {
   }
 
   static final class MysqlVendor implements Vendor {
-    public Class<? extends JobStore> storeType() {
-      return MysqlJobStore.class;
-    }
-
     public SchemaMigrationDialect migrationDialect() {
       return new MysqlSchemaMigrationDialect();
     }
@@ -177,10 +154,6 @@ enum SqlStoreVendor {
   }
 
   static final class OracleVendor implements Vendor {
-    public Class<? extends JobStore> storeType() {
-      return OracleJobStore.class;
-    }
-
     public SchemaMigrationDialect migrationDialect() {
       return new OracleSchemaMigrationDialect();
     }
@@ -192,10 +165,6 @@ enum SqlStoreVendor {
   }
 
   static final class SqlserverVendor implements Vendor {
-    public Class<? extends JobStore> storeType() {
-      return SqlserverJobStore.class;
-    }
-
     public SchemaMigrationDialect migrationDialect() {
       return new SqlserverSchemaMigrationDialect();
     }

@@ -29,6 +29,7 @@ import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
@@ -88,7 +89,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
       Query query = ctx.em().createNativeQuery(INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, id -> id);
+      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.POSTGRESQL::uuid);
       query.executeUpdate();
       return archive;
     } catch (RuntimeException e) {
@@ -138,7 +139,9 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
                       .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
       int parameter = 1;
       for (ArchivedJobEntity archive : archives) {
-        parameter = ArchiveParameterBinder.bind(query, archive, parameter, id -> id);
+        parameter =
+            ArchiveParameterBinder.bind(
+                query, archive, parameter, SqlDialectCodec.POSTGRESQL::uuid);
       }
       query.executeUpdate();
       return ArchiveHelper.requireAllDeleted(ids, deletes.deleteTerminalJobsByIds(ids));
@@ -283,7 +286,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
 
   private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {
     return ArchiveExtensionData.fetch(
-        ctx.em(), jobIds, true, true, id -> id, RowValues::uuidOrNull);
+        ctx.em(), jobIds, true, true, SqlDialectCodec.POSTGRESQL::uuid, RowValues::uuidOrNull);
   }
 
   private void populateExtensionData(

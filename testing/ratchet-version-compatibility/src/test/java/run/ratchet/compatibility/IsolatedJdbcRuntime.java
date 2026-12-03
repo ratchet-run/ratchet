@@ -17,6 +17,7 @@ package run.ratchet.compatibility;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -28,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -63,7 +65,7 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
           required(runtimeDirectory.resolve(STORE_CORE_JAR)).toUri().toURL(),
           required(runtimeDirectory.resolve(dialect.releasedJarName())).toUri().toURL()
         };
-    return new IsolatedJdbcRuntime(dialect, urls, container);
+    return new IsolatedJdbcRuntime(dialect, urls, container, true);
   }
 
   static IsolatedJdbcRuntime currentSnapshot(
@@ -75,11 +77,14 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
           required(reactorRoot.resolve("stores/ratchet-store-sql/target/classes")).toUri().toURL(),
           required(reactorRoot.resolve(dialect.currentClasses())).toUri().toURL()
         };
-    return new IsolatedJdbcRuntime(dialect, urls, container);
+    return new IsolatedJdbcRuntime(dialect, urls, container, false);
   }
 
   private IsolatedJdbcRuntime(
-      StoreDialect dialect, URL[] runtimeUrls, JdbcDatabaseContainer<?> container)
+      StoreDialect dialect,
+      URL[] runtimeUrls,
+      JdbcDatabaseContainer<?> container,
+      boolean published011)
       throws Exception {
     this.classLoader = new RatchetClassLoader(runtimeUrls, getClass().getClassLoader());
     ClassLoader previous = Thread.currentThread().getContextClassLoader();
@@ -107,8 +112,10 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
               .buildMetadata()
               .buildSessionFactory();
       this.entityManager = sessionFactory.createEntityManager();
-      this.store = createStore(dialect);
-      Class<?> storeType = classLoader.loadClass(dialect.storeInterface());
+      this.store = createStore(dialect, published011);
+      Class<?> storeType =
+          classLoader.loadClass(
+              published011 ? dialect.storeInterface() : dialect.storeInterface() + "Factory");
       this.codeSource = normalizedCodeSource(storeType);
     } finally {
       Thread.currentThread().setContextClassLoader(previous);
@@ -247,7 +254,7 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
         });
   }
 
-  private Object createStore(StoreDialect dialect) throws Exception {
+  private Object createStore(StoreDialect dialect, boolean published011) throws Exception {
     Class<?> entityManagerProvider =
         classLoader.loadClass("run.ratchet.store.spi.RatchetEntityManagerProvider");
     Object provider =
@@ -265,6 +272,12 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
 
     Class<?> optionsClass = classLoader.loadClass("run.ratchet.api.RatchetOptions");
     Object options = optionsClass.getMethod("defaults").invoke(null);
+    if (!published011) {
+      var factory = classLoader.loadClass(dialect.storeInterface() + "Factory");
+      return factory
+          .getMethod("create", EntityManager.class, optionsClass, metricsCollector)
+          .invoke(null, entityManager, options, metrics);
+    }
     Class<?> implementation = classLoader.loadClass(dialect.storeImplementation());
     Constructor<?> constructor =
         implementation.getDeclaredConstructor(
@@ -489,6 +502,13 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
 
     private RatchetClassLoader(URL[] urls, ClassLoader parent) {
       super(Arrays.copyOf(urls, urls.length), parent);
+    }
+
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+      if (name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"))
+        return findResources(name);
+      return super.getResources(name);
     }
 
     @Override
