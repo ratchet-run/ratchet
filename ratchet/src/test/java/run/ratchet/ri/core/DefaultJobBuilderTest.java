@@ -114,6 +114,18 @@ class DefaultJobBuilderTest {
   }
 
   @Test
+  void newSignalWaitRejectsControlsWithoutReplacingAnExistingKey() {
+    var builder = newBuilder();
+    var timeout = Duration.ofMinutes(1);
+    builder.awaitSignal("existing", timeout);
+    for (var key :
+        List.of("\tLeading", "Embedded\tTab", "Trailing\n", "Delete\u007f", "C1\u0085")) {
+      assertThrows(IllegalArgumentException.class, () -> builder.awaitSignal(key, timeout));
+      assertEquals("existing", builder.awaitSignalKey());
+    }
+  }
+
+  @Test
   void whenResultStoresExplicitPriority() {
     DefaultJobBuilder builder = newBuilder();
 

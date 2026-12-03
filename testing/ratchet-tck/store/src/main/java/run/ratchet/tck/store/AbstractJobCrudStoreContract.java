@@ -678,7 +678,11 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
       jobs.add(job);
     }
     store().bulkInsert(jobs);
-    var statuses = store().findStatusesByIds(jobs.stream().map(JobEntity::getId).toList());
+    var ids = jobs.stream().map(JobEntity::getId).toList();
+    var statuses = store().findStatusesByIds(ids);
+    var idsWithRepeat = new ArrayList<>(ids);
+    idsWithRepeat.add(ids.get(0));
+    assertEquals(statuses, store().findStatusesByIds(idsWithRepeat));
     assertEquals(JobCrudStore.STATUS_READ_LIMIT, statuses.size());
     for (var job : jobs) {
       assertEquals(JobStatus.PENDING, statuses.get(job.getId()));
