@@ -64,6 +64,7 @@ import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.tck.api.ManualScheduler;
 
 @ExtendWith(MockitoExtension.class)
 class JobExecutorServiceTest {
@@ -187,9 +188,63 @@ class JobExecutorServiceTest {
     Mockito.verifyNoInteractions(store, permits);
   }
 
+  @Test
+  void manualSchedulerRunsAllFourReleaseHelpers() throws Exception {
+    ManualScheduler scheduler = new ManualScheduler(FIXED_NOW);
+    JobStore store = mock(JobStore.class);
+    ResourcePermitService permits = mock(ResourcePermitService.class);
+    var service = wiredReleaseService(store, permits, manualTiming(scheduler));
+    when(executorProvider.getReleaseExecutor()).thenReturn(scheduler);
+    AtomicBoolean outcomeWritten = new AtomicBoolean();
+    AtomicBoolean claimRejected = new AtomicBoolean();
+    try {
+      Thread.currentThread().interrupt();
+      serviceField(service, "holdReleases", HeldKeyReleases.class).release(JOB_ID, 1);
+      serviceField(service, "permitReleases", PermitReleases.class).release("gpu", JOB_ID, 1);
+      serviceField(service, "outcomeRetries", OutcomeWriteRetries.class)
+          .run("outcome", () -> outcomeWritten.set(true));
+      serviceField(service, "claimReschedules", ClaimReschedules.class)
+          .handOff(
+              JOB_ID,
+              1,
+              "reason",
+              FIXED_NOW,
+              0,
+              () -> false,
+              () -> {},
+              () -> claimRejected.set(true),
+              () -> {});
+    } finally {
+      Thread.interrupted();
+    }
+    Mockito.verifyNoInteractions(store, permits);
+    assertFalse(outcomeWritten.get());
+    scheduler.advance(Duration.ZERO);
+    verify(store).releaseBusinessKeyHold(JOB_ID, 1);
+    verify(permits).release("gpu", JOB_ID, 1);
+    assertTrue(outcomeWritten.get());
+    scheduler.advance(Duration.ofMillis(999));
+    assertFalse(claimRejected.get());
+    scheduler.advance(Duration.ofMillis(1));
+    verify(store).releaseClaim(JOB_ID, "reason", FIXED_NOW, 0, 1L);
+    assertTrue(claimRejected.get());
+  }
+
+  private static ExecutionTiming manualTiming(ManualScheduler scheduler) {
+    return new ExecutionTiming(
+        scheduler.clock(), scheduler::nanoTime, scheduler::sleep, scheduler::await);
+  }
+
   private DefaultJobExecutorService wiredReleaseService(
       JobStore store, ResourcePermitService permits) {
+    return wiredReleaseService(store, permits, ExecutionTiming.system(FIXED_CLOCK));
+  }
+
+  private DefaultJobExecutorService wiredReleaseService(
+      JobStore store, ResourcePermitService permits, ExecutionTiming timing) {
     return new DefaultJobExecutorService(
+        timing,
+        null,
         poolRegistry,
         timeoutHandler,
         executorProvider,
@@ -212,8 +267,6 @@ class JobExecutorServiceTest {
         null,
         mock(AfterCommitRegistrar.class),
         mock(JobStateFlusher.class),
-        FIXED_CLOCK,
-        null,
         RatchetOptions.builder().build());
   }
 
@@ -316,6 +369,8 @@ class JobExecutorServiceTest {
 
   @Test
   void shutdownCancelsFinishedBodyWithoutInterrupting() throws Exception {
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    service = wiredReleaseService(null, null, manualTiming(scheduler));
     JobAttemptControl attempt =
         new JobAttemptControl(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     CountDownLatch writing = new CountDownLatch(1);
@@ -357,7 +412,10 @@ class JobExecutorServiceTest {
     worker.start();
     try {
       assertTrue(writing.await(5, TimeUnit.SECONDS));
+      assertFalse(service.awaitIdle(Duration.ofMillis(60)));
+      Assertions.assertEquals(Duration.ofMillis(60).toNanos(), scheduler.nanoTime());
       Assertions.assertEquals(1, service.shutdownActiveExecutions());
+      Assertions.assertEquals(Duration.ofMillis(2060).toNanos(), scheduler.nanoTime());
       assertTrue(future.isCancelled());
       assertFalse(quiescent.getAsBoolean());
       Assertions.assertEquals(1, idle.getCount());
