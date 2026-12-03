@@ -950,11 +950,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public void releaseAllPermits(UUID jobId) {
-    operations.auxiliary().releaseAllPermits(jobId);
-  }
-
-  @Override
   public int getPermitRetryDelay(String resource) {
     return operations.auxiliary().getPermitRetryDelay(resource);
   }

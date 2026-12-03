@@ -62,66 +62,6 @@ class ResourcePermitIT extends BaseDocumentStoreIT {
   }
 
   @Test
-  void releaseAllPermits_clearsForJob() {
-    store().configureResource("db-conn", 3, 5000, "DB connection pool");
-
-    JobEntity j1 = claimNewJob();
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("db-conn", j1.getId(), j1.getClaimSeq(), "node-1"));
-    assertEquals(1, permitCount("db-conn", j1));
-
-    store().releaseAllPermits(j1.getId());
-
-    JobEntity j2 = claimNewJob();
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("db-conn", j2.getId(), j2.getClaimSeq(), "node-1"));
-    assertEquals(0, permitCount("db-conn", j1));
-    assertEquals(1, permitCount("db-conn", j2));
-    assertEquals(1, activeCount("db-conn"));
-  }
-
-  @Test
-  void releaseAllPermits_clearsMultipleResourcesForJob() {
-    store().configureResource("api", 1, 5000, "API slot");
-    store().configureResource("disk", 1, 5000, "Disk slot");
-
-    JobEntity first = claimNewJob("api");
-    JobEntity second = claimNewJob("api", "node-2");
-
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("api", first.getId(), first.getClaimSeq(), "node-1"));
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("disk", first.getId(), first.getClaimSeq(), "node-1"));
-
-    assertEquals(
-        AcquireResult.AT_CAPACITY,
-        store().tryAcquirePermit("api", second.getId(), second.getClaimSeq(), "node-2"));
-    assertEquals(
-        AcquireResult.SUPERSEDED,
-        store().tryAcquirePermit("disk", second.getId(), second.getClaimSeq(), "node-2"));
-
-    store().releaseAllPermits(first.getId());
-    second = wakeAndClaim("api", second);
-
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("api", second.getId(), second.getClaimSeq(), "node-2"));
-    assertEquals(
-        AcquireResult.ACQUIRED,
-        store().tryAcquirePermit("disk", second.getId(), second.getClaimSeq(), "node-2"));
-    assertEquals(0, permitCount("api", first));
-    assertEquals(0, permitCount("disk", first));
-    assertEquals(1, permitCount("api", second));
-    assertEquals(1, permitCount("disk", second));
-    assertEquals(1, activeCount("api"));
-    assertEquals(1, activeCount("disk"));
-  }
-
-  @Test
   void configuredResource_deniesAfterPoolIsExhaustedUntilRelease() {
     store().configureResource("cpu", 1, 5000, "CPU slot");
 
