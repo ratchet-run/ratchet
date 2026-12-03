@@ -45,6 +45,7 @@ import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
@@ -616,7 +617,7 @@ final class SqlserverAuxiliaryOperations
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     try {
       return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, UuidByteArrayConverter::toBytes);
+          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.SQLSERVER::uuid);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }

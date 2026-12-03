@@ -34,8 +34,8 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 import run.ratchet.store.util.StatusClassifier;
 
 final class OracleJobReadOperations {
