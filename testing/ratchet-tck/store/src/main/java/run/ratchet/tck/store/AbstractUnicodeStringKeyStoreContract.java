@@ -156,6 +156,66 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void executionTargetClaimsCompareDistinctSpellingsAfterStripping() {
+    forDistinctKeys(
+        (first, second) -> {
+          var firstJob = newPendingJob();
+          firstJob.setExecutionTarget(first);
+          var secondJob = newPendingJob();
+          secondJob.setExecutionTarget(second);
+          var firstId = persist(firstJob).getId();
+          var secondId = persist(secondJob).getId();
+
+          var claimed =
+              store()
+                  .claimNextBatchOptimized(
+                      JobExecutionType.SINGLE,
+                      2,
+                      "node",
+                      NodeTagFilter.NONE,
+                      ExecutionTargetFilter.matching(List.of("\u3000" + second + "\u3000"), false));
+          assertEquals(List.of(secondId), claimed.stream().map(claim -> claim.id()).toList());
+          assertEquals(JobStatus.PENDING, store().findById(firstId).orElseThrow().getStatus());
+        });
+  }
+
+  @Test
+  void retainedSignalControlCharacterCanStillBeReadAndDelivered() {
+    String key = "Ops\tApproval";
+    var waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey(key);
+    waiting.setSignalTimeout(Instant.now().plusSeconds(600));
+    var job = persist(waiting);
+    assertEquals(key, store().findById(job.getId()).orElseThrow().getSignalKey());
+
+    var signals = signalStore();
+    assertEquals(
+        0,
+        signals.deliverSignalByKey(
+            "OpsApproval",
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(
+        1,
+        signals.deliverSignalByKey(
+            key,
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(JobStatus.PENDING, store().findById(job.getId()).orElseThrow().getStatus());
+  }
+
+  @Test
   void unicodeSignalKeyRoundTripsAndWakesJob() {
     var signals = signalStore();
     var job = newPendingJob();

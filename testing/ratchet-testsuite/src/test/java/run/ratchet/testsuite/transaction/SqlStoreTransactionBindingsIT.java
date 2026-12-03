@@ -42,6 +42,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.sql.CdiStoreTransactionProbe;
 import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
+import run.ratchet.testsuite.app.TestTransactionRunner;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
@@ -79,6 +80,7 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   @Inject JobStore store;
   @Inject Instance<LifecycleProbe> lifecycle;
   @Inject UserTransaction userTransaction;
+  @Inject TestTransactionRunner caller;
 
   private static TransactionSynchronizationRegistry registry() throws NamingException {
     return InitialContext.doLookup("java:comp/TransactionSynchronizationRegistry");
@@ -136,12 +138,12 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
 
   @Test
   void completionSelfCallsJoinTheOwner() throws NamingException {
-    probe().checkCompletion(userTransaction);
+    probe().checkCompletion(caller::runRollbackOnly);
   }
 
   @Test
   void resolvesEveryStoreMethodInsideRealJtaBoundary() throws Exception {
-    probe().checkBindings(userTransaction);
+    probe().checkBindings(caller::runRollbackOnly);
   }
 
   @Test

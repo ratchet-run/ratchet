@@ -136,6 +136,7 @@ final class SqlserverJobQueryOperations implements SqlOperations.Queries {
       NULL,
       NULL,
       0,
+      NULL,
       NULL\
       """;
 
@@ -150,9 +151,9 @@ final class SqlserverJobQueryOperations implements SqlOperations.Queries {
   private static final int POS_JOB_ID = 1;
   private static final int POS_PRIORITY = 3;
   private static final int POS_CREATED_AT = 21;
-  private static final int POS_TERMINAL_STATUS = 56;
-  private static final int POS_Q_SCHEDULED_TIME = 57;
-  private static final int POS_Q_UPDATED_AT = 58;
+  private static final int POS_TERMINAL_STATUS = SqlserverJobRowMapper.HYDRATION_COL_COUNT + 1;
+  private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
+  private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
 
   private final SqlserverStoreContext ctx;
   private final SqlserverTagOperations tags;

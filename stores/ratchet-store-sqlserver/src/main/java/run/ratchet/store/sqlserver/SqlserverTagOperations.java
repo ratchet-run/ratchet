@@ -25,10 +25,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Stream;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
+import run.ratchet.store.util.RowValues;
 
 final class SqlserverTagOperations implements SqlOperations.Tags {
 
@@ -160,29 +163,71 @@ final class SqlserverTagOperations implements SqlOperations.Tags {
   @SuppressWarnings("unchecked")
   Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
+      String path = jsonFieldPath(paramKey);
+      // Keep ordinary values grouped in SQL. JSON_VALUE returns null on overflow, so carry the
+      // original document only for matched paths that did not fit. The query uses one snapshot at
+      // compatibility levels where OPENJSON is unavailable as well as at the engine default.
+      // BIN2 and byte length preserve case, accents, and trailing spaces when grouping.
       // language=SQL Server
       String sql =
           """
-          SELECT param_value, COUNT(*) FROM (
-            SELECT JSON_VALUE(j.params, '$."' + ? + '"') AS param_value
+          WITH matched AS (
+            SELECT j.job_id, JSON_VALUE(j.params, ?) COLLATE Latin1_General_100_BIN2 AS short_value
             FROM scheduler_job j
             JOIN scheduler_job_tag t ON j.job_id = t.job_id
-            WHERE t.tag = ? AND JSON_VALUE(j.params, '$."' + ? + '"') IS NOT NULL
-          ) x
-          GROUP BY param_value
-          ORDER BY param_value
+            WHERE t.tag = ? AND JSON_PATH_EXISTS(j.params, ?) = 1
+          ), counted AS (
+            SELECT short_value, CASE WHEN short_value IS NULL THEN job_id END AS overflow_id,
+                   COUNT(*) AS value_count
+            FROM matched
+            GROUP BY short_value, DATALENGTH(short_value),
+                     CASE WHEN short_value IS NULL THEN job_id END
+          )
+          SELECT c.short_value, j.params, c.value_count
+          FROM counted c
+          LEFT JOIN scheduler_job j ON j.job_id = c.overflow_id
           """;
-      List<Object[]> rows =
+      Map<String, Long> counts = new TreeMap<>();
+      try (Stream<Object[]> rows =
           ctx.em()
               .createNativeQuery(sql)
-              .setParameter(1, paramKey)
+              .setParameter(1, path)
               .setParameter(2, tag)
-              .setParameter(3, paramKey)
-              .getResultList();
-      return toStringCountMap(rows);
+              .setParameter(3, path)
+              .getResultStream()) {
+        rows.forEach(
+            row -> {
+              Object value = row[0];
+              if (value == null && row[1] != null) {
+                value = JsonMapColumns.readObjectMap(RowValues.stringOrNull(row[1])).get(paramKey);
+              }
+              if (value instanceof String text && !text.isBlank()) {
+                counts.merge(text, ((Number) row[2]).longValue(), Long::sum);
+              }
+            });
+      }
+      return counts;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by param for tag", e);
     }
+  }
+
+  private static String jsonFieldPath(String fieldName) {
+    StringBuilder path = new StringBuilder("$.\"");
+    for (int i = 0; i < fieldName.length(); i++) {
+      char character = fieldName.charAt(i);
+      switch (character) {
+        case '\\' -> path.append("\\\\");
+        case '"' -> path.append("\\\"");
+        case '\b' -> path.append("\\b");
+        case '\f' -> path.append("\\f");
+        case '\n' -> path.append("\\n");
+        case '\r' -> path.append("\\r");
+        case '\t' -> path.append("\\t");
+        default -> path.append(character);
+      }
+    }
+    return path.append('"').toString();
   }
 
   @SuppressWarnings("unchecked")

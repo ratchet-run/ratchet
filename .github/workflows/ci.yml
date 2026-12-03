@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   merge_group:
-  # Lets release.yml and snapshot.yml reuse the full matrix as their verify gate.
+  # The Release workflow calls this matrix before publishing to Maven Central.
   workflow_call:
 
 # Ryuk, the Testcontainers resource reaper, is unnecessary on ephemeral GitHub runners — the VM is
@@ -21,7 +21,7 @@ env:
   MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
 
 # A new push to a PR cancels that PR's older run, so superseded commits don't hold runners the
-# current head is waiting for. Every other event (main pushes, merge queue, release/snapshot calls)
+# current head is waiting for. Every other event (main pushes, merge queue, release calls)
 # gets a group of its own run id: it is never cancelled, and never replaced while pending.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -48,10 +48,12 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: steps.m2.outputs.cache-hit != 'true'
       - name: Compile and verify aggregate Javadoc
         if: steps.m2.outputs.cache-hit != 'true'
         run: scripts/build-javadoc.sh
@@ -61,6 +63,9 @@ jobs:
       - name: Resolve full reactor dependencies and plugins without tests
         if: steps.m2.outputs.cache-hit != 'true'
         run: mvn -B -ntp install -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ZZZ_NoMatch -Dfailsafe.failIfNoSpecifiedTests=false -Dspotbugs.skip=true
+      - name: Warm managed server adapters and test plugins
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_jakarta_profiles.py
       - name: Resolve the surefire test provider
         # A run that matches no tests returns before surefire resolves its JUnit Platform
         # provider, so run one fast test that needs no containers.
@@ -72,6 +77,9 @@ jobs:
           mvn -B -ntp install -P github
           -pl :ratchet-quarkus-observability-integration-tests -am
           -DskipTests -Dspotbugs.skip=true
+      - name: Resolve Micronaut Central Javadoc dependencies
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: infra/ci/verify-micronaut-javadocs.sh
       - name: Resolve SpotBugs and its detectors
         if: steps.m2.outputs.cache-hit != 'true'
         run: mvn -B -ntp -DskipTests test-compile spotbugs:check
@@ -183,7 +191,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -202,27 +210,17 @@ jobs:
           -pl :ratchet-quarkus-observability-integration-tests -am
           -DskipTests -Dspotbugs.skip=true
       - name: Verify Micronaut Central Javadoc attachments
-        run: |
-          mvn -B -ntp -Pcentral -pl :ratchet-micronaut-processor,:ratchet-micronaut,:ratchet-micronaut-jpa,:ratchet-micronaut-mongodb -am clean install -DskipTests -Dspotbugs.skip=true
-          for entry in \
-            ratchet-micronaut-processor:processor/CircuitBreakerProtectedMapper \
-            ratchet-micronaut:RatchetAutoConfiguration \
-            ratchet-micronaut-jpa:jpa/RatchetJpaFactory \
-            ratchet-micronaut-mongodb:mongodb/RatchetMongoFactory; do
-            module=${entry%%:*}
-            page=run/ratchet/micronaut/${entry#*:}.html
-            jar=(integrations/ratchet-micronaut/"$module"/target/*-javadoc.jar)
-            test "${#jar[@]}" -eq 1
-            unzip -p "${jar[0]}" "$page" > "$RUNNER_TEMP/micronaut-javadoc.html"
-            test -s "$RUNNER_TEMP/micronaut-javadoc.html"
-          done
+        run: infra/ci/verify-micronaut-javadocs.sh
 
-  # Never skipped: PRs test affected modules; the merge queue, main and release
-  # runs execute the whole suite, keeping the queue's full Java test signal.
+  # PRs use the selected scope. Main and release use the full suite.
   unit-tests:
+    if: ${{ github.event_name != 'merge_group' }}
     needs: changes
     runs-on: ubuntu-latest
-    steps:
+    env:
+      SCOPE: ${{ needs.changes.outputs.unit_scope }}
+      MODULES: ${{ needs.changes.outputs.unit_modules }}
+    steps: &unit-test-steps
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
@@ -231,38 +229,58 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: env.SCOPE == 'all' || contains(format(',{0},', env.MODULES), ',testing/ratchet-version-compatibility,')
       - name: Unit tests
-        env:
-          SCOPE: ${{ needs.changes.outputs.unit_scope }}
-          MODULES: ${{ needs.changes.outputs.unit_modules }}
         run: |
           case "$SCOPE" in
             all)
-              mvn clean test -B
+              mvn clean test -B -P ri-unit-coverage
               ;;
             modules)
               mvn -B -ntp clean install -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -Dmaven.javadoc.skip=true -Djacoco.skip=true -Dcyclonedx.skip=true -pl "$MODULES" -am
-              mvn -B -ntp test -pl "$MODULES"
+              mvn -B -ntp -P ri-unit-coverage test -pl "$MODULES"
               ;;
             none)
               echo "No affected modules to test."
               ;;
           esac
+          if [[ "$SCOPE" == all || ( "$SCOPE" == modules && ",${MODULES:-}," == *,ratchet,* ) ]]; then
+            echo "ri-coverage=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: unit-tests
+      - name: Generate RI unit test coverage
+        id: unit-coverage
+        if: steps.unit-tests.outputs.ri-coverage == 'true'
+        run: |
+          test -s ratchet/target/jacoco.exec
+          mvn -B -ntp -f ratchet/pom.xml jacoco:report
+          test -s ratchet/target/site/jacoco/index.html
       - name: Upload unit test coverage
+        if: steps.unit-coverage.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: unit-coverage
           path: ratchet/target/site/jacoco/
+          if-no-files-found: error
       - name: Upload TCK conformance reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tck-conformance-reports
           path: stores/ratchet-store-*/target/tck-conformance-report.md
+
+  # A merge group always needs the full suite, so it can start alongside change selection.
+  merge-group-unit-tests:
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    env:
+      SCOPE: all
+    steps: *unit-test-steps
 
   # MySQL supports REPEATABLE READ and READ COMMITTED. The default suite runs
   # REPEATABLE READ. Locking reads, gap locks and fenced-write checks depend on the level.
@@ -280,7 +298,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -306,7 +324,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -323,6 +341,9 @@ jobs:
     # queue only needs the fast build + unit-tests + spotbugs smoke to merge.
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
+    env:
+      SCOPE: ${{ needs.changes.outputs.ee11_scope }}
+      MODULES: ${{ needs.changes.outputs.ee11_modules }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -336,11 +357,11 @@ jobs:
           key: m2-ee11-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             m2-ee11-
+            m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
+        if: env.SCOPE == 'all' || contains(format(',{0},', env.MODULES), ',testing/ratchet-version-compatibility,')
       - name: Compile + unit tests under Jakarta EE 11 profile
-        env:
-          SCOPE: ${{ needs.changes.outputs.ee11_scope }}
-          MODULES: ${{ needs.changes.outputs.ee11_modules }}
         run: |
           case "$SCOPE" in
             all)
@@ -403,7 +424,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -519,7 +540,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -574,10 +595,11 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
+      - uses: ./.github/actions/compatibility-baseline
       - name: Install reactor (no tests) so every module resolves
         run: mvn -B -ntp -DskipTests -Dspotbugs.skip=true -Dmaven.javadoc.skip=true install
       - name: Check reviewed dependency licenses
@@ -770,7 +792,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-jdk17-format-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-
             m2-spring-boot-consumer-${{ runner.os }}-
@@ -784,6 +806,15 @@ jobs:
           -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
           -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-store-${{ matrix.store }}
           -Pgithub -am install
+      # The writer stages on Java 17 and verifies on Java 21. Spotless resolves a
+      # different removeUnusedImports formatter on each JVM at execution time.
+      - name: Warm Spring consumer formatting on Java 17
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.java == 21 && matrix.provider == 'default'
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
+          -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql
+          -pl :sql-consumer -am spotless:check
       - uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
@@ -1167,7 +1198,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ matrix.lane == 'mn5' && format('{0}-', hashFiles('infra/ci/warm-micronaut5-mysql.sh')) || '' }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
@@ -1201,6 +1232,13 @@ jobs:
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-staged-repository" jvm
+      # go-offline follows the driver's declared protobuf version. The consumer lifecycle
+      # resolves the one selected by the Micronaut 5 platform's dependency management.
+      - name: Warm the managed Micronaut 5 MySQL consumer dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn5'
+        run: >-
+          bash infra/ci/warm-micronaut5-mysql.sh
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
       - name: Keep Ratchet artifacts out of the saved cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"
@@ -1346,7 +1384,7 @@ jobs:
   ci-required:
     name: CI required
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

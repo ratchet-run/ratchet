@@ -31,6 +31,7 @@ import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
@@ -89,48 +90,58 @@ public final class CdiStoreTransactionProbe {
   }
 
   public void checkCompletion(UserTransaction user) {
+    checkCompletion(rollbackWith(user));
+  }
+
+  public void checkCompletion(Consumer<Runnable> rollback) {
     var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
     var missing = assertThrows(TransactionalException.class, completion::requireJoinedTransaction);
     assertInstanceOf(TransactionRequiredException.class, missing.getCause());
-    SqlStoreCompletionTransaction.verify(
-        store,
-        work -> {
-          try {
-            user.begin();
-            try {
-              work.run();
-            } finally {
-              user.rollback();
-            }
-          } catch (SystemException | NotSupportedException e) {
-            throw new AssertionError(e);
-          }
-        });
+    SqlStoreCompletionTransaction.verify(store, rollback);
+  }
+
+  private static Consumer<Runnable> rollbackWith(UserTransaction user) {
+    return work -> {
+      try {
+        user.begin();
+        try {
+          work.run();
+        } finally {
+          user.rollback();
+        }
+      } catch (SystemException | NotSupportedException e) {
+        throw new AssertionError(e);
+      }
+    };
   }
 
   public void checkBindings(UserTransaction user) throws Exception {
+    checkBindings(rollbackWith(user));
+  }
+
+  public void checkBindings(Consumer<Runnable> rollback) throws Exception {
     var pins = SqlStoreTransactionInventory.pins(composite());
-    user.begin();
-    try {
-      var caller = registry.getTransactionKey();
-      assertNotNull(caller);
-      for (var entry : pins.entrySet()) {
-        var pin = entry.getValue();
-        capture(pin, null);
-        assertNotNull(observedMethod, entry.getKey());
-        assertEquals(pin.method().getName(), observedMethod.getName(), entry.getKey());
-        assertArrayEquals(
-            pin.method().getParameterTypes(), observedMethod.getParameterTypes(), entry.getKey());
-        assertEquals(pin.transaction(), observedType, entry.getKey());
-        assertNotNull(observedTransaction, entry.getKey());
-        if (pin.transaction() == TxType.REQUIRES_NEW)
-          assertNotEquals(caller, observedTransaction, entry.getKey());
-        else assertEquals(caller, observedTransaction, entry.getKey());
-        assertEquals(caller, registry.getTransactionKey(), entry.getKey());
-      }
-    } finally {
-      user.rollback();
-    }
+    rollback.accept(
+        () -> {
+          var caller = registry.getTransactionKey();
+          assertNotNull(caller);
+          for (var entry : pins.entrySet()) {
+            var pin = entry.getValue();
+            assertDoesNotThrow(() -> capture(pin, null), entry.getKey());
+            assertNotNull(observedMethod, entry.getKey());
+            assertEquals(pin.method().getName(), observedMethod.getName(), entry.getKey());
+            assertArrayEquals(
+                pin.method().getParameterTypes(),
+                observedMethod.getParameterTypes(),
+                entry.getKey());
+            assertEquals(pin.transaction(), observedType, entry.getKey());
+            assertNotNull(observedTransaction, entry.getKey());
+            if (pin.transaction() == TxType.REQUIRES_NEW)
+              assertNotEquals(caller, observedTransaction, entry.getKey());
+            else assertEquals(caller, observedTransaction, entry.getKey());
+            assertEquals(caller, registry.getTransactionKey(), entry.getKey());
+          }
+        });
     assertNull(registry.getTransactionKey());
     for (String read :
         List.of("findResourcesWithWaiters(String,int)", "getPermitRetryDelay(String)")) {

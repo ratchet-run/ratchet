@@ -17,6 +17,7 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -69,6 +70,16 @@ public abstract class AbstractIdempotencyKeyReservationContract implements JobSt
   }
 
   @Test
+  void caseDistinctIdempotencyKeysReserveDifferentJobs() {
+    var first = create(jobWithIdempotencyKey("Import-A"));
+    var second = create(jobWithIdempotencyKey("import-a"));
+
+    assertNotEquals(first.getId(), second.getId());
+    assertOwner("Import-A", first);
+    assertOwner("import-a", second);
+  }
+
+  @Test
   void conflict_writesNothingForTheLoser() {
     String key = uniqueKey();
     JobEntity holder = create(jobWithIdempotencyKey(key));
@@ -101,13 +112,13 @@ public abstract class AbstractIdempotencyKeyReservationContract implements JobSt
 
   @Test
   void partitionConflict_writesNothing() {
+    var partitions = partitionStore();
     String key = uniqueKey();
     JobEntity holder = create(jobWithIdempotencyKey(key));
     var write = AbstractPartitionStoreContract.generation(this, uniqueKey(), 2);
     write.parent().setIdempotencyKey(key);
 
-    assertThrows(
-        DuplicateIdempotencyKeyException.class, () -> partitionStore().createOrAdvance(write));
+    assertThrows(DuplicateIdempotencyKeyException.class, () -> partitions.createOrAdvance(write));
 
     assertPartitionAbsent(write);
     assertOwner(key, holder);

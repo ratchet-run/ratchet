@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -437,7 +438,7 @@ class DefaultJobSchedulerServiceSignalTest {
     DefaultJobSchedulerService systemService =
         newService(payloadSerializer, metricsCollector, authorizationPolicy, Optional.empty());
     when(signalStore.deliverSignalByKey(
-            eq("approval-key"),
+            eq("Approval-Key"),
             isNull(),
             eq(DefaultJobSchedulerService.SIGNAL_PAYLOAD_TYPE_RAW),
             eq("APPROVED"),
@@ -447,14 +448,33 @@ class DefaultJobSchedulerServiceSignalTest {
             anyString()))
         .thenReturn(2);
 
-    assertEquals(2, systemService.deliverSignal(" approval-key ", (Serializable) null));
+    assertEquals(2, systemService.deliverSignal(" \u3000Approval-Key\u3000 ", (Serializable) null));
 
-    verify(authorizationPolicy).checkDeliverSignal("approval-key", null);
+    verify(authorizationPolicy).checkDeliverSignal("Approval-Key", null);
     ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
     verify(eventPublisher).publish(eventCaptor.capture());
     JobsBulkSignaledEvent event =
         assertInstanceOf(JobsBulkSignaledEvent.class, eventCaptor.getValue());
     assertEquals("system", event.getSignalDeliveredBy());
+  }
+
+  @Test
+  void bothBroadcastOverloadsPassTheLegacySignalKeyToTheStore() {
+    var service = newService(payloadSerializer);
+    String old = "Approval\tQueue";
+    service.deliverSignal("\u3000" + old + "\u3000", (Serializable) null);
+    service.deliverSignal(old, SignalDecision.approved(null));
+
+    verify(signalStore, times(2))
+        .deliverSignalByKey(
+            eq(old),
+            isNull(),
+            anyString(),
+            eq("APPROVED"),
+            isNull(),
+            anyString(),
+            eq(FIXED_NOW),
+            anyString());
   }
 
   @Test

@@ -15,23 +15,15 @@
  */
 package run.ratchet.api.internal;
 
-import run.ratchet.spi.internal.StringKeyNormalizer;
+import run.ratchet.api.KeyRule;
 
 /** Normalizes the scheduler node id at configuration and runtime boundaries. */
 public final class NodeIdNormalizer {
-  public static final int MAX_LENGTH = 64;
+  public static final int MAX_LENGTH = KeyRule.NODE_ID.maxLength();
 
   private NodeIdNormalizer() {}
 
   public static String normalize(String id) {
-    String normalized = StringKeyNormalizer.required(id, "node id");
-    if (normalized.length() > MAX_LENGTH) {
-      throw new IllegalArgumentException(
-          "Node id must be at most "
-              + MAX_LENGTH
-              + " UTF-16 code units, got "
-              + normalized.length());
-    }
-    return normalized;
+    return KeyRule.NODE_ID.normalize(id);
   }
 }
