@@ -27,6 +27,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.tck.store.JpaContainerFixture;
 
 /** Shared Testcontainers + Hibernate fixture for MySQL TCK tests. */
@@ -146,8 +147,7 @@ public class MysqlTestFixture extends JpaContainerFixture {
 
   @Override
   protected JobStore createStore(EntityManager em, MetricsCollector metrics) {
-    MysqlJobStoreImpl store = new MysqlJobStoreImpl(() -> em, metrics, RatchetOptions.defaults());
-    store.checkIsolationLevel();
+    SqlJobStore store = MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), metrics);
     String expected =
         "2".equals(System.getProperty("ratchet.mysql.test.isolation", "4"))
             ? "READ-COMMITTED"

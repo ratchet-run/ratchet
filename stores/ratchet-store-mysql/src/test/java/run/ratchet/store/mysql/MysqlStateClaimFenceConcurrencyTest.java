@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
 /** Fenced writes use real transactions without the shared fixture's transient retry wrapper. */
@@ -190,14 +191,13 @@ class MysqlStateClaimFenceConcurrencyTest {
     fail("Failed to reclaim job " + id + " after 100 claim attempts");
   }
 
-  private <T> T tx(EntityManagerFactory emf, Function<MysqlJobStoreImpl, T> work) {
+  private <T> T tx(EntityManagerFactory emf, Function<SqlJobStore, T> work) {
     var em = emf.createEntityManager();
     var transaction = em.getTransaction();
     try {
       transaction.begin();
       var store =
-          new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-      store.checkIsolationLevel();
+          MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
       T result = work.apply(store);
       transaction.commit();
       return result;

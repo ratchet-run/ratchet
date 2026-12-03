@@ -48,7 +48,7 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -66,9 +66,12 @@ jobs:
       - name: Warm managed server adapters and test plugins
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_jakarta_profiles.py
-      - name: Warm Spring consumer BOMs
+      - name: Warm Spring consumer BOMs and runtime test plugin
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_spring_models.py
+      - name: Warm Micronaut consumer BOMs
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_micronaut_models.py
       - name: Resolve the surefire test provider
         # A run that matches no tests returns before surefire resolves its JUnit Platform
         # provider, so run one fast test that needs no containers.
@@ -194,7 +197,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -232,7 +235,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -301,7 +304,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -327,7 +330,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -428,7 +431,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -544,7 +547,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -599,7 +602,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -799,7 +802,25 @@ jobs:
           key: m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-all-stores-jdk17-format-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-spring-boot-consumer-${{ runner.os }}-${{ matrix.boot }}-
-            m2-spring-boot-consumer-${{ runner.os }}-
+      # Cache versions include the archived path. Restore the main warmer at its own path
+      # when no lane cache for the requested Spring Boot version matched.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Seed the lane repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"
+      - name: Restore another Boot version as a last resort
+        if: steps.m2.outputs.cache-matched-key == '' && steps.shared-m2.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-staged-repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
+          restore-keys: m2-spring-boot-consumer-${{ runner.os }}-
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"
@@ -838,6 +859,14 @@ jobs:
             -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository" \
             -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
             -pl "$consumer" -am "${profiles[@]}" verify
+      - name: Check conflicting SQL stores in the packaged Boot consumer
+        if: matrix.store == 'postgresql' && matrix.java == 21 && startsWith(matrix.boot, '4.') && matrix.provider == 'default'
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
+          -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql -Pmultiple-sql-dialects
+          -pl :sql-consumer -am -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+          -Dit.test=MultipleSqlDialectsIT -Dfailsafe.failIfNoSpecifiedTests=false verify
       - name: Warm the cache for every store
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.java == 21 && matrix.provider == 'default'
         env:
@@ -893,7 +922,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -969,7 +998,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1157,7 +1186,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1310,10 +1339,22 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-${{ runner.os }}-
+            m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-
+            m2-micronaut-native-v2-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete native v2 miss,
+      # restore shared dependencies at the main warmer's path before moving them.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Seed the native repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-micronaut-native-repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"
@@ -1344,6 +1385,14 @@ jobs:
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-micronaut-native-repository" native
+      # Either native lane's cache can serve as the other lane's fallback.
+      # Resolve the versions managed by the MN5 MySQL consumer before saving either one.
+      - name: Warm managed dependencies for the Micronaut 5 native MySQL consumer
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        run: >-
+          bash infra/ci/warm-micronaut5-mysql.sh
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository"
+          -Pnative -Dgoogle-java-format.version=1.35.0
       - name: Keep Ratchet artifacts out of the saved cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"

@@ -58,10 +58,6 @@ public class SqlStoreTransactionBindingsTest {
   @Inject UserTransaction userTransaction;
   @Inject TransactionSynchronizationRegistry transactions;
 
-  private static String database() {
-    return System.getProperty("quarkus.datasource.db-kind", "postgresql");
-  }
-
   private CdiStoreTransactionProbe probe() {
     return new CdiStoreTransactionProbe(store, transactions);
   }
@@ -82,7 +78,6 @@ public class SqlStoreTransactionBindingsTest {
   void lifecycleCallbackKeepsCallerTransaction() throws Exception {
     probe()
         .checkLifecycle(
-            database(),
             userTransaction,
             () -> {
               try (var handle = lifecycle.getHandle()) {
@@ -98,12 +93,12 @@ public class SqlStoreTransactionBindingsTest {
 
   @Test
   void resolvesEveryStoreMethodInsideRealJtaBoundary() throws Exception {
-    probe().checkBindings(database(), userTransaction);
+    probe().checkBindings(userTransaction);
   }
 
   @Test
   void honorsRollbackExceptionsOnCreateAndCreateOrAdvance() throws Exception {
-    probe().checkRollbackExceptions(database(), userTransaction);
+    probe().checkRollbackExceptions(userTransaction);
   }
 
   @IfBuildProperty(name = "ratchet.test.capture-store-transaction", stringValue = "true")
