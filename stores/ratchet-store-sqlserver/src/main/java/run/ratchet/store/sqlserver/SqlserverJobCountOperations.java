@@ -228,7 +228,7 @@ final class SqlserverJobCountOperations {
     // language=SQL Server
     String sql =
         """
-        SELECT COALESCE(AVG(execution_duration_ms), 0) FROM scheduler_job
+        SELECT COALESCE(AVG(CAST(execution_duration_ms AS DECIMAL(38, 6))), 0) FROM scheduler_job
         WHERE terminal_status = 'SUCCEEDED' AND execution_duration_ms IS NOT NULL
           AND terminated_at >= ?
         """;
@@ -239,7 +239,7 @@ final class SqlserverJobCountOperations {
     // language=SQL Server
     String sql =
         """
-        SELECT COALESCE(AVG(b.total_items), 0) FROM scheduler_batch b
+        SELECT COALESCE(AVG(CAST(b.total_items AS DECIMAL(38, 6))), 0) FROM scheduler_batch b
         JOIN scheduler_job c ON c.job_id = b.batch_id
         LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
         WHERE COALESCE(q.updated_at, c.terminated_at) >= ?
