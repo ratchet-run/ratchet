@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -455,6 +456,25 @@ class DefaultJobSchedulerServiceSignalTest {
     JobsBulkSignaledEvent event =
         assertInstanceOf(JobsBulkSignaledEvent.class, eventCaptor.getValue());
     assertEquals("system", event.getSignalDeliveredBy());
+  }
+
+  @Test
+  void bothBroadcastOverloadsPassTheLegacySignalKeyToTheStore() {
+    var service = newService(payloadSerializer);
+    String old = "Approval\tQueue";
+    service.deliverSignal("\u3000" + old + "\u3000", (Serializable) null);
+    service.deliverSignal(old, SignalDecision.approved(null));
+
+    verify(signalStore, times(2))
+        .deliverSignalByKey(
+            eq(old),
+            isNull(),
+            anyString(),
+            eq("APPROVED"),
+            isNull(),
+            anyString(),
+            eq(FIXED_NOW),
+            anyString());
   }
 
   @Test

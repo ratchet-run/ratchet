@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
@@ -22,6 +22,7 @@ import java.util.Locale;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.store.util.IsolationCheckFailedException;
 
 /**
  * Verifies database session isolation and related settings against the values supported by a store.
@@ -47,7 +48,8 @@ import run.ratchet.api.RatchetOptions;
  */
 public final class IsolationCheck {
 
-  private static final Logger log = Logger.getLogger(IsolationCheck.class);
+  // Keep existing isolation-warning filters working after the helper moved modules.
+  private static final Logger log = Logger.getLogger("run.ratchet.store.util.IsolationCheck");
 
   private IsolationCheck() {}
 

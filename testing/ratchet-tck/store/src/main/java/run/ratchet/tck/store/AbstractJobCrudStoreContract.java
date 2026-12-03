@@ -404,6 +404,11 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
     assertThrows(DuplicateIdempotencyKeyException.class, () -> store().create(duplicate));
   }
 
+  /** Returns the representative stale-write exception used to probe this fixture. */
+  protected RuntimeException staleWriteProbeException() {
+    return new ConcurrentModificationException("probe");
+  }
+
   @Test
   void save_concurrentMutation_oneThreadObservesStaleWrite() {
     // Skip cleanly if this fixture does not surface optimistic-lock failures (e.g., MongoDB
@@ -411,7 +416,7 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
     // misleading "exactly one thread must observe a stale-write failure" message that looks
     // like a real concurrency bug rather than a missing fixture override.
     Assumptions.assumeTrue(
-        isStaleWriteException(new ConcurrentModificationException("probe")),
+        isStaleWriteException(staleWriteProbeException()),
         "Fixture does not surface optimistic-lock failures; skipping stale-write contract.");
 
     JobEntity initial = persist(newPendingJob());
@@ -673,7 +678,11 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
       jobs.add(job);
     }
     store().bulkInsert(jobs);
-    var statuses = store().findStatusesByIds(jobs.stream().map(JobEntity::getId).toList());
+    var ids = jobs.stream().map(JobEntity::getId).toList();
+    var statuses = store().findStatusesByIds(ids);
+    var idsWithRepeat = new ArrayList<>(ids);
+    idsWithRepeat.add(ids.get(0));
+    assertEquals(statuses, store().findStatusesByIds(idsWithRepeat));
     assertEquals(JobCrudStore.STATUS_READ_LIMIT, statuses.size());
     for (var job : jobs) {
       assertEquals(JobStatus.PENDING, statuses.get(job.getId()));

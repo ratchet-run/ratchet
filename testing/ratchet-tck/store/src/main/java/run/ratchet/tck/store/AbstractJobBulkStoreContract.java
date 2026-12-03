@@ -178,6 +178,33 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
   }
 
   @Test
+  void findByIds_returnsOneTaggedJobWhenIdRepeatsAcrossChunks() {
+    List<JobEntity> jobs = new ArrayList<>(250);
+    for (int i = 0; i < 250; i++) {
+      var job = newPendingJob();
+      job.setId(UuidV7Factory.create());
+      jobs.add(job);
+    }
+    store().bulkInsert(jobs);
+    UUID repeatedId = jobs.get(0).getId();
+    store().insertTags(repeatedId, List.of("repeat-chunk"));
+
+    Set<UUID> expected = jobs.stream().map(JobEntity::getId).collect(Collectors.toSet());
+    List<UUID> ids = new ArrayList<>(expected);
+    for (int i = 0; i < 250; i++) {
+      ids.add(UuidV7Factory.create()); // Missing IDs fill the first 500-ID chunk.
+    }
+    ids.add(repeatedId);
+
+    var found = store().findByIds(ids);
+    assertEquals(expected, found.stream().map(JobEntity::getId).collect(Collectors.toSet()));
+    assertEquals(expected.size(), found.size(), "Each existing ID must be returned once");
+    var tagged =
+        found.stream().filter(job -> repeatedId.equals(job.getId())).findFirst().orElseThrow();
+    assertEquals(List.of("repeat-chunk"), tagged.getTags());
+  }
+
+  @Test
   void resetOrphanJobs_honorsSubMinuteGrace() {
     var job = newPendingJob();
     job = persist(job);

@@ -16,6 +16,7 @@
 package run.ratchet.api.internal;
 
 import java.time.Duration;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.ResourceLimit;
 
 /**
@@ -26,7 +27,7 @@ import run.ratchet.api.ResourceLimit;
  */
 public final class ResourceLimitRules {
 
-  public static final int MAX_NAME_LENGTH = 100;
+  public static final int MAX_NAME_LENGTH = KeyRule.RESOURCE_NAME.maxLength();
   public static final int MAX_DESCRIPTION_LENGTH = 255;
 
   private static final Duration MAX_RETRY_DELAY = Duration.ofMillis(Integer.MAX_VALUE);
@@ -34,19 +35,7 @@ public final class ResourceLimitRules {
   private ResourceLimitRules() {}
 
   public static String normalizeName(String name) {
-    if (name == null || name.isBlank()) {
-      return null;
-    }
-    String normalized = name.trim();
-    if (normalized.isEmpty()) {
-      return null;
-    }
-    if (normalized.length() > MAX_NAME_LENGTH) {
-      throw new IllegalArgumentException(
-          "Resource name must be at most 100 characters, got " + normalized.length());
-    }
-    requirePrintableAscii(normalized, "Resource name");
-    return normalized;
+    return KeyRule.RESOURCE_NAME.normalize(name);
   }
 
   public static ResourceLimit normalize(ResourceLimit limit) {

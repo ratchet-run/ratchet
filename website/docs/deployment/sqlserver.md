@@ -39,7 +39,7 @@ sqlcmd -S localhost,1433 -U ratchet -P 'secret' -d ratchet -C \
   -i stores/ratchet-store-sqlserver/src/main/resources/ddl/sqlserver-schema.sql
 
 # Or extract from the JAR
-jar xf ratchet-store-sqlserver-0.6.0.jar ddl/sqlserver-schema.sql
+jar xf ratchet-store-sqlserver-0.6.1.jar ddl/sqlserver-schema.sql
 sqlcmd -S localhost,1433 -U ratchet -P 'secret' -d ratchet -C -i ddl/sqlserver-schema.sql
 ```
 

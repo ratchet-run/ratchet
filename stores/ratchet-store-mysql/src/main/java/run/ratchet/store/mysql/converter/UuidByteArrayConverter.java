@@ -19,6 +19,7 @@ import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
 import java.nio.ByteBuffer;
 import java.util.UUID;
+import run.ratchet.store.sql.SqlDialectCodec;
 
 /**
  * Converts {@link UUID} to a 16-byte big-endian {@code byte[]} for MySQL's {@code BINARY(16)}
@@ -41,13 +42,7 @@ import java.util.UUID;
 public final class UuidByteArrayConverter implements AttributeConverter<UUID, byte[]> {
 
   public static byte[] toBytes(UUID uuid) {
-    if (uuid == null) {
-      return null;
-    }
-    ByteBuffer buf = ByteBuffer.allocate(16);
-    buf.putLong(uuid.getMostSignificantBits());
-    buf.putLong(uuid.getLeastSignificantBits());
-    return buf.array();
+    return SqlDialectCodec.binaryUuid(uuid);
   }
 
   public static UUID fromBytes(byte[] bytes) {

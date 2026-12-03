@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
@@ -24,7 +24,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.dto.BatchProgress;
@@ -33,23 +32,10 @@ import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.util.RowValues;
 
 /** Applies a completion within the calling SQL store's REQUIRED transaction. */
 public final class SqlJobCompletion {
-  /** Database clock used for non-canceled dependency transitions. */
-  public enum Dialect {
-    MYSQL("NOW(3)"),
-    POSTGRESQL("statement_timestamp()"),
-    ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"),
-    SQLSERVER("SYSUTCDATETIME()");
-
-    private final String currentTimeSql;
-
-    Dialect(String currentTimeSql) {
-      this.currentTimeSql = currentTimeSql;
-    }
-  }
-
   private SqlJobCompletion() {}
 
   public static JobCompletionResult commit(
@@ -57,15 +43,13 @@ public final class SqlJobCompletion {
       JobStore store,
       BatchStore batches,
       JobCompletionPlan plan,
-      Dialect dialect,
-      Function<UUID, Object> uuid) {
+      SqlDialectCodec dialect) {
     return commit(
         em,
         store,
         batches,
         plan,
         dialect,
-        uuid,
         dependency -> {
           if (dependency.payload() != null)
             throw new UnsupportedOperationException("Payload rewrite requires a dialect binding");
@@ -77,10 +61,8 @@ public final class SqlJobCompletion {
       JobStore store,
       BatchStore batches,
       JobCompletionPlan plan,
-      Dialect dialect,
-      Function<UUID, Object> uuid,
+      SqlDialectCodec dialect,
       Consumer<JobCompletionPlan.DependencyTransition> payloadWriter) {
-    boolean sqlServer = dialect == Dialect.SQLSERVER;
     // Flush managed state before locking and reading native projections. Lock the queue rows in
     // job_id byte order, which is UUID string order and the order delete and tag cancel use, so
     // overlapping lock sets cannot invert. UUID.compareTo is signed and would not match.
@@ -96,12 +78,11 @@ public final class SqlJobCompletion {
             id -> {
               List<?> rows =
                   em.createNativeQuery(
-                          lockSql(
+                          dialect.lockSql(
                               "scheduler_job_queue",
                               "job_id",
-                              "status, version, scheduled_time, attempts, claim_seq",
-                              sqlServer))
-                      .setParameter(1, uuid.apply(id))
+                              "status, version, scheduled_time, attempts, claim_seq"))
+                      .setParameter(1, dialect.uuid(id))
                       .getResultList();
               if (!rows.isEmpty()) locked.put(id, (Object[]) rows.get(0));
             });
@@ -129,12 +110,11 @@ public final class SqlJobCompletion {
     if (plan.completedBatch() != null) {
       List<?> rows =
           em.createNativeQuery(
-                  lockSql(
+                  dialect.lockSql(
                       "scheduler_batch",
                       "batch_id",
-                      "total_items, completed_items, failed_items, completion_processed",
-                      sqlServer))
-              .setParameter(1, uuid.apply(plan.jobId()))
+                      "total_items, completed_items, failed_items, completion_processed"))
+              .setParameter(1, dialect.uuid(plan.jobId()))
               .getResultList();
       if (rows.isEmpty()) throw stale("Batch missing", plan.jobId());
       Object[] row = (Object[]) rows.get(0);
@@ -161,7 +141,7 @@ public final class SqlJobCompletion {
               "UPDATE scheduler_job_queue SET attempts = ?, version = version + 1"
                   + " WHERE job_id = ?")
           .setParameter(1, plan.attempts())
-          .setParameter(2, uuid.apply(plan.jobId()))
+          .setParameter(2, dialect.uuid(plan.jobId()))
           .executeUpdate();
     }
     boolean transitioned =
@@ -187,8 +167,8 @@ public final class SqlJobCompletion {
     if (!transitioned) throw stale("Terminal transition lost", plan.jobId());
     if (plan.commitToken() != null) {
       em.createNativeQuery("UPDATE scheduler_job SET completion_token = ? WHERE job_id = ?")
-          .setParameter(1, uuid.apply(plan.commitToken()))
-          .setParameter(2, uuid.apply(plan.jobId()))
+          .setParameter(1, dialect.uuid(plan.commitToken()))
+          .setParameter(2, dialect.uuid(plan.jobId()))
           .executeUpdate();
     }
     for (var dependency : plan.dependencies()) {
@@ -201,7 +181,7 @@ public final class SqlJobCompletion {
             em.createNativeQuery(
                     "UPDATE scheduler_job_queue SET status = ?, scheduled_time = ?, job_type = ?,"
                         + " version = version + 1, updated_at = "
-                        + dialect.currentTimeSql
+                        + dialect.currentTimeSql()
                         + " WHERE job_id = ?")
                 .setParameter(1, dependency.status().name())
                 .setParameter(
@@ -210,7 +190,7 @@ public final class SqlJobCompletion {
                         ? null
                         : Timestamp.from(dependency.scheduledTime()))
                 .setParameter(3, dependency.jobType().name())
-                .setParameter(4, uuid.apply(dependency.jobId()))
+                .setParameter(4, dialect.uuid(dependency.jobId()))
                 .executeUpdate();
         if (changed != 1) throw stale("Dependency update lost", dependency.jobId());
         em.createNativeQuery(
@@ -220,7 +200,7 @@ public final class SqlJobCompletion {
                 WHERE job_id = ?
                 """)
             .setParameter(1, dependency.jobType().name())
-            .setParameter(2, uuid.apply(dependency.jobId()))
+            .setParameter(2, dialect.uuid(dependency.jobId()))
             .executeUpdate();
       }
     }
@@ -252,7 +232,7 @@ public final class SqlJobCompletion {
         throw stale("Batch completion lost", plan.jobId());
       batches.finalizeBatchMetrics(plan.jobId());
     }
-    for (var event : plan.outboxEvents()) SqlEventOutbox.insert(em, event, sqlServer, uuid);
+    for (var event : plan.outboxEvents()) SqlEventOutbox.insert(em, event, dialect);
     return JobCompletionResult.joined(progress);
   }
 
@@ -262,12 +242,11 @@ public final class SqlJobCompletion {
    * claim sequence.
    */
   public static boolean lockLiveClaim(
-      EntityManager em, UUID jobId, long claimSeq, boolean sqlServer, Function<UUID, Object> uuid) {
+      EntityManager em, UUID jobId, long claimSeq, SqlDialectCodec dialect) {
     em.flush();
     List<?> rows =
-        em.createNativeQuery(
-                lockSql("scheduler_job_queue", "job_id", "status, claim_seq", sqlServer))
-            .setParameter(1, uuid.apply(jobId))
+        em.createNativeQuery(dialect.lockSql("scheduler_job_queue", "job_id", "status, claim_seq"))
+            .setParameter(1, dialect.uuid(jobId))
             .getResultList();
     if (rows.isEmpty()) {
       return false;
@@ -278,20 +257,16 @@ public final class SqlJobCompletion {
 
   /** Resolves a lost commit acknowledgement using the same locks as completion. */
   public static TerminalOutcome terminalOutcome(
-      EntityManager em, UUID jobId, long claimSeq, boolean sqlServer, Function<UUID, Object> uuid) {
+      EntityManager em, UUID jobId, long claimSeq, SqlDialectCodec dialect) {
     List<?> hot =
-        em.createNativeQuery(
-                lockSql("scheduler_job_queue", "job_id", "status, claim_seq", sqlServer))
-            .setParameter(1, uuid.apply(jobId))
+        em.createNativeQuery(dialect.lockSql("scheduler_job_queue", "job_id", "status, claim_seq"))
+            .setParameter(1, dialect.uuid(jobId))
             .getResultList();
     List<?> cold =
         em.createNativeQuery(
-                lockSql(
-                    "scheduler_job",
-                    "job_id",
-                    "terminal_status, claim_seq, canceled_claim_seq",
-                    sqlServer))
-            .setParameter(1, uuid.apply(jobId))
+                dialect.lockSql(
+                    "scheduler_job", "job_id", "terminal_status, claim_seq, canceled_claim_seq"))
+            .setParameter(1, dialect.uuid(jobId))
             .getResultList();
     if (!hot.isEmpty()) {
       Object[] row = (Object[]) hot.get(0);
@@ -319,38 +294,22 @@ public final class SqlJobCompletion {
       JobStatus status,
       long claimSeq,
       UUID commitToken,
-      boolean sqlServer,
-      Function<UUID, Object> uuid) {
-    if (!em.createNativeQuery(lockSql("scheduler_job_queue", "job_id", "job_id", sqlServer))
-        .setParameter(1, uuid.apply(jobId))
+      SqlDialectCodec dialect) {
+    if (!em.createNativeQuery(dialect.lockSql("scheduler_job_queue", "job_id", "job_id"))
+        .setParameter(1, dialect.uuid(jobId))
         .getResultList()
         .isEmpty()) return false;
     List<?> rows =
         em.createNativeQuery(
-                lockSql(
-                    "scheduler_job",
-                    "job_id",
-                    "terminal_status, claim_seq, completion_token",
-                    sqlServer))
-            .setParameter(1, uuid.apply(jobId))
+                dialect.lockSql(
+                    "scheduler_job", "job_id", "terminal_status, claim_seq, completion_token"))
+            .setParameter(1, dialect.uuid(jobId))
             .getResultList();
     if (rows.isEmpty()) return false;
     Object[] row = (Object[]) rows.get(0);
     return status.name().equals(row[0])
         && ((Number) row[1]).longValue() == claimSeq
         && commitToken.equals(RowValues.uuidOrNull(row[2]));
-  }
-
-  private static String lockSql(String table, String id, String columns, boolean sqlServer) {
-    return "SELECT "
-        + columns
-        + " FROM "
-        + table
-        + (sqlServer ? " WITH (UPDLOCK, ROWLOCK)" : "")
-        + " WHERE "
-        + id
-        + " = ?"
-        + (sqlServer ? "" : " FOR UPDATE");
   }
 
   private static RatchetTransientStoreException stale(String message, UUID id) {

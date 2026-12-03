@@ -33,8 +33,8 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 import run.ratchet.store.util.StatusClassifier;
 
 final class MysqlJobReadOperations {
@@ -221,11 +221,13 @@ final class MysqlJobReadOperations {
       if (ids.isEmpty()) {
         return List.of();
       }
-      List<JobEntity> jobs = new ArrayList<>(ids.size());
-      for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
+      List<UUID> uniqueIds = ids.stream().distinct().toList();
+      List<JobEntity> jobs = new ArrayList<>(uniqueIds.size());
+      for (int start = 0; start < uniqueIds.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
         jobs.addAll(
             findByIdsChunk(
-                ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size())),
+                uniqueIds.subList(
+                    start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size())),
                 sharedLock));
       }
       tags.hydrateTagsBatch(jobs);
@@ -350,6 +352,9 @@ final class MysqlJobReadOperations {
 
   @SuppressWarnings("unchecked")
   List<JobEntity> findDependants(UUID parentJobId, int limit, int offset, boolean sharedLock) {
+    if (sharedLock && (limit < 0 || offset < 0)) {
+      throw new IllegalArgumentException("limit and offset must be non-negative");
+    }
     try {
       // language=MySQL
       String sql =

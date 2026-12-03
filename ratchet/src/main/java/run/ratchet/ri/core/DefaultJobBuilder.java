@@ -31,6 +31,7 @@ import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobResult;
 import run.ratchet.api.JobSubmitter;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.SerializableConsumer;
@@ -42,7 +43,6 @@ import run.ratchet.api.internal.BusinessKeyNormalizer;
 import run.ratchet.api.internal.IdempotencyKeyNormalizer;
 import run.ratchet.api.internal.JobBuilderState;
 import run.ratchet.api.internal.ResourceLimitRules;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.spi.internal.TagNormalizer;
 
 /** Default {@link JobBuilder} implementation. */
@@ -180,7 +180,7 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
 
   @Override
   public JobBuilder awaitSignal(String signalKey, Duration timeout) {
-    String key = StringKeyNormalizer.required(signalKey, "signal key");
+    String key = KeyRule.SIGNAL_KEY.normalize(signalKey);
     if (timeout == null || timeout.isNegative() || timeout.isZero()) {
       throw new IllegalArgumentException("timeout must be positive");
     }

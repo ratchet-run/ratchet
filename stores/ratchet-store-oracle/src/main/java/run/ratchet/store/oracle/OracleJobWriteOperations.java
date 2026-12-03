@@ -33,10 +33,11 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 
 final class OracleJobWriteOperations {
 
@@ -132,7 +133,7 @@ final class OracleJobWriteOperations {
 
       // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
       executeBusinessKeyBulkInsert(jobs, nowTs);
-      SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, id -> UuidRawConverter.toBytes(id), true);
+      SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.ORACLE);
       executeColdBulkInsert(jobs, nowTs);
       executeHotBulkInsert(jobs, nowTs);
       executeTerminalBackfills(jobs, nowTs);

@@ -30,6 +30,13 @@ import run.ratchet.api.Incubating;
  * store advertises an optional capability by additionally implementing its interface; callers probe
  * for it through {@link #capability}.
  *
+ * <p>Compare scheduler keys in normal form exactly: case, accents and distinct Unicode spellings
+ * remain significant. The scheduler folds application tags before store comparisons. SQL Server and
+ * MySQL can ignore trailing ASCII spaces when comparing strings; keys in normal form have no
+ * trailing ASCII space. Where the node, lock, signal and execution-target contracts require
+ * stripping surrounding whitespace on direct SPI calls, that behavior also applies on lookup and
+ * cleanup.
+ *
  * <p>Implementations must be thread-safe.
  */
 @Incubating

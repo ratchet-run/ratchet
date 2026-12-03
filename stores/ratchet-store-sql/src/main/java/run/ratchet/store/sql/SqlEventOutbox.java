@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
@@ -22,7 +22,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import run.ratchet.api.JobPriority;
@@ -30,20 +29,15 @@ import run.ratchet.api.JobType;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.OutboxEventType;
+import run.ratchet.store.util.RowValues;
 
 /** Native SQL outbox operations shared by the four SQL stores. Uses the caller's transaction. */
 public final class SqlEventOutbox {
   private SqlEventOutbox() {}
 
-  /**
-   * Inserts one outbox row in the caller's transaction.
-   *
-   * @param sqlServer true on SQL Server, where an untyped null binds as nvarchar and is refused for
-   *     a BINARY(16) column, so the nullable recurring master id gets an explicit cast
-   */
-  public static void insert(
-      EntityManager em, OutboxEvent event, boolean sqlServer, Function<UUID, Object> uuid) {
-    String recurringMaster = sqlServer ? "CAST(? AS BINARY(16))" : "?";
+  /** Inserts one outbox row in the caller's transaction. */
+  public static void insert(EntityManager em, OutboxEvent event, SqlDialectCodec dialect) {
+    String recurringMaster = dialect.nullableUuidParameter();
     em.createNativeQuery(
             """
             INSERT INTO scheduler_event_outbox
@@ -52,12 +46,11 @@ public final class SqlEventOutbox {
             VALUES (?, ?, ?, ?, %s, ?, ?, ?, ?, ?, ?, ?, ?)
             """
                 .formatted(recurringMaster))
-        .setParameter(1, uuid.apply(event.eventId()))
+        .setParameter(1, dialect.uuid(event.eventId()))
         .setParameter(2, event.eventType().name())
-        .setParameter(3, uuid.apply(event.jobId()))
+        .setParameter(3, dialect.uuid(event.jobId()))
         .setParameter(4, event.businessKey())
-        .setParameter(
-            5, event.recurringMasterId() == null ? null : uuid.apply(event.recurringMasterId()))
+        .setParameter(5, dialect.uuid(event.recurringMasterId()))
         .setParameter(6, event.jobType() == null ? null : event.jobType().name())
         .setParameter(7, event.priority() == null ? null : event.priority().name())
         .setParameter(8, event.nodeId())
@@ -112,7 +105,7 @@ public final class SqlEventOutbox {
         RowValues.instantOrNull(row[12]));
   }
 
-  public static int delete(EntityManager em, Collection<UUID> ids, Function<UUID, Object> uuid) {
+  public static int delete(EntityManager em, Collection<UUID> ids, SqlDialectCodec dialect) {
     List<UUID> values = List.copyOf(ids);
     if (values.size() > 500)
       throw new IllegalArgumentException("At most 500 event ids are allowed");
@@ -122,7 +115,7 @@ public final class SqlEventOutbox {
     var query =
         em.createNativeQuery(
             "DELETE FROM scheduler_event_outbox WHERE event_id IN (" + parameters + ")");
-    for (int i = 0; i < values.size(); i++) query.setParameter(i + 1, uuid.apply(values.get(i)));
+    for (int i = 0; i < values.size(); i++) query.setParameter(i + 1, dialect.uuid(values.get(i)));
     return query.executeUpdate();
   }
 }

@@ -74,10 +74,11 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.sql.IsolationCheck;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlEventOutbox;
+import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.util.ExtensionValidation;
-import run.ratchet.store.util.IsolationCheck;
-import run.ratchet.store.util.SqlEventOutbox;
-import run.ratchet.store.util.SqlJobCompletion;
 
 /**
  * Package-private MySQL CDI implementation behind the public {@link MysqlJobStore} type.
@@ -143,8 +144,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(
-        em, jobId, claimSeq, false, UuidByteArrayConverter::toBytes);
+    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, SqlDialectCodec.MYSQL);
   }
 
   @Override
@@ -161,8 +161,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(
-        em, jobId, expectedClaimSeq, false, UuidByteArrayConverter::toBytes)) {
+    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, SqlDialectCodec.MYSQL)) {
       return StateWriteResult.SUPERSEDED;
     }
     return extensions.writeClaimState(jobId, namespace, state, expectedVersion);
@@ -454,7 +453,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, false, UuidByteArrayConverter::toBytes);
+        em, jobId, status, claimSeq, commitToken, SqlDialectCodec.MYSQL);
   }
 
   @Override
@@ -464,8 +463,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
         this,
         this,
         plan,
-        SqlJobCompletion.Dialect.MYSQL,
-        UuidByteArrayConverter::toBytes,
+        SqlDialectCodec.MYSQL,
         dependency ->
             em.createNativeQuery(
                     """
@@ -1207,7 +1205,7 @@ class MysqlJobStoreImpl implements MysqlJobStore {
 
   @Override
   public int deleteEvents(Collection<UUID> eventIds) {
-    return SqlEventOutbox.delete(em, eventIds, UuidByteArrayConverter::toBytes);
+    return SqlEventOutbox.delete(em, eventIds, SqlDialectCodec.MYSQL);
   }
 
   // ---------- JobStateStore delegates ----------
