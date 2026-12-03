@@ -97,18 +97,31 @@ public class JobExecutionCoordinator {
       } catch (Throwable failure) {
         log.warn("Checkpoint flush during shutdown failed", failure);
       }
-      // Release before interrupting. The claim fence then rejects the failure an interrupted worker
-      // would record, so a drain timeout charges neither an attempt nor a crash.
-      int reset = jobStateManager.resetRunningJobsForNode();
-      log.infof("JobExecutionCoordinator shutdown - reset %s RUNNING jobs to PENDING", reset);
-      int activeExecutions = jobExecutorService.shutdownActiveExecutions();
-      if (activeExecutions > 0) {
-        log.warnf(
-            "JobExecutionCoordinator shutdown - %s active execution(s) did not stop",
-            activeExecutions);
+      // Attempt to release claims before interrupting. A successful reset fences any outcome
+      // the interrupted worker tries to write and leaves attempt and crash counts unchanged.
+      try {
+        int reset = jobStateManager.resetRunningJobsForNode();
+        log.infof("JobExecutionCoordinator shutdown - reset %s RUNNING jobs to PENDING", reset);
+      } catch (RuntimeException | Error resetFailure) {
+        try {
+          shutdownActiveExecutions();
+        } catch (RuntimeException | Error executorFailure) {
+          if (executorFailure != resetFailure) resetFailure.addSuppressed(executorFailure);
+        }
+        throw resetFailure;
       }
+      shutdownActiveExecutions();
     } finally {
       if (interrupted) Thread.currentThread().interrupt();
+    }
+  }
+
+  private void shutdownActiveExecutions() {
+    int activeExecutions = jobExecutorService.shutdownActiveExecutions();
+    if (activeExecutions > 0) {
+      log.warnf(
+          "JobExecutionCoordinator shutdown - %s active execution(s) did not stop",
+          activeExecutions);
     }
   }
 }

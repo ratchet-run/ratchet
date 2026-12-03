@@ -15,7 +15,11 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -93,6 +97,54 @@ class JobExecutionCoordinatorTest {
     order.verify(flusher).flushAll();
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
+  }
+
+  @Test
+  void resetFailureStillShutsDownActiveExecutionsAndRestoresInterrupt() {
+    var resetFailure = new IllegalStateException("claim reset failed");
+    JobExecutorService executor = mock(JobExecutorService.class);
+    JobStateManager state = mock(JobStateManager.class);
+    when(state.resetRunningJobsForNode()).thenThrow(resetFailure);
+    when(executor.shutdownActiveExecutions())
+        .thenAnswer(
+            call -> {
+              assertFalse(Thread.currentThread().isInterrupted());
+              return 1;
+            });
+    JobExecutionCoordinator coordinator =
+        new JobExecutionCoordinator(
+            mock(JobSubmissionService.class),
+            state,
+            mock(RetryBufferDrainer.class),
+            executor,
+            mock(JobStateFlusher.class));
+
+    Thread.currentThread().interrupt();
+    assertSame(resetFailure, assertThrows(IllegalStateException.class, coordinator::shutdown));
+    InOrder order = inOrder(state, executor);
+    order.verify(state).resetRunningJobsForNode();
+    order.verify(executor).shutdownActiveExecutions();
+    assertTrue(Thread.currentThread().isInterrupted());
+  }
+
+  @Test
+  void resetFailureKeepsExecutorFailureSuppressed() {
+    var resetFailure = new IllegalStateException("claim reset failed");
+    var executorFailure = new AssertionError("executor shutdown failed");
+    JobExecutorService executor = mock(JobExecutorService.class);
+    JobStateManager state = mock(JobStateManager.class);
+    when(state.resetRunningJobsForNode()).thenThrow(resetFailure);
+    when(executor.shutdownActiveExecutions()).thenThrow(executorFailure);
+    JobExecutionCoordinator coordinator =
+        new JobExecutionCoordinator(
+            mock(JobSubmissionService.class),
+            state,
+            mock(RetryBufferDrainer.class),
+            executor,
+            mock(JobStateFlusher.class));
+
+    assertSame(resetFailure, assertThrows(IllegalStateException.class, coordinator::shutdown));
+    assertArrayEquals(new Throwable[] {executorFailure}, resetFailure.getSuppressed());
   }
 
   @Test

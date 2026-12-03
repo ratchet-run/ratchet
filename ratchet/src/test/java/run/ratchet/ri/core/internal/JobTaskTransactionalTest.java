@@ -15,6 +15,8 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -63,6 +65,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -429,6 +432,75 @@ class JobTaskTransactionalTest {
     verify(permits).release("limited", job.getId(), 7L);
     verify(flusher).markDirty(any(JobProgressWriter.class));
     verifyNoInteractions(state);
+  }
+
+  @Test
+  void checkpointCloseFailureStillClosesProgressAndClearsContext() {
+    useOrdinaryBodyWithStateWriters();
+    var checkpointFailure = new IllegalStateException("checkpoint close failed");
+    var progressFailure = new AssertionError("progress close failed");
+    doThrow(checkpointFailure).when(flusher).remove(any(JobCheckpointWriter.class));
+    doThrow(progressFailure).when(flusher).remove(any(JobProgressWriter.class));
+    BODY.set(
+        () -> {
+          Thread.currentThread().interrupt();
+          return 42;
+        });
+
+    try {
+      assertSame(checkpointFailure, assertThrows(IllegalStateException.class, task::call));
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertAll(
+          () -> {
+            InOrder order = inOrder(flusher);
+            order.verify(flusher).remove(any(JobCheckpointWriter.class));
+            order.verify(flusher).remove(any(JobProgressWriter.class));
+          },
+          () -> assertThrows(IllegalStateException.class, JobContext::current),
+          () -> assertNull(MDC.get(JobMdcContext.MDC_JOB_ID)),
+          () ->
+              assertArrayEquals(
+                  new Throwable[] {progressFailure}, checkpointFailure.getSuppressed()));
+    } finally {
+      JobMdcContext.clear();
+    }
+  }
+
+  @Test
+  void writerCloseFailureDoesNotReplaceUnwindingScopeFailure() {
+    useOrdinaryBodyWithStateWriters();
+    TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
+    when(observer.startExecutionScope(job)).thenReturn(scope);
+    var scopeFailure = new IllegalArgumentException("scope close failed");
+    var writerFailure = new IllegalStateException("checkpoint close failed");
+    doThrow(scopeFailure).when(scope).close();
+    doThrow(writerFailure).when(flusher).remove(any(JobCheckpointWriter.class));
+
+    try {
+      assertSame(scopeFailure, assertThrows(IllegalArgumentException.class, task::call));
+      verify(flusher).remove(any(JobProgressWriter.class));
+      assertThrows(IllegalStateException.class, JobContext::current);
+      assertNull(MDC.get(JobMdcContext.MDC_JOB_ID));
+      assertArrayEquals(new Throwable[] {writerFailure}, scopeFailure.getSuppressed());
+    } finally {
+      JobMdcContext.clear();
+    }
+  }
+
+  private void useOrdinaryBodyWithStateWriters() {
+    job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
+    when(store.capability(JobStateStore.class)).thenReturn(Optional.of(mock(JobStateStore.class)));
+    when(finalizer.finalizeSuccess(
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class),
+            any()))
+        .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
   }
 
   @Test
