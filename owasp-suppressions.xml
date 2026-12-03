@@ -143,6 +143,18 @@
         <cve>CVE-2026-54428</cve>
     </suppress>
 
+    <suppress>
+        <notes><![CDATA[
+        False product match: Dependency-Check assigns a JUnit 4 CPE to this
+        Micronaut JUnit Jupiter adapter. The affected TemporaryFolder class
+        belongs to junit:junit. Keep the correction scoped to this adapter
+        version and CVE.
+        https://github.com/junit-team/junit4/security/advisories/GHSA-269g-pwp5-87pp
+        ]]></notes>
+        <packageUrl>pkg:maven/io.micronaut.test/micronaut-test-junit5@4.10.3</packageUrl>
+        <cve>CVE-2020-15250</cve>
+    </suppress>
+
     <suppress until="2027-01-09Z">
         <notes><![CDATA[
         ACCEPTED-RISK exception, not a false positive: hazelcast-5.7.0.jar bundles

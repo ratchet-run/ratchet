@@ -189,6 +189,26 @@
       "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.2",
       "CVE-2026-54515",
       false
+    ],
+    [
+      "pkg:maven/io.micronaut.test/micronaut-test-junit5@4.10.3",
+      "CVE-2020-15250",
+      true
+    ],
+    [
+      "pkg:maven/junit/junit@4.13",
+      "CVE-2020-15250",
+      false
+    ],
+    [
+      "pkg:maven/io.micronaut.test/micronaut-test-junit5@4.10.2",
+      "CVE-2020-15250",
+      false
+    ],
+    [
+      "pkg:maven/io.micronaut.test/micronaut-test-junit5@4.10.3",
+      "CVE-2026-54285",
+      false
     ]
   ]
 }
