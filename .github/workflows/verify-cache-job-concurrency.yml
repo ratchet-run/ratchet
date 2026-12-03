@@ -1,0 +1,83 @@
+name: Verify same-key job concurrency
+
+on:
+  push:
+    branches: [verify/625-cache-job-concurrency]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      m2_shared_key: ${{ steps.cache-key.outputs.key }}
+    steps:
+      - name: Set an isolated verification cache key
+        id: cache-key
+        env:
+          VERIFY_KEY: verify-ratchet-625-${{ github.run_id }}-same-key
+        run: echo "key=$VERIFY_KEY" >> "$GITHUB_OUTPUT"
+
+  cache-warm:
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: cache-warm-${{ needs.changes.outputs.m2_shared_key }}
+      cancel-in-progress: false
+      queue: max
+    strategy:
+      fail-fast: false
+      matrix:
+        contender: [one, two, three]
+    name: Same key (${{ matrix.contender }})
+    steps:
+      - name: Restore verification cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-625-cache
+          key: ${{ needs.changes.outputs.m2_shared_key }}
+      - name: Restore the marker from the deliberate failure
+        if: steps.cache.outputs.cache-hit != 'true'
+        id: marker
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-625-marker
+          key: ${{ needs.changes.outputs.m2_shared_key }}-failed
+      - name: Write the marker on the first miss
+        if: steps.cache.outputs.cache-hit != 'true' && steps.marker.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ratchet-625-marker"
+          printf '%s\n' 'deliberate first job failure' > "$RUNNER_TEMP/ratchet-625-marker/evidence"
+      - name: Save the marker
+        if: steps.cache.outputs.cache-hit != 'true' && steps.marker.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-625-marker
+          key: ${{ needs.changes.outputs.m2_shared_key }}-failed
+      - name: Simulate a failed warmer
+        if: steps.cache.outputs.cache-hit != 'true' && steps.marker.outputs.cache-hit != 'true'
+        run: |
+          echo "INTENTIONAL FIRST FAILURE"
+          exit 1
+      - name: Warm the cache after the failed job
+        if: steps.cache.outputs.cache-hit != 'true' && steps.marker.outputs.cache-hit == 'true'
+        run: |
+          grep -Fx 'deliberate first job failure' "$RUNNER_TEMP/ratchet-625-marker/evidence"
+          mkdir -p "$RUNNER_TEMP/ratchet-625-cache"
+          printf '%s\n' 'verification payload' > "$RUNNER_TEMP/ratchet-625-cache/content"
+          echo "WARMED AFTER FAILING PREDECESSOR"
+      - name: Save the verification cache
+        if: steps.cache.outputs.cache-hit != 'true' && steps.marker.outputs.cache-hit == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ratchet-625-cache
+          key: ${{ needs.changes.outputs.m2_shared_key }}
+      - name: Verify reuse after a successful warm
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          grep -Fx 'verification payload' "$RUNNER_TEMP/ratchet-625-cache/content"
+          echo "REUSED RESULT FROM PREVIOUS WARM"
