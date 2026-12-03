@@ -56,23 +56,44 @@ final class OracleExtensionOperations implements JobPropertyStore, JobStateStore
   public void putProperty(UUID jobId, String key, String value) {
     requireKey(key);
     requireValue(value);
+    var encodedJobId = UuidRawConverter.toBytes(jobId);
+    // Oracle MERGE can take the insert branch after a competing writer commits the key.
+    // Ignore only the property primary key, then replace the value in the same transaction.
     // language=Oracle
-    String sql =
+    String insertSql =
         """
-        MERGE INTO scheduler_job_properties t
-        USING (SELECT ? job_id, ? property_key, ? value FROM dual) s
-        ON (t.job_id = s.job_id AND t.property_key = s.property_key)
-        WHEN MATCHED THEN UPDATE SET t.value = s.value
-        WHEN NOT MATCHED THEN
-          INSERT (job_id, property_key, value)
-          VALUES (s.job_id, s.property_key, s.value)
+        INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_properties (job_id, property_key)) */
+        INTO scheduler_job_properties (job_id, property_key, value)
+        VALUES (?, ?, ?)
         """;
-    ctx.em()
-        .createNativeQuery(sql)
-        .setParameter(1, UuidRawConverter.toBytes(jobId))
-        .setParameter(2, key)
-        .setParameter(3, value)
-        .executeUpdate();
+    int inserted =
+        ctx.em()
+            .createNativeQuery(insertSql)
+            .setParameter(1, encodedJobId)
+            .setParameter(2, key)
+            .setParameter(3, value)
+            .executeUpdate();
+    if (inserted != 0) {
+      return;
+    }
+
+    // language=Oracle
+    String updateSql =
+        """
+        UPDATE scheduler_job_properties SET value = ?
+        WHERE job_id = ? AND property_key = ?
+        """;
+    int updated =
+        ctx.em()
+            .createNativeQuery(updateSql)
+            .setParameter(1, value)
+            .setParameter(2, encodedJobId)
+            .setParameter(3, key)
+            .executeUpdate();
+    if (updated == 0) {
+      throw new IllegalStateException(
+          "Property '" + key + "' for job " + jobId + " was removed during replacement");
+    }
   }
 
   @Override
