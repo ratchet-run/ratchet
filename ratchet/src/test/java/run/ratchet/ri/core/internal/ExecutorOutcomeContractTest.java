@@ -335,6 +335,7 @@ public class ExecutorOutcomeContractTest {
         null,
         JobStartedEvent.class,
         JobCompletedEvent.class);
+    assertEquals(1, callbacks.get());
   }
 
   private void takeOver() {
@@ -381,6 +382,7 @@ public class ExecutorOutcomeContractTest {
         JobExecutionEntity.ExecutionStatus.CANCELED,
         "Job was canceled during execution - result discarded",
         JobStartedEvent.class);
+    assertEquals(0, callbacks.get());
   }
 
   @ParameterizedTest
@@ -741,24 +743,43 @@ public class ExecutorOutcomeContractTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void supersededPermitReschedulesOnlyItsOwnClaim(boolean newOwner) {
+  void supersededPermitCannotRescheduleAClaimItLost(boolean newOwner) {
     permits.acquire =
         () -> {
-          if (newOwner) takeOver();
+          if (newOwner) {
+            takeOver();
+          } else {
+            assertTrue(store.cancelJob(id));
+            assertTrue(store.currentClaim(id).isEmpty());
+          }
           return AcquireResult.SUPERSEDED;
         };
     submit(2, RESOURCE, () -> fail("superseded job executed its body"));
     Instant originalSchedule = clock.instant();
     Instant scheduled = originalSchedule.plusMillis(PERMIT_RETRY_MS);
+    String reason = "Waiting for resource: " + RESOURCE;
+    doAnswer(
+            invocation -> {
+              boolean accepted = (boolean) invocation.callRealMethod();
+              assertFalse(accepted);
+              return accepted;
+            })
+        .when(store)
+        .releaseClaim(id, reason, scheduled, 0, claim.claimSeq());
 
     runWorker();
 
-    if (newOwner) assertNewOwner(originalSchedule);
-    else assertPermitDeferred(JobStatus.PENDING, scheduled);
+    if (newOwner) {
+      assertNewOwner(originalSchedule);
+    } else {
+      var canceled = assertPermitDeferred(JobStatus.CANCELED, originalSchedule);
+      assertNull(canceled.getLastError());
+      assertTrue(store.wasCanceledUnderClaim(id, claim.claimSeq()));
+    }
     assertEquals(1, permits.acquisitions);
     assertEquals(0, permits.releaseAttempts);
-    verify(store)
-        .releaseClaim(id, "Waiting for resource: " + RESOURCE, scheduled, 0, claim.claimSeq());
+    assertFalse(permits.useOpen);
+    verify(store).releaseClaim(id, reason, scheduled, 0, claim.claimSeq());
   }
 
   @ParameterizedTest
