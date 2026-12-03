@@ -9,6 +9,21 @@
   <artifactId>ratchet-quarkus-observability-integration-tests</artifactId>
   <name>Ratchet :: Quarkus :: Observability Consumer Tests</name>
   <properties><maven.deploy.skip>true</maven.deploy.skip></properties>
+  <dependencyManagement>
+    <dependencies>
+      <!-- Keep the fixture on Ratchet's OpenTelemetry baseline despite the older Quarkus BOM. -->
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-api</artifactId>
+        <version>${opentelemetry.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-context</artifactId>
+        <version>${opentelemetry.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
   <!-- Quarkus reloads this model after upstream publishing POMs are flattened.
        Keep sibling versions explicit so test code generation can resolve them. -->
   <dependencies>
