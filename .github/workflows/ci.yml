@@ -495,7 +495,7 @@ jobs:
         # included) in every cell is pure redundancy — the unit-tests job
         # already covers them. The pom ignores -Dsurefire.skip, hence the
         # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
-        run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+        run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dcyclonedx.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.database == 'postgresql' && steps.dist-cache.outputs.cache-hit != 'true'
         with:
