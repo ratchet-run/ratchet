@@ -254,18 +254,22 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
               version = version + 1, updated_at = ?
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
-      int updated =
-          ctx.em()
-              .createNativeQuery(sql)
-              .setParameter(1, stored)
-              .setParameter(2, active)
-              .setParameter(3, JobEncryption.keyId(active))
-              .setParameter(4, Timestamp.from(Instant.now()))
-              .setParameter(5, UuidByteArrayConverter.toBytes(jobId))
-              .setParameter(6, namespace)
-              .setParameter(7, expectedVersion)
-              .executeUpdate();
-      return updated == 1 ? StateWriteResult.UPDATED : StateWriteResult.VERSION_CONFLICT;
+      try {
+        int updated =
+            ctx.em()
+                .createNativeQuery(sql)
+                .setParameter(1, stored)
+                .setParameter(2, active)
+                .setParameter(3, JobEncryption.keyId(active))
+                .setParameter(4, Timestamp.from(Instant.now()))
+                .setParameter(5, UuidByteArrayConverter.toBytes(jobId))
+                .setParameter(6, namespace)
+                .setParameter(7, expectedVersion)
+                .executeUpdate();
+        return updated == 1 ? StateWriteResult.UPDATED : StateWriteResult.VERSION_CONFLICT;
+      } catch (RuntimeException e) {
+        throw ctx.translateTransientStoreException("update claim state", e);
+      }
     }
     // The queue-row lock already orders this job's writers. NOT EXISTS would take a shared gap
     // lock at REPEATABLE READ, and first writes of different jobs could then deadlock.
@@ -295,7 +299,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
       if (ctx.constraintDetector().isDuplicateKey(e)) {
         return StateWriteResult.VERSION_CONFLICT;
       }
-      throw e;
+      throw ctx.translateTransientStoreException("insert claim state", e);
     }
   }
 

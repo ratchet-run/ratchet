@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.AttemptSupersededException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.cdi.internal.JsonbPayloadSerializer;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -241,6 +242,30 @@ class JobCheckpointUnitTest {
     verify(transactional).writeClaimState(id, JobCheckpointWriter.NAMESPACE, "b", 7L, 3);
     assertEquals("rollback:IllegalStateException", events.get(events.size() - 1));
     outcome = StateWriteResult.UPDATED;
+    stored("c", 9);
+    writer.runInTransaction(
+        after -> {
+          assertEquals("c", after);
+          return "d";
+        });
+    verify(store, times(2)).getState(id, JobCheckpointWriter.NAMESPACE);
+    verify(transactional).writeClaimState(id, JobCheckpointWriter.NAMESPACE, "d", 7L, 9);
+    verifyNoMoreInteractions(transactional);
+  }
+
+  @Test
+  void transientWriteFailureReachesCallerAndNextUnitReloads() throws Exception {
+    var failure = new RatchetTransientStoreException("connection lost");
+    doThrow(failure)
+        .when(transactional)
+        .writeClaimState(id, JobCheckpointWriter.NAMESPACE, "b", 7L, 3);
+    assertSame(
+        failure,
+        assertThrows(
+            RatchetTransientStoreException.class, () -> writer.runInTransaction(after -> "b")));
+    assertEquals("rollback:RatchetTransientStoreException", events.get(events.size() - 1));
+    verify(transactional).writeClaimState(id, JobCheckpointWriter.NAMESPACE, "b", 7L, 3);
+
     stored("c", 9);
     writer.runInTransaction(
         after -> {
