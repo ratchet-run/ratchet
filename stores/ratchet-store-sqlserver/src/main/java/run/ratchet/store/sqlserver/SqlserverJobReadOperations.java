@@ -32,9 +32,9 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 import run.ratchet.store.util.StatusClassifier;
 
 final class SqlserverJobReadOperations {
@@ -208,11 +208,13 @@ final class SqlserverJobReadOperations {
       if (ids.isEmpty()) {
         return List.of();
       }
-      List<JobEntity> jobs = new ArrayList<>(ids.size());
-      for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
+      List<UUID> uniqueIds = ids.stream().distinct().toList();
+      List<JobEntity> jobs = new ArrayList<>(uniqueIds.size());
+      for (int start = 0; start < uniqueIds.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
         jobs.addAll(
             findByIdsChunk(
-                ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size()))));
+                uniqueIds.subList(
+                    start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size()))));
       }
       tags.hydrateTagsBatch(jobs);
       return jobs;

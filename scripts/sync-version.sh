@@ -138,6 +138,7 @@ fi
 # 2. Published ratchet-* JAR filenames used by extract-the-DDL snippets.
 #    Oracle and SQL Server are included so future release references cannot
 #    drift when their bundled-JAR instructions are present.
+# Includes shared SQL runtime JAR names as well as dialect DDL JARs.
 PUBLIC_JAR_FILES=(
   "website/docs/deployment/database-setup.md"
   "website/docs/deployment/docker.md"          # jar xf ratchet-store-postgresql-VER.jar

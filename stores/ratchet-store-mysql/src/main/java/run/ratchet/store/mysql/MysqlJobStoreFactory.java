@@ -16,9 +16,10 @@
 package run.ratchet.store.mysql;
 
 import jakarta.persistence.EntityManager;
-import java.util.Objects;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.sql.api.SqlJobStore;
+import run.ratchet.store.sql.api.SqlJobStoreImpl;
 
 /** Creates a MySQL store around an application-managed {@link EntityManager}. */
 public final class MysqlJobStoreFactory {
@@ -32,13 +33,9 @@ public final class MysqlJobStoreFactory {
    * optional store capability. Transaction annotations remain on its implementation so the hosting
    * container can apply its transaction interceptor or proxy.
    */
-  public static MysqlJobStore create(
+  public static SqlJobStore create(
       EntityManager entityManager, RatchetOptions options, MetricsCollector metricsCollector) {
-    Objects.requireNonNull(entityManager, "entityManager");
-    Objects.requireNonNull(options, "options");
-    Objects.requireNonNull(metricsCollector, "metricsCollector");
-    MysqlJobStoreImpl store = new MysqlJobStoreImpl(() -> entityManager, metricsCollector, options);
-    store.checkIsolationLevel();
-    return store;
+    return SqlJobStoreImpl.create(
+        entityManager, options, metricsCollector, MysqlSqlDialectProvider.class);
   }
 }

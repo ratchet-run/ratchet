@@ -29,7 +29,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -75,9 +74,8 @@ public final class SqlStoreTransactionInventory {
     }
   }
 
-  public static Class<?> composite(String vendor) throws ClassNotFoundException {
-    return Class.forName(
-        "run.ratchet.store." + vendor.toLowerCase(Locale.ROOT) + "." + vendor + "JobStore");
+  public static Class<?> composite() throws ClassNotFoundException {
+    return Class.forName("run.ratchet.store.sql.api.SqlJobStore");
   }
 
   public static Map<String, Pin> pins(Class<?> composite) throws IOException {

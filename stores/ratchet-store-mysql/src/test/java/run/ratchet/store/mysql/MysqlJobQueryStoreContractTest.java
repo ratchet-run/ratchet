@@ -15,6 +15,9 @@
  */
 package run.ratchet.store.mysql;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.util.Set;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobQueryStoreContract;
@@ -22,6 +25,11 @@ import run.ratchet.tck.store.AbstractJobQueryStoreContract;
 class MysqlJobQueryStoreContractTest extends AbstractJobQueryStoreContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+
+  @Override
+  protected void assertArchivedSearchTags(JobEntity archived, Set<String> storedTags) {
+    assertNull(archived.getTags());
+  }
 
   @Override
   public JobStore store() {

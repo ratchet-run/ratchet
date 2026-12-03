@@ -25,15 +25,12 @@ import io.micronaut.transaction.TransactionStatus;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
 
 class SqlStoreTransactionDefinitionsTest {
-  @ParameterizedTest
-  @ValueSource(strings = {"Mysql", "Oracle", "Postgresql", "Sqlserver"})
-  void resolvesEveryStoreSpiSignatureWithAnActiveTransaction(String vendor) throws Exception {
-    var composite = SqlStoreTransactionInventory.composite(vendor);
+  @org.junit.jupiter.api.Test
+  void resolvesEveryStoreSpiSignatureWithAnActiveTransaction() throws Exception {
+    var composite = SqlStoreTransactionInventory.composite();
     var constructor = Class.forName(composite.getName() + "Impl").getDeclaredConstructor();
     assertTrue(constructor.trySetAccessible());
     var transactions = mock(TransactionOperations.class);

@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.oracle;
 
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -39,6 +41,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -56,7 +59,7 @@ import run.ratchet.store.util.RowValues;
  * queue fields). Filters on fields absent from archives exclude the archive branch; see {@link
  * ArchiveSearch#includesArchive(JobFilter)}.
  */
-final class OracleJobQueryOperations {
+final class OracleJobQueryOperations implements SqlOperations.Queries {
 
   private static final Logger log = Logger.getLogger(OracleJobQueryOperations.class);
 
@@ -156,6 +159,7 @@ final class OracleJobQueryOperations {
   private static final int POS_TERMINAL_STATUS = OracleJobRowMapper.HYDRATION_COL_COUNT + 1;
   private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
   private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
+  private static final int POS_ARCHIVED_ROW = POS_Q_UPDATED_AT + 1;
 
   private final OracleStoreContext ctx;
   private final OracleJobRowMapper mapper;
@@ -311,10 +315,10 @@ final class OracleJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     try {
       boolean archive = useArchive(filter);
-      int safeLimit = Math.min(limit, MAX_IN_CLAUSE);
+      int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
       int effectiveOffset = (filter != null && filter.cursor() != null) ? 0 : offset;
 
       List<Object> params = new ArrayList<>();
@@ -351,9 +355,8 @@ final class OracleJobQueryOperations {
             job.setScheduledTime(RowValues.instantOrNull(row[POS_Q_SCHEDULED_TIME - 1]));
             job.setUpdatedAt(RowValues.instantOrNull(row[POS_Q_UPDATED_AT - 1]));
           }
-          // Skip tag hydration for archive rows (null q.status marks terminal-only rows from
-          // archive)
-          if (!archive || row[OracleJobRowMapper.IDX_Q_STATUS] != null) {
+          // Terminal jobs still in scheduler_job no longer have a queue row.
+          if (!archive || !RowValues.booleanOrFalse(row[POS_ARCHIVED_ROW - 1])) {
             jobsToHydrate.add(job);
           }
           result.add(job);
@@ -366,7 +369,7 @@ final class OracleJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     try {
       boolean archive = useArchive(filter);
       List<Object> params = new ArrayList<>();
@@ -476,13 +479,13 @@ final class OracleJobQueryOperations {
         + OracleJobRowMapper.HYDRATION_SELECT
         + ", COALESCE(q.status, c.terminal_status) AS sort_status, COALESCE(q.scheduled_time,"
         + " c.execution_start_time, c.created_at) AS sort_scheduled_time, COALESCE(q.updated_at,"
-        + " c.terminated_at, c.created_at) AS sort_updated_at "
+        + " c.terminated_at, c.created_at) AS sort_updated_at, 0 AS archived_row "
         + HYDRATION_FROM
         + liveWhere
         + " UNION ALL "
         + "SELECT "
         + ARCHIVE_PROJECTION
-        + ", a.final_status, a.original_scheduled_time, a.archived_at"
+        + ", a.final_status, a.original_scheduled_time, a.archived_at, 1"
         + " FROM scheduler_job_archive a"
         + archiveWhere
         + ") combined"

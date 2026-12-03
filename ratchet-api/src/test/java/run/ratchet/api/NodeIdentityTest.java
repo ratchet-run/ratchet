@@ -22,6 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 class NodeIdentityTest {
+  @Test
+  void rejectsControlsInNewProviderIdsAndReceivesExistingWireIdentities() {
+    assertThrows(IllegalArgumentException.class, () -> NodeIdentity.fromProviderId("a\tb"));
+    var oldNode = new NodeIdentity(":u:006100090062");
+    assertEquals(":u:006100090062", oldNode.value());
+  }
 
   @Test
   void exposesWrappedValue() {
