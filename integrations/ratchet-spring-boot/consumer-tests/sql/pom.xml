@@ -8,6 +8,8 @@
   </parent>
   <artifactId>sql-consumer</artifactId>
   <properties>
+    <!-- Boot repackages the main JAR. Rebuild its input when the selected stores change. -->
+    <maven.jar.forceCreation>true</maven.jar.forceCreation>
     <consumer.build-profiles>${store},verification</consumer.build-profiles>
   </properties>
   <dependencies>
