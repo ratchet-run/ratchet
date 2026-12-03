@@ -82,7 +82,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
 
     @patch('subprocess.run')
-    def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
+    def test_shared_writer_warms_each_runtime_profile_before_saving(self, run):
         steps = job_steps('cache-warm')
         warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
         self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
@@ -91,7 +91,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         runpy.run_module('warm_spring_models', run_name='__main__')
         self.assertEqual(run.call_args_list, [
             call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
-                  '-Dspring-boot.version=' + version, 'validate'], check=True)
+                  '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources'], check=True)
             for version in BOOT
         ])
 
