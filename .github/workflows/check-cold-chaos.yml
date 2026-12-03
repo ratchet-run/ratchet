@@ -1,0 +1,100 @@
+name: Verify PostgreSQL chaos staging with a cold lane cache
+on:
+  push:
+    branches: [verify/557-chaos-staging]
+
+permissions:
+  contents: read
+
+env:
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+  # Retry Maven Central throttling (429 and 503) up to 8 times in every Maven call, and log the
+  # Maven version. Resolver 1 (Maven 3.9) reads the connector key and Resolver 2 (Maven 3.10
+  # and later) reads the transport key; each ignores the other's.
+  MAVEN_ARGS: -V -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+
+jobs:
+  postgresql-chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Start with no affected BOMs or lane directory
+        run: 'cat > "$RUNNER_TEMP/boms.sha256" <<''SUMS''
+
+          f415dd0e34e8896dd3b57894f3d53b0437a3a4ea74d8b70fd8b8f39e310d197b  io/netty/netty-bom/4.1.138.Final/netty-bom-4.1.138.Final.pom
+
+          d1f43982a0fc31868b549378fff431cf32d17248aa36a15d438f31c5c43b32f4  org/jboss/arquillian/arquillian-bom/1.10.1.Final/arquillian-bom-1.10.1.Final.pom
+
+          bbba1376021fbf4e14663a61f10cd1aff14a5d74fb55f1a14be6fd6de83d7eef  org/testcontainers/testcontainers-bom/2.0.5/testcontainers-bom-2.0.5.pom
+
+          SUMS
+
+          while read -r _ pom; do rm -f -- "$HOME/.m2/repository/$pom"; done < "$RUNNER_TEMP/boms.sha256"
+
+          test ! -e "$RUNNER_TEMP/ratchet-chaos-repository"'
+      - uses: actions/cache/restore@v6
+        id: m2
+        with:
+          path: ${{ runner.temp }}/ratchet-chaos-repository
+          key: verify-557-${{ github.run_id }}-chaos
+          restore-keys: verify-557-${{ github.run_id }}-absent-
+      # Cache versions include the archived path. On a complete chaos miss,
+      # restore shared dependencies at the main warmer's path before moving them.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == ''
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
+      - name: Verify the main shared cache and canonical Central bytes
+        env:
+          LANE_KEY: ${{ steps.m2.outputs.cache-matched-key }}
+          SHARED_KEY: ${{ steps.shared-m2.outputs.cache-matched-key }}
+        run: 'test -z "$LANE_KEY"
+
+          test "$SHARED_KEY" = m2-shared-b165c101d6794089b7684c277ebeaab2dd029598f1f9b4809f7412d62b14727e
+
+          cd "$HOME/.m2/repository"
+
+          sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"
+
+          test ! -e run/ratchet
+
+          mkdir -p run/ratchet/diagnostic-stale-snapshot
+
+          touch run/ratchet/diagnostic-stale-snapshot/marker'
+      - name: Seed the lane repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-chaos-repository"
+      - name: Remove cached Ratchet artifacts
+        run: rm -rf "$RUNNER_TEMP/ratchet-chaos-repository/run/ratchet"
+      - name: Verify isolated checkout staging input
+        run: 'cd "$RUNNER_TEMP/ratchet-chaos-repository"
+
+          test ! -e run/ratchet
+
+          sha256sum --strict --check "$RUNNER_TEMP/boms.sha256"'
+      - name: Stage current Spring artifacts
+        run: >-
+          mvn -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository"
+          -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
+          -pl :ratchet-spring-boot-starter,:ratchet-store-postgresql
+          -Pgithub -am install
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - name: Verify chaos scenarios
+        run: >-
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository"
+          -Pchaos -Dstore=postgresql -Dspring-boot.version=3.5.16
+          '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false
+          -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
+          -pl :sql-consumer -am verify
