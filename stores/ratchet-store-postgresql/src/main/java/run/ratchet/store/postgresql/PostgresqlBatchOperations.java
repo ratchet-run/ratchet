@@ -19,6 +19,7 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -83,16 +84,20 @@ final class PostgresqlBatchOperations implements BatchStore {
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
     try {
+      // Stored claims use microseconds. A fractional cutoff is strictly after its floor.
+      Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MICROS);
+      String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
       return ctx.em()
               .createNativeQuery(
                   """
                   UPDATE scheduler_batch SET fold_claimed_at = ?
                   WHERE batch_id = ? AND completion_processed = FALSE
-                    AND (fold_claimed_at IS NULL OR fold_claimed_at < ?)
-                  """)
+                    AND (fold_claimed_at IS NULL OR fold_claimed_at %s ?)
+                  """
+                      .formatted(comparison))
               .setParameter(1, Timestamp.from(now))
               .setParameter(2, batchId)
-              .setParameter(3, Timestamp.from(staleBefore))
+              .setParameter(3, Timestamp.from(cutoff))
               .executeUpdate()
           == 1;
     } catch (RuntimeException ex) {

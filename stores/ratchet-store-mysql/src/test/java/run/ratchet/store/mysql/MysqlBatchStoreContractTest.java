@@ -18,10 +18,13 @@ package run.ratchet.store.mysql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.sql.SQLException;
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractBatchStoreContract;
 import run.ratchet.tck.util.ConcurrentTestRunner;
@@ -29,6 +32,11 @@ import run.ratchet.tck.util.ConcurrentTestRunner;
 class MysqlBatchStoreContractTest extends AbstractBatchStoreContract {
 
   private final Fixture fixture = new Fixture();
+
+  @Test
+  void foldClaimHonorsStrictStoredTimestampCutoff() throws SQLException {
+    assertSqlFoldClaimCutoffs(fixture, ChronoUnit.MILLIS, UuidByteArrayConverter::toBytes);
+  }
 
   @Override
   public JobStore store() {

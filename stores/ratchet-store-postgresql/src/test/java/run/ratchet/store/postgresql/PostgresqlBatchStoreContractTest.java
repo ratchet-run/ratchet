@@ -15,6 +15,9 @@
  */
 package run.ratchet.store.postgresql;
 
+import java.sql.SQLException;
+import java.time.temporal.ChronoUnit;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractBatchStoreContract;
@@ -22,6 +25,11 @@ import run.ratchet.tck.store.AbstractBatchStoreContract;
 class PostgresqlBatchStoreContractTest extends AbstractBatchStoreContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @Test
+  void foldClaimHonorsStrictStoredTimestampCutoff() throws SQLException {
+    assertSqlFoldClaimCutoffs(fixture, ChronoUnit.MICROS, id -> id);
+  }
 
   @Override
   public JobStore store() {
