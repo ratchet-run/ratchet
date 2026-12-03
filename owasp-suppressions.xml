@@ -124,6 +124,17 @@
 
     <suppress>
         <notes><![CDATA[
+        False product match: CVE-2026-54285 applies to npm @opentelemetry/core.
+        The six Maven OpenTelemetry Java SDK 1.67.0 JARs in the tests scan
+        contain no JavaScript or npm package metadata.
+        https://github.com/open-telemetry/opentelemetry-js/security/advisories/GHSA-8988-4f7v-96qf
+        ]]></notes>
+        <packageUrl regex="true" caseSensitive="true">^pkg:maven/io\.opentelemetry/opentelemetry-sdk(-common|-logs|-metrics|-testing|-trace)?@1\.67\.0$</packageUrl>
+        <cve>CVE-2026-54285</cve>
+    </suppress>
+
+    <suppress>
+        <notes><![CDATA[
         ACCEPTED-RISK exception, not a false positive: HttpCore code is relocated
         inside docker-java-transport-zerodep 3.4.1, pulled by Quarkus 3.20 LTS
         Dev Services via quarkus-devservices-common and Testcontainers 1.20.6.
