@@ -1,4 +1,5 @@
 -- Ratchet scheduler schema for Oracle Database (23ai+).
+-- Requires NLS_CHARACTERSET=AL32UTF8 in the target PDB. Scheduler key widths use CHAR semantics.
 -- IMPORTANT: the claim path runs under READ COMMITTED with FOR UPDATE SKIP LOCKED — Oracle's
 -- default isolation already satisfies this; do NOT escalate to SERIALIZABLE (ORA-08177 retry tax).
 --
@@ -23,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ratchet_schema_version
 -- 1. Cluster nodes
 CREATE TABLE IF NOT EXISTS scheduler_node
 (
-    node_id      VARCHAR2(64) NOT NULL,
+    node_id      VARCHAR2(64 CHAR) NOT NULL,
     heartbeat_ts TIMESTAMP(6) NOT NULL,
     started_at   TIMESTAMP(6) NOT NULL,
     CONSTRAINT pk_scheduler_node PRIMARY KEY (node_id)
@@ -34,8 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_node_heartbeat ON scheduler_node (heartbeat_ts);
 -- 2. Distributed locks
 CREATE TABLE IF NOT EXISTS scheduler_lock
 (
-    lock_name  VARCHAR2(128) NOT NULL,
-    owner_node VARCHAR2(64)  NOT NULL,
+    lock_name  VARCHAR2(128 CHAR) NOT NULL,
+    owner_node VARCHAR2(64 CHAR)  NOT NULL,
     locked_at  TIMESTAMP(6)  NOT NULL,
     expires_at TIMESTAMP(6)  NOT NULL,
     CONSTRAINT pk_scheduler_lock PRIMARY KEY (lock_name)
@@ -46,7 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_lock_expires ON scheduler_lock (expires_at);
 -- 3. Resource concurrency config
 CREATE TABLE IF NOT EXISTS scheduler_resource_limit
 (
-    resource_name  VARCHAR2(100) NOT NULL,
+    resource_name  VARCHAR2(100 CHAR) NOT NULL,
     max_concurrent NUMBER(10)    NOT NULL,
     retry_delay_ms NUMBER(10)    DEFAULT 5000 NOT NULL,
     description    VARCHAR2(255),
@@ -74,9 +75,9 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job
     payload            CLOB          NOT NULL,
     on_success_payload CLOB,
     on_failure_payload CLOB,
-    business_key       VARCHAR2(255),
-    resource_name      VARCHAR2(100),
-    execution_target   VARCHAR2(64),
+    business_key       VARCHAR2(255 CHAR),
+    resource_name      VARCHAR2(100 CHAR),
+    execution_target   VARCHAR2(64 CHAR),
     target_class       VARCHAR2(255) GENERATED ALWAYS AS (JSON_VALUE(payload, '$.target' RETURNING VARCHAR2(255))),
     method_name        VARCHAR2(128) GENERATED ALWAYS AS (JSON_VALUE(payload, '$.method' RETURNING VARCHAR2(128))),
     created_at         TIMESTAMP(6)  NOT NULL,
@@ -108,8 +109,8 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job_archive
     payload            CLOB         NOT NULL,
     on_success_payload CLOB,
     on_failure_payload CLOB,
-    business_key       VARCHAR2(255),
-    execution_target   VARCHAR2(64),
+    business_key       VARCHAR2(255 CHAR),
+    execution_target   VARCHAR2(64 CHAR),
     created_at         TIMESTAMP(6) NOT NULL,
     caller_principal   VARCHAR2(255),
     archived_at        TIMESTAMP(6) NOT NULL,
@@ -145,10 +146,10 @@ CREATE TABLE IF NOT EXISTS scheduler_job
     trace_id_extracted    VARCHAR2(55)  GENERATED ALWAYS AS (JSON_VALUE(trace_context, '$.traceparent' RETURNING VARCHAR2(55))),
     target_class          VARCHAR2(255) GENERATED ALWAYS AS (JSON_VALUE(payload, '$.target' RETURNING VARCHAR2(255))),
     method_name           VARCHAR2(128) GENERATED ALWAYS AS (JSON_VALUE(payload, '$.method' RETURNING VARCHAR2(128))),
-    idempotency_key       VARCHAR2(36) NOT NULL,
-    business_key          VARCHAR2(255),
-    resource_name         VARCHAR2(100),
-    execution_target      VARCHAR2(64),
+    idempotency_key       VARCHAR2(36 CHAR) NOT NULL,
+    business_key          VARCHAR2(255 CHAR),
+    resource_name         VARCHAR2(100 CHAR),
+    execution_target      VARCHAR2(64 CHAR),
     on_success_payload    CLOB,
     on_failure_payload    CLOB,
     depends_on            RAW(16),
@@ -192,17 +193,17 @@ CREATE TABLE IF NOT EXISTS scheduler_job_queue
     job_type                VARCHAR2(16) NOT NULL,
     priority                NUMBER(3)    DEFAULT 2 NOT NULL,
     scheduled_time          TIMESTAMP(6) NOT NULL,
-    business_key            VARCHAR2(255),
+    business_key            VARCHAR2(255 CHAR),
     timeout_sec             NUMBER(10)   DEFAULT 0 NOT NULL,
     max_retries             NUMBER(10)   DEFAULT 0 NOT NULL,
     attempts                NUMBER(10)   DEFAULT 0 NOT NULL,
-    picked_by               VARCHAR2(64),
+    picked_by               VARCHAR2(64 CHAR),
     picked_at               TIMESTAMP(6),
     paused_from_status      VARCHAR2(20),
     last_error              CLOB,
     version                 NUMBER(10)   DEFAULT 0 NOT NULL,
     updated_at              TIMESTAMP(6) NOT NULL,
-    signal_key              VARCHAR2(255),
+    signal_key              VARCHAR2(255 CHAR),
     signal_timeout          TIMESTAMP(6),
     signal_payload          CLOB,
     signal_payload_type     VARCHAR2(16),
@@ -211,7 +212,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_queue
     signal_delivered_at     TIMESTAMP(6),
     signal_delivered_by     VARCHAR2(255),
     signal_delivery_id      VARCHAR2(36),
-    execution_target        VARCHAR2(64),
+    execution_target        VARCHAR2(64 CHAR),
     CONSTRAINT pk_scheduler_job_queue PRIMARY KEY (job_id),
     CONSTRAINT chk_queue_status CHECK (status IN ('PENDING', 'RUNNING', 'PAUSED', 'WAITING')),
     CONSTRAINT chk_queue_job_type CHECK (job_type IN
@@ -241,12 +242,12 @@ CREATE INDEX IF NOT EXISTS idx_signal_delivery_id ON scheduler_job_queue (signal
 -- A held row keeps a business-key reservation after a running job is cancelled, until its body ends.
 CREATE TABLE IF NOT EXISTS scheduler_business_key_reservation
 (
-    business_key VARCHAR2(255) NOT NULL,
+    business_key VARCHAR2(255 CHAR) NOT NULL,
     owner_job_id RAW(16)       NOT NULL,
     owner_table  VARCHAR2(16)  NOT NULL,
     reserved_at  TIMESTAMP(6)  NOT NULL,
     held_until     TIMESTAMP(6),
-    held_by_node   VARCHAR2(64),
+    held_by_node   VARCHAR2(64 CHAR),
     held_claim_seq NUMBER(19),
     CONSTRAINT pk_scheduler_business_key_reservation PRIMARY KEY (business_key),
     CONSTRAINT chk_bk_owner_table CHECK (owner_table IN ('QUEUE', 'RECURRING'))
@@ -268,7 +269,7 @@ CREATE INDEX IF NOT EXISTS idx_job_terminal ON scheduler_job (terminal_status, t
 CREATE TABLE IF NOT EXISTS scheduler_job_tag
 (
     job_id RAW(16)      NOT NULL,
-    tag    VARCHAR2(64) NOT NULL,
+    tag    VARCHAR2(64 CHAR) NOT NULL,
     CONSTRAINT pk_scheduler_job_tag PRIMARY KEY (job_id, tag)
 );
 
@@ -315,7 +316,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_execution
     id            RAW(16)      NOT NULL,
     job_id        RAW(16)      NOT NULL,
     attempt       NUMBER(10)   NOT NULL,
-    node_id       VARCHAR2(64) NOT NULL,
+    node_id       VARCHAR2(64 CHAR) NOT NULL,
     started_at    TIMESTAMP(6) NOT NULL,
     ended_at      TIMESTAMP(6),
     status        VARCHAR2(16) DEFAULT 'RUNNING' NOT NULL,
@@ -365,7 +366,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     timeout_sec             NUMBER(10)   DEFAULT 0 NOT NULL,
     target_class            VARCHAR2(255),
     method_name             VARCHAR2(128),
-    business_key            VARCHAR2(255),
+    business_key            VARCHAR2(255 CHAR),
     cron_expr               VARCHAR2(64),
     zone_id                 VARCHAR2(32),
     original_scheduled_time TIMESTAMP(6) NOT NULL,
@@ -375,7 +376,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     total_execution_time_ms NUMBER(19),
     queue_wait_ms           NUMBER(19),
     archived_at             TIMESTAMP(6) NOT NULL,
-    archived_by             VARCHAR2(64),
+    archived_by             VARCHAR2(64 CHAR),
     archive_reason          VARCHAR2(128),
     job_result              CLOB,
     result_type             VARCHAR2(100),
@@ -383,7 +384,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     payload_summary         CLOB,
     depended_on             RAW(16),
     superseded_by           RAW(16),
-    tags                    VARCHAR2(512),
+    tags                    VARCHAR2(512 CHAR),
     properties              CLOB,
     extension_state         CLOB,
     CONSTRAINT pk_scheduler_job_archive PRIMARY KEY (archive_id),
@@ -434,9 +435,9 @@ CREATE INDEX IF NOT EXISTS idx_workflow_evaluation_order ON scheduler_workflow_c
 CREATE TABLE IF NOT EXISTS scheduler_resource_permit
 (
     id            RAW(16)       NOT NULL,
-    resource_name VARCHAR2(100) NOT NULL,
+    resource_name VARCHAR2(100 CHAR) NOT NULL,
     job_id        RAW(16)       NOT NULL,
-    node_id       VARCHAR2(64)  NOT NULL,
+    node_id       VARCHAR2(64 CHAR)  NOT NULL,
     acquired_at   TIMESTAMP(6)  NOT NULL,
     CONSTRAINT pk_scheduler_resource_permit PRIMARY KEY (id),
     CONSTRAINT fk_resource_permit_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
@@ -477,7 +478,7 @@ CREATE INDEX IF NOT EXISTS idx_extension_state_key_id ON scheduler_job_extension
 
 -- Permanent idempotency tombstones; deliberately independent of retained job history.
 CREATE TABLE IF NOT EXISTS scheduler_idempotency_key (
-    idempotency_key VARCHAR2(36) NOT NULL,
+    idempotency_key VARCHAR2(36 CHAR) NOT NULL,
     original_job_id RAW(16) NOT NULL,
     reserved_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT pk_scheduler_idempotency PRIMARY KEY (idempotency_key)
@@ -489,11 +490,11 @@ CREATE TABLE IF NOT EXISTS scheduler_event_outbox
     event_id RAW(16) NOT NULL,
     event_type VARCHAR2(32) NOT NULL,
     job_id RAW(16) NOT NULL,
-    business_key VARCHAR2(255) NULL,
+    business_key VARCHAR2(255 CHAR) NULL,
     recurring_master_id RAW(16) NULL,
     job_type VARCHAR2(32) NULL,
     priority VARCHAR2(16) NULL,
-    node_id VARCHAR2(64) NULL,
+    node_id VARCHAR2(64 CHAR) NULL,
     event_ts TIMESTAMP(6) NOT NULL,
     execution_time_ms NUMBER(19) NULL,
     error_message CLOB NULL,
@@ -507,7 +508,7 @@ CREATE INDEX IF NOT EXISTS idx_event_outbox_created
 
 CREATE TABLE IF NOT EXISTS scheduler_partition_set (
     set_id RAW(16) NOT NULL,
-    set_key VARCHAR2(36) NOT NULL,
+    set_key VARCHAR2(36 CHAR) NOT NULL,
     name VARCHAR2(255) NOT NULL,
     partition_count NUMBER(10) NOT NULL,
     latest_generation NUMBER(10) NOT NULL,
@@ -544,7 +545,7 @@ CREATE INDEX IF NOT EXISTS idx_batch_partition_set ON scheduler_batch (partition
 CREATE TABLE IF NOT EXISTS scheduler_resource_waiter
 (
     job_id        RAW(16) NOT NULL,
-    resource_name VARCHAR2(100) NOT NULL,
+    resource_name VARCHAR2(100 CHAR) NOT NULL,
     priority      NUMBER(3) NOT NULL,
     wait_since    TIMESTAMP(6) NOT NULL,
     lease_until   TIMESTAMP(6) NOT NULL,

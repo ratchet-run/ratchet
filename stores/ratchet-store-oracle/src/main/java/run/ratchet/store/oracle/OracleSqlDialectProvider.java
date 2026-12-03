@@ -22,6 +22,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.IsolationCheck;
@@ -63,6 +64,15 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
 
   @Override
   public void validateStoredKeys(EntityManager em) {
+    String charset =
+        (String)
+            em.createNativeQuery(
+                    "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
+                .getSingleResult();
+    if (!"AL32UTF8".equals(charset)) {
+      throw new SchemaMigrationException(
+          "Ratchet scheduler keys require AL32UTF8. Current database character set: " + charset);
+    }
     SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
   }
 
