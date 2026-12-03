@@ -26,10 +26,12 @@ def setting(step, name):
 class SpringCacheWorkflowTest(unittest.TestCase):
     def test_shared_fallback_runs_after_same_boot_cache_misses(self):
         warmer = next(s for s in job_steps('cache-warm') if s.startswith('uses: actions/cache/restore'))
-        for lane in ('runtime', 'micrometer'):
+        for lane in ('consumer', 'runtime', 'micrometer'):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
-                primary, shared = [s for s in steps if s.startswith('uses: actions/cache/restore')]
+                restores = [s for s in steps if 'uses: actions/cache/restore' in s]
+                self.assertEqual(len(restores), 3 if lane == 'consumer' else 2)
+                primary, shared = restores[:2]
                 # Each prefix must pin the requested Boot BOM. A different mode
                 # at the same version can still seed the Micrometer lane.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
@@ -47,8 +49,26 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
                 cleanup = next(s for s in steps if s.startswith('name: Keep Ratchet artifacts out'))
                 self.assertEqual(setting(save, 'if'), setting(cleanup, 'if'))
-                self.assertEqual(setting(save, 'if'), "github.event_name == 'push' && "
-                                 "github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'")
+                writer_guard = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                                "steps.m2.outputs.cache-hit != 'true'")
+                if lane == 'consumer':
+                    writer_guard += (" && matrix.store == 'postgresql' && matrix.java == 21"
+                                     " && matrix.provider == 'default'")
+                    formatter = next(s for s in steps if s.startswith('name: Warm Spring consumer formatting'))
+                    self.assertEqual(setting(formatter, 'if'), writer_guard)
+                    purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
+                    stage = next(s for s in steps if s.startswith('name: Stage Spring Boot artifacts'))
+                    verify = next(s for s in steps if s.startswith('name: Verify independent Boot consumer'))
+                    last_resort = restores[2]
+                    self.assertEqual(setting(last_resort, 'if'), "steps.m2.outputs.cache-matched-key == '' && "
+                                     "steps.shared-m2.outputs.cache-matched-key == ''")
+                    self.assertEqual(setting(last_resort, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
+                    self.assertEqual(setting(last_resort, 'restore-keys'), 'm2-spring-boot-consumer-${{ runner.os }}-')
+                    self.assertEqual(setting(last_resort, 'path'), setting(primary, 'path'))
+                    expected_order = (primary, shared, move, last_resort, purge, stage, formatter, verify, cleanup, save)
+                    order = [steps.index(s) for s in expected_order]
+                    self.assertEqual(order, sorted(order))
+                self.assertEqual(setting(save, 'if'), writer_guard)
 
     def test_chaos_uses_shared_cache_only_after_both_chaos_prefixes_miss(self):
         steps = job_steps('chaos')
@@ -82,7 +102,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
 
     @patch('subprocess.run')
-    def test_shared_writer_validates_each_consumer_model_before_saving(self, run):
+    def test_shared_writer_warms_each_runtime_profile_before_saving(self, run):
         steps = job_steps('cache-warm')
         warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
         self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
@@ -91,12 +111,13 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         runpy.run_module('warm_spring_models', run_name='__main__')
         self.assertEqual(run.call_args_list, [
             call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
-                  '-Dspring-boot.version=' + version, 'validate'], check=True)
+                  '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources'], check=True)
             for version in BOOT
         ])
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
-        for job, lane in (('spring-boot-runtime', 'runtime'), ('spring-boot-micrometer', 'micrometer'),
+        for job, lane in (('spring-boot-consumer', 'staged'), ('spring-boot-runtime', 'runtime'),
+                          ('spring-boot-micrometer', 'micrometer'),
                           ('chaos', 'chaos')):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
