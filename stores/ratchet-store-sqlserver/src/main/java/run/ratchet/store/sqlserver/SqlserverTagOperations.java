@@ -74,13 +74,14 @@ final class SqlserverTagOperations implements TagStore {
 
   private void insertTagChunk(UUID jobId, List<String> tags) {
     String values = String.join(", ", Collections.nCopies(tags.size(), "(?, ?)"));
+    // Lock the association check through the caller's transaction, including under RCSI.
     // language=SQL Server
     String sql =
         """
         INSERT INTO scheduler_job_tag (job_id, tag)
         SELECT v.job_id, v.tag FROM (VALUES %s) AS v(job_id, tag)
         WHERE NOT EXISTS (
-          SELECT 1 FROM scheduler_job_tag e
+          SELECT 1 FROM scheduler_job_tag e WITH (UPDLOCK, HOLDLOCK)
           WHERE e.job_id = v.job_id AND e.tag = v.tag
         )
         """

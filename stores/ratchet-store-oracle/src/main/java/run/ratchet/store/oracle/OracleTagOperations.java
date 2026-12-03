@@ -63,10 +63,8 @@ final class OracleTagOperations implements TagStore {
       return;
     }
     try {
-      // Oracle has no INSERT IGNORE; MERGE ... WHEN NOT MATCHED is the idempotent insert. The
-      // source
-      // tags are de-duplicated first so the MERGE source never matches one target row twice
-      // (ORA-30926), making duplicate tags within a single call a no-op.
+      // Keep the duplicate check for committed rows. If another transaction inserts the same
+      // association after that read, the insert hint skips only the conflicting primary key.
       List<String> distinctTags = tags.stream().distinct().toList();
       // language=Oracle
       String using =
@@ -74,10 +72,16 @@ final class OracleTagOperations implements TagStore {
               .map(t -> "SELECT ? AS job_id, ? AS tag FROM dual")
               .collect(Collectors.joining(" UNION ALL "));
       String sql =
-          "MERGE INTO scheduler_job_tag d USING ("
-              + using
-              + ") s ON (d.job_id = s.job_id AND d.tag = s.tag)"
-              + " WHEN NOT MATCHED THEN INSERT (job_id, tag) VALUES (s.job_id, s.tag)";
+          """
+          INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_tag(job_id, tag)) */
+          INTO scheduler_job_tag (job_id, tag)
+          SELECT s.job_id, s.tag FROM (%s) s
+          WHERE NOT EXISTS (
+            SELECT 1 FROM scheduler_job_tag d
+            WHERE d.job_id = s.job_id AND d.tag = s.tag
+          )
+          """
+              .formatted(using);
       byte[] jobIdBytes = UuidRawConverter.toBytes(jobId);
       Query query = ctx.em().createNativeQuery(sql);
       int param = 1;
