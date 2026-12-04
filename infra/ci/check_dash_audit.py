@@ -17,10 +17,13 @@ def classify(report, exit_code):
     try:
         with report.open() as stream:
             rows = list(csv.reader(stream, skipinitialspace=True))
+        # Dash can leave the declared license blank when it flags a dependency for review.
         if not rows or any(
             len(row) != 4
-            or not all(field.strip() for field in row)
+            or not row[0].strip()
             or row[2] not in {"approved", "restricted"}
+            or not row[3].strip()
+            or (row[2] == "approved" and not row[1].strip())
             for row in rows
         ):
             raise ValueError("empty or malformed summary")

@@ -23,6 +23,10 @@ jobs:
         uses: JetBrains/qodana-action@v2026.3.1
         with:
           pr-mode: false
+          cache-default-branch-only: true
+          # Use the same key for both lookups so PRs read the default branch's cache.
+          primary-cache-key: qodana-ratchet-${{ runner.os }}-${{ hashFiles('.github/workflows/qodana.yml', 'qodana.yaml') }}
+          additional-cache-key: qodana-ratchet-${{ runner.os }}-${{ hashFiles('.github/workflows/qodana.yml', 'qodana.yaml') }}
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
           QODANA_ENDPOINT: 'https://qodana.cloud'

@@ -32,6 +32,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.RecurringSqlQuery;
 import run.ratchet.store.spi.ArchivedRecurringJob;
@@ -107,7 +108,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
                   + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC"
                   + " FETCH FIRST ? ROWS ONLY")
               .replaceAll("\\s+", " ");
-      Query q = ctx.em().createNativeQuery(selectSql);
+      Query q = NativeQueries.create(ctx.em(), selectSql);
       int p = 1;
       p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
       q.setParameter(p, limit);
@@ -132,7 +133,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
               + ") AND is_paused = FALSE"
               + " AND next_fire <= CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"
               + " FOR UPDATE SKIP LOCKED";
-      Query lockQuery = ctx.em().createNativeQuery(lockSql);
+      Query lockQuery = NativeQueries.create(ctx.em(), lockSql);
       int lp = 1;
       for (UUID id : ids) {
         lockQuery.setParameter(lp++, UuidRawConverter.toBytes(id));
@@ -180,8 +181,8 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
 
   private void assertClaimCurrent(RecurringClaim claim) {
     if (claim.token() != null
-        || ctx.em()
-            .createNativeQuery(
+        || NativeQueries.create(
+                ctx.em(),
                 "SELECT id FROM scheduler_recurring_job WHERE id = ? AND next_fire = ? AND is_paused = FALSE FOR UPDATE")
             .setParameter(1, UuidRawConverter.toBytes(claim.definition().id()))
             .setParameter(2, Timestamp.from(claim.definition().nextFire()))
@@ -195,8 +196,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
   public void advanceNextFire(UUID id, Instant nextFire) {
     // language=Oracle
     String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(nextFire))
         .setParameter(2, UuidRawConverter.toBytes(id))
         .executeUpdate();
@@ -207,7 +207,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
   public Optional<Instant> findEarliestRecurringNextFire() {
     // language=Oracle
     String sql = "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = FALSE";
-    List<?> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     if (rows.isEmpty() || rows.get(0) == null) {
       return Optional.empty();
     }
@@ -221,8 +221,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     String sql =
         "UPDATE scheduler_recurring_job SET is_paused = TRUE, paused_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"
             + " WHERE id = ? AND is_paused = FALSE";
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(id))
             .executeUpdate()
         > 0;
@@ -234,8 +233,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     String sql =
         "UPDATE scheduler_recurring_job SET is_paused = FALSE, paused_at = NULL"
             + " WHERE id = ? AND is_paused = TRUE";
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(id))
             .executeUpdate()
         > 0;
@@ -253,8 +251,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     String sql =
         "SELECT " + ARCHIVE_SELECT_COLUMNS + " FROM scheduler_recurring_job_archive WHERE id = ?";
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(id))
             .getResultList();
     if (rows.isEmpty()) {
@@ -279,7 +276,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             : " AND r.business_key NOT IN ("
                 + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
                 + ")";
-    Query q = ctx.em().createNativeQuery(baseSql + suffix);
+    Query q = NativeQueries.create(ctx.em(), baseSql + suffix);
     int p = 1;
     q.setParameter(p++, OracleTimestamps.microTimestamp(nodeStartTime));
     q.setParameter(p++, RecurringJobStore.ANNOTATION_TAG);
@@ -303,7 +300,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             + " JOIN scheduler_job_tag t ON t.job_id = r.id"
             + " WHERE t.tag = ?";
     @SuppressWarnings("unchecked")
-    List<Object> raw = ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultList();
+    List<Object> raw = NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultList();
     List<UUID> ids = new ArrayList<>(raw.size());
     for (Object id : raw) {
       ids.add(OracleJobRowMapper.uuidOrNull(id));
@@ -325,7 +322,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     // language=Oracle
     String sql =
         "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int p = 1;
     for (String key : businessKeys) {
       q.setParameter(p++, key);
@@ -353,7 +350,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     Instant created = d.createdAt() != null ? d.createdAt() : Instant.now();
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int i = 1;
     q.setParameter(i++, UuidRawConverter.toBytes(d.id()));
     q.setParameter(i++, d.priority());
@@ -415,7 +412,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             + " misfire_policy = ?, max_catch_up_executions = ?"
             + " WHERE id = ?";
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = ctx.em().createNativeQuery(sql);
+    Query q = NativeQueries.create(ctx.em(), sql);
     int i = 1;
     q.setParameter(i++, d.priority());
     q.setParameter(i++, d.maxRetries());
@@ -452,8 +449,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     // language=Oracle
     String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE id = ?";
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(id))
             .getResultList();
     if (rows.isEmpty()) {
@@ -471,7 +467,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             + SELECT_COLUMNS
             + " FROM scheduler_recurring_job WHERE business_key = ? FETCH FIRST 1 ROWS ONLY";
     List<Object[]> rows =
-        ctx.em().createNativeQuery(sql).setParameter(1, businessKey).getResultList();
+        NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
     if (rows.isEmpty()) {
       return Optional.empty();
     }
@@ -483,7 +479,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
   public List<RecurringJobDefinition> listAll() {
     // language=Oracle
     String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job";
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     List<RecurringJobDefinition> defs = new ArrayList<>(rows.size());
     for (Object[] row : rows) {
       defs.add(hydrate(row));
@@ -542,7 +538,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
             + " FROM scheduler_recurring_job WHERE id IN ("
             + placeholders
             + ")";
-    Query archiveQ = ctx.em().createNativeQuery(archiveSql);
+    Query archiveQ = NativeQueries.create(ctx.em(), archiveSql);
     int p = 1;
     archiveQ.setParameter(p++, reason.name());
     for (UUID id : ids) {
@@ -558,7 +554,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     // the rows or they'd outlive the master row.
     // language=Oracle
     String tagDeleteSql = "DELETE FROM scheduler_job_tag WHERE job_id IN (" + placeholders + ")";
-    Query tagDeleteQ = ctx.em().createNativeQuery(tagDeleteSql);
+    Query tagDeleteQ = NativeQueries.create(ctx.em(), tagDeleteSql);
     int tp = 1;
     for (UUID id : ids) {
       tagDeleteQ.setParameter(tp++, UuidRawConverter.toBytes(id));
@@ -568,7 +564,7 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
     // 4. Delete live rows.
     // language=Oracle
     String deleteSql = "DELETE FROM scheduler_recurring_job WHERE id IN (" + placeholders + ")";
-    Query deleteQ = ctx.em().createNativeQuery(deleteSql);
+    Query deleteQ = NativeQueries.create(ctx.em(), deleteSql);
     p = 1;
     for (UUID id : ids) {
       deleteQ.setParameter(p++, UuidRawConverter.toBytes(id));

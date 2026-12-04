@@ -38,6 +38,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
@@ -304,7 +305,7 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
               + buildOrderBy(filter)
               + " LIMIT "
               + Math.min(limit, MAX_IN_CLAUSE);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(MysqlJobRowMapper::uuidOrNull).toList();
@@ -318,7 +319,7 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
     try {
       boolean archive = useArchive(filter);
       int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
-      int effectiveOffset = (filter != null && filter.cursor() != null) ? 0 : offset;
+      int effectiveOffset = searchOffset(filter, offset);
 
       List<Object> params = new ArrayList<>();
       String sql;
@@ -338,7 +339,7 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
                 + effectiveOffset;
       }
 
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -386,7 +387,7 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
         // language=MySQL
         sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
       }
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {
@@ -674,15 +675,27 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
     params.addAll(filterTags);
   }
 
-  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
+  private static int searchOffset(JobFilter filter, int offset) {
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      return matchingCursor(filter) == null ? offset : 0;
+    } catch (IllegalArgumentException ignored) {
+      // The WHERE builder reports undecodable cursors and omits their seek predicate.
+      return offset;
+    }
+  }
+
+  private static JobQueryCursor matchingCursor(JobFilter filter) {
+    if (filter == null || filter.cursor() == null) {
+      return null;
+    }
+    JobQueryCursor cursor = JobQueryCursor.decode(filter.cursor());
+    return cursor.matchesFilterSort(filter) ? cursor : null;
+  }
+
+  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
+    try {
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = sortColumn(c.sortField());
@@ -699,14 +712,9 @@ final class MysqlJobQueryOperations implements SqlOperations.Queries {
 
   private void appendArchiveCursorCondition(
       JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = archiveSortColumn(c.sortField());

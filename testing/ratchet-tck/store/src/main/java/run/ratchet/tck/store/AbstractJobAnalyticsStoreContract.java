@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 
@@ -280,6 +281,38 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
         "discrete p50 returns an observed value (20), not the interpolated 25");
     assertEquals(
         40L, analyticsStore().getQueueWaitTimePercentile(1.0), "p100 is the maximum observation");
+  }
+
+  @Test
+  void processingTimeAverageRetainsFractionalMilliseconds() {
+    Instant since = Instant.now().minusSeconds(60);
+    for (long duration : new long[] {1L, 2L}) {
+      var saved = persist(newPendingJob());
+      store().compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
+      Instant end = Instant.now();
+      store()
+          .markJobSucceeded(
+              saved.getId(), null, null, end.minusMillis(duration), end, duration, 0L);
+      assertEquals(
+          duration, store().findById(saved.getId()).orElseThrow().getExecutionDurationMs());
+    }
+
+    assertEquals(1.5, analyticsStore().getAverageProcessingTime(since));
+  }
+
+  @Test
+  void batchSizeAverageRetainsFractionalItems() {
+    Instant since = Instant.now().minusSeconds(60);
+    for (int items : new int[] {1, 2}) {
+      var parent = persist(newBatchParentJob());
+      BatchEntity batch = new BatchEntity();
+      batch.setId(parent.getId());
+      batch.setTotalItems(items);
+      batchStore().saveBatch(batch);
+      assertEquals(items, batchStore().findBatchById(parent.getId()).orElseThrow().getTotalItems());
+    }
+
+    assertEquals(1.5, analyticsStore().getAverageBatchSize(since));
   }
 
   private void persistSucceededJobWithQueueWait(long queueWaitMs) {

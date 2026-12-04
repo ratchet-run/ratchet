@@ -96,6 +96,7 @@ class MysqlJobCountOperationsTest {
                 Query.class.getClassLoader(),
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
+                  if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
                     return proxy;
                   }
@@ -125,6 +126,7 @@ class MysqlJobCountOperationsTest {
                 Query.class.getClassLoader(),
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
+                  if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
                     percentile.set(args[1]);
                     return proxy;
@@ -154,6 +156,7 @@ class MysqlJobCountOperationsTest {
                 Query.class.getClassLoader(),
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
+                  if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
                     parameter.set(args[1]);
                     return proxy;

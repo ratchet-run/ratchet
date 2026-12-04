@@ -136,6 +136,7 @@ public class PostExecutionHandler {
   private final PollerScheduler pollerScheduler;
   private final AfterCommitRegistrar afterCommitRegistrar;
   private final BatchCompletionTransaction completionTransaction;
+  private final JobTask.RetrySleeper completionSleeper;
 
   protected PostExecutionHandler() {
     this.durableEvents = null;
@@ -146,6 +147,7 @@ public class PostExecutionHandler {
     this.pollerScheduler = null;
     this.afterCommitRegistrar = null;
     this.completionTransaction = null;
+    this.completionSleeper = Thread::sleep;
   }
 
   public PostExecutionHandler(
@@ -205,6 +207,28 @@ public class PostExecutionHandler {
       AfterCommitRegistrar afterCommitRegistrar,
       BatchCompletionTransaction completionTransaction,
       DurableTerminalEvents durableEvents) {
+    this(
+        batchService,
+        workflowScheduler,
+        deadLetterService,
+        pollerScheduler,
+        jobTerminalStore,
+        afterCommitRegistrar,
+        completionTransaction,
+        durableEvents,
+        Thread::sleep);
+  }
+
+  PostExecutionHandler(
+      BatchService batchService,
+      WorkflowScheduler workflowScheduler,
+      DeadLetterService deadLetterService,
+      PollerScheduler pollerScheduler,
+      JobTerminalStore jobTerminalStore,
+      AfterCommitRegistrar afterCommitRegistrar,
+      BatchCompletionTransaction completionTransaction,
+      DurableTerminalEvents durableEvents,
+      JobTask.RetrySleeper completionSleeper) {
     this.jobTerminalStore = jobTerminalStore;
     this.batchService = batchService;
     this.workflowScheduler = workflowScheduler;
@@ -213,6 +237,7 @@ public class PostExecutionHandler {
     this.afterCommitRegistrar = afterCommitRegistrar;
     this.completionTransaction = completionTransaction;
     this.durableEvents = durableEvents;
+    this.completionSleeper = completionSleeper;
   }
 
   @Transactional(value = TxType.NOT_SUPPORTED)
@@ -591,7 +616,7 @@ public class PostExecutionHandler {
         }
         if (attempt + 1 == COMMIT_CONFIRMATION_ATTEMPTS) break;
         try {
-          Thread.sleep(COMMIT_CONFIRMATION_BACKOFF_MS << attempt);
+          completionSleeper.sleep(COMMIT_CONFIRMATION_BACKOFF_MS << attempt);
         } catch (InterruptedException interruptedDuringRetry) {
           interrupted = true;
           writeFailure.addSuppressed(interruptedDuringRetry);

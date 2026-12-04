@@ -1,0 +1,1110 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.ri.core.internal;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import jakarta.json.Json;
+import java.io.StringReader;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import run.ratchet.api.JobContext;
+import run.ratchet.api.JobStatus;
+import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.ResourceLimit;
+import run.ratchet.api.SerializableConsumer;
+import run.ratchet.api.event.JobCompletedEvent;
+import run.ratchet.api.event.JobDlqEvent;
+import run.ratchet.api.event.JobExecutionTimedOutEvent;
+import run.ratchet.api.event.JobFailedEvent;
+import run.ratchet.api.event.JobRetryingEvent;
+import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.ri.core.BatchService;
+import run.ratchet.ri.core.DefaultJobLoggerFactory;
+import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
+import run.ratchet.ri.core.ExecutionResult;
+import run.ratchet.ri.core.JobStateManager;
+import run.ratchet.ri.core.JobTransaction;
+import run.ratchet.ri.core.PollerScheduler;
+import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.RetryBufferDrainer;
+import run.ratchet.ri.payload.JobPayloadFactory;
+import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
+import run.ratchet.spi.AfterCommitRegistrar;
+import run.ratchet.spi.BeanResolver;
+import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.spi.MetricsCollector;
+import run.ratchet.spi.ResilienceStrategy;
+import run.ratchet.spi.RetryPolicy;
+import run.ratchet.store.dto.JobClaimDto;
+import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobStateStore;
+import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.tck.api.ManualScheduler;
+import run.ratchet.tck.store.clocked.InMemoryJobStore;
+
+/**
+ * Exercises the executor from its claimed-row entry point. Advancing time runs the watchdog and
+ * release queue while the explicit worker boundary lets tests place a competing store write.
+ */
+public class ExecutorOutcomeContractTest {
+  private static final String RESOURCE = "report-export";
+  private static final int PERMIT_RETRY_MS = 700;
+  private static final ThreadLocal<Runnable> CALLBACK = new ThreadLocal<>();
+  private final AtomicInteger callbacks = new AtomicInteger();
+  private static final ThreadLocal<Runnable> BODY = new ThreadLocal<>();
+  private final ManualScheduler scheduler =
+      new ManualScheduler(Instant.parse("2026-11-01T00:00:00Z"));
+  private final Clock clock = scheduler.clock();
+  private final InMemoryJobStore store = spy(new InMemoryJobStore(clock));
+  private final AtomicReference<Runnable> queued = new AtomicReference<>();
+  private final List<Object> events = new ArrayList<>();
+  private final ResilienceStrategy resilience = mock(ResilienceStrategy.class);
+  private final RetryPolicy retries = mock(RetryPolicy.class);
+  private final ScriptedPermits permits = new ScriptedPermits();
+  private DefaultJobExecutorService service;
+  private JobTimeoutHandler watchdog;
+
+  private UUID id;
+  private JobClaimDto claim;
+
+  public static String runBody() {
+    BODY.get().run();
+    return "done";
+  }
+
+  public static void onSuccess(JobContext context) {
+    CALLBACK.get().run();
+  }
+
+  @SuppressWarnings("unchecked")
+  @BeforeEach
+  void setUp() throws Exception {
+    CALLBACK.set(callbacks::incrementAndGet);
+    RatchetOptions options = RatchetOptions.defaults();
+    var publisher = new InternalEventPublisher();
+    publisher.addListener(events::add);
+    var provider = mock(ExecutorProvider.class);
+    when(provider.getReleaseExecutor()).thenReturn(scheduler);
+    when(provider.getScheduledExecutor()).thenReturn(scheduler);
+    var registry = mock(PoolRegistry.class);
+    var pool = mock(ThreadPoolManager.class);
+    var workers = mock(ExecutorService.class);
+    when(registry.pool("platform")).thenReturn(pool);
+    when(pool.getExecutor()).thenReturn(workers);
+    doAnswer(
+            i -> {
+              queued.set(i.getArgument(0));
+              return null;
+            })
+        .when(workers)
+        .execute(any());
+    var metrics = mock(MetricsCollector.class);
+    var audit = mock(JobAuditStore.class);
+    when(audit.saveExecution(any())).thenAnswer(i -> store.saveExecution(i.getArgument(0)));
+    var observer = new ExecutionObserver(metrics, null, publisher, audit, provider, null);
+    var afterCommit =
+        (AfterCommitRegistrar) action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION;
+    var workflow =
+        new WorkflowScheduler(
+            store,
+            store,
+            store,
+            options,
+            (WorkflowConditionStore) null,
+            null,
+            clock,
+            publisher,
+            afterCommit);
+    var sanitizer = new DefaultErrorSanitizer();
+    var dlq =
+        new DeadLetterService(
+            provider, store, store, null, publisher, sanitizer, clock, afterCommit);
+    var poller = mock(PollerScheduler.class);
+    var timing =
+        new ExecutionTiming(clock, scheduler::nanoTime, scheduler::sleep, scheduler::await);
+    var lifecycle =
+        new PostExecutionHandler(
+            mock(BatchService.class),
+            workflow,
+            dlq,
+            poller,
+            store,
+            afterCommit,
+            null,
+            null,
+            timing.sleeper());
+    watchdog =
+        spy(
+            new JobTimeoutHandler(
+                afterCommit,
+                store,
+                store,
+                store,
+                lifecycle,
+                50,
+                30,
+                clock,
+                publisher,
+                null,
+                metrics,
+                10,
+                5,
+                null,
+                sanitizer,
+                null,
+                120,
+                false,
+                retries,
+                failure -> false));
+    var serializer = new JsonbTestPayloadSerializer();
+    var finalizer = new JobSuccessFinalizer(lifecycle, observer, scheduler::sleep, () -> 0L);
+    when(retries.shouldRetry(anyInt(), any())).thenReturn(true);
+    when(retries.getDelay(anyInt())).thenReturn(Duration.ofSeconds(1));
+    when(resilience.isServiceAvailable(anyString())).thenReturn(true);
+    when(resilience.execute(anyString(), any(), any(Callable.class)))
+        .thenAnswer(i -> ((Callable<?>) i.getArgument(2)).call());
+    service =
+        new DefaultJobExecutorService(
+            timing,
+            null,
+            registry,
+            watchdog,
+            provider,
+            store,
+            permits,
+            lifecycle,
+            () -> "node-a",
+            observer,
+            mock(PreExecutionValidator.class),
+            new JobPayloadInvoker(
+                mock(BeanResolver.class),
+                name -> name.equals(ExecutorOutcomeContractTest.class.getName())),
+            new JobTransaction(),
+            finalizer,
+            retries,
+            resilience,
+            sanitizer,
+            poller,
+            new DefaultJobLoggerFactory(publisher, clock),
+            new DefaultResultPersistenceStrategy(options, serializer, store),
+            null,
+            serializer,
+            afterCommit,
+            mock(JobStateFlusher.class),
+            options);
+  }
+
+  private ExecutionResult submit(int maxRetries, Runnable body) {
+    return submit(maxRetries, null, body);
+  }
+
+  private ExecutionResult submit(int maxRetries, String resource, Runnable body) {
+    var job = new JobEntity();
+    job.setJobType(JobExecutionType.SINGLE);
+    job.setStatus(JobStatus.PENDING);
+    job.setScheduledTime(clock.instant());
+    job.setTimeoutSec(30);
+    job.setMaxRetries(maxRetries);
+    job.setResourceName(resource);
+    job.setPayload(
+        new JobPayload(
+            ExecutorOutcomeContractTest.class.getName(),
+            "runBody",
+            "()Ljava/lang/String;",
+            true,
+            List.of(),
+            null));
+    SerializableConsumer<JobContext> callback = ExecutorOutcomeContractTest::onSuccess;
+    job.setOnSuccessPayload(JobPayloadFactory.fromLambda(callback));
+    id = store.create(job).getId();
+    claim = store.claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "node-a").get(0);
+    BODY.set(body);
+    ExecutionResult result = service.execute(claim, "platform");
+    assertFalse(result.isRejected());
+    return result;
+  }
+
+  private JobAttemptControl activeAttempt() {
+    var attempts = watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1));
+    assertEquals(1, attempts.size());
+    var active = attempts.get(0);
+    assertEquals(id, active.jobId());
+    return active;
+  }
+
+  private void runWorker() {
+    queued.getAndSet(null).run();
+  }
+
+  @AfterEach
+  void cleanUp() {
+    CALLBACK.remove();
+    BODY.remove();
+    Thread.interrupted();
+  }
+
+  private void assertOutcome(
+      JobStatus status,
+      int attempts,
+      JobExecutionEntity.ExecutionStatus history,
+      String error,
+      Class<?>... expectedEvents) {
+    JobEntity row = store.findById(id).orElseThrow();
+    assertEquals(status, row.getStatus());
+    assertEquals(attempts, row.getAttempts());
+    var entries = store.findExecutionsByJobId(id, 10, 0);
+    assertEquals(1, entries.size());
+    assertEquals(1, entries.get(0).getAttempt());
+    assertEquals(history, entries.get(0).getStatus());
+    assertEquals(error, entries.get(0).getErrorMessage());
+    assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
+  }
+
+  @Test
+  void successPersistsOneOutcome() {
+    submit(2, () -> {});
+    runWorker();
+    assertOutcome(
+        JobStatus.SUCCEEDED,
+        0,
+        JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+        null,
+        JobStartedEvent.class,
+        JobCompletedEvent.class);
+    assertEquals(1, callbacks.get());
+  }
+
+  private void takeOver() {
+    assertTrue(store.resetRunningJob(id, "node-a", claim.claimSeq()));
+    assertTrue(store.tryPickUpJob(id, "node-b"));
+  }
+
+  @Test
+  void successAfterTakeoverCannotCommit() {
+    submit(2, this::takeOver);
+    var attempt = activeAttempt();
+    runWorker();
+    assertTrue(attempt.isSuperseded());
+    assertFalse(attempt.isRevoked());
+    assertOutcome(
+        JobStatus.RUNNING,
+        0,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+        JobStartedEvent.class);
+    assertEquals("node-b", store.findById(id).orElseThrow().getPickedBy());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void cancellationIsRecordedExactlyOnce(boolean duringBody) {
+    submit(
+        2,
+        () -> {
+          if (duringBody) assertTrue(store.cancelJob(id));
+        });
+    if (!duringBody)
+      doAnswer(
+              i -> {
+                assertTrue(store.cancelJob(id));
+                return i.callRealMethod();
+              })
+          .when(store)
+          .commitCompletion(any());
+    runWorker();
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
+    assertEquals(0, callbacks.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void failedBodyChargesOneAttempt(boolean canRetry) {
+    submit(
+        canRetry ? 2 : 0,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    runWorker();
+    assertOutcome(
+        canRetry ? JobStatus.PENDING : JobStatus.FAILED,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.IllegalStateException: fixture failure",
+        canRetry
+            ? new Class<?>[] {JobStartedEvent.class, JobRetryingEvent.class}
+            : new Class<?>[] {JobStartedEvent.class, JobFailedEvent.class, JobDlqEvent.class});
+    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void lostSuccessReplyChecksItsOwnCommitToken(boolean takeoverWins) {
+    submit(2, () -> {});
+    doAnswer(
+            i -> {
+              if (takeoverWins) takeOver();
+              i.callRealMethod();
+              throw new RatchetTransientStoreException("lost reply");
+            })
+        .doCallRealMethod()
+        .when(store)
+        .commitCompletion(any());
+    var failedRead = new RatchetTransientStoreException("confirmation unavailable");
+    doThrow(failedRead, failedRead, failedRead)
+        .doCallRealMethod()
+        .when(store)
+        .wasCompletionCommitted(eq(id), eq(JobStatus.SUCCEEDED), eq(claim.claimSeq()), any());
+    runWorker();
+    // Two confirmation backoffs (25 and 50 ms) and one finalizer retry (25 ms).
+    assertEquals(Duration.ofMillis(100).toNanos(), scheduler.nanoTime());
+    var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+    verify(store, atLeastOnce()).commitCompletion(plan.capture());
+    UUID originalToken = plan.getAllValues().get(0).commitToken();
+    assertNotNull(originalToken);
+    var confirmationTokens = ArgumentCaptor.forClass(UUID.class);
+    // All confirmation reads, including the three that throw, address the original claim.
+    verify(store, times(4)).wasCompletionCommitted(any(), any(), anyLong(), any());
+    verify(store, times(4))
+        .wasCompletionCommitted(
+            eq(id), eq(JobStatus.SUCCEEDED), eq(claim.claimSeq()), confirmationTokens.capture());
+    assertEquals(Collections.nCopies(4, originalToken), confirmationTokens.getAllValues());
+    if (takeoverWins) {
+      assertEquals(0, callbacks.get());
+      assertOutcome(
+          JobStatus.RUNNING,
+          0,
+          JobExecutionEntity.ExecutionStatus.FAILED,
+          JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+          JobStartedEvent.class);
+    } else {
+      assertEquals(1, callbacks.get());
+      verify(store, times(2)).saveExecution(any());
+      verify(store).commitCompletion(any());
+      assertOutcome(
+          JobStatus.SUCCEEDED,
+          0,
+          JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+          null,
+          JobStartedEvent.class,
+          JobCompletedEvent.class);
+    }
+  }
+
+  @Test
+  void openCircuitReleasesWithoutCharging() {
+    when(resilience.isServiceAvailable(anyString())).thenReturn(false);
+    submit(1, () -> fail("The body must not run after the circuit opens"));
+    runWorker();
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, row.getStatus());
+    assertEquals(0, row.getAttempts());
+    assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
+    assertTrue(events.isEmpty());
+    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+  }
+
+  @Test
+  void continuationPersistsCounterAndReleasesWithoutCharging() {
+    record StateKey(UUID jobId, String namespace) {}
+
+    String namespace = "ratchet.continuation";
+    var rows = new HashMap<StateKey, JobStateStore.VersionedState>();
+    var state = mock(JobStateStore.class);
+    doReturn(Optional.of(state)).when(store).capability(JobStateStore.class);
+    when(state.getState(any(), anyString()))
+        .thenAnswer(
+            i -> Optional.ofNullable(rows.get(new StateKey(i.getArgument(0), i.getArgument(1)))));
+    when(state.initState(any(), anyString(), anyString(), anyLong()))
+        .thenAnswer(
+            i -> {
+              var key = new StateKey(i.getArgument(0), i.getArgument(1));
+              var row = new JobStateStore.VersionedState(i.getArgument(2), 0);
+              return rows.putIfAbsent(key, row) == null
+                  ? JobStateStore.StateWriteResult.UPDATED
+                  : JobStateStore.StateWriteResult.VERSION_CONFLICT;
+            });
+    submit(2, () -> JobContext.current().requestContinuation(Duration.ofSeconds(4)));
+    runWorker();
+    assertOutcome(
+        JobStatus.PENDING,
+        0,
+        JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+        null,
+        JobStartedEvent.class);
+    assertEquals(
+        clock.instant().plusSeconds(4), store.findById(id).orElseThrow().getScheduledTime());
+    verify(state).initState(eq(id), eq(namespace), anyString(), eq(claim.claimSeq()));
+    var counter = state.getState(id, namespace).orElseThrow();
+    assertEquals(0, counter.version());
+    try (var reader = Json.createReader(new StringReader(counter.json()))) {
+      var stamp = reader.readObject();
+      assertEquals(1L, stamp.getJsonNumber("count").longValueExact());
+      assertEquals(claim.claimSeq(), stamp.getJsonNumber("claimSeq").longValueExact());
+    }
+    assertEquals(0, callbacks.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rescheduleFailureRecoversWithoutASecondCharge(boolean writeLanded) {
+    submit(
+        2,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    doAnswer(
+            i -> {
+              if (writeLanded) i.callRealMethod();
+              throw new RatchetTransientStoreException("lost retry acknowledgement");
+            })
+        .doCallRealMethod()
+        .when(store)
+        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(15));
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.IllegalStateException: fixture failure",
+        writeLanded
+            ? new Class<?>[] {JobStartedEvent.class}
+            : new Class<?>[] {JobStartedEvent.class, JobRetryingEvent.class});
+    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void watchdogAndWorkerCompeteForTheSameAttempt(boolean duringBody) {
+    submit(
+        2,
+        () -> {
+          if (duringBody) scheduler.advance(Duration.ofSeconds(30));
+        });
+    if (!duringBody) {
+      doAnswer(
+              i -> {
+                scheduler.advance(Duration.ofSeconds(30));
+                return i.callRealMethod();
+              })
+          .doCallRealMethod()
+          .when(store)
+          .commitCompletion(any());
+    }
+    runWorker();
+    scheduler.advance(Duration.ZERO);
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+        JobStartedEvent.class,
+        JobExecutionTimedOutEvent.class,
+        JobRetryingEvent.class);
+    assertEquals(0, callbacks.get());
+  }
+
+  @Test
+  void cooperativeStopBeforeHardTimeoutChargesOnlyOnce() {
+    submit(
+        2,
+        () -> {
+          scheduler.advance(Duration.ofSeconds(25));
+          JobContext.current().throwIfCancellationRequested();
+        });
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(5));
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "run.ratchet.api.exception.CancellationRequestedException: Cancellation requested for job "
+            + id,
+        JobStartedEvent.class,
+        JobExecutionTimedOutEvent.class,
+        JobRetryingEvent.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void cooperativeStopFinishesAfterWorkerExit(boolean cancelWins) {
+    submit(
+        2,
+        () -> {
+          scheduler.advance(Duration.ofSeconds(25));
+          JobContext.current().throwIfCancellationRequested();
+        });
+    var unavailable = new AtomicBoolean(true);
+    doAnswer(
+            i -> {
+              if (unavailable.get()) throw new RatchetTransientStoreException("retry unavailable");
+              return i.callRealMethod();
+            })
+        .when(store)
+        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+    runWorker();
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
+    assertEquals(1, store.currentClaim(id).orElseThrow().attempts());
+    if (cancelWins) assertTrue(store.cancelJob(id));
+    unavailable.set(false);
+    scheduler.advance(Duration.ofSeconds(10));
+    assertOutcome(
+        cancelWins ? JobStatus.CANCELED : JobStatus.PENDING,
+        1,
+        cancelWins
+            ? JobExecutionEntity.ExecutionStatus.CANCELED
+            : JobExecutionEntity.ExecutionStatus.FAILED,
+        cancelWins
+            ? "Job was canceled during execution - result discarded"
+            : "run.ratchet.api.exception.CancellationRequestedException: Cancellation requested for"
+                + " job "
+                + id,
+        cancelWins
+            ? new Class<?>[] {JobStartedEvent.class}
+            : new Class<?>[] {
+              JobStartedEvent.class, JobExecutionTimedOutEvent.class, JobRetryingEvent.class
+            });
+    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+  }
+
+  @Test
+  void owedRetryWaitsForTheStoreAfterWorkerExit() {
+    submit(
+        2,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    var unavailable = new AtomicBoolean(true);
+    var writeCalls = new AtomicInteger();
+    doAnswer(
+            i -> {
+              writeCalls.incrementAndGet();
+              if (unavailable.get()) throw new RatchetTransientStoreException("write unavailable");
+              return i.callRealMethod();
+            })
+        .when(store)
+        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+    runWorker();
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
+    assertEquals(1, store.currentClaim(id).orElseThrow().attempts());
+    int writesBeforeDrain = writeCalls.get();
+    scheduler.advance(OutcomeWriteRetries.FIRST_RETRY_DELAY);
+    assertEquals(writesBeforeDrain + 1, writeCalls.get());
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
+    unavailable.set(false);
+    scheduler.advance(Duration.ofSeconds(20));
+    assertEquals(writesBeforeDrain + 2, writeCalls.get());
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.IllegalStateException: fixture failure",
+        JobStartedEvent.class,
+        JobRetryingEvent.class);
+    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+  }
+
+  @Test
+  void shutdownRevokesWorkerAfterResettingItsClaim() throws Exception {
+    var manager = new JobStateManager(store, () -> "node-a");
+    var coordinator =
+        new JobExecutionCoordinator(
+            null, manager, mock(RetryBufferDrainer.class), service, mock(JobStateFlusher.class));
+    var revokedAtCancellation = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              var handles = (JobTimeoutHandler.TimeoutHandles) invocation.callRealMethod();
+              return new JobTimeoutHandler.TimeoutHandles(
+                  handles.soft(),
+                  handles.cancellationRequest(),
+                  handles.hard(),
+                  handles.attempt(),
+                  () -> {
+                    // FutureTask.done cancels its timeout handles synchronously.
+                    revokedAtCancellation.set(handles.attempt().isRevoked());
+                    handles.untrack().run();
+                  });
+            })
+        .when(watchdog)
+        .scheduleTimeoutMonitoring(any(), any(), eq(scheduler), any(), any());
+    var result = submit(1, coordinator::shutdown);
+    var attempt = activeAttempt();
+    doAnswer(
+            invocation -> {
+              assertFalse(attempt.isRevoked());
+              assertFalse(result.future().isCancelled());
+              return invocation.callRealMethod();
+            })
+        .when(store)
+        .resetRunningJobs("node-a");
+    runWorker();
+    verify(store).resetRunningJobs("node-a");
+    assertTrue(revokedAtCancellation.get());
+    assertTrue(attempt.isRevoked());
+    assertTrue(result.future().isCancelled());
+    assertOutcome(
+        JobStatus.PENDING,
+        0,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+        JobStartedEvent.class);
+    assertNull(store.findById(id).orElseThrow().getPickedBy());
+    assertTrue(service.awaitIdle(Duration.ZERO));
+    assertEquals(0, callbacks.get());
+  }
+
+  @Test
+  void parkedPermitUsesTheStoresUnchargedClaimTransition() {
+    Instant scheduled = clock.instant().plusMillis(PERMIT_RETRY_MS);
+    permits.acquire =
+        () -> {
+          assertTrue(store.releaseClaim(id, "parked for permit", scheduled, 0, claim.claimSeq()));
+          return AcquireResult.AT_CAPACITY;
+        };
+    submit(2, RESOURCE, () -> fail("parked job executed its body"));
+
+    runWorker();
+
+    assertPermitDeferred(JobStatus.PENDING, scheduled);
+    assertEquals(1, permits.acquisitions);
+    assertEquals(0, permits.releaseAttempts);
+    assertFalse(permits.useOpen);
+    verify(store, times(1)).releaseClaim(eq(id), anyString(), any(), eq(0), eq(claim.claimSeq()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void supersededPermitCannotRescheduleAClaimItLost(boolean newOwner) {
+    permits.acquire =
+        () -> {
+          if (newOwner) {
+            takeOver();
+          } else {
+            assertTrue(store.cancelJob(id));
+            assertTrue(store.currentClaim(id).isEmpty());
+          }
+          return AcquireResult.SUPERSEDED;
+        };
+    submit(2, RESOURCE, () -> fail("superseded job executed its body"));
+    Instant originalSchedule = clock.instant();
+    Instant scheduled = originalSchedule.plusMillis(PERMIT_RETRY_MS);
+    String reason = "Waiting for resource: " + RESOURCE;
+    doAnswer(
+            invocation -> {
+              boolean accepted = (boolean) invocation.callRealMethod();
+              assertFalse(accepted);
+              return accepted;
+            })
+        .when(store)
+        .releaseClaim(id, reason, scheduled, 0, claim.claimSeq());
+
+    runWorker();
+
+    if (newOwner) {
+      assertNewOwner(originalSchedule);
+    } else {
+      var canceled = assertPermitDeferred(JobStatus.CANCELED, originalSchedule);
+      assertNull(canceled.getLastError());
+      assertTrue(store.wasCanceledUnderClaim(id, claim.claimSeq()));
+    }
+    assertEquals(1, permits.acquisitions);
+    assertEquals(0, permits.releaseAttempts);
+    assertFalse(permits.useOpen);
+    verify(store).releaseClaim(id, reason, scheduled, 0, claim.claimSeq());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void uncertainPermitAcquireReleasesEvenIfTheClaimWasRevoked(boolean revoked) {
+    submit(2, RESOURCE, () -> fail("job executed after a transient permit failure"));
+    var attempt = activeAttempt();
+    Instant originalSchedule = clock.instant();
+    permits.failNextRelease = true;
+    permits.acquire =
+        () -> {
+          if (permits.acquisitions == JobTask.TRANSIENT_STORE_TRIES) {
+            // The permit insert committed, but the worker never received its result.
+            permits.held = true;
+            if (revoked) {
+              takeOver();
+              attempt.revoke();
+            }
+          }
+          throw new RatchetTransientStoreException("permit acquire reply lost");
+        };
+    var scheduled = ArgumentCaptor.forClass(Instant.class);
+
+    runWorker();
+
+    assertEquals(revoked, attempt.isRevoked());
+    assertEquals(JobTask.TRANSIENT_STORE_TRIES, permits.acquisitions);
+    assertEquals(1, permits.releaseAttempts);
+    assertEquals(0, permits.releases);
+    assertTrue(permits.held);
+    assertFalse(permits.useOpen);
+    verify(store)
+        .releaseClaim(
+            eq(id),
+            eq("Permit check failed transiently for resource: " + RESOURCE),
+            scheduled.capture(),
+            eq(0),
+            eq(claim.claimSeq()));
+    assertEquals(clock.instant().plusMillis(PERMIT_RETRY_MS), scheduled.getValue());
+    if (revoked) assertNewOwner(originalSchedule);
+    else assertPermitDeferred(JobStatus.PENDING, scheduled.getValue());
+
+    scheduler.advance(PermitReleases.FIRST_RETRY_DELAY);
+    assertEquals(2, permits.releaseAttempts);
+    assertEquals(1, permits.releases);
+    assertFalse(permits.held);
+    scheduler.advance(PermitReleases.FIRST_RETRY_DELAY);
+    assertEquals(2, permits.releaseAttempts);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void finalizedLiveBodyKeepsPermitUntilExit(boolean canceled) {
+    var ranThroughFinalization = new AtomicBoolean();
+    permits.acquire = () -> AcquireResult.ACQUIRED;
+    submit(
+        2,
+        RESOURCE,
+        () -> {
+          assertTrue(permits.held);
+          assertTrue(permits.useOpen);
+          if (canceled) {
+            assertTrue(store.cancelJob(id));
+          } else {
+            scheduler.advance(Duration.ofSeconds(30));
+          }
+          assertEquals(canceled ? JobStatus.CANCELED : JobStatus.PENDING, store.getJobStatus(id));
+          assertTrue(permits.held);
+          assertTrue(permits.useOpen);
+          assertEquals(0, permits.releaseAttempts);
+          ranThroughFinalization.set(true);
+        });
+
+    runWorker();
+    scheduler.advance(Duration.ZERO);
+
+    assertTrue(ranThroughFinalization.get());
+    assertFalse(permits.useOpen);
+    assertFalse(permits.held);
+    assertEquals(1, permits.acquisitions);
+    assertEquals(1, permits.releaseAttempts);
+    assertEquals(1, permits.releases);
+    scheduler.advance(PermitReleases.FIRST_RETRY_DELAY);
+    assertEquals(1, permits.releaseAttempts);
+    if (canceled) {
+      assertOutcome(
+          JobStatus.CANCELED,
+          0,
+          JobExecutionEntity.ExecutionStatus.CANCELED,
+          "Job was canceled during execution - result discarded",
+          JobStartedEvent.class);
+    } else {
+      assertOutcome(
+          JobStatus.PENDING,
+          1,
+          JobExecutionEntity.ExecutionStatus.FAILED,
+          JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+          JobStartedEvent.class,
+          JobExecutionTimedOutEvent.class,
+          JobRetryingEvent.class);
+    }
+    assertEquals(0, callbacks.get());
+  }
+
+  private void assertNewOwner(Instant originalSchedule) {
+    var row = assertPermitDeferred(JobStatus.RUNNING, originalSchedule);
+    assertNull(row.getLastError());
+    assertTrue(row.getClaimSeq() > claim.claimSeq());
+    assertEquals("node-b", row.getPickedBy());
+  }
+
+  private JobEntity assertPermitDeferred(JobStatus status, Instant scheduled) {
+    var row = store.findById(id).orElseThrow();
+    assertEquals(status, row.getStatus());
+    assertEquals(scheduled, row.getScheduledTime());
+    assertEquals(0, row.getAttempts());
+    assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
+    assertTrue(events.isEmpty());
+    assertEquals(0, callbacks.get());
+    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    return row;
+  }
+
+  @Test
+  void releaseHandoffSurvivesWorkerExitWithoutCharging() {
+    when(resilience.isServiceAvailable(anyString())).thenReturn(false);
+    submit(1, () -> fail("open circuit executed payload"));
+    var unavailable = new AtomicBoolean(true);
+    doAnswer(
+            i -> {
+              if (unavailable.get())
+                throw new RatchetTransientStoreException("release unavailable");
+              return i.callRealMethod();
+            })
+        .when(store)
+        .releaseClaim(eq(id), anyString(), any(), eq(0), eq(claim.claimSeq()));
+    runWorker();
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
+    unavailable.set(false);
+    scheduler.advance(Duration.ofSeconds(5));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(id));
+    assertEquals(0, store.findById(id).orElseThrow().getAttempts());
+    assertTrue(events.isEmpty());
+    assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
+    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+  }
+
+  @Test
+  void watchdogRetriesCancelAttributionAfterReadFailure() {
+    submit(2, () -> scheduler.advance(Duration.ofSeconds(30)));
+    var waiting = new AtomicBoolean(true);
+    var failedReads = new AtomicInteger();
+    doAnswer(
+            i -> {
+              assertTrue(store.cancelJob(id));
+              return i.callRealMethod();
+            })
+        .when(store)
+        .incrementRetryAttempt(id, claim.claimSeq(), 0);
+    doAnswer(
+            i -> {
+              if (waiting.get()) {
+                failedReads.incrementAndGet();
+                throw new RatchetTransientStoreException("cancel attribution unavailable");
+              }
+              return i.callRealMethod();
+            })
+        .when(store)
+        .wasCanceledUnderClaim(id, claim.claimSeq());
+    runWorker();
+    assertTrue(failedReads.get() > 0);
+    assertEquals(
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        store.findLatestExecution(id).orElseThrow().getStatus());
+    waiting.set(false);
+    scheduler.advance(Duration.ofSeconds(10));
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
+    verify(store, atLeast(failedReads.get() + 1)).wasCanceledUnderClaim(id, claim.claimSeq());
+    assertEquals(0, callbacks.get());
+  }
+
+  @Test
+  void timeoutRespectsRetryPolicyVeto() {
+    when(retries.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(false);
+    submit(2, () -> scheduler.advance(Duration.ofSeconds(30)));
+    runWorker();
+    scheduler.advance(Duration.ZERO);
+    assertOutcome(
+        JobStatus.FAILED,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE,
+        JobStartedEvent.class,
+        JobExecutionTimedOutEvent.class,
+        JobFailedEvent.class,
+        JobDlqEvent.class);
+    verify(retries).shouldRetry(eq(1), any(TimeoutException.class));
+    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(store)
+        .commitCompletion(
+            argThat(
+                plan ->
+                    plan.jobId().equals(id)
+                        && plan.attempts() == 1
+                        && plan.expectedClaimSeq().equals(claim.claimSeq())));
+  }
+
+  @Test
+  void failureHeldByWorkerExcludesWatchdogCharge() {
+    submit(
+        2,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    doAnswer(
+            i -> {
+              scheduler.advance(Duration.ofSeconds(30));
+              return i.callRealMethod();
+            })
+        .when(store)
+        .incrementRetryAttempt(id, claim.claimSeq(), 0);
+    runWorker();
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.IllegalStateException: fixture failure",
+        JobStartedEvent.class,
+        JobRetryingEvent.class);
+    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+  }
+
+  private record PermitKey(String resource, UUID jobId, long claimSeq) {}
+
+  private final class ScriptedPermits implements ResourcePermitService {
+    private Supplier<AcquireResult> acquire = () -> fail("unexpected permit acquire");
+    private PermitKey tracked;
+    private boolean useOpen;
+    private boolean held;
+    private boolean failNextRelease;
+    private int acquisitions;
+    private int releaseAttempts;
+    private int releases;
+
+    @Override
+    public PermitUse trackPermitUse(String resourceName, UUID jobId, long claimSeq) {
+      assertNull(tracked);
+      tracked = new PermitKey(resourceName, jobId, claimSeq);
+      assertEquals(new PermitKey(RESOURCE, id, claim.claimSeq()), tracked);
+      useOpen = true;
+      return () -> {
+        assertTrue(useOpen);
+        useOpen = false;
+      };
+    }
+
+    @Override
+    public AcquireResult tryAcquire(String resourceName, UUID jobId, long claimSeq, String nodeId) {
+      assertEquals(tracked, new PermitKey(resourceName, jobId, claimSeq));
+      assertEquals("node-a", nodeId);
+      assertTrue(useOpen);
+      acquisitions++;
+      AcquireResult result = acquire.get();
+      if (result == AcquireResult.ACQUIRED) held = true;
+      return result;
+    }
+
+    @Override
+    public void release(String resourceName, UUID jobId, long claimSeq) {
+      releaseAttempts++;
+      assertEquals(tracked, new PermitKey(resourceName, jobId, claimSeq));
+      assertTrue(held);
+      if (failNextRelease) {
+        failNextRelease = false;
+        throw new RatchetTransientStoreException("permit release unavailable");
+      }
+      held = false;
+      releases++;
+    }
+
+    @Override
+    public int getRetryDelay(String resourceName) {
+      assertEquals(RESOURCE, resourceName);
+      return PERMIT_RETRY_MS;
+    }
+
+    @Override
+    public void configureResource(
+        String resourceName, int maxConcurrent, int retryDelayMs, String description) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Optional<ResourceLimit> findResourceLimit(String resourceName) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<ResourceLimit> listResourceLimits() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void sweepWaiters() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void sweepUnownedPermits(String nodeId) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int cleanupOrphanedPermits(List<String> staleNodeIds) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
+      throw new UnsupportedOperationException();
+    }
+  }
+}

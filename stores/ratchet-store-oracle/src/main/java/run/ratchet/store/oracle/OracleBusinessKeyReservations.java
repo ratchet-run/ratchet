@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
 
@@ -64,8 +65,7 @@ final class OracleBusinessKeyReservations {
           (business_key, owner_job_id, owner_table, reserved_at)
         VALUES (?, ?, ?, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP))
         """;
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, businessKey)
             .setParameter(2, UuidRawConverter.toBytes(ownerJobId))
             .setParameter(3, ownerTable)
@@ -83,8 +83,7 @@ final class OracleBusinessKeyReservations {
           (business_key, owner_job_id, owner_table, reserved_at)
         VALUES (?, ?, ?, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP))
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, businessKey)
         .setParameter(2, UuidRawConverter.toBytes(ownerJobId))
         .setParameter(3, ownerTable)
@@ -95,8 +94,7 @@ final class OracleBusinessKeyReservations {
   int deleteReservationByOwner(UUID ownerJobId) {
     // language=Oracle
     String sql = "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id = ?";
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidRawConverter.toBytes(ownerJobId))
         .executeUpdate();
   }
@@ -108,13 +106,13 @@ final class OracleBusinessKeyReservations {
           ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT owner_job_id FROM scheduler_business_key_reservation
                   WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
                   """
-                      .formatted(placeholders));
+                  .formatted(placeholders));
       int parameter = 1;
       for (UUID id : chunk) {
         query.setParameter(parameter++, UuidRawConverter.toBytes(id));
@@ -144,7 +142,7 @@ final class OracleBusinessKeyReservations {
         "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN ("
             + placeholders
             + ")";
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID ownerJobId : ownerJobIds) {
       query.setParameter(parameter++, UuidRawConverter.toBytes(ownerJobId));
@@ -172,8 +170,7 @@ final class OracleBusinessKeyReservations {
         SET held_until = ?, held_by_node = ?, held_claim_seq = ?
         WHERE owner_job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(until))
         .setParameter(2, nodeId)
         .setParameter(3, claimSeq)
@@ -194,8 +191,7 @@ final class OracleBusinessKeyReservations {
                 WHERE owner_job_id = ? AND held_claim_seq = ? AND held_until IS NOT NULL
                 """;
             List<?> keys =
-                ctx.em()
-                    .createNativeQuery(selectSql)
+                NativeQueries.create(ctx.em(), selectSql)
                     .setParameter(1, UuidRawConverter.toBytes(jobId))
                     .setParameter(2, claimSeq)
                     .getResultList();
@@ -209,8 +205,7 @@ final class OracleBusinessKeyReservations {
                 WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
                   AND held_until IS NOT NULL
                 """;
-            return ctx.em()
-                    .createNativeQuery(deleteSql)
+            return NativeQueries.create(ctx.em(), deleteSql)
                     .setParameter(1, keys.get(0))
                     .setParameter(2, UuidRawConverter.toBytes(jobId))
                     .setParameter(3, claimSeq)
@@ -239,14 +234,14 @@ final class OracleBusinessKeyReservations {
                       + String.join(",", Collections.nCopies(chunk.size(), "?"))
                       + ")";
               Query select =
-                  ctx.em()
-                      .createNativeQuery(
-                          """
+                  NativeQueries.create(
+                      ctx.em(),
+                      """
                           SELECT business_key, owner_job_id, held_claim_seq
                           FROM scheduler_business_key_reservation
                           WHERE %s
                           """
-                              .formatted(predicate));
+                          .formatted(predicate));
               for (int i = 0; i < chunk.size(); i++) {
                 select.setParameter(i + 1, chunk.get(i));
               }
@@ -255,8 +250,8 @@ final class OracleBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 Query delete =
-                    ctx.em()
-                        .createNativeQuery(
+                    NativeQueries.create(
+                            ctx.em(),
                             """
                             DELETE FROM scheduler_business_key_reservation
                             WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
@@ -311,8 +306,7 @@ final class OracleBusinessKeyReservations {
             for (int page = 0; page < EXPIRED_HOLD_PAGES && deleted < limit; page++) {
               int size = limit - deleted;
               List<?> keys =
-                  ctx.em()
-                      .createNativeQuery(selectSql)
+                  NativeQueries.create(ctx.em(), selectSql)
                       .setParameter(1, Timestamp.from(now))
                       .setParameter(2, skipped)
                       .setParameter(3, size)
@@ -326,8 +320,7 @@ final class OracleBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 pageDeleted +=
-                    ctx.em()
-                        .createNativeQuery(deleteSql)
+                    NativeQueries.create(ctx.em(), deleteSql)
                         .setParameter(1, key)
                         .setParameter(2, UuidRawConverter.toBytes(locked.get(key).ownerJobId()))
                         .setParameter(3, locked.get(key).claimSeq())
@@ -370,7 +363,7 @@ final class OracleBusinessKeyReservations {
           FOR UPDATE SKIP LOCKED
           """
               .formatted(placeholders, predicate);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (Object key : chunk) {
         query.setParameter(parameter++, ((Object[]) key)[0]);

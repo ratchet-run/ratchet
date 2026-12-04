@@ -110,6 +110,7 @@ import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.BusinessKeyReservations;
+import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
@@ -727,6 +728,7 @@ final class MongoJobCrudOperations {
   }
 
   void bulkInsert(List<JobEntity> jobList) {
+    jobList.forEach(JobWriteSupport::requireOrdinaryJob);
     if (jobList.isEmpty()) {
       return;
     }

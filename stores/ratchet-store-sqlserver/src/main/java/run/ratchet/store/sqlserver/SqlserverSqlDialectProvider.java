@@ -25,6 +25,7 @@ import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -63,7 +64,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     if (mode != IsolationCheckMode.DISABLE) {
       try {
         // OpenLiberty leaks a JTA transaction when this @PostConstruct runs two native queries.
-        settings = (Object[]) em.createNativeQuery(STARTUP_PROBE_SQL).getSingleResult();
+        settings = (Object[]) NativeQueries.create(em, STARTUP_PROBE_SQL).getSingleResult();
       } catch (PersistenceException | IllegalStateException e) {
         log.debug("Could not check SQL Server startup settings", e);
       }
@@ -101,7 +102,8 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void writeDependencyPayload(
       EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             """
             UPDATE scheduler_job SET row_version = row_version + 1, payload = ?, encryption_key_id = ? WHERE job_id = ?
             """)

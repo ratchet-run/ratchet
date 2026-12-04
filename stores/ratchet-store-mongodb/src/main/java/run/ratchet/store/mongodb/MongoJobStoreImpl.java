@@ -92,6 +92,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.util.JobWriteSupport;
 
 /**
  * MongoDB implementation of the {@link MongoJobStore} API.
@@ -190,6 +191,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     return crud.create(job);
   }
 
