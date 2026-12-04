@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -101,6 +102,27 @@ class StoreBackedStartupCoordinatorTest {
     coordinator.release("recurring-annotation-orphan-cleanup");
 
     verify(lockStore).unlock("startup:recurring-annotation-orphan-cleanup", "node-1");
+  }
+
+  @Test
+  void newActionRejectsControlsButReleaseUsesOriginalPrefixedName() {
+    String raw = " \u3000old\taction ";
+    var ttl = Duration.ofMinutes(5);
+    assertThrows(IllegalArgumentException.class, () -> coordinator.tryAcquire(raw, ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("old-owner");
+    coordinator.release(raw);
+    verify(lockStore).unlock("startup:\u3000old\taction", "old-owner");
+  }
+
+  @Test
+  void startupPrefixKeepsLeadingUnicodePaddingInTheStoredName() {
+    var ttl = Duration.ofMinutes(5);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("owner");
+    when(lockStore.tryLock("startup:\u3000action", ttl, "owner")).thenReturn(true);
+    assertTrue(coordinator.tryAcquire(" \u3000action ", ttl));
+    coordinator.release(" \u3000action ");
+    verify(lockStore).unlock("startup:\u3000action", "owner");
   }
 
   @Test

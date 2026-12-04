@@ -15,31 +15,39 @@
  */
 package run.ratchet.store.oracle;
 
-import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractTagStoreContract;
+import java.sql.DriverManager;
+import java.time.Duration;
+import run.ratchet.tck.store.AbstractSqlTagStoreContract;
+import run.ratchet.tck.store.JdbcLockWait;
 
-class OracleTagStoreContractTest extends AbstractTagStoreContract {
+class OracleTagStoreContractTest extends AbstractSqlTagStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
 
   @Override
-  public JobStore store() {
-    return fixture.store();
+  protected OracleTestFixture fixture() {
+    return fixture;
   }
 
   @Override
-  public JobEntity newPendingJob() {
-    return fixture.newPendingJob();
+  protected String sessionIdSql() {
+    return "SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual";
   }
 
   @Override
-  public JobEntity newBatchParentJob() {
-    return fixture.newBatchParentJob();
+  protected boolean awaitBlocked(long waiter, long holder, Duration timeout) {
+    var container = fixture.container();
+    return JdbcLockWait.awaitBlockedSession(
+        () ->
+            DriverManager.getConnection(container.getJdbcUrl(), "system", container.getPassword()),
+        "SELECT COUNT(*) FROM v$session WHERE sid = ? AND blocking_session = ?",
+        timeout,
+        waiter,
+        holder);
   }
 
   @Override
-  public void cleanupStore() {
-    fixture.cleanupStore();
+  protected int nullTagErrorCode() {
+    return 1400;
   }
 }

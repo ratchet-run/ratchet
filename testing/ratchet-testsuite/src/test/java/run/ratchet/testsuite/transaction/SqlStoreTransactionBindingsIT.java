@@ -42,6 +42,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.sql.CdiStoreTransactionProbe;
 import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
+import run.ratchet.testsuite.app.TestTransactionRunner;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
@@ -79,10 +80,7 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   @Inject JobStore store;
   @Inject Instance<LifecycleProbe> lifecycle;
   @Inject UserTransaction userTransaction;
-
-  private static String database() {
-    return System.getProperty("ratchet.test.db.type", "mysql");
-  }
+  @Inject TestTransactionRunner caller;
 
   private static TransactionSynchronizationRegistry registry() throws NamingException {
     return InitialContext.doLookup("java:comp/TransactionSynchronizationRegistry");
@@ -130,7 +128,6 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
   void lifecycleCallbackKeepsCallerTransaction() throws Exception {
     probe()
         .checkLifecycle(
-            database(),
             userTransaction,
             () -> {
               try (var handle = lifecycle.getHandle()) {
@@ -141,17 +138,17 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
 
   @Test
   void completionSelfCallsJoinTheOwner() throws NamingException {
-    probe().checkCompletion(userTransaction);
+    probe().checkCompletion(caller::runRollbackOnly);
   }
 
   @Test
   void resolvesEveryStoreMethodInsideRealJtaBoundary() throws Exception {
-    probe().checkBindings(database(), userTransaction);
+    probe().checkBindings(caller::runRollbackOnly);
   }
 
   @Test
   void honorsRollbackExceptionsOnCreateAndCreateOrAdvance() throws Exception {
-    probe().checkRollbackExceptions(database(), userTransaction);
+    probe().checkRollbackExceptions(userTransaction);
   }
 
   @Interceptor

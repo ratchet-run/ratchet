@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.TagStore;
 
 /** Copies tags from live recurring masters before the transaction advances or exhausts them. */
@@ -38,7 +39,8 @@ public final class SqlRecurringTags {
     for (int start = 0; start < children.size(); start += 500) {
       var chunk = children.subList(start, Math.min(start + 500, children.size()));
       var query =
-          em.createNativeQuery(
+          NativeQueries.create(
+              em,
               "INSERT INTO scheduler_job_tag (job_id, tag) "
                   + "SELECT c.job_id, m.tag FROM scheduler_job c "
                   + "JOIN scheduler_job_tag m ON m.job_id = c.recurring_master_id "

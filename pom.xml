@@ -7,7 +7,7 @@
 
   <groupId>run.ratchet</groupId>
   <artifactId>ratchet-parent</artifactId>
-  <version>0.6.1-SNAPSHOT</version>
+  <version>0.6.2-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Ratchet</name>
@@ -55,6 +55,7 @@
     <module>ratchet</module>
     <module>ratchet-encryption</module>
     <module>stores/ratchet-store-core</module>
+    <module>stores/ratchet-store-sql</module>
     <module>stores/ratchet-store-mysql</module>
     <module>stores/ratchet-store-postgresql</module>
     <module>stores/ratchet-store-oracle</module>
@@ -93,7 +94,7 @@
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <!-- Reproducible builds: two builds of the same tag produce identical jar hashes.
          maven-release-plugin refreshes this on each release:prepare. -->
-    <project.build.outputTimestamp>2026-12-01T17:21:13Z</project.build.outputTimestamp>
+    <project.build.outputTimestamp>2026-12-02T03:02:17Z</project.build.outputTimestamp>
     <maven.compiler.source>17</maven.compiler.source>
     <maven.compiler.target>17</maven.compiler.target>
     <maven.compiler.release>17</maven.compiler.release>
@@ -404,6 +405,11 @@
       <dependency>
         <groupId>run.ratchet</groupId>
         <artifactId>ratchet-store-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>run.ratchet</groupId>
+        <artifactId>ratchet-store-sql</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

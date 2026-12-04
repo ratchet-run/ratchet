@@ -46,7 +46,7 @@ Import the Ratchet BOM so the TCK, API, and store artifacts use one version:
     <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-bom</artifactId>
-      <version>0.6.0</version>
+      <version>0.6.1</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -133,6 +133,7 @@ Most contracts use `JobStoreContractFixture`. These conditional profiles need ad
 |----------|-----------------|
 | `AbstractRecurringJobStoreContract` | `RecurringJobStore`, `TagStore`, a no-op `JobPayload`, the common fixture, and recurring-data cleanup |
 | `AbstractJpaRecurringClaimConcurrencyContract` | `JpaContainerFixture`, `RecurringJobStore`, a no-op payload, and cleanup |
+| `AbstractSqlTagStoreContract` | Two independent resource-local JPA transactions, database session and lock-wait observation, and the dialect’s null-tag error code |
 | `AbstractSchemaConformanceContract` | A JDBC connection and `DialectTypeMapper` |
 | `AbstractSchemaMigratorContract` | A `DataSource`, `SchemaMigrationDialect`, database reset, and a new JDBC connection |
 | `AbstractJobStoreTransactionBoundaryContract` | The concrete JPA store implementation class whose annotations are inspected |

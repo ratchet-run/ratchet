@@ -16,16 +16,27 @@
 package run.ratchet.store.mongodb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 import com.mongodb.ReadPreference;
+import com.mongodb.WriteConcern;
+import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.bson.BsonBinary;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
+import org.bson.Document;
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
@@ -124,6 +135,106 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
       assertTrue(
           find.mode().equals("primary") || find.mode().equals("primaryPreferred"), find.mode());
     }
+  }
+
+  @Test
+  void tagReportCausallyFencesBothMajorityPassesWithPrimaryLocalReads() {
+    var db = fixture.database();
+    db.getCollection("scheduler_recurring_job")
+        .insertOne(new Document("_id", "master").append("tags", List.of("gpu")));
+    BsonTimestamp lastWrite;
+    try (var writer = fixture.startSession()) {
+      db.getCollection("scheduler_job")
+          .withWriteConcern(WriteConcern.W1)
+          .insertOne(writer, new Document("_id", "job").append("tags", List.of(" gpu")));
+      lastWrite = writer.getOperationTime();
+    }
+
+    record Find(
+        String collection,
+        BsonBinary session,
+        String mode,
+        String concern,
+        BsonTimestamp afterClusterTime) {}
+    var finds = new ArrayList<Find>();
+    var commands = new ArrayList<String>();
+    var records = new ArrayList<String>();
+    boolean review =
+        fixture.observeCommandEvents(
+            event -> {
+              commands.add(event.getCommandName());
+              if (!"find".equals(event.getCommandName())) return;
+              var cmd = event.getCommand();
+              var concern = cmd.getDocument("readConcern");
+              finds.add(
+                  new Find(
+                      cmd.getString("find").getValue(),
+                      cmd.getDocument("lsid").getBinary("id"),
+                      cmd.getDocument(
+                              "$readPreference",
+                              new BsonDocument("mode", new BsonString("primary")))
+                          .getString("mode")
+                          .getValue(),
+                      concern.getString("level").getValue(),
+                      concern.getTimestamp("afterClusterTime", null)));
+            },
+            () ->
+                MongoStoredKeyCheck.reportTags(
+                    db.withReadPreference(ReadPreference.secondary()),
+                    fixture::startSession,
+                    new String[0],
+                    records::add));
+
+    assertEquals(
+        List.of("local", "local", "majority", "majority", "majority", "majority"),
+        finds.stream().map(Find::concern).toList());
+    assertEquals(
+        List.of(
+            "scheduler_job",
+            "scheduler_recurring_job",
+            "scheduler_job",
+            "scheduler_recurring_job",
+            "scheduler_job",
+            "scheduler_recurring_job"),
+        finds.stream().map(Find::collection).toList());
+    assertEquals(1, finds.stream().map(Find::session).distinct().count());
+    for (var find : finds) {
+      assertTrue(Set.of("primary", "primaryPreferred").contains(find.mode()), find.mode());
+      if (find.concern().equals("majority")) {
+        assertTrue(
+            find.afterClusterTime() != null && find.afterClusterTime().compareTo(lastWrite) >= 0,
+            find.toString());
+      }
+    }
+    assertTrue(
+        commands.stream().allMatch(Set.of("hello", "listCollections", "find")::contains),
+        commands.toString());
+    assertTrue(review);
+    assertEquals(2, records.stream().filter(record -> record.startsWith("MEMBERSHIP\t")).count());
+    assertEquals("REVIEW\tworker_filters_supplied=0", records.get(records.size() - 1));
+  }
+
+  @Test
+  void tagReportWithholdsCleanWhenThePrimaryChanges() {
+    var primary = mock(MongoDatabase.class, delegatesTo(fixture.database()));
+    doReturn(primary).when(primary).withReadPreference(ReadPreference.primary());
+    var hello = new Document("hello", 1);
+    doReturn(
+            new Document("isWritablePrimary", true).append("electionId", new ObjectId()),
+            new Document("isWritablePrimary", true).append("electionId", new ObjectId()))
+        .when(primary)
+        .runCommand(hello, ReadPreference.primary());
+    var records = new ArrayList<String>();
+
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                MongoStoredKeyCheck.reportTags(
+                    primary, fixture::startSession, new String[0], records::add));
+
+    assertEquals("MongoDB primary changed; rerun tag preflight", failure.getMessage());
+    assertTrue(records.isEmpty(), records.toString());
   }
 
   @Override

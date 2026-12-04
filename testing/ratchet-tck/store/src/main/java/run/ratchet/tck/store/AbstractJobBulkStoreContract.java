@@ -29,6 +29,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -39,6 +40,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ExhaustedOrphan;
@@ -51,6 +53,46 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
   @AfterEach
   void cleanupBulkFixture() {
     cleanupStore();
+  }
+
+  @Test
+  void bulkInsert_rejectsRecurringMasterBeforeMutatingAnyJob() {
+    var ordinary = newPendingJob();
+    ordinary.setJobType(JobExecutionType.SINGLE);
+    ordinary.setBusinessKey("bulk-ordinary-prefix");
+    var recurring = newPendingJob();
+    recurring.setJobType(JobExecutionType.RECURRING);
+    recurring.setCronExpr("0 */10 * * * ?");
+    recurring.setZoneId("UTC");
+    recurring.setBusinessKey("bulk-recurring-master");
+    var jobs = List.of(ordinary, recurring);
+    for (var job : jobs) {
+      job.setId(null);
+      job.setCreatedAt(null);
+      job.setUpdatedAt(null);
+    }
+
+    assertThrows(IllegalArgumentException.class, () -> store().bulkInsert(jobs));
+
+    for (var job : jobs) {
+      assertNull(job.getId());
+      assertNull(job.getCreatedAt());
+      assertNull(job.getUpdatedAt());
+      assertTrue(store().findBusinessKeyHolder(job.getBusinessKey()).isEmpty());
+      assertTrue(store().findOriginalJobIdByIdempotencyKey(job.getIdempotencyKey()).isEmpty());
+
+      var valid = newPendingJob();
+      valid.setJobType(JobExecutionType.SINGLE);
+      valid.setBusinessKey(job.getBusinessKey());
+      valid.setIdempotencyKey(job.getIdempotencyKey());
+      var saved = store().create(valid);
+      assertEquals(
+          saved.getId(), store().findBusinessKeyHolder(valid.getBusinessKey()).orElseThrow().id());
+      assertEquals(
+          Optional.of(saved.getId()),
+          store().findOriginalJobIdByIdempotencyKey(valid.getIdempotencyKey()));
+      assertEquals(JobStatus.PENDING, store().getJobStatus(saved.getId()));
+    }
   }
 
   @Test
@@ -175,6 +217,33 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
         actual,
         "findByIds must return exactly the persisted ids past the chunk boundary");
     assertEquals(501, found.size(), "findByIds must not duplicate rows across chunks");
+  }
+
+  @Test
+  void findByIds_returnsOneTaggedJobWhenIdRepeatsAcrossChunks() {
+    List<JobEntity> jobs = new ArrayList<>(250);
+    for (int i = 0; i < 250; i++) {
+      var job = newPendingJob();
+      job.setId(UuidV7Factory.create());
+      jobs.add(job);
+    }
+    store().bulkInsert(jobs);
+    UUID repeatedId = jobs.get(0).getId();
+    store().insertTags(repeatedId, List.of("repeat-chunk"));
+
+    Set<UUID> expected = jobs.stream().map(JobEntity::getId).collect(Collectors.toSet());
+    List<UUID> ids = new ArrayList<>(expected);
+    for (int i = 0; i < 250; i++) {
+      ids.add(UuidV7Factory.create()); // Missing IDs fill the first 500-ID chunk.
+    }
+    ids.add(repeatedId);
+
+    var found = store().findByIds(ids);
+    assertEquals(expected, found.stream().map(JobEntity::getId).collect(Collectors.toSet()));
+    assertEquals(expected.size(), found.size(), "Each existing ID must be returned once");
+    var tagged =
+        found.stream().filter(job -> repeatedId.equals(job.getId())).findFirst().orElseThrow();
+    assertEquals(List.of("repeat-chunk"), tagged.getTags());
   }
 
   @Test

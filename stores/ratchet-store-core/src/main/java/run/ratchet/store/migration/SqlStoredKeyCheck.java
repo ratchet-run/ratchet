@@ -31,6 +31,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.jboss.logging.Logger;
+import run.ratchet.store.internal.NativeQueries;
 
 /** Checks persisted key spellings offline on 0.5.0 and once at startup after migration. */
 public final class SqlStoredKeyCheck {
@@ -70,7 +71,7 @@ public final class SqlStoredKeyCheck {
       " FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1'";
 
   public static void validateOnce(EntityManager em, Dialect dialect) {
-    var states = em.createNativeQuery("SELECT completed" + CHECK_ROW).getResultList();
+    var states = NativeQueries.create(em, "SELECT completed" + CHECK_ROW).getResultList();
     if (states.isEmpty()) {
       throw new SchemaMigrationException(
           "Missing strip-stored-keys-v1 row in ratchet_upgrade_check. Apply the bundled migration before startup.");
@@ -86,7 +87,7 @@ public final class SqlStoredKeyCheck {
         .forEach(
             fields -> {
               var rows =
-                  em.createNativeQuery(query(dialect, fields))
+                  NativeQueries.create(em, query(dialect, fields))
                       .setMaxResults(StoredKeyCheck.SAMPLE_LIMIT)
                       .getResultList();
               for (Object row : rows) {
@@ -96,7 +97,8 @@ public final class SqlStoredKeyCheck {
               }
             });
     check.requireClean();
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             "UPDATE ratchet_upgrade_check SET completed = 1 WHERE check_name = 'strip-stored-keys-v1' AND completed = 0")
         .executeUpdate();
   }
@@ -256,6 +258,6 @@ public final class SqlStoredKeyCheck {
       }
       validatePreviousRelease(c, dialect);
     }
-    log.info("0.5.0 stored keys passed the whitespace check.");
+    System.out.println("0.5.0 stored keys passed the whitespace check.");
   }
 }

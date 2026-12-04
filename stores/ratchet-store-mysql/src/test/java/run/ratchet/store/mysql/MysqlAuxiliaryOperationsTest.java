@@ -433,6 +433,7 @@ class MysqlAuxiliaryOperationsTest {
                         new Class<?>[] {Query.class},
                         (query, operation, values) ->
                             switch (operation.getName()) {
+                              case "setHint" -> query;
                               case "setParameter" -> {
                                 binds.put((Integer) values[0], values[1]);
                                 yield query;
@@ -459,7 +460,7 @@ class MysqlAuxiliaryOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" -> throw new NoResultException();
                     default -> throw new UnsupportedOperationException(method.getName());
                   };
@@ -502,7 +503,7 @@ class MysqlAuxiliaryOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter" -> proxy;
+                case "setHint", "setParameter" -> proxy;
                 case "executeUpdate" -> 1;
                 case "getResultList" ->
                     sql.contains("SELECT status FROM scheduler_job_queue")

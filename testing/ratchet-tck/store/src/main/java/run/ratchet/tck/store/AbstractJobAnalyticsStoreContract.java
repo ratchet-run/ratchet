@@ -16,6 +16,7 @@
 package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Instant;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 
@@ -120,6 +122,68 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
 
     assertEquals(2L, counts.get("node-a"));
     assertEquals(1L, counts.get("node-b"));
+  }
+
+  /** Checks how the store represents a job written without parameters. */
+  protected void assertParamsAbsentAfterNullWrite(JobEntity job) {
+    assertNull(job.getParams());
+  }
+
+  @Test
+  void taggedParamCountsDoNotDropLongStoredStrings() {
+    String key = "probe.value";
+    String tag = "tagged-param-length-probe";
+    String nullTag = "tagged-param-null-probe";
+    String missingTag = "tagged-param-missing-probe";
+    String atLimit = "a".repeat(4000);
+    String overLimit = atLimit + "b";
+    String distinctOverLimit = atLimit + "c";
+    for (String value : List.of(atLimit, overLimit, distinctOverLimit, overLimit)) {
+      var job = newPendingJob();
+      job.setParams(Map.of(key, value));
+      var saved = persist(job);
+      store().insertTags(saved.getId(), List.of(tag));
+      var observed = store().findById(saved.getId()).orElseThrow().getParams().get(key);
+      assertEquals(value.length(), observed.length());
+      assertEquals(value, observed);
+    }
+
+    var nullParams = newPendingJob();
+    nullParams.setParams(null);
+    nullParams = persist(nullParams);
+    store().insertTags(nullParams.getId(), List.of(tag, nullTag));
+    assertParamsAbsentAfterNullWrite(store().findById(nullParams.getId()).orElseThrow());
+
+    var missingKey = newPendingJob();
+    missingKey.setParams(Map.of("other-key", "other-value"));
+    missingKey = persist(missingKey);
+    store().insertTags(missingKey.getId(), List.of(tag, missingTag));
+    assertEquals(
+        Map.of("other-key", "other-value"),
+        store().findById(missingKey.getId()).orElseThrow().getParams());
+
+    var nullCounts = analyticsStore().countJobsByParamForTag(nullTag, key);
+    var missingCounts = analyticsStore().countJobsByParamForTag(missingTag, key);
+    assertEquals(Map.of(), nullCounts, "missing params document cannot provide this value");
+    assertEquals(Map.of(), missingCounts, "unrelated params cannot provide this value");
+    var counts = analyticsStore().countJobsByParamForTag(tag, key);
+    assertEquals(1L, counts.get(atLimit), "count for the stored 4,000-character value");
+    assertEquals(
+        2L, counts.get(overLimit), "combined count for the repeated 4,001-character value");
+    assertEquals(1L, counts.get(distinctOverLimit), "distinct long value with the same prefix");
+    assertEquals(3, counts.size());
+  }
+
+  @Test
+  void countJobsByParamForTag_treatsQuoteAndBackslashAsLiteralKeyCharacters() {
+    String key = "probe.''\\\"name";
+    var job = newPendingJob();
+    job.setParams(Map.of(key, "matching-value", "probe", "unrelated-value"));
+    job = persist(job);
+    store().insertTags(job.getId(), List.of("tagged-param-literal-key"));
+    assertEquals(
+        Map.of("matching-value", 1L),
+        analyticsStore().countJobsByParamForTag("tagged-param-literal-key", key));
   }
 
   @Test
@@ -217,6 +281,38 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
         "discrete p50 returns an observed value (20), not the interpolated 25");
     assertEquals(
         40L, analyticsStore().getQueueWaitTimePercentile(1.0), "p100 is the maximum observation");
+  }
+
+  @Test
+  void processingTimeAverageRetainsFractionalMilliseconds() {
+    Instant since = Instant.now().minusSeconds(60);
+    for (long duration : new long[] {1L, 2L}) {
+      var saved = persist(newPendingJob());
+      store().compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
+      Instant end = Instant.now();
+      store()
+          .markJobSucceeded(
+              saved.getId(), null, null, end.minusMillis(duration), end, duration, 0L);
+      assertEquals(
+          duration, store().findById(saved.getId()).orElseThrow().getExecutionDurationMs());
+    }
+
+    assertEquals(1.5, analyticsStore().getAverageProcessingTime(since));
+  }
+
+  @Test
+  void batchSizeAverageRetainsFractionalItems() {
+    Instant since = Instant.now().minusSeconds(60);
+    for (int items : new int[] {1, 2}) {
+      var parent = persist(newBatchParentJob());
+      BatchEntity batch = new BatchEntity();
+      batch.setId(parent.getId());
+      batch.setTotalItems(items);
+      batchStore().saveBatch(batch);
+      assertEquals(items, batchStore().findBatchById(parent.getId()).orElseThrow().getTotalItems());
+    }
+
+    assertEquals(1.5, analyticsStore().getAverageBatchSize(since));
   }
 
   private void persistSucceededJobWithQueueWait(long queueWaitMs) {

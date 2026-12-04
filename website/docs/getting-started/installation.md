@@ -22,7 +22,7 @@ The Bill of Materials (BOM) ensures all Ratchet modules use the same version. Im
     <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-bom</artifactId>
-      <version>0.6.0</version>
+      <version>0.6.1</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -60,6 +60,7 @@ Ratchet is split into focused modules so you only pull in what you need.
 | `ratchet-api` | Public API: `JobSchedulerService`, `JobBuilder`, annotations (`@Recurring`, `@CircuitBreakerProtected`), events, and SPI interfaces | Always. This is the module you code against. |
 | `ratchet` | Reference implementation: poller, execution engine, CDI producers, retry logic, circuit breaker, lambda serialization | Always (unless you're writing your own implementation of the API). |
 | `ratchet-store-core` | Shared persistence abstractions: entity classes and the composed `JobStore` SPI | Always. Pulled in transitively by any store module. |
+| `ratchet-store-sql` | Shared SQL transaction and outbox helpers | Pulled in transitively by the MySQL, PostgreSQL, Oracle, and SQL Server stores. |
 
 ### Store modules
 
@@ -167,6 +168,7 @@ Ratchet keeps its dependency footprint small:
 | `ratchet-api` | `jakarta.enterprise.cdi-api` (for `@InterceptorBinding` on `@CircuitBreakerProtected`) |
 | `ratchet` | ASM 9.8 (lambda bytecode analysis), cron-utils 9.2.1 (cron expression parsing), JBoss Logging; Jakarta EE APIs are provided by the runtime |
 | `ratchet-store-core` | Jakarta Persistence / JSON APIs, ASM, JBoss Logging |
+| `ratchet-store-sql` | `ratchet-store-core`, Jakarta Persistence, JBoss Logging |
 | `ratchet-store-mysql` / `ratchet-store-postgresql` / `ratchet-store-oracle` / `ratchet-store-sqlserver` | SQL store logic; JDBC drivers are supplied by the application server or your deployment |
 | `ratchet-store-mongodb` | MongoDB sync driver |
 | `ratchet-micrometer` | Micrometer Core 1.14 |

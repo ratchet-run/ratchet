@@ -105,7 +105,7 @@ class OracleAuxiliaryOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" -> throw new NoResultException();
                     default -> throw new UnsupportedOperationException(method.getName());
                   };
@@ -154,6 +154,7 @@ class OracleAuxiliaryOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
+                case "setHint" -> proxy;
                 case "setParameter" -> {
                   parameters.put((Integer) args[0], args[1]);
                   yield proxy;

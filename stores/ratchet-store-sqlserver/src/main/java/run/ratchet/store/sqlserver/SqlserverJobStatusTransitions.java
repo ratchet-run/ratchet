@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
-final class SqlserverJobStatusTransitions {
+final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.StatusTransitions {
 
   private static final Logger log = Logger.getLogger(SqlserverJobStatusTransitions.class);
 
@@ -31,7 +33,8 @@ final class SqlserverJobStatusTransitions {
     this.ctx = ctx;
   }
 
-  boolean tryPickUpJob(UUID id, String nodeId) {
+  @Override
+  public boolean tryPickUpJob(UUID id, String nodeId) {
     // language=SQL Server
     String sql =
         """
@@ -43,8 +46,7 @@ final class SqlserverJobStatusTransitions {
     return ctx.timedStoreOperation(
             "pickup_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, nodeId)
                     .setParameter(2, UuidByteArrayConverter.toBytes(id))
                     .executeUpdate(),
@@ -52,7 +54,8 @@ final class SqlserverJobStatusTransitions {
         > 0;
   }
 
-  boolean transitionToPaused(UUID id, JobStatus expected) {
+  @Override
+  public boolean transitionToPaused(UUID id, JobStatus expected) {
     if (expected == JobStatus.PAUSED) {
       throw new IllegalArgumentException("transitionToPaused expects expected != PAUSED");
     }
@@ -76,8 +79,7 @@ final class SqlserverJobStatusTransitions {
           WHERE job_id = ? AND status = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, expected.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .setParameter(3, expected.name())
@@ -88,7 +90,8 @@ final class SqlserverJobStatusTransitions {
     }
   }
 
-  boolean transitionFromPaused(UUID id, JobStatus target) {
+  @Override
+  public boolean transitionFromPaused(UUID id, JobStatus target) {
     if (!SqlserverJobRowMapper.isLiveStatus(target)
         || target == JobStatus.PAUSED
         || target == JobStatus.WAITING) {
@@ -104,8 +107,7 @@ final class SqlserverJobStatusTransitions {
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, target.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();
@@ -116,7 +118,8 @@ final class SqlserverJobStatusTransitions {
   }
 
   @SuppressWarnings("unchecked")
-  JobStatus transitionFromPausedAtomic(UUID id) {
+  @Override
+  public JobStatus transitionFromPausedAtomic(UUID id) {
     try {
       // language=SQL Server
       String selectSql =
@@ -125,8 +128,7 @@ final class SqlserverJobStatusTransitions {
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       List<?> results =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (results.isEmpty()) {
@@ -142,8 +144,7 @@ final class SqlserverJobStatusTransitions {
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, target.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();

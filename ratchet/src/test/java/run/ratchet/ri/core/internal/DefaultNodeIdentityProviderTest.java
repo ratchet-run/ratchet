@@ -44,6 +44,14 @@ class DefaultNodeIdentityProviderTest {
   }
 
   @Test
+  void rejectsControlsInExplicitAndGeneratedIds() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new DefaultNodeIdentityProvider(executorProvider, "\tnode"));
+    assertThrows(IllegalArgumentException.class, () -> providerForHost("host\tname").getNodeId());
+  }
+
+  @Test
   void blankExplicitNodeIdIsRejected() {
     assertThrows(
         IllegalArgumentException.class,

@@ -5,6 +5,7 @@
   "ratchet": "runtime",
   "ratchet-encryption": "runtime",
   "stores/ratchet-store-core": "runtime",
+  "stores/ratchet-store-sql": "runtime",
   "stores/ratchet-store-mysql": "runtime",
   "stores/ratchet-store-postgresql": "runtime",
   "stores/ratchet-store-oracle": "runtime",

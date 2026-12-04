@@ -77,6 +77,22 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
+  void rejectsNewControlBearingLeasesBeforeConsultingTheStore() {
+    for (String name : new String[] {"\tLease", "Le\rase", "Lease\u0085"}) {
+      assertThrows(
+          IllegalArgumentException.class, () -> service.tryAcquire(name, Duration.ofMinutes(5)));
+    }
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
+  }
+
+  @Test
+  void cleanupUsesOriginalNameAndOldOwner() {
+    when(nodeIdentityProvider.getNodeId()).thenReturn("current");
+    assertTrue(service.releaseHeldBy(" old\tlease ", "old\towner"));
+    verify(lockStore).unlock("old\tlease", "old\towner");
+  }
+
+  @Test
   void tryAcquire_returnsEmpty_whenStoreLeaseNotAcquired() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
     when(lockStore.tryLock("jobArchiver", Duration.ofMinutes(5), "node-1")).thenReturn(false);

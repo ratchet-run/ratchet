@@ -15,6 +15,12 @@
  */
 package run.ratchet.store.oracle;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractArchiveStoreContract;
@@ -22,6 +28,17 @@ import run.ratchet.tck.store.AbstractArchiveStoreContract;
 class OracleArchiveStoreContractTest extends AbstractArchiveStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
+
+  @Test
+  void archivePreservesFullWidthNodeIdsAndFreeFormActors() {
+    for (String actor : List.of("界".repeat(64), "  Operations / shift #2  ")) {
+      var id = store().create(newPendingJob()).getId();
+      assertTrue(store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null));
+      assertTrue(store().markJobFailedTerminal(id, "probe", 1, null));
+      archiveStore().archiveJob(store().findById(id).orElseThrow(), "audit", actor);
+      assertEquals(actor, archiveStore().findArchivedJob(id).orElseThrow().getArchivedBy());
+    }
+  }
 
   @Override
   public JobStore store() {

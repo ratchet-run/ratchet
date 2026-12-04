@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -37,6 +38,90 @@ import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.spi.RatchetConfigSource;
 
 class RatchetOptionsFactoryTest {
+  @Test
+  void shutdownTimeoutParsesBothConfigNamesAndDefaultsInvalidValues() {
+    assertEquals(Duration.ofSeconds(30), optionsFrom().shutdownTimeout());
+    assertEquals(
+        Duration.ofMillis(1500),
+        optionsFrom(
+                new MapRatchetConfigSource(
+                    Map.of("ratchet.lifecycle.shutdown-timeout", "PT1.5S"), Map.of()))
+            .shutdownTimeout());
+    assertEquals(
+        Duration.ofSeconds(8),
+        optionsFrom(
+                new MapRatchetConfigSource(
+                    Map.of(), Map.of("RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT", "PT8S")))
+            .shutdownTimeout());
+
+    for (String invalid : List.of("-PT1S", "30s", "PT2562048H")) {
+      assertEquals(
+          Duration.ofSeconds(30),
+          optionsFrom(
+                  new MapRatchetConfigSource(
+                      Map.of("ratchet.lifecycle.shutdown-timeout", invalid), Map.of()))
+              .shutdownTimeout());
+    }
+  }
+
+  @Test
+  void explicitZeroWinsBySourceOrderAndCanBeOverriddenWithBuilder() {
+    var zero =
+        new MapRatchetConfigSource(Map.of("ratchet.lifecycle.shutdown-timeout", "PT0S"), Map.of());
+    var fallback =
+        new MapRatchetConfigSource(Map.of(), Map.of("RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT", "PT9S"));
+
+    assertEquals(
+        Duration.ZERO, RatchetOptionsFactory.fromEnvironment(zero, fallback).shutdownTimeout());
+    assertEquals(
+        Duration.ofSeconds(9),
+        RatchetOptionsFactory.fromEnvironment(fallback, zero).shutdownTimeout());
+    assertEquals(
+        Duration.ofSeconds(14),
+        RatchetOptionsFactory.builderFromEnvironment(zero, fallback)
+            .shutdownTimeout(Duration.ofSeconds(14))
+            .build()
+            .shutdownTimeout());
+  }
+
+  @Test
+  void shutdownTimeoutSurvivesOptionsCopies() {
+    var zero = RatchetOptions.builder().shutdownTimeout(Duration.ZERO).build();
+    assertEquals(Duration.ofSeconds(30), RatchetOptions.defaults().shutdownTimeout());
+    assertEquals(Duration.ZERO, zero.toBuilder().build().shutdownTimeout());
+    assertEquals(
+        Duration.ZERO, zero.withCallerPrincipalResolver(Optional::empty).shutdownTimeout());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RatchetOptions.builder().shutdownTimeout(Duration.ofSeconds(-1)));
+    assertThrows(
+        IllegalArgumentException.class, () -> RatchetOptions.builder().shutdownTimeout(null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RatchetOptions.builder()
+                .shutdownTimeout(Duration.ofNanos(Long.MAX_VALUE).plusNanos(1)));
+    Duration max = Duration.ofNanos(Long.MAX_VALUE);
+    assertEquals(max, RatchetOptions.builder().shutdownTimeout(max).build().shutdownTimeout());
+  }
+
+  @Test
+  void nodeIdConfigPreservesEmptyDefaultAndRejectsSuppliedControls() {
+    assertEquals(
+        Optional.empty(),
+        optionsFrom(new MapRatchetConfigSource(Map.of("ratchet.node.id", "\t"), Map.of()))
+            .node()
+            .explicitNodeId());
+    for (String id : List.of("\tNode", "Node\n", "Old\tNode", "C1\u0085")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> optionsFrom(new MapRatchetConfigSource(Map.of("ratchet.node.id", id), Map.of())));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> optionsFrom(new MapRatchetConfigSource(Map.of(), Map.of("RATCHET_NODE_ID", id))));
+    }
+  }
+
   @Test
   void nodeIdLimitCountsStrippedUtf16Units() {
     String max = "🐈".repeat(32);

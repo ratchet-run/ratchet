@@ -31,6 +31,7 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.RowValues;
@@ -56,7 +57,7 @@ final class PostgresqlJobDeleteOperations {
       reservations.deleteReservationByOwner(id);
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_job WHERE job_id = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, id).executeUpdate();
+      NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete job", e);
     }
@@ -73,13 +74,13 @@ final class PostgresqlJobDeleteOperations {
                 start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ordered.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query query =
-            ctx.em()
-                .createNativeQuery(
-                    "SELECT job_id FROM "
-                        + table
-                        + " WHERE job_id IN ("
-                        + placeholders
-                        + ") ORDER BY job_id FOR UPDATE");
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT job_id FROM "
+                    + table
+                    + " WHERE job_id IN ("
+                    + placeholders
+                    + ") ORDER BY job_id FOR UPDATE");
         int parameter = 1;
         for (UUID id : chunk) query.setParameter(parameter++, id);
         query.getResultList();
@@ -103,9 +104,8 @@ final class PostgresqlJobDeleteOperations {
             ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query jobDelete =
-            ctx.em()
-                .createNativeQuery(
-                    "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
+            NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
         bindUuidParameters(jobDelete, chunk);
         deleted += jobDelete.executeUpdate();
       }
@@ -127,7 +127,7 @@ final class PostgresqlJobDeleteOperations {
           "DELETE FROM scheduler_job WHERE job_id IN ("
               + placeholders
               + ") AND terminal_status IS NOT NULL";
-      Query jobDelete = ctx.em().createNativeQuery(sql);
+      Query jobDelete = NativeQueries.create(ctx.em(), sql);
       bindUuidParameters(jobDelete, ids);
       return jobDelete.executeUpdate();
     } catch (RuntimeException e) {
@@ -148,8 +148,7 @@ final class PostgresqlJobDeleteOperations {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
           """;
-      return ctx.em()
-          .createNativeQuery(deleteSql)
+      return NativeQueries.create(ctx.em(), deleteSql)
           .setParameter(1, Timestamp.from(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -172,7 +171,7 @@ final class PostgresqlJobDeleteOperations {
         FROM scheduler_job j JOIN scheduler_job_queue q ON q.job_id = j.job_id
         WHERE j.job_id = ?
         """;
-    List<?> rows = ctx.em().createNativeQuery(sql).setParameter(1, jobId).getResultList();
+    List<?> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).getResultList();
     if (rows.isEmpty()) {
       return Optional.empty();
     }
@@ -213,12 +212,13 @@ final class PostgresqlJobDeleteOperations {
           )
           """;
       Timestamp cutoffTimestamp = Timestamp.from(cutoff);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, STALE_EXECUTION_ERROR_MESSAGE);
       query.setParameter(2, cutoffTimestamp);
       query.setParameter(3, cutoffTimestamp);
       query.setParameter(4, cutoffTimestamp);
       query.setParameter(5, limit);
+      ctx.flushBeforeNativeClear();
       int closed = query.executeUpdate();
       ctx.em().clear();
       return closed;
@@ -266,13 +266,14 @@ final class PostgresqlJobDeleteOperations {
       boolean releaseOwner) {
     try {
       Query candidates =
-          ctx.em()
-              .createNativeQuery(
-                  "SELECT job_id FROM scheduler_job_queue "
-                      + predicate
-                      + " ORDER BY picked_at LIMIT ?");
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT job_id FROM scheduler_job_queue "
+                  + predicate
+                  + " ORDER BY picked_at LIMIT ?");
       bindPredicate(candidates, parameters, 1);
       candidates.setParameter(parameters.size() + 1, limit);
+      ctx.flushBeforeNativeClear();
       List<?> candidateRows = candidates.getResultList();
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
@@ -281,65 +282,90 @@ final class PostgresqlJobDeleteOperations {
       for (Object row : candidateRows) {
         ids.add(PostgresqlJobRowMapper.uuidOrNull(row));
       }
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      String restricted = predicate + " AND job_id IN (" + placeholders + ")";
-      List<Object> restrictedParameters = new ArrayList<>(parameters);
-      for (UUID id : ids) {
-        restrictedParameters.add(id);
+      Query lock =
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT job_id FROM scheduler_job_queue WHERE status = 'RUNNING' AND "
+                  + jobIdsFilter(ids.size())
+                  + " ORDER BY job_id FOR UPDATE");
+      bindPredicate(lock, ids, 1);
+      List<?> lockedRows = lock.getResultList();
+      if (lockedRows.isEmpty()) {
+        ctx.em().clear();
+        return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
-      // Close first: reset removes the predicate. Each statement rechecks the full orphan
-      // condition, so an intervening heartbeat keeps its job.
+
+      // Confirm eligibility after acquiring the queue locks in the same order as terminal
+      // writes. Use that locked set for both writes even if a heartbeat commits afterward.
+      Query confirm =
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT job_id FROM scheduler_job_queue "
+                  + predicate
+                  + " AND "
+                  + jobIdsFilter(lockedRows.size()));
+      bindPredicate(confirm, parameters, 1);
+      List<UUID> lockedIds = lockedRows.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
+      bindPredicate(confirm, lockedIds, parameters.size() + 1);
+      List<?> confirmedRows = confirm.getResultList();
+      if (confirmedRows.isEmpty()) {
+        ctx.em().clear();
+        return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
+      }
+      List<UUID> confirmedIds =
+          confirmedRows.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
+      String confirmedFilter = jobIdsFilter(confirmedIds.size());
+      String restricted = "WHERE status = 'RUNNING' AND " + confirmedFilter;
       Query close =
-          ctx.em()
-              .createNativeQuery(
-                  """
-                  UPDATE scheduler_job_execution
-                  SET status = 'FAILED', ended_at = statement_timestamp(), error_message = ?
-                  WHERE status = 'RUNNING' AND job_id IN (SELECT job_id FROM scheduler_job_queue
-                  """
-                      + restricted
-                      + ")");
+          NativeQueries.create(
+              ctx.em(),
+              """
+              UPDATE scheduler_job_execution
+              SET status = 'FAILED', ended_at = statement_timestamp(), error_message = ?
+              WHERE status = 'RUNNING' AND
+              """
+                  + confirmedFilter);
       close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindPredicate(close, restrictedParameters, 2);
+      bindPredicate(close, confirmedIds, 2);
       close.executeUpdate();
       Query reset =
-          ctx.em()
-              .createNativeQuery(
-                  """
-                  UPDATE scheduler_job_queue
-                  SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
-                      crash_count = crash_count + 1, updated_at = statement_timestamp(),
-                      version = version + 1
-                  """
-                      + restricted
-                      + " AND crash_count < ?");
-      bindRecovery(reset, restrictedParameters, maxCrashRedeliveries);
+          NativeQueries.create(
+              ctx.em(),
+              """
+              UPDATE scheduler_job_queue
+              SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
+                  crash_count = crash_count + 1, updated_at = statement_timestamp(),
+                  version = version + 1
+              """
+                  + restricted
+                  + " AND crash_count < ?");
+      bindRecovery(reset, confirmedIds, maxCrashRedeliveries);
       int count = reset.executeUpdate();
       int released = 0;
       List<ExhaustedOrphan> exhausted = new ArrayList<>();
       if (releaseOwner) {
         Query release =
-            ctx.em()
-                .createNativeQuery(
-                    "UPDATE scheduler_job_queue SET picked_by = NULL, version = version + 1 "
-                        + restricted
-                        + " AND crash_count >= ?");
-        bindRecovery(release, restrictedParameters, maxCrashRedeliveries);
+            NativeQueries.create(
+                ctx.em(),
+                "UPDATE scheduler_job_queue SET picked_by = NULL, version = version + 1 "
+                    + restricted
+                    + " AND crash_count >= ?");
+        bindRecovery(release, confirmedIds, maxCrashRedeliveries);
         released = release.executeUpdate();
       } else {
         Query defer =
-            ctx.em()
-                .createNativeQuery(
-                    "UPDATE scheduler_job_queue SET picked_at = ?, updated_at = ?,"
-                        + " version = version + 1 "
-                        + restricted
-                        + " AND crash_count >= ? RETURNING job_id, claim_seq, crash_count,"
-                        + " picked_by");
+            NativeQueries.create(
+                ctx.em(),
+                "UPDATE scheduler_job_queue SET picked_at = ?, updated_at = ?,"
+                    + " version = version + 1 "
+                    + restricted
+                    + " AND crash_count >= ? RETURNING job_id, claim_seq, crash_count,"
+                    + " picked_by");
         Timestamp now = Timestamp.from(Instant.now());
         defer.setParameter(1, now);
         defer.setParameter(2, now);
-        bindPredicate(defer, restrictedParameters, 3);
-        defer.setParameter(restrictedParameters.size() + 3, maxCrashRedeliveries);
+        bindPredicate(defer, confirmedIds, 3);
+        defer.setParameter(confirmedIds.size() + 3, maxCrashRedeliveries);
         List<?> deferredRows = defer.getResultList();
         for (Object result : deferredRows) {
           Object[] row = (Object[]) result;
@@ -357,6 +383,10 @@ final class PostgresqlJobDeleteOperations {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("recover orphan jobs", e);
     }
+  }
+
+  private static String jobIdsFilter(int size) {
+    return "job_id IN (" + String.join(",", Collections.nCopies(size, "?")) + ")";
   }
 
   private static void bindRecovery(Query query, List<?> parameters, int maxCrashRedeliveries) {

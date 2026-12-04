@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -56,6 +57,8 @@ public final class MongoStoredKeyCheck {
       Pattern.compile("\\A[" + WHITESPACE + "]|[" + WHITESPACE + "]\\z|\\A\\z");
 
   private static final String CHECK = "strip-stored-keys-v1";
+  private static final List<String> TAG_COLLECTIONS =
+      List.of("scheduler_job", "scheduler_recurring_job");
 
   static void validateOnce(MongoDatabase database, Supplier<ClientSession> sessions) {
     verify(database, sessions, true);
@@ -152,17 +155,18 @@ public final class MongoStoredKeyCheck {
 
   private static void scanTagOwners(
       MongoDatabase database,
+      ClientSession session,
       BiConsumer<TagStripReport.Owner, List<String>> receiver,
       BiConsumer<TagStripReport.Owner, String> malformed) {
-    var collections = database.listCollectionNames().into(new HashSet<>());
-    for (String name : List.of("scheduler_job", "scheduler_recurring_job")) {
+    var collections = database.listCollectionNames(session).into(new HashSet<>());
+    for (String name : TAG_COLLECTIONS) {
       if (!collections.contains(name))
         throw new IllegalStateException("Missing Ratchet collection " + name);
       boolean recurring = name.equals("scheduler_recurring_job");
       try (var cursor =
           database
               .getCollection(name, BsonDocument.class)
-              .find(Filters.exists("tags"))
+              .find(session, Filters.exists("tags"))
               .projection(new Document("tags", 1))
               .iterator()) {
         while (cursor.hasNext()) {
@@ -186,6 +190,40 @@ public final class MongoStoredKeyCheck {
     }
   }
 
+  static boolean reportTags(
+      MongoDatabase database,
+      Supplier<ClientSession> sessions,
+      String[] args,
+      Consumer<String> out) {
+    var primary = database.withReadPreference(ReadPreference.primary());
+    var election = requireWritablePrimary(primary);
+    try (var session = sessions.get()) {
+      if (!session.isCausallyConsistent()) {
+        throw new IllegalStateException(
+            "MongoDB tag preflight requires a causally consistent client session");
+      }
+      var local = primary.withReadConcern(ReadConcern.LOCAL);
+      // A majority read can lag a w:1 write even after the writers have stopped. Read each
+      // collection on its primary so the majority scans wait for the observed operation time.
+      for (String name : TAG_COLLECTIONS) {
+        local.getCollection(name).find(session).projection(Projections.include("_id")).first();
+      }
+      if (session.getOperationTime() == null)
+        throw new IllegalStateException(
+            "MongoDB did not return an operation time for tag preflight");
+
+      var durable = primary.withReadConcern(ReadConcern.MAJORITY);
+      return TagStripReport.inspect(
+          (receiver, malformed) -> {
+            scanTagOwners(durable, session, receiver, malformed);
+            if (!Objects.equals(election, requireWritablePrimary(primary)))
+              throw new IllegalStateException("MongoDB primary changed; rerun tag preflight");
+          },
+          args,
+          out);
+    }
+  }
+
   /** CLI for the stopped database. The URI must name the Ratchet database. */
   public static void main(String[] args) {
     var uri = new ConnectionString(System.getenv("RATCHET_PREFLIGHT_MONGODB_URI"));
@@ -196,23 +234,17 @@ public final class MongoStoredKeyCheck {
       if (args.length > 0) {
         if (!"--tag-report".equals(args[0]))
           throw new IllegalArgumentException("Expected --tag-report");
-        var primary =
-            database
-                .withReadPreference(ReadPreference.primary())
-                .withReadConcern(ReadConcern.MAJORITY);
-        var election = requireWritablePrimary(primary);
         boolean review =
-            TagStripReport.inspect(
-                (receiver, malformed) -> scanTagOwners(primary, receiver, malformed),
+            reportTags(
+                database,
+                client::startSession,
                 Arrays.copyOfRange(args, 1, args.length),
                 TagStripReport.logRecords(log));
-        if (!Objects.equals(election, requireWritablePrimary(primary)))
-          throw new IllegalStateException("MongoDB primary changed; rerun tag preflight");
         if (review) throw new IllegalStateException("Tag preflight requires operator review");
         return;
       }
       validate(database, client::startSession);
     }
-    log.info("Stored keys passed the whitespace check.");
+    System.out.println("Stored keys passed the whitespace check.");
   }
 }
