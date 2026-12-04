@@ -23,4 +23,16 @@
     <class>run.ratchet.tck.store.AbstractJpaNativeClearContract$ApplicationRecord</class>
     <exclude-unlisted-classes>true</exclude-unlisted-classes>
   </persistence-unit>
+  <persistence-unit name="ratchet-postgresql-returning-cache" transaction-type="RESOURCE_LOCAL">
+    <class>run.ratchet.store.postgresql.PostgresqlReturningCacheTest$BatchRow</class>
+    <class>run.ratchet.store.postgresql.PostgresqlReturningCacheTest$QueueRow</class>
+    <exclude-unlisted-classes>true</exclude-unlisted-classes>
+    <shared-cache-mode>ENABLE_SELECTIVE</shared-cache-mode>
+  </persistence-unit>
+  <persistence-unit name="ratchet-postgresql-returning-collection-cache" transaction-type="RESOURCE_LOCAL">
+    <class>run.ratchet.store.postgresql.PostgresqlReturningCacheTest$CollectionOwner</class>
+    <class>run.ratchet.store.postgresql.PostgresqlReturningCacheTest$QueueRow</class>
+    <exclude-unlisted-classes>true</exclude-unlisted-classes>
+    <shared-cache-mode>ENABLE_SELECTIVE</shared-cache-mode>
+  </persistence-unit>
 </persistence>

@@ -16,12 +16,15 @@
 package run.ratchet.store.internal;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.FlushModeType;
 import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Query;
 import jakarta.persistence.metamodel.Metamodel;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
@@ -89,6 +93,11 @@ public final class NativeQueries {
   private static final Map<Metamodel, List<String>> SPACES =
       Collections.synchronizedMap(new WeakHashMap<>());
 
+  // Keep mapping metadata independent of ordinary query spaces. Physical targets are resolved
+  // in the calling transaction and are never stored here.
+  private static final Map<Metamodel, ReturningCache> RETURNING_CACHE =
+      Collections.synchronizedMap(new WeakHashMap<>());
+
   private NativeQueries() {}
 
   /**
@@ -121,6 +130,79 @@ public final class NativeQueries {
     return query;
   }
 
+  /**
+   * Enlists Hibernate cache cleanup before executing a one-use PostgreSQL query that writes rows
+   * and returns a result. Create the query with {@link #create(EntityManager, String)} and bind its
+   * parameters before calling this method. Execute the returned query exactly once.
+   *
+   * @param em the entity manager that created the query
+   * @param query the bound returning query
+   * @param writtenTable the Ratchet table modified by the statement
+   * @return the query to execute for its returned rows
+   */
+  public static Query prepareReturning(EntityManager em, Query query, String writtenTable) {
+    if (!RATCHET_TABLES.contains(writtenTable)) {
+      throw new IllegalArgumentException("Unknown returning mutation table " + writtenTable);
+    }
+    Metamodel metamodel = em.getMetamodel();
+    if (metamodel == null) return query;
+    ReturningCache cache =
+        RETURNING_CACHE.computeIfAbsent(
+            metamodel, ignored -> returningCache(em, metamodel.getClass()));
+    if (!cache.resolved()) {
+      throw new IllegalStateException(
+          "Could not resolve Hibernate cache spaces for returning mutation on " + writtenTable);
+    }
+    Set<String> candidates = cache.mappedSpaces().getOrDefault(writtenTable, Set.of());
+    if (!cache.queryCache() && Collections.disjoint(candidates, cache.cacheSpaces())) return query;
+
+    Set<String> physicalSpaces = resolvePostgresqlSpaces(em, writtenTable, candidates);
+    Set<String> writes = new HashSet<>(physicalSpaces);
+    if (cache.queryCache()) {
+      writes.add(writtenTable);
+    } else {
+      writes.retainAll(cache.cacheSpaces());
+    }
+    if (writes.isEmpty() && physicalSpaces.isEmpty()) return query;
+
+    Set<String> directRoles = new HashSet<>();
+    Set<String> participantRoles = new HashSet<>();
+    for (String space : writes) {
+      directRoles.addAll(cache.collectionRoles().getOrDefault(space, Set.of()));
+      participantRoles.addAll(cache.participantRoles().getOrDefault(space, Set.of()));
+    }
+    directRoles.removeAll(participantRoles);
+    Set<String> flushSpaces = new LinkedHashSet<>(spaces(em));
+    flushSpaces.addAll(physicalSpaces);
+    HibernateReturningMutation.prepare(
+        em, query, metamodel.getClass(), flushSpaces, writes, directRoles);
+    return query;
+  }
+
+  private static Set<String> resolvePostgresqlSpaces(
+      EntityManager em, String writtenTable, Set<String> candidates) {
+    if (candidates.isEmpty() || candidates.equals(Set.of(writtenTable))) return candidates;
+    if (!em.isJoinedToTransaction()) {
+      throw new IllegalStateException("Returning mutations require a joined transaction");
+    }
+    // Resolve names against the transaction's search_path. OID comparison handles quoted names
+    // and distinguishes a table from a same-named relation in another schema.
+    String values = String.join(", ", Collections.nCopies(candidates.size(), "(CAST(? AS text))"));
+    Query lookup =
+        em.createNativeQuery(
+                "SELECT space FROM (VALUES "
+                    + values
+                    + ") AS mapped(space) WHERE pg_catalog.to_regclass(space)"
+                    + " = pg_catalog.to_regclass(?)")
+            .setFlushMode(FlushModeType.COMMIT);
+    int parameter = 1;
+    for (String candidate : candidates) lookup.setParameter(parameter++, candidate);
+    lookup.setParameter(parameter, writtenTable);
+    Set<String> matched = new HashSet<>();
+    for (Object row : lookup.getResultList()) matched.add((String) row);
+    return matched;
+  }
+
   private static List<String> spaces(EntityManager em) {
     Metamodel metamodel = em.getMetamodel();
     if (metamodel == null) return List.of();
@@ -136,44 +218,28 @@ public final class NativeQueries {
   // Using it lazily avoids a Hibernate linkage requirement for JPA or the store module.
   private static List<String> hibernateSpaces(EntityManager em, ClassLoader loader) {
     try {
-      Class<?> factoryType =
-          Class.forName("org.hibernate.engine.spi.SessionFactoryImplementor", false, loader);
-      var emf = em.getEntityManagerFactory();
-      if (emf == null) return List.of();
-      Object factory = emf.unwrap(factoryType);
-      if (factory == null) return List.of();
-      Object metamodel = factoryType.getMethod("getMappingMetamodel").invoke(factory);
-      Class<?> metamodelType =
-          Class.forName("org.hibernate.metamodel.MappingMetamodel", false, loader);
-
-      var identifiers = new HibernateIdentifiers(loader, factoryType, factory);
+      var provider = HibernateFactory.unwrap(em, loader);
+      if (provider == null) return List.of();
+      var mapping = new HibernateMapping(provider);
+      var identifiers = mapping.identifiers();
       Set<String> ratchetNames = new HashSet<>();
       for (String table : RATCHET_TABLES) {
         ratchetNames.add(identifiers.tableName(table));
       }
       // The bare identifiers also represent native-only tables with no mapped entities.
       Set<String> spaces = new LinkedHashSet<>(RATCHET_TABLES);
-      Class<?> entityType =
-          Class.forName("org.hibernate.persister.entity.EntityPersister", false, loader);
-      Method entitySpaces = entityType.getMethod("getQuerySpaces");
-      Method mappedClass = entityType.getMethod("getMappedClass");
-      Consumer<Object> entities =
+      Method entitySpaces = mapping.entityType().getMethod("getQuerySpaces");
+      Method mappedClass = mapping.entityType().getMethod("getMappedClass");
+      mapping.forEachEntity(
           entity ->
-              addMappedSpaces(spaces, ratchetNames, identifiers, entitySpaces, mappedClass, entity);
-      metamodelType
-          .getMethod("forEachEntityDescriptor", Consumer.class)
-          .invoke(metamodel, entities);
+              addMappedSpaces(
+                  spaces, ratchetNames, identifiers, entitySpaces, mappedClass, entity));
 
-      Class<?> collectionType =
-          Class.forName("org.hibernate.persister.collection.CollectionPersister", false, loader);
-      Method collectionSpaces = collectionType.getMethod("getCollectionSpaces");
-      Consumer<Object> collections =
+      Method collectionSpaces = mapping.collectionType().getMethod("getCollectionSpaces");
+      mapping.forEachCollection(
           collection ->
               addMappedSpaces(
-                  spaces, ratchetNames, identifiers, collectionSpaces, null, collection);
-      metamodelType
-          .getMethod("forEachCollectionDescriptor", Consumer.class)
-          .invoke(metamodel, collections);
+                  spaces, ratchetNames, identifiers, collectionSpaces, null, collection));
       return List.copyOf(spaces);
     } catch (ReflectiveOperationException
         | PersistenceException
@@ -203,6 +269,251 @@ public final class NativeQueries {
     } catch (ReflectiveOperationException | RuntimeException failure) {
       // The visiting method wraps this failure in InvocationTargetException.
       throw new IllegalStateException("Could not resolve a Hibernate query space", failure);
+    }
+  }
+
+  private static ReturningCache returningCache(EntityManager em, Class<?> jpaMetamodelType) {
+    ClassLoader loader = jpaMetamodelType.getClassLoader();
+    boolean hibernate = jpaMetamodelType.getName().startsWith("org.hibernate.");
+    try {
+      var provider = HibernateFactory.unwrap(em, loader);
+      if (provider == null) return hibernate ? ReturningCache.UNAVAILABLE : ReturningCache.UNUSED;
+      hibernate = true;
+      Class<?> optionsType =
+          Class.forName("org.hibernate.boot.spi.SessionFactoryOptions", false, loader);
+      Object options =
+          provider.type().getMethod("getSessionFactoryOptions").invoke(provider.factory());
+      boolean l2 = (boolean) optionsType.getMethod("isSecondLevelCacheEnabled").invoke(options);
+      boolean queryCache = (boolean) optionsType.getMethod("isQueryCacheEnabled").invoke(options);
+      if (!l2 && !queryCache) return ReturningCache.UNUSED;
+
+      if (spaces(em).isEmpty()) return ReturningCache.UNAVAILABLE;
+      var mapping = new HibernateMapping(provider);
+      var identifiers = mapping.identifiers();
+      Map<String, String> tableNames = new HashMap<>();
+      for (String table : RATCHET_TABLES) {
+        tableNames.put(identifiers.tableName(table), table);
+      }
+      Map<String, String> tableBySpace = new HashMap<>();
+      Method entitySpaces = mapping.entityType().getMethod("getQuerySpaces");
+      Method collectionSpaces = mapping.collectionType().getMethod("getCollectionSpaces");
+      mapping.forEachEntity(
+          entity ->
+              collectReturningSpaces(tableBySpace, tableNames, identifiers, entitySpaces, entity));
+      mapping.forEachCollection(
+          collection ->
+              collectReturningSpaces(
+                  tableBySpace, tableNames, identifiers, collectionSpaces, collection));
+      Set<String> cleanupSpaces = new HashSet<>();
+      Map<String, Set<String>> participantRoles = new HashMap<>();
+      Map<String, Set<String>> directCollections = new HashMap<>();
+      if (l2) {
+        var caches = new HibernateCacheMappings(mapping, tableBySpace.keySet());
+        mapping.forEachEntity(entity -> caches.addEntity(entity, cleanupSpaces, participantRoles));
+        mapping.forEachCollection(
+            collection -> caches.addDirectCollection(collection, cleanupSpaces, directCollections));
+      }
+      Map<String, Set<String>> mappedSpaces = new HashMap<>();
+      tableBySpace.forEach(
+          (space, table) ->
+              mappedSpaces.computeIfAbsent(table, ignored -> new HashSet<>()).add(space));
+      return new ReturningCache(
+          true,
+          queryCache,
+          immutableSets(mappedSpaces),
+          Set.copyOf(cleanupSpaces),
+          immutableSets(participantRoles),
+          immutableSets(directCollections));
+    } catch (ReflectiveOperationException
+        | PersistenceException
+        | LinkageError
+        | SecurityException unavailable) {
+      return hibernate ? ReturningCache.UNAVAILABLE : ReturningCache.UNUSED;
+    }
+  }
+
+  private static void collectReturningSpaces(
+      Map<String, String> tableBySpace,
+      Map<String, String> tableNames,
+      HibernateIdentifiers identifiers,
+      Method querySpaces,
+      Object descriptor) {
+    try {
+      for (Object value : (Object[]) querySpaces.invoke(descriptor)) {
+        if (value instanceof String space) {
+          String table = tableNames.get(identifiers.tableName(space));
+          if (table != null) tableBySpace.put(space, table);
+        }
+      }
+    } catch (ReflectiveOperationException | RuntimeException failure) {
+      throw new IllegalStateException(
+          "Could not resolve a Hibernate returning query space", failure);
+    }
+  }
+
+  private static Map<String, Set<String>> immutableSets(Map<String, Set<String>> map) {
+    map.replaceAll((key, values) -> Set.copyOf(values));
+    return Map.copyOf(map);
+  }
+
+  private record ReturningCache(
+      boolean resolved,
+      boolean queryCache,
+      Map<String, Set<String>> mappedSpaces,
+      Set<String> cacheSpaces,
+      Map<String, Set<String>> participantRoles,
+      Map<String, Set<String>> collectionRoles) {
+    private static final ReturningCache UNAVAILABLE =
+        new ReturningCache(false, false, Map.of(), Set.of(), Map.of(), Map.of());
+    private static final ReturningCache UNUSED =
+        new ReturningCache(true, false, Map.of(), Set.of(), Map.of(), Map.of());
+  }
+
+  static List<Object> collectionCacheAccess(EntityManager em, ClassLoader loader, Set<String> roles)
+      throws ReflectiveOperationException {
+    var provider = HibernateFactory.unwrap(em, loader);
+    if (provider == null) {
+      throw new IllegalStateException("Hibernate collection cache metadata is unavailable");
+    }
+    var mapping = new HibernateMapping(provider);
+    Method descriptor = mapping.type().getMethod("getCollectionDescriptor", String.class);
+    Method cacheAccess = mapping.collectionType().getMethod("getCacheAccessStrategy");
+    List<Object> regions = new ArrayList<>();
+    for (String role : roles) {
+      Object access = cacheAccess.invoke(descriptor.invoke(mapping.metamodel(), role));
+      if (access == null) {
+        throw new IllegalStateException(
+            "Hibernate collection cache access is unavailable for " + role);
+      }
+      regions.add(access);
+    }
+    return regions;
+  }
+
+  private record HibernateFactory(Class<?> type, Object factory, ClassLoader loader) {
+    static HibernateFactory unwrap(EntityManager em, ClassLoader loader)
+        throws ReflectiveOperationException {
+      Class<?> type =
+          Class.forName("org.hibernate.engine.spi.SessionFactoryImplementor", false, loader);
+      var emf = em.getEntityManagerFactory();
+      if (emf == null) return null;
+      Object factory = emf.unwrap(type);
+      return factory == null ? null : new HibernateFactory(type, factory, loader);
+    }
+  }
+
+  private record HibernateMapping(
+      HibernateFactory provider,
+      Object metamodel,
+      Class<?> type,
+      Class<?> entityType,
+      Class<?> collectionType) {
+    HibernateMapping(HibernateFactory provider) throws ReflectiveOperationException {
+      this(
+          provider,
+          provider.type().getMethod("getMappingMetamodel").invoke(provider.factory()),
+          Class.forName("org.hibernate.metamodel.MappingMetamodel", false, provider.loader()),
+          Class.forName("org.hibernate.persister.entity.EntityPersister", false, provider.loader()),
+          Class.forName(
+              "org.hibernate.persister.collection.CollectionPersister", false, provider.loader()));
+    }
+
+    HibernateIdentifiers identifiers() throws ReflectiveOperationException {
+      return new HibernateIdentifiers(provider.loader(), provider.type(), provider.factory());
+    }
+
+    void forEachEntity(Consumer<Object> visitor) throws ReflectiveOperationException {
+      type.getMethod("forEachEntityDescriptor", Consumer.class).invoke(metamodel, visitor);
+    }
+
+    void forEachCollection(Consumer<Object> visitor) throws ReflectiveOperationException {
+      type.getMethod("forEachCollectionDescriptor", Consumer.class).invoke(metamodel, visitor);
+    }
+  }
+
+  private static final class HibernateCacheMappings {
+    private final Set<String> mappedSpaces;
+    private final Object metamodel;
+    private final Method entitySpaces;
+    private final Method collectionSpaces;
+    private final Method canWriteToCache;
+    private final Method hasNaturalIdCache;
+    private final Method entityName;
+    private final Method participantCollections;
+    private final Method collectionDescriptor;
+    private final Method collectionRole;
+    private final Method hasCollectionCache;
+
+    HibernateCacheMappings(HibernateMapping mapping, Set<String> mappedSpaces)
+        throws ReflectiveOperationException {
+      this.mappedSpaces = mappedSpaces;
+      metamodel = mapping.metamodel();
+      entitySpaces = mapping.entityType().getMethod("getQuerySpaces");
+      collectionSpaces = mapping.collectionType().getMethod("getCollectionSpaces");
+      canWriteToCache = mapping.entityType().getMethod("canWriteToCache");
+      hasNaturalIdCache = mapping.entityType().getMethod("hasNaturalIdCache");
+      entityName = mapping.entityType().getMethod("getEntityName");
+      Class<?> spi =
+          Class.forName(
+              "org.hibernate.metamodel.spi.MappingMetamodelImplementor",
+              false,
+              mapping.provider().loader());
+      participantCollections = spi.getMethod("getCollectionRolesByEntityParticipant", String.class);
+      collectionDescriptor = mapping.type().getMethod("getCollectionDescriptor", String.class);
+      collectionRole = mapping.collectionType().getMethod("getRole");
+      hasCollectionCache = mapping.collectionType().getMethod("hasCache");
+    }
+
+    void addEntity(
+        Object descriptor, Set<String> cleanupSpaces, Map<String, Set<String>> participantRoles) {
+      try {
+        Set<String> spaces = spaces(descriptor, entitySpaces);
+        if (spaces.isEmpty()) return;
+        if ((boolean) canWriteToCache.invoke(descriptor)
+            || (boolean) hasNaturalIdCache.invoke(descriptor)) {
+          cleanupSpaces.addAll(spaces);
+        }
+        Object roles = participantCollections.invoke(metamodel, entityName.invoke(descriptor));
+        if (roles instanceof Iterable<?> collectionRoles) {
+          for (Object role : collectionRoles) {
+            if ((boolean) hasCollectionCache.invoke(collectionDescriptor.invoke(metamodel, role))) {
+              for (String space : spaces) {
+                participantRoles
+                    .computeIfAbsent(space, ignored -> new HashSet<>())
+                    .add((String) role);
+              }
+              cleanupSpaces.addAll(spaces);
+            }
+          }
+        }
+      } catch (ReflectiveOperationException | RuntimeException failure) {
+        throw new IllegalStateException(
+            "Could not resolve a Hibernate entity cache mapping", failure);
+      }
+    }
+
+    void addDirectCollection(
+        Object descriptor, Set<String> cleanupSpaces, Map<String, Set<String>> directCollections) {
+      try {
+        if (!(boolean) hasCollectionCache.invoke(descriptor)) return;
+        String role = (String) collectionRole.invoke(descriptor);
+        for (String space : spaces(descriptor, collectionSpaces)) {
+          cleanupSpaces.add(space);
+          directCollections.computeIfAbsent(space, ignored -> new HashSet<>()).add(role);
+        }
+      } catch (ReflectiveOperationException | RuntimeException failure) {
+        throw new IllegalStateException(
+            "Could not resolve a Hibernate collection cache mapping", failure);
+      }
+    }
+
+    private Set<String> spaces(Object descriptor, Method querySpaces)
+        throws ReflectiveOperationException {
+      Set<String> spaces = new HashSet<>();
+      for (Object value : (Object[]) querySpaces.invoke(descriptor)) {
+        if (value instanceof String space && mappedSpaces.contains(space)) spaces.add(space);
+      }
+      return spaces;
     }
   }
 
@@ -263,15 +574,18 @@ public final class NativeQueries {
       return value != null ? value : (String) normalize.invoke(identifierHelper, (Object) null);
     }
 
-    String tableName(String name) throws ReflectiveOperationException {
-      return normalize(name, objectName);
+    String tableName(String space) throws ReflectiveOperationException {
+      return tableName(TABLE_SPACE.matcher(space));
+    }
+
+    private String tableName(Matcher name) throws ReflectiveOperationException {
+      return name.matches() ? normalize(name.group("table"), objectName) : null;
     }
 
     boolean matchesTable(String space, Set<String> tableNames) throws ReflectiveOperationException {
       // A query space can also be a SQL expression from @Subselect.
       var name = TABLE_SPACE.matcher(space);
-      if (!name.matches()) return false;
-      String table = tableName(name.group("table"));
+      String table = tableName(name);
       if (table == null || !tableNames.contains(table)) return false;
 
       String catalog = name.group("catalog");

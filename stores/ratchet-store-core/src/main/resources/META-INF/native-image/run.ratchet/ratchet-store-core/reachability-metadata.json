@@ -1,0 +1,32 @@
+{
+  "reflection": [
+    {
+      "condition": {
+        "typeReached": "org.hibernate.internal.SessionFactoryImpl"
+      },
+      "type": "org.hibernate.boot.spi.SessionFactoryOptions",
+      "methods": [
+        {
+          "name": "isSecondLevelCacheEnabled",
+          "parameterTypes": []
+        },
+        {
+          "name": "isQueryCacheEnabled",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "condition": {
+        "typeReached": "org.hibernate.internal.SessionFactoryImpl"
+      },
+      "type": "org.hibernate.engine.spi.SessionFactoryImplementor",
+      "methods": [
+        {
+          "name": "getSessionFactoryOptions",
+          "parameterTypes": []
+        }
+      ]
+    }
+  ]
+}
