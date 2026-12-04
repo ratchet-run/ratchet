@@ -98,6 +98,25 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void retainedControlBearingNodeCanBeReadAndCleanedByExactOwner() {
+    String old = "old\tnode";
+    String other = "oldnode";
+    var ttl = Duration.ofMinutes(5);
+    store().upsertHeartbeat(old, Instant.now().minusSeconds(120));
+    store().upsertHeartbeat(other, Instant.now());
+    assertEquals(old, store().findNodeById(old).orElseThrow().getId());
+    assertEquals(other, store().findNodeById(other).orElseThrow().getId());
+    assertTrue(lockStore().tryLock("lease", ttl, old));
+    lockStore().unlock("lease", other);
+    assertFalse(lockStore().tryLock("lease", ttl, other));
+    lockStore().unlock("lease", old);
+    assertTrue(lockStore().tryLock("lease", ttl, other));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(old)));
+    assertTrue(store().findNodeById(old).isEmpty());
+    assertTrue(store().findNodeById(other).isPresent());
+  }
+
+  @Test
   void signalWriteAndDeliveryUseTheTrimmedKey() {
     var signals = signalStore();
     var waiting = newPendingJob();
@@ -177,6 +196,42 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
           assertEquals(List.of(secondId), claimed.stream().map(claim -> claim.id()).toList());
           assertEquals(JobStatus.PENDING, store().findById(firstId).orElseThrow().getStatus());
         });
+  }
+
+  @Test
+  void retainedSignalControlCharacterCanStillBeReadAndDelivered() {
+    String key = "Ops\tApproval";
+    var waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey(key);
+    waiting.setSignalTimeout(Instant.now().plusSeconds(600));
+    var job = persist(waiting);
+    assertEquals(key, store().findById(job.getId()).orElseThrow().getSignalKey());
+
+    var signals = signalStore();
+    assertEquals(
+        0,
+        signals.deliverSignalByKey(
+            "OpsApproval",
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(
+        1,
+        signals.deliverSignalByKey(
+            key,
+            null,
+            null,
+            "APPROVED",
+            null,
+            "caller",
+            Instant.now(),
+            UUID.randomUUID().toString()));
+    assertEquals(JobStatus.PENDING, store().findById(job.getId()).orElseThrow().getStatus());
   }
 
   @Test

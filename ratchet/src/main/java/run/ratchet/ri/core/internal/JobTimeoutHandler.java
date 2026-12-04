@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
@@ -45,11 +46,13 @@ import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobSignalTimedOutEvent;
 import run.ratchet.api.exception.SignalTimeoutException;
+import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.ri.core.internal.PostExecutionHandler.TerminalTimeoutTransition;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobBatchStatusStore;
@@ -70,6 +73,8 @@ public class JobTimeoutHandler {
   private static final Logger log = Logger.getLogger(JobTimeoutHandler.class);
   private final JobCrudStore jobCrudStore;
   private final JobRetryStore jobRetryStore;
+  private final RetryPolicy retryPolicy;
+  private final Predicate<Throwable> shouldNotRetry;
   private final JobBatchStatusStore jobBatchStatusStore;
   private final PostExecutionHandler lifecycleFacade;
   private final InternalEventPublisher eventPublisher;
@@ -105,6 +110,8 @@ public class JobTimeoutHandler {
     this.durableEventsEnabled = false;
     this.jobCrudStore = null;
     this.jobRetryStore = null;
+    this.retryPolicy = null;
+    this.shouldNotRetry = null;
     this.jobBatchStatusStore = null;
     this.lifecycleFacade = null;
     this.eventPublisher = null;
@@ -244,6 +251,52 @@ public class JobTimeoutHandler {
       LifecycleCallbackInvoker callbackInvoker,
       long signalTimeoutLeaseTtlSeconds,
       boolean durableEventsEnabled) {
+    this(
+        afterCommitRegistrar,
+        jobCrudStore,
+        jobRetryStore,
+        jobBatchStatusStore,
+        lifecycleFacade,
+        softTimeoutPercent,
+        defaultTimeoutSeconds,
+        clock,
+        eventPublisher,
+        signalStore,
+        metricsCollector,
+        signalTimeoutBatchSize,
+        cancellationGraceSeconds,
+        singletonLeaseService,
+        errorSanitizer,
+        callbackInvoker,
+        signalTimeoutLeaseTtlSeconds,
+        durableEventsEnabled,
+        new DefaultRetryPolicy(),
+        new DoNotRetryPolicy()::shouldNotRetry);
+  }
+
+  public JobTimeoutHandler(
+      AfterCommitRegistrar afterCommitRegistrar,
+      JobCrudStore jobCrudStore,
+      JobRetryStore jobRetryStore,
+      JobBatchStatusStore jobBatchStatusStore,
+      PostExecutionHandler lifecycleFacade,
+      int softTimeoutPercent,
+      long defaultTimeoutSeconds,
+      Clock clock,
+      InternalEventPublisher eventPublisher,
+      SignalStore signalStore,
+      MetricsCollector metricsCollector,
+      int signalTimeoutBatchSize,
+      long cancellationGraceSeconds,
+      SingletonLeaseService singletonLeaseService,
+      ErrorSanitizer errorSanitizer,
+      LifecycleCallbackInvoker callbackInvoker,
+      long signalTimeoutLeaseTtlSeconds,
+      boolean durableEventsEnabled,
+      RetryPolicy retryPolicy,
+      Predicate<Throwable> shouldNotRetry) {
+    this.retryPolicy = Objects.requireNonNull(retryPolicy);
+    this.shouldNotRetry = Objects.requireNonNull(shouldNotRetry);
     this.durableEventsEnabled = durableEventsEnabled;
     this.jobCrudStore = jobCrudStore;
     this.jobRetryStore = jobRetryStore;
@@ -574,7 +627,10 @@ public class JobTimeoutHandler {
       }
       return Optional.empty();
     }
-    job.setClaimSeq(expectedClaimSeq);
+    if (!Objects.equals(job.getClaimSeq(), expectedClaimSeq)) {
+      warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
+      return Optional.empty();
+    }
     job.setPickedBy(nodeId);
     int readAttempts = job.getAttempts();
     boolean incrementAlreadyApplied = baselineAttempts != null && readAttempts > baselineAttempts;
@@ -583,7 +639,21 @@ public class JobTimeoutHandler {
       log.infof(
           "Job %s timeout retry increment was already applied (%s attempts)", jobId, newAttempts);
     }
-    boolean retryAllowed = newAttempts <= job.getMaxRetries() && batchAllowsRetry(job);
+    // The exclusive timeout owner can retry this transaction, sometimes after the worker exited.
+    // Keep the policy decision and deadline but recheck the parent on every transaction.
+    TimeoutRetry retry = attempt == null ? new TimeoutRetry() : attempt.timeoutRetry();
+    if (retry.allowed == null) {
+      try {
+        retry.allowed =
+            !shouldNotRetry.test(timeoutEx)
+                && AttemptRetryRule.allows(
+                    retryPolicy, job.getMaxRetries(), newAttempts, timeoutEx);
+      } catch (RuntimeException | Error policyFailure) {
+        declineTimeoutRetry(jobId, retry, policyFailure);
+      }
+    }
+    boolean retryAllowed =
+        retry.allowed && newAttempts <= job.getMaxRetries() && batchAllowsRetry(job);
     if (retryAllowed) {
       RetryParentLock parentLock = lockRetryParent(job);
       retryAllowed = parentLock == RetryParentLock.LOCKED;
@@ -592,6 +662,9 @@ public class JobTimeoutHandler {
             "Job %s hard timeout could not lock batch parent %s after 3 attempts; finalizing child",
             jobId, job.getDependsOn());
       }
+    }
+    if (retryAllowed && retry.scheduled == null) {
+      retryAllowed = setTimeoutRetryDeadline(job, retry, newAttempts);
     }
     // An attempt baseline prevents re-runs from repeating a committed retry increment. Terminal
     // attempts are part of commitCompletion, including for stores without ambient JTA.
@@ -604,7 +677,7 @@ public class JobTimeoutHandler {
       }
     }
     if (retryAllowed && newAttempts <= job.getMaxRetries()) {
-      Instant retryTime = hardTimeoutRetryTime(jobId, timeoutSec, newAttempts);
+      Instant retryTime = retry.scheduled;
       boolean rescheduled =
           jobRetryStore.scheduleJobRetry(
               jobId, sanitizedError, retryTime, newAttempts, expectedClaimSeq);
@@ -624,7 +697,7 @@ public class JobTimeoutHandler {
       return Optional.empty();
     }
 
-    // Step 3: Retries exhausted — CAS to FAILED and route to DLQ.
+    // A terminal timeout charges the attempt in the completion write.
     job.setAttempts(newAttempts);
     job.setLastError(sanitizedError);
     TerminalTimeoutTransition outcome =
@@ -641,7 +714,7 @@ public class JobTimeoutHandler {
       miss.set(TimeoutMiss.WRITE_MISSED);
       return Optional.empty();
     }
-    log.infof("Job %s marked as FAILED due to hard timeout (retries exhausted)", jobId);
+    log.infof("Job %s marked as FAILED due to hard timeout", jobId);
     job.setAttempts(newAttempts);
     job.setStatus(JobStatus.FAILED);
     job.setLastError(sanitizedError);
@@ -836,10 +909,38 @@ public class JobTimeoutHandler {
     return clock;
   }
 
-  private Instant hardTimeoutRetryTime(UUID jobId, long timeoutSec, int attempt) {
-    long jitterBoundMs = Math.max(1L, TimeUnit.SECONDS.toMillis(timeoutSec) / 4L);
-    long jitterMs = 1L + Math.floorMod((long) Objects.hash(jobId, attempt), jitterBoundMs);
-    return effective().instant().plusSeconds(timeoutSec).plusMillis(jitterMs);
+  private boolean setTimeoutRetryDeadline(JobEntity job, TimeoutRetry retry, int newAttempts) {
+    long delay;
+    try {
+      delay =
+          AttemptRetryRule.delayMillis(
+              retryPolicy, job.getBackoffPolicy(), job.getBackoffParamMs(), newAttempts);
+    } catch (RuntimeException | Error policyFailure) {
+      declineTimeoutRetry(job.getId(), retry, policyFailure);
+      return false;
+    }
+    try {
+      retry.scheduled = effective().instant().plusMillis(delay);
+    } catch (RuntimeException failure) {
+      declineTimeoutRetry(job.getId(), retry, failure);
+      return false;
+    }
+    return true;
+  }
+
+  private static void declineTimeoutRetry(UUID jobId, TimeoutRetry retry, Throwable policyFailure) {
+    // A broken policy can decline a retry, but JVM failure and forced thread termination propagate.
+    if (policyFailure instanceof VirtualMachineError fatal) throw fatal;
+    if (policyFailure instanceof ThreadDeath terminated) throw terminated;
+    log.warnf(
+        policyFailure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
+    // A store failure while finalizing can retry the write without invoking the policy again.
+    retry.allowed = false;
+  }
+
+  static final class TimeoutRetry {
+    private Boolean allowed;
+    private Instant scheduled;
   }
 
   private TerminalTimeoutTransition terminalSignalTimeoutTransition(

@@ -84,7 +84,7 @@ class PostgresqlAuxiliaryOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" -> throw new NoResultException("missing");
                     default -> throw new UnsupportedOperationException(method.getName());
                   };

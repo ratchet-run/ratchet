@@ -28,7 +28,9 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
@@ -95,8 +97,8 @@ final class SqlserverArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = ctx.em().createNativeQuery(INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, UuidByteArrayConverter::toBytes);
+      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
+      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.SQLSERVER::uuid);
       query.executeUpdate();
       return archive;
     } catch (RuntimeException e) {
@@ -155,18 +157,18 @@ final class SqlserverArchiveOperations implements ArchiveStore {
             String.join(
                 ",", Collections.nCopies(chunk.size(), SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS));
         Query query =
-            ctx.em()
-                .createNativeQuery(
-                    """
-                    INSERT INTO scheduler_job_archive (%s)
-                    VALUES %s
-                    """
-                        .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
+            NativeQueries.create(
+                ctx.em(),
+                """
+                INSERT INTO scheduler_job_archive (%s)
+                VALUES %s
+                """
+                    .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
         int parameter = 1;
         for (ArchivedJobEntity archive : chunk) {
           parameter =
               ArchiveParameterBinder.bind(
-                  query, archive, parameter, UuidByteArrayConverter::toBytes);
+                  query, archive, parameter, SqlDialectCodec.SQLSERVER::uuid);
         }
         query.executeUpdate();
       }
@@ -188,7 +190,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
         "SELECT job_id FROM scheduler_job WITH (UPDLOCK, ROWLOCK) WHERE job_id IN ("
             + placeholders
             + ")";
-    Query lock = ctx.em().createNativeQuery(sql);
+    Query lock = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       lock.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -221,8 +223,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
           """
               .formatted(SqlserverJobRowMapper.hydrationSelect());
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(olderThan))
               .setParameter(2, limit)
               .getResultList();
@@ -266,7 +267,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
           OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY
           """
               .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, UuidByteArrayConverter.toBytes(originalJobId));
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -296,7 +297,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
               .replace(
                   "ORDER BY archived_at DESC LIMIT ?",
                   "ORDER BY archived_at DESC OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY");
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       ArchiveQuerySupport.bindParameters(query, searchQuery);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -311,8 +312,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
     try {
       // language=SQL Server
       String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, Timestamp.from(olderThan))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -322,7 +322,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
 
   private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {
     return ArchiveExtensionData.fetch(
-        ctx.em(), jobIds, true, true, UuidByteArrayConverter::toBytes, RowValues::uuidOrNull);
+        ctx.em(), jobIds, true, true, SqlDialectCodec.SQLSERVER::uuid, RowValues::uuidOrNull);
   }
 
   private void populateExtensionData(

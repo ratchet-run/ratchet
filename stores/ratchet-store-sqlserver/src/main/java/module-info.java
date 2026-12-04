@@ -16,6 +16,7 @@
 module run.ratchet.store.sqlserver {
   requires run.ratchet.api;
   requires run.ratchet.store.core;
+  requires transitive run.ratchet.store.sql;
   requires jakarta.annotation;
   requires jakarta.cdi;
   requires jakarta.inject;
@@ -23,6 +24,9 @@ module run.ratchet.store.sqlserver {
   requires jakarta.transaction;
   requires java.sql;
   requires org.jboss.logging;
+
+  provides run.ratchet.store.sql.SqlDialectProvider with
+      run.ratchet.store.sqlserver.SqlserverSqlDialectProvider;
 
   exports run.ratchet.store.sqlserver;
 

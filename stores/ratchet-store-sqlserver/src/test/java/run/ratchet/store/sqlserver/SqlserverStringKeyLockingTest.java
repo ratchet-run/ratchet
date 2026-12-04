@@ -60,6 +60,7 @@ import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 /**
@@ -125,22 +126,19 @@ class SqlserverStringKeyLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-sqlserver-tck", props);
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em) {
+  private SqlJobStore store(EntityManager em) {
     return store(em, RatchetOptions.defaults());
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em, RatchetOptions options) {
-    var store = new SqlserverJobStoreImpl(() -> em, mock(MetricsCollector.class), options);
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em, RatchetOptions options) {
+    return SqlserverJobStoreFactory.create(em, options, mock(MetricsCollector.class));
   }
 
-  private List<String> waited(Map<String, Consumer<SqlserverJobStoreImpl>> operations) {
+  private List<String> waited(Map<String, Consumer<SqlJobStore>> operations) {
     return waited(store(other), operations);
   }
 
-  private List<String> waited(
-      SqlserverJobStoreImpl store, Map<String, Consumer<SqlserverJobStoreImpl>> operations) {
+  private List<String> waited(SqlJobStore store, Map<String, Consumer<SqlJobStore>> operations) {
     var result = new ArrayList<String>();
     for (var entry : operations.entrySet()) {
       try {
@@ -184,7 +182,7 @@ class SqlserverStringKeyLockingTest {
 
   // Claims under the node that later acquires the permit: an acquire from another node is
   // SUPERSEDED.
-  private JobEntity claimedJob(SqlserverJobStoreImpl store, String resource, String node) {
+  private JobEntity claimedJob(SqlJobStore store, String resource, String node) {
     var job = fixture.newPendingJob();
     job.setResourceName(resource);
     var created = store.create(job);
@@ -194,7 +192,7 @@ class SqlserverStringKeyLockingTest {
     return claimed.get(0);
   }
 
-  private UUID waitingJob(SqlserverJobStoreImpl store, String signalKey) {
+  private UUID waitingJob(SqlJobStore store, String signalKey) {
     var job = fixture.newPendingJob();
     job.setStatus(JobStatus.WAITING);
     job.setSignalKey(signalKey);
@@ -202,12 +200,12 @@ class SqlserverStringKeyLockingTest {
     return store.create(job).getId();
   }
 
-  private int deliver(SqlserverJobStoreImpl store, String key) {
+  private int deliver(SqlJobStore store, String key) {
     return store.deliverSignalByKey(
         key, null, null, "APPROVED", null, "test", Instant.now(), UUID.randomUUID().toString());
   }
 
-  private void inSeed(Consumer<SqlserverJobStoreImpl> work) {
+  private void inSeed(Consumer<SqlJobStore> work) {
     try {
       seed.getTransaction().begin();
       work.accept(store(seed));
@@ -327,7 +325,7 @@ class SqlserverStringKeyLockingTest {
         List.of(),
         updateLocksHeldBy(holder),
         "indexes whose keys the open cancel of tag-1 U-locked without cancelling them");
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put("cancelJobsByTag tag-2", s -> assertEquals(1, s.cancelJobsByTag("tag-2")));
     assertEquals(
         List.of(), waited(operations), "tag cancels that waited for the open cancel of tag-1");
@@ -568,7 +566,7 @@ class SqlserverStringKeyLockingTest {
     assertEquals(
         ACQUIRED,
         store(holder).tryAcquirePermit("res-a", jobA.getId(), jobA.getClaimSeq(), "node-a"));
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "tryAcquirePermit on res-b",
         s ->
@@ -592,7 +590,7 @@ class SqlserverStringKeyLockingTest {
 
     holder.getTransaction().begin();
     store(holder).wakeWaiters("res-a");
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "tryAcquirePermit on res-b",
         s ->
@@ -615,7 +613,7 @@ class SqlserverStringKeyLockingTest {
 
     holder.getTransaction().begin();
     store(holder).configureResource("res-a", 2, 0, "changed");
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "tryAcquirePermit on res-b",
         s ->
@@ -639,7 +637,7 @@ class SqlserverStringKeyLockingTest {
 
     holder.getTransaction().begin();
     assertTrue(store(holder).tryLock("lock-b", Duration.ofHours(1), "node-b"));
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "tryLock lock-a", s -> assertTrue(s.tryLock("lock-a", Duration.ofHours(1), "node-a")));
     operations.put(
@@ -667,7 +665,7 @@ class SqlserverStringKeyLockingTest {
             """)
         .setParameter(1, "key-a")
         .getResultList();
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "releaseBusinessKeyHold key-b", s -> assertTrue(s.releaseBusinessKeyHold(ownerB, 1)));
     assertEquals(List.of(), waited(operations), "hold releases that waited for key-a");
@@ -697,7 +695,7 @@ class SqlserverStringKeyLockingTest {
         .setParameter(1, "key-a")
         .getResultList();
     Instant now = Instant.now();
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "deleteExpiredBusinessKeyHolds",
         s -> assertEquals(1, s.deleteExpiredBusinessKeyHolds(now, 1)));
@@ -749,7 +747,7 @@ class SqlserverStringKeyLockingTest {
 
     holder.getTransaction().begin();
     store(holder).upsertHeartbeat("node-b", now);
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put("upsertHeartbeat node-a", s -> s.upsertHeartbeat("node-a", now));
     operations.put(
         "deleteInactiveNodesByIds node-c",
@@ -771,7 +769,7 @@ class SqlserverStringKeyLockingTest {
 
     holder.getTransaction().begin();
     assertEquals(1, deliver(store(holder), "sig-b"));
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put("deliverSignalByKey sig-a", s -> assertEquals(1, deliver(s, "sig-a")));
     assertEquals(
         List.of(),
@@ -799,7 +797,7 @@ class SqlserverStringKeyLockingTest {
     UUID taken = claimed.get(0).id();
     UUID untouched = ids.stream().filter(id -> !id.equals(taken)).findFirst().orElseThrow();
     var otherStore = store(other, options);
-    var operations = new LinkedHashMap<String, Consumer<SqlserverJobStoreImpl>>();
+    var operations = new LinkedHashMap<String, Consumer<SqlJobStore>>();
     operations.put(
         "cancelJob of a job the claim did not take", s -> assertTrue(s.cancelJob(untouched)));
     assertEquals(

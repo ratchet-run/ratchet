@@ -20,9 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.persistence.PersistenceException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -32,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +43,9 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ArchiveStore;
@@ -67,6 +73,34 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   @AfterEach
   void cleanupCrudFixture() {
     cleanupStore();
+  }
+
+  @Test
+  void create_rejectsRecurringMasterWithoutReservingKeys() {
+    var rejected = newPendingJob();
+    rejected.setId(UuidV7Factory.create());
+    rejected.setJobType(JobExecutionType.RECURRING);
+    rejected.setCronExpr("0 */10 * * * ?");
+    rejected.setZoneId("UTC");
+    rejected.setBusinessKey("crud-recurring-master");
+    String idempotencyKey = rejected.getIdempotencyKey();
+
+    assertThrows(IllegalArgumentException.class, () -> store().create(rejected));
+    assertTrue(store().findById(rejected.getId()).isEmpty());
+    assertTrue(store().findBusinessKeyHolder(rejected.getBusinessKey()).isEmpty());
+    assertTrue(store().findOriginalJobIdByIdempotencyKey(idempotencyKey).isEmpty());
+
+    var ordinary = newPendingJob();
+    ordinary.setJobType(JobExecutionType.SINGLE);
+    ordinary.setBusinessKey(rejected.getBusinessKey());
+    ordinary.setIdempotencyKey(idempotencyKey);
+    var saved = store().create(ordinary);
+
+    assertEquals(
+        saved.getId(), store().findBusinessKeyHolder(ordinary.getBusinessKey()).orElseThrow().id());
+    assertEquals(
+        Optional.of(saved.getId()), store().findOriginalJobIdByIdempotencyKey(idempotencyKey));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(saved.getId()));
   }
 
   @Test
@@ -404,6 +438,11 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
     assertThrows(DuplicateIdempotencyKeyException.class, () -> store().create(duplicate));
   }
 
+  /** Returns the representative stale-write exception used to probe this fixture. */
+  protected RuntimeException staleWriteProbeException() {
+    return new ConcurrentModificationException("probe");
+  }
+
   @Test
   void save_concurrentMutation_oneThreadObservesStaleWrite() {
     // Skip cleanly if this fixture does not surface optimistic-lock failures (e.g., MongoDB
@@ -411,7 +450,7 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
     // misleading "exactly one thread must observe a stale-write failure" message that looks
     // like a real concurrency bug rather than a missing fixture override.
     Assumptions.assumeTrue(
-        isStaleWriteException(new ConcurrentModificationException("probe")),
+        isStaleWriteException(staleWriteProbeException()),
         "Fixture does not surface optimistic-lock failures; skipping stale-write contract.");
 
     JobEntity initial = persist(newPendingJob());
@@ -573,6 +612,62 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   }
 
   @Test
+  void create_returnsThePersistedCreationTime() {
+    var supplied = newPendingJob();
+    supplied.setCreatedAt(Instant.parse("2011-02-03T04:05:06.123456789Z"));
+    var generated = newPendingJob();
+    generated.setCreatedAt(null);
+    for (var job : List.of(supplied, generated)) {
+      var created = store().create(job);
+      var persisted = store().findById(created.getId()).orElseThrow();
+      assertNotNull(created.getCreatedAt());
+      assertEquals(persisted.getCreatedAt(), created.getCreatedAt());
+    }
+  }
+
+  protected final void assertCreateRollsBackOnTransientTimestampReadFailure(
+      JpaContainerFixture fixture) {
+    var job = newPendingJob();
+    job.setCreatedAt(Instant.parse("2011-02-03T04:05:06.123456789Z"));
+    job.setBusinessKey("crud-timestamp-read-failure");
+    var failure =
+        new PersistenceException(
+            new SQLTransientConnectionException("Injected timestamp read failure"));
+    var inserted = new AtomicBoolean();
+    fixture.observeNativeQueries(
+        (sql, event) -> {
+          if (event.completed()
+              && event.operation().equals("executeUpdate")
+              && sql.startsWith("INSERT INTO scheduler_job (")) {
+            assertEquals(1, event.result());
+            inserted.set(true);
+          }
+          if (!event.completed()
+              && event.operation().equals("getSingleResult")
+              && sql.equals("SELECT created_at FROM scheduler_job WHERE job_id = ?")) {
+            assertTrue(inserted.get(), "The cold row must be inserted before the timestamp read");
+            throw failure;
+          }
+        });
+    try {
+      var translated =
+          assertThrows(
+              RatchetTransientStoreException.class,
+              () -> fixture.runInTransaction(() -> store().create(job)));
+      assertSame(failure, translated.getCause());
+    } finally {
+      fixture.observeNativeQueries((sql, event) -> {});
+    }
+
+    assertTrue(store().findById(job.getId()).isEmpty());
+    assertTrue(store().findBusinessKeyHolder(job.getBusinessKey()).isEmpty());
+    assertTrue(store().findOriginalJobIdByIdempotencyKey(job.getIdempotencyKey()).isEmpty());
+    var retried = store().create(job);
+    assertEquals(
+        store().findById(retried.getId()).orElseThrow().getCreatedAt(), retried.getCreatedAt());
+  }
+
+  @Test
   void create_setsCreatedAt() {
     JobEntity job = newPendingJob();
 
@@ -673,7 +768,11 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
       jobs.add(job);
     }
     store().bulkInsert(jobs);
-    var statuses = store().findStatusesByIds(jobs.stream().map(JobEntity::getId).toList());
+    var ids = jobs.stream().map(JobEntity::getId).toList();
+    var statuses = store().findStatusesByIds(ids);
+    var idsWithRepeat = new ArrayList<>(ids);
+    idsWithRepeat.add(ids.get(0));
+    assertEquals(statuses, store().findStatusesByIds(idsWithRepeat));
     assertEquals(JobCrudStore.STATUS_READ_LIMIT, statuses.size());
     for (var job : jobs) {
       assertEquals(JobStatus.PENDING, statuses.get(job.getId()));

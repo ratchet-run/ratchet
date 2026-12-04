@@ -36,6 +36,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
@@ -163,11 +164,10 @@ final class MysqlJobClaimOperations implements JobClaimStore {
     for (int page = 0; page < 16 && claimed.size() < limit; page++) {
       int remaining = limit - claimed.size();
       var candidates =
-          ctx.em()
-              .createNativeQuery(
-                  buildClaimSql(
-                          "job_id", typeSql, targetSql, tagSql, "scheduled_time", boostInterval)
-                      + " OFFSET ?");
+          NativeQueries.create(
+              ctx.em(),
+              buildClaimSql("job_id", typeSql, targetSql, tagSql, "scheduled_time", boostInterval)
+                  + " OFFSET ?");
       int parameter = bindClaimFilters(candidates, jobType, executionTargetFilter, tagFilter, 1);
       if (boostInterval > 0) candidates.setParameter(parameter++, boostInterval);
       candidates.setParameter(parameter++, remaining);
@@ -178,19 +178,19 @@ final class MysqlJobClaimOperations implements JobClaimStore {
       candidateOffset += ids.size();
       String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
       var locked =
-          ctx.em()
-              .createNativeQuery(
-                  "SELECT "
-                      + CLAIM_SELECT_COLUMNS
-                      + " FROM scheduler_job_queue FORCE INDEX (PRIMARY)"
-                      + " WHERE job_id IN ("
-                      + placeholders
-                      + ") AND status = 'PENDING'"
-                      + " AND scheduled_time <= NOW(3) AND "
-                      + typeSql
-                      + targetSql
-                      + tagSql
-                      + " FOR UPDATE SKIP LOCKED");
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT "
+                  + CLAIM_SELECT_COLUMNS
+                  + " FROM scheduler_job_queue FORCE INDEX (PRIMARY)"
+                  + " WHERE job_id IN ("
+                  + placeholders
+                  + ") AND status = 'PENDING'"
+                  + " AND scheduled_time <= NOW(3) AND "
+                  + typeSql
+                  + targetSql
+                  + tagSql
+                  + " FOR UPDATE SKIP LOCKED");
       parameter = 1;
       List<UUID> order = new ArrayList<>();
       for (Object id : ids) {
@@ -452,7 +452,7 @@ final class MysqlJobClaimOperations implements JobClaimStore {
           ORDER BY job_id ASC
           """
               .formatted(placeholders);
-      Query updateQuery = ctx.em().createNativeQuery(updateSql);
+      Query updateQuery = NativeQueries.create(ctx.em(), updateSql);
       int parameter = 1;
       updateQuery.setParameter(parameter++, nodeId);
       updateQuery.setParameter(parameter++, nowTs);
@@ -477,7 +477,7 @@ final class MysqlJobClaimOperations implements JobClaimStore {
           ORDER BY job_id ASC
           """
               .formatted(placeholders);
-      Query selectQuery = ctx.em().createNativeQuery(selectSql);
+      Query selectQuery = NativeQueries.create(ctx.em(), selectSql);
       parameter = 1;
       for (UUID id : jobIds) {
         selectQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));

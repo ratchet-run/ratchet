@@ -74,7 +74,8 @@ class SqlserverRcsiStartupIT {
                     .intValue());
             Object[] settings =
                 (Object[])
-                    em.createNativeQuery(SqlserverJobStoreImpl.STARTUP_PROBE_SQL).getSingleResult();
+                    em.createNativeQuery(SqlserverSqlDialectProvider.STARTUP_PROBE_SQL)
+                        .getSingleResult();
             assertEquals("read committed", settings[0]);
             assertEquals("off", settings[1]);
 

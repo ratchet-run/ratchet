@@ -42,6 +42,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.ResourceLimit;
@@ -408,7 +409,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public int deliverSignal(String signalKey, Serializable payload) {
-    return deliverSignalRaw(StringKeyNormalizer.required(signalKey, "signal key"), payload);
+    return deliverSignalRaw(KeyRule.SIGNAL_KEY.normalizeForLookup(signalKey), payload);
   }
 
   @Override
@@ -417,7 +418,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     if (decision == null) {
       throw new IllegalArgumentException("decision must not be null");
     }
-    return deliverSignalDecision(StringKeyNormalizer.required(signalKey, "signal key"), decision);
+    return deliverSignalDecision(KeyRule.SIGNAL_KEY.normalizeForLookup(signalKey), decision);
   }
 
   @Override

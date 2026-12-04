@@ -29,10 +29,11 @@ class RatchetJpaNativeFeatureTest {
     names.addAll(RatchetJpaModel.CONVERTER_CLASS_NAMES);
     names.addAll(RatchetJpaNativeFeature.EXTRA_MODEL_TYPES);
     for (var store : RatchetJpaNativeFeature.STORES) {
-      names.add(store.interfaceName());
-      names.add(store.implementationName());
+      names.add(store.providerName());
+      names.add("run.ratchet.store.sql.api.SqlJobStoreImpl");
       names.add(store.adapterName());
-      assertTrue(load(store.interfaceName()).isInterface());
+      assertTrue(load("run.ratchet.store.sql.api.SqlJobStore").isInterface());
+      assertNotNull(load(store.providerName()).getConstructor());
       assertNotNull(load(store.adapterName()).getDeclaredConstructor());
     }
     for (String name : names) assertNotNull(load(name), name);

@@ -8,6 +8,16 @@ description: Entity/document model, JobStore SPI composition, UUIDv7 identifiers
 
 Ratchet persists all job state in the selected store backend. SQL stores use JPA entities and DDL-backed tables; the MongoDB store maps the same model to documents and collections. The shared persistence layer is built around a composable SPI interface, UUIDv7 identifiers, and dialect-specific constraint detection where the backend needs it.
 
+## Job creation timestamps
+
+The SQL stores persist job creation time to microsecond precision. For ordinary submissions
+through the job builder, the store assigns that time. Direct callers of `JobCrudStore.create`
+can read the stored time from the returned entity.
+
+If a direct store caller sets `JobEntity.createdAt`, PostgreSQL and SQL Server retain the
+supplied time at database precision. MySQL and Oracle assign the write time. These rules also
+apply to rows written by `JobBulkStore.bulkInsert`. Date filters use the stored value.
+
 ## Whitespace in keys
 
 Ratchet strips surrounding whitespace from node IDs, lock names and owners, execution targets and
@@ -25,6 +35,19 @@ Business keys, idempotency keys, partition keys, resource names and configured n
 their width in Java. Existing tag, lock, signal and execution-target inputs can reach the store
 with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
 character set and column width settings.
+
+New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
+a tab or newline at either end. Other surrounding Unicode whitespace is still stripped. To
+deliver a signal to an existing wait that contains a control character, use its original key
+with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
+preserves embedded control characters in historical keys.
+
+New node IDs also reject ISO control characters. Set a control-free ID before upgrading a
+node whose configured ID contains one, including when a custom provider supplies the ID.
+The new ID registers a separate node. Orphan recovery can read the old heartbeat, release
+its holds and clean up that node when its grace period expires. In a rolling deployment,
+listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
+a blank configuration property supplies no explicit ID and the default provider generates one.
 
 ### Check the stopped database before migration
 

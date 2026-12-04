@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.sqlserver;
 
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobCrudStoreContract;
@@ -22,6 +23,11 @@ import run.ratchet.tck.store.AbstractJobCrudStoreContract;
 class SqlserverJobCrudStoreContractTest extends AbstractJobCrudStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void createRollsBackOnTransientTimestampReadFailure() {
+    assertCreateRollsBackOnTransientTimestampReadFailure(fixture);
+  }
 
   @Override
   public JobStore store() {

@@ -105,6 +105,7 @@ import run.ratchet.api.SignalDecision;
 import run.ratchet.api.event.JobCallbackFailedEvent;
 import run.ratchet.api.event.JobCompletedEvent;
 import run.ratchet.api.event.JobDlqEvent;
+import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
@@ -117,6 +118,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.api.exception.SignalOutcomeHydrationException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
+import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
 import run.ratchet.ri.core.JBossLoggingJobLogger;
@@ -163,6 +165,7 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.tck.api.ManualScheduler;
 
 @ExtendWith(MockitoExtension.class)
 class JobTaskTest {
@@ -6123,6 +6126,8 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     job.setResourceName("gpu");
     initJobTaskWithDefaultStubs(job);
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
     when(resourcePermitService.tryAcquire("gpu", JOB_UUID, 0L, "node-1"))
@@ -6142,6 +6147,9 @@ class JobTaskTest {
         .thenReturn(true);
 
     jobTask.call();
+
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    Assertions.assertTrue(waitedMs >= 20 && waitedMs <= 100, "one permit backoff: " + waitedMs);
 
     verify(resourcePermitService, times(2)).tryAcquire("gpu", JOB_UUID, 0L, "node-1");
     verify(resilienceStrategy).execute(anyString(), any(), any(Callable.class));
@@ -6901,6 +6909,8 @@ class JobTaskTest {
   @Test
   void reschedule_refusedHandoffKeepsWorkerUntilWriteSucceeds() throws Exception {
     prepareClaimReschedule();
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     doThrow(new RatchetTransientStoreException("unavailable"))
         .doThrow(new RatchetTransientStoreException("unavailable"))
         .doThrow(new RatchetTransientStoreException("unavailable"))
@@ -6912,6 +6922,9 @@ class JobTaskTest {
         .when(jobStore)
         .releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
     invokeClaimReschedule();
+    long waitedMs = TimeUnit.NANOSECONDS.toMillis(scheduler.nanoTime());
+    Assertions.assertTrue(
+        waitedMs >= 5_040 && waitedMs <= 5_200, "two quick backoffs and one fallback: " + waitedMs);
     verify(jobStore, times(4)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
     verify(claimReschedules)
         .handOff(
@@ -7104,6 +7117,8 @@ class JobTaskTest {
   private JobAttemptControl assertNoChargeRescheduleRetries(
       boolean superseded, boolean circuitOpen, boolean exhausted) throws Exception {
     jobTask = newJobTaskWithTimeoutHandler(null);
+    ManualScheduler scheduler = new ManualScheduler(FIXED_NOW);
+    jobTask.setRetrySleeper(scheduler::sleep);
     JobEntity job = createTestJob();
     job.setResourceName("gpu");
     job.setBusinessKey("held-key");
@@ -7140,6 +7155,7 @@ class JobTaskTest {
               any(), anyLong(), anyString(), any(), anyInt(), any(), any(), any(), any()))
           .thenReturn(true);
     jobTask.call();
+    Assertions.assertTrue(scheduler.nanoTime() >= Duration.ofMillis(20).toNanos());
 
     String reason =
         circuitOpen
@@ -9048,12 +9064,21 @@ class JobTaskTest {
   @ValueSource(booleans = {false, true})
   void cooperativeTimeoutRecoversAfterWorkerExitsWithoutChargingTwice(boolean cancelWins)
       throws Exception {
-    jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler());
+    var events = mock(InternalEventPublisher.class);
+    var timeoutPolicy = mock(RetryPolicy.class);
+    when(timeoutPolicy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true, false);
+    when(timeoutPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(13));
+    jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler(timeoutPolicy, events));
     JobEntity job = cancelScenario(cancelWins);
     JobAttemptControl attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
-    failBody(() -> new CancellationRequestedException("grace stop"));
+    // IllegalArgumentException is normally non-retryable. A qualifying cooperative stop is
+    // classified with the watchdog's TimeoutException, even when the body wraps it.
+    failBody(
+        () ->
+            new IllegalArgumentException(
+                "body wrapper", new CancellationRequestedException("grace stop")));
     recordOutcomeRetries();
     var row = storedRow(JobStatus.RUNNING);
     AtomicInteger cancelReads = new AtomicInteger();
@@ -9099,6 +9124,19 @@ class JobTaskTest {
     }
     Assertions.assertEquals(cancelWins ? JobStatus.CANCELED : JobStatus.PENDING, row.getStatus());
     verify(jobStore).incrementRetryAttempt(JOB_UUID, 7L, 0);
+    verify(validationFacade).shouldNotRetry(any(TimeoutException.class));
+    verify(timeoutPolicy).shouldRetry(eq(1), any(TimeoutException.class));
+    verify(timeoutPolicy).getDelay(1);
+    verify(jobStore, times(3))
+        .scheduleJobRetry(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(13)), eq(1), eq(7L));
+    if (cancelWins) {
+      verify(events, never()).publish(any());
+    } else {
+      InOrder order = inOrder(events);
+      order.verify(events).publish(any(JobExecutionTimedOutEvent.class));
+      order.verify(events).publish(any(JobRetryingEvent.class));
+      order.verifyNoMoreInteractions();
+    }
     Assertions.assertEquals(3, writes.get());
     Assertions.assertTrue(outcomePending.isEmpty());
   }
@@ -10428,14 +10466,19 @@ class JobTaskTest {
   }
 
   /** A real timeout handler over the store mock, whose transition wrapper runs the transition. */
-  @SuppressWarnings("unchecked")
   private JobTimeoutHandler realTimeoutHandler() {
+    return realTimeoutHandler(new DefaultRetryPolicy(), null);
+  }
+
+  @SuppressWarnings("unchecked")
+  private JobTimeoutHandler realTimeoutHandler(RetryPolicy policy, InternalEventPublisher events) {
     lenient()
         .when(lifecycleFacade.handleTimeoutTransition(any(), anyBoolean(), any(Supplier.class)))
         .thenAnswer(
             invocation ->
                 ((Optional<?>) invocation.getArgument(2, Supplier.class).get()).isPresent());
     return new JobTimeoutHandler(
+        action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION,
         jobStore,
         jobStore,
         jobStore,
@@ -10443,10 +10486,18 @@ class JobTaskTest {
         80,
         60L,
         FIXED_CLOCK,
+        events,
+        null,
+        null,
+        JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE,
+        0L,
         null,
         null,
         null,
-        JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE);
+        120L,
+        false,
+        policy,
+        validationFacade::shouldNotRetry);
   }
 
   /** Records each saved execution's status at the moment it is saved. */
