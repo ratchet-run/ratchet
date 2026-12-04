@@ -185,11 +185,15 @@ final class PostgresqlJobWriteOperations {
     saveInsert(job, false, now);
     // Only a supplied sub-microsecond value needs the database's precision conversion.
     if (job.getCreatedAt().getNano() % 1_000 != 0) {
-      Object stored =
-          NativeQueries.create(ctx.em(), "SELECT created_at FROM scheduler_job WHERE job_id = ?")
-              .setParameter(1, job.getId())
-              .getSingleResult();
-      job.setCreatedAt(Objects.requireNonNull(RowValues.instantOrNull(stored)));
+      try {
+        Object stored =
+            NativeQueries.create(ctx.em(), "SELECT created_at FROM scheduler_job WHERE job_id = ?")
+                .setParameter(1, job.getId())
+                .getSingleResult();
+        job.setCreatedAt(Objects.requireNonNull(RowValues.instantOrNull(stored)));
+      } catch (RuntimeException e) {
+        throw ctx.translateTransientStoreException("read job creation time", e);
+      }
     }
     return job;
   }
