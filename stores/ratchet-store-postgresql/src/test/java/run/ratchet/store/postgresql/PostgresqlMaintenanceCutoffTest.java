@@ -13,21 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.oracle;
+package run.ratchet.store.postgresql;
 
-import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
-import run.ratchet.store.spi.RatchetEntityManagerProvider;
+import run.ratchet.tck.store.JpaContainerFixture;
+import run.ratchet.tck.store.sql.AbstractSqlMaintenanceCutoffTest;
 
-/** Default Oracle EntityManager provider using the deployment's unnamed persistence context. */
-@ApplicationScoped
-class OracleEntityManagerProvider implements RatchetEntityManagerProvider {
+class PostgresqlMaintenanceCutoffTest extends AbstractSqlMaintenanceCutoffTest {
 
-  @PersistenceContext private EntityManager em;
+  private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
 
   @Override
-  public EntityManager getEntityManager() {
-    return em;
+  protected JpaContainerFixture fixture() {
+    return fixture;
   }
 }

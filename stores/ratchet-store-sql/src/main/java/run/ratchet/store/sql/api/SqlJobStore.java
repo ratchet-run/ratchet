@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.mysql;
+package run.ratchet.store.sql.api;
 
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
@@ -32,18 +32,8 @@ import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
-/**
- * Public MySQL-specific store type.
- *
- * <p>The CDI implementation is package-private; consumers can inject this interface without
- * exposing the concrete store as an extension point.
- *
- * <p>The MySQL store advertises every optional capability, so this type extends the mandatory
- * {@link JobStore} core plus all capability interfaces. Listing them explicitly (rather than
- * relying on transitive inheritance) keeps each capability in the bean's CDI type closure so {@code
- * Instance<CapabilityType>} resolves against this store.
- */
-public interface MysqlJobStore
+/** SQL store contract, including every capability supported by the four bundled SQL dialects. */
+public interface SqlJobStore
     extends JobStore,
         RecurringJobStore,
         BatchStore,

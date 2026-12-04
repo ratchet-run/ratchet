@@ -40,6 +40,9 @@ public interface JobCrudStore {
    * at the precision the store retains. Stores may assign their own creation time even when the
    * input entity supplies one.
    *
+   * <p>Create recurring masters through {@link RecurringJobStore#createRecurring}. A recurring
+   * master passed to this method is rejected before writing job data or reserving either key.
+   *
    * <p>The business-key reservation is written before the idempotency key and job rows. If the key
    * is already held, throws {@link BusinessKeyReservationConflictException} without writing
    * anything for the job and leaves the caller's transaction usable. A store must never throw that
@@ -50,6 +53,8 @@ public interface JobCrudStore {
    * business-key reservation made in this call and leave the caller's transaction usable.
    *
    * <p>Transaction attribute: {@code REQUIRED}.
+   *
+   * @throws IllegalArgumentException if the job has type {@code RECURRING}
    */
   JobEntity create(JobEntity job);
 

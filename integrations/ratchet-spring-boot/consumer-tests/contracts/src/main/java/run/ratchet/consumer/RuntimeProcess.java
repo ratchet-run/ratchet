@@ -79,10 +79,14 @@ public final class RuntimeProcess implements AutoCloseable {
   }
 
   public String post(String path) throws Exception {
+    return post(path, Duration.ofSeconds(20));
+  }
+
+  public String post(String path, Duration timeout) throws Exception {
     var response =
         http.send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(20))
+                .timeout(timeout)
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(),
             HttpResponse.BodyHandlers.ofString());

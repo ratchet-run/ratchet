@@ -32,6 +32,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
@@ -140,14 +141,14 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
       int boostInterval = ctx.priorityBoostIntervalMinutes();
       String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "q");
       Query selectQuery =
-          ctx.em()
-              .createNativeQuery(
-                  buildHydratedQueueSelectSql(
-                      PostgresqlJobRowMapper.hydrationSelect(),
-                      "q.job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')",
-                      tagSql,
-                      "q.scheduled_time",
-                      boostInterval));
+          NativeQueries.create(
+              ctx.em(),
+              buildHydratedQueueSelectSql(
+                  PostgresqlJobRowMapper.hydrationSelect(),
+                  "q.job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')",
+                  tagSql,
+                  "q.scheduled_time",
+                  boostInterval));
       int parameter = 1;
       parameter = JobClaimSqlSupport.bindTagFilter(selectQuery, tagFilter, parameter);
       if (boostInterval > 0) {
@@ -203,15 +204,15 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
           JobClaimSqlSupport.buildExecutionTargetFilterSql(
               executionTargetFilter, "execution_target");
       Query selectQuery =
-          ctx.em()
-              .createNativeQuery(
-                  buildQueueSelectSql(
-                      CLAIM_SELECT_COLUMNS,
-                      "job_type = ?",
-                      executionTargetSql,
-                      tagSql,
-                      "scheduled_time",
-                      boostInterval));
+          NativeQueries.create(
+              ctx.em(),
+              buildQueueSelectSql(
+                  CLAIM_SELECT_COLUMNS,
+                  "job_type = ?",
+                  executionTargetSql,
+                  tagSql,
+                  "scheduled_time",
+                  boostInterval));
       int parameter = 1;
       selectQuery.setParameter(parameter++, jobType.name());
       parameter =
@@ -290,7 +291,7 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
         WHERE job_id IN (%s) AND status = 'PENDING'
         """
             .formatted(placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     Timestamp nowTs = Timestamp.from(now);
     int p = 1;
     query.setParameter(p++, nodeId);

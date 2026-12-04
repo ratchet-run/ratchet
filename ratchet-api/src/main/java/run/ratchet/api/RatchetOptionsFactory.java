@@ -49,6 +49,7 @@ public final class RatchetOptionsFactory {
               + " (RATCHET_WORKER_DEFAULT_THREADING_MODE) instead.");
     }
     return RatchetOptions.builder()
+        .shutdownTimeout(config.get(RatchetConfigKeys.SHUTDOWN_TIMEOUT))
         .polling(
             polling ->
                 polling

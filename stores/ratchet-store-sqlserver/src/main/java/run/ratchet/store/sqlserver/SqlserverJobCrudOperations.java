@@ -29,12 +29,11 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
-import run.ratchet.store.spi.JobAnalyticsStore;
-import run.ratchet.store.spi.JobBulkStore;
-import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.util.JobWriteSupport;
 
-final class SqlserverJobCrudOperations implements JobCrudStore, JobBulkStore, JobAnalyticsStore {
+final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
 
   private final SqlserverJobReadOperations reads;
   private final SqlserverJobCountOperations counts;
@@ -57,6 +56,7 @@ final class SqlserverJobCrudOperations implements JobCrudStore, JobBulkStore, Jo
 
   @Override
   public JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     return writes.create(job);
   }
 
@@ -231,6 +231,7 @@ final class SqlserverJobCrudOperations implements JobCrudStore, JobBulkStore, Jo
 
   @Override
   public void bulkInsert(List<JobEntity> jobs) {
+    jobs.forEach(JobWriteSupport::requireOrdinaryJob);
     writes.bulkInsert(jobs);
   }
 
@@ -292,5 +293,23 @@ final class SqlserverJobCrudOperations implements JobCrudStore, JobBulkStore, Jo
   @Override
   public Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids) {
     return reads.findStatusesByIds(ids);
+  }
+
+  @Override
+  public Optional<JobEntity> findByIdForCompletion(UUID id) {
+    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
+    return findById(id);
+  }
+
+  @Override
+  public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
+    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
+    return findByIds(ids);
+  }
+
+  @Override
+  public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
+    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
+    return findDependants(parentJobId, limit, offset);
   }
 }

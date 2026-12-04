@@ -29,6 +29,7 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.RecurringJobDefinition;
 
 /** Shared, parameterized recurring-master predicates and pagination for SQL backends. */
@@ -57,7 +58,8 @@ public final class RecurringSqlQuery {
     String direction = filter.sortAscending() ? " ASC" : " DESC";
     Query query =
         bind(
-            em.createNativeQuery(
+            NativeQueries.create(
+                em,
                 "SELECT "
                     + columns
                     + " FROM scheduler_recurring_job r WHERE "
@@ -80,8 +82,8 @@ public final class RecurringSqlQuery {
     Parts parts = parts(filter, dialect, false);
     return ((Number)
             bind(
-                    em.createNativeQuery(
-                        "SELECT COUNT(*) FROM scheduler_recurring_job r WHERE " + parts.where),
+                    NativeQueries.create(
+                        em, "SELECT COUNT(*) FROM scheduler_recurring_job r WHERE " + parts.where),
                     parts,
                     uuid)
                 .getSingleResult())

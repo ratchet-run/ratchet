@@ -33,6 +33,7 @@ import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
@@ -132,6 +133,7 @@ final class OracleJobWriteOperations {
         assignIdIfMissing(job);
       }
 
+      ctx.flushBeforeNativeClear();
       // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
       executeBusinessKeyBulkInsert(jobs, nowTs);
       SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.ORACLE);
@@ -185,11 +187,11 @@ final class OracleJobWriteOperations {
         job.getStatus() != null && OracleJobRowMapper.isTerminalStatus(job.getStatus());
 
     try {
-      Query coldInsert = ctx.em().createNativeQuery(COLD_INSERT_SQL);
+      Query coldInsert = NativeQueries.create(ctx.em(), COLD_INSERT_SQL);
       bindColdInsert(coldInsert, job, nowTs);
       Query hotInsert = null;
       if (!bornTerminal && !recurring) {
-        hotInsert = ctx.em().createNativeQuery(HOT_INSERT_SQL);
+        hotInsert = NativeQueries.create(ctx.em(), HOT_INSERT_SQL);
         bindHotInsert(hotInsert, job, nowTs);
       }
       if (hasBkey && !bornTerminal) {
@@ -247,8 +249,7 @@ final class OracleJobWriteOperations {
           (idempotency_key, original_job_id, reserved_at)
         VALUES (?, ?, ?)
         """;
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, job.getIdempotencyKey())
             .setParameter(2, UuidRawConverter.toBytes(job.getId()))
             .setParameter(3, nowTs)
@@ -265,8 +266,7 @@ final class OracleJobWriteOperations {
             canceled_claim_seq = NULL, terminal_status = ?, terminal_error = ?, total_attempts = ?, terminated_at = ?
         WHERE job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, job.getStatus().name())
         .setParameter(2, job.getLastError())
         .setParameter(3, job.getAttempts())
@@ -283,7 +283,9 @@ final class OracleJobWriteOperations {
         """
         SELECT job_id FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, UuidRawConverter.toBytes(id)).getResultList();
+    NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, UuidRawConverter.toBytes(id))
+        .getResultList();
   }
 
   private void saveColdUpdate(JobEntity job) {
@@ -320,8 +322,7 @@ final class OracleJobWriteOperations {
         """;
     boolean active = JobEncryption.activeFor(job);
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, OracleJobRowMapper.paramsToJson(job, active))
             .setParameter(
                 2,
@@ -436,9 +437,8 @@ final class OracleJobWriteOperations {
       List<JobEntity> chunk =
           jobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, jobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindColdInsert(query, job, nowTs, parameter);
@@ -457,8 +457,8 @@ final class OracleJobWriteOperations {
       List<JobEntity> chunk =
           hotJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, hotJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindHotInsert(query, job, nowTs, parameter);
@@ -486,9 +486,8 @@ final class OracleJobWriteOperations {
       List<JobEntity> chunk =
           keyedJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, keyedJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = reservations.bindInsert(query, job, nowTs, parameter);
@@ -537,8 +536,7 @@ final class OracleJobWriteOperations {
         WHERE job_id = ? AND status = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(updateSql)
+        NativeQueries.create(ctx.em(), updateSql)
             .setParameter(1, incomingSched != null ? Timestamp.from(incomingSched) : null)
             .setParameter(2, UuidRawConverter.toBytes(id))
             .setParameter(3, storedStatus)
@@ -557,7 +555,9 @@ final class OracleJobWriteOperations {
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ?
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, UuidRawConverter.toBytes(id)).executeUpdate();
+    NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, UuidRawConverter.toBytes(id))
+        .executeUpdate();
   }
 
   private void updateHotLiveViaVersion(JobEntity incoming, int expectedVersion) {
@@ -573,8 +573,7 @@ final class OracleJobWriteOperations {
         WHERE job_id = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, status.name())
             .setParameter(
                 2,
@@ -606,8 +605,8 @@ final class OracleJobWriteOperations {
     UUID id = incoming.getId();
     // Read the authoritative sequence while the queue row is locked, before deleting it.
     List<?> sequences =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT claim_seq, status FROM scheduler_job_queue
                 WHERE job_id = ? AND version = ?
@@ -624,8 +623,8 @@ final class OracleJobWriteOperations {
     Long canceledClaimSeq =
         incoming.getStatus() == JobStatus.CANCELED && "RUNNING".equals(hot[1]) ? claimSeq : null;
     int deleted =
-        ctx.em()
-            .createNativeQuery("DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
+        NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
             .setParameter(1, UuidRawConverter.toBytes(id))
             .setParameter(2, expectedVersion)
             .executeUpdate();
@@ -644,8 +643,7 @@ final class OracleJobWriteOperations {
             terminated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
         WHERE job_id = ? AND terminal_status IS NULL
         """;
-    ctx.em()
-        .createNativeQuery(updateSql)
+    NativeQueries.create(ctx.em(), updateSql)
         .setParameter(1, incoming.getStatus().name())
         .setParameter(2, claimSeq)
         .setParameter(3, canceledClaimSeq)
@@ -673,8 +671,7 @@ final class OracleJobWriteOperations {
         FOR UPDATE
         """;
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(id))
             .getResultList();
     return rows.isEmpty() ? null : rows.get(0);

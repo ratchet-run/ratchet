@@ -53,6 +53,7 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 /** Real claim transactions must not fence concurrent enqueue at MySQL's default isolation. */
 class MysqlRepeatableReadClaimTest {
@@ -81,11 +82,9 @@ class MysqlRepeatableReadClaimTest {
     fixture.cleanupStore();
   }
 
-  private MysqlJobStoreImpl store(EntityManager em) {
+  private SqlJobStore store(EntityManager em) {
     var options = RatchetOptions.defaults();
-    var store = new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), options);
-    store.checkIsolationLevel();
-    return store;
+    return MysqlJobStoreFactory.create(em, options, mock(MetricsCollector.class));
   }
 
   @Test

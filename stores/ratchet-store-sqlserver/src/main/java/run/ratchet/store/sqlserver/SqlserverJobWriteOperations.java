@@ -34,6 +34,7 @@ import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -194,8 +195,7 @@ final class SqlserverJobWriteOperations {
     // Only a supplied sub-microsecond value needs the database's precision conversion.
     if (job.getCreatedAt().getNano() % 1_000 != 0) {
       Object stored =
-          ctx.em()
-              .createNativeQuery("SELECT created_at FROM scheduler_job WHERE job_id = ?")
+          NativeQueries.create(ctx.em(), "SELECT created_at FROM scheduler_job WHERE job_id = ?")
               .setParameter(1, UuidByteArrayConverter.toBytes(job.getId()))
               .getSingleResult();
       job.setCreatedAt(Objects.requireNonNull(RowValues.instantOrNull(stored)));
@@ -227,11 +227,11 @@ final class SqlserverJobWriteOperations {
         job.getStatus() != null && SqlserverJobRowMapper.isTerminalStatus(job.getStatus());
 
     try {
-      Query coldInsert = ctx.em().createNativeQuery(COLD_INSERT_SQL);
+      Query coldInsert = NativeQueries.create(ctx.em(), COLD_INSERT_SQL);
       bindColdInsert(coldInsert, job, nowTs);
       Query hotInsert = null;
       if (!bornTerminal && !recurring) {
-        hotInsert = ctx.em().createNativeQuery(HOT_INSERT_SQL);
+        hotInsert = NativeQueries.create(ctx.em(), HOT_INSERT_SQL);
         bindHotInsert(hotInsert, job, nowTs);
       }
       if (hasBkey && !bornTerminal) {
@@ -300,8 +300,7 @@ final class SqlserverJobWriteOperations {
         """;
     Number inserted =
         (Number)
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, job.getIdempotencyKey())
                 .setParameter(2, UuidByteArrayConverter.toBytes(job.getId()))
                 .setParameter(3, nowTs)
@@ -318,8 +317,7 @@ final class SqlserverJobWriteOperations {
             canceled_claim_seq = NULL, terminal_status = ?, terminal_error = ?, total_attempts = ?, terminated_at = ?
         WHERE job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, job.getStatus().name())
         .setParameter(2, job.getLastError())
         .setParameter(3, job.getAttempts())
@@ -413,9 +411,8 @@ final class SqlserverJobWriteOperations {
       List<JobEntity> chunk =
           jobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, jobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindColdInsert(query, job, nowTs, parameter);
@@ -437,8 +434,8 @@ final class SqlserverJobWriteOperations {
       List<JobEntity> chunk =
           hotJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, hotJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindHotInsert(query, job, nowTs, parameter);
@@ -476,7 +473,7 @@ final class SqlserverJobWriteOperations {
               ON c.job_id = v.job_id
           """
               .formatted(values);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (JobEntity job : chunk) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(job.getId()));
@@ -511,9 +508,8 @@ final class SqlserverJobWriteOperations {
       List<JobEntity> chunk =
           keyedJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, keyedJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = reservations.bindInsert(query, job, parameter);
@@ -534,8 +530,7 @@ final class SqlserverJobWriteOperations {
         """
         SELECT job_id FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK) WHERE job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(id))
         .getResultList();
   }
@@ -574,8 +569,7 @@ final class SqlserverJobWriteOperations {
         """;
     boolean active = JobEncryption.activeFor(job);
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, SqlserverJobRowMapper.paramsToJson(job, active))
             .setParameter(
                 2,
@@ -638,8 +632,7 @@ final class SqlserverJobWriteOperations {
         WHERE job_id = ? AND status = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(updateSql)
+        NativeQueries.create(ctx.em(), updateSql)
             .setParameter(1, incomingSched != null ? Timestamp.from(incomingSched) : null)
             .setParameter(2, UuidByteArrayConverter.toBytes(id))
             .setParameter(3, storedStatus)
@@ -662,8 +655,7 @@ final class SqlserverJobWriteOperations {
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name <> ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(id))
         .setParameter(2, resource)
         .executeUpdate();
@@ -676,8 +668,7 @@ final class SqlserverJobWriteOperations {
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(id))
         .executeUpdate();
   }
@@ -695,8 +686,7 @@ final class SqlserverJobWriteOperations {
         WHERE job_id = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, status.name())
             .setParameter(
                 2,
@@ -726,8 +716,8 @@ final class SqlserverJobWriteOperations {
     UUID id = incoming.getId();
     // Read the authoritative sequence while the queue row is locked, before deleting it.
     List<?> sequences =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT claim_seq, status FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK)
                 WHERE job_id = ? AND version = ?
@@ -743,8 +733,8 @@ final class SqlserverJobWriteOperations {
     Long canceledClaimSeq =
         incoming.getStatus() == JobStatus.CANCELED && "RUNNING".equals(hot[1]) ? claimSeq : null;
     int deleted =
-        ctx.em()
-            .createNativeQuery("DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
+        NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .setParameter(2, expectedVersion)
             .executeUpdate();
@@ -762,8 +752,7 @@ final class SqlserverJobWriteOperations {
             terminated_at = SYSUTCDATETIME()
         WHERE job_id = ? AND terminal_status IS NULL
         """;
-    ctx.em()
-        .createNativeQuery(updateSql)
+    NativeQueries.create(ctx.em(), updateSql)
         .setParameter(1, incoming.getStatus().name())
         .setParameter(2, claimSeq)
         .setParameter(3, canceledClaimSeq)
@@ -788,8 +777,7 @@ final class SqlserverJobWriteOperations {
         WHERE c.job_id = ?
         """;
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .getResultList();
     return rows.isEmpty() ? null : rows.get(0);

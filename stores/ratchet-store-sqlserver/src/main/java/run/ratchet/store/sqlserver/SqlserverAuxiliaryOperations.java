@@ -39,19 +39,18 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class SqlserverAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -129,14 +128,9 @@ final class SqlserverAuxiliaryOperations
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    // language=JPAQL
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts < :cutoff";
-    // ts is DATETIME2(6); floor the cutoff to microseconds so the boundary matches the column
-    // precision rather than mssql-jdbc's nanosecond-precision bind.
-    return ctx.em()
-        .createQuery(jpql)
-        .setParameter("cutoff", SqlserverTimestamps.floorMicros(cutoff))
-        .executeUpdate();
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
+    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
   }
 
   @Override
@@ -165,8 +159,7 @@ final class SqlserverAuxiliaryOperations
                   src.condition_expression, src.condition_priority, src.definition_order,
                   src.created_at);
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(condition.getId()))
         .setParameter(2, UuidByteArrayConverter.toBytes(condition.getParentJobId()))
         .setParameter(3, UuidByteArrayConverter.toBytes(condition.getChildJobId()))
@@ -218,8 +211,7 @@ final class SqlserverAuxiliaryOperations
   public void deleteConditionById(UUID id) {
     // language=SQL Server
     String sql = "DELETE FROM scheduler_workflow_condition WHERE id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(id))
         .executeUpdate();
   }
@@ -228,8 +220,7 @@ final class SqlserverAuxiliaryOperations
   public void deleteConditionsByParentJobId(UUID parentJobId) {
     // language=SQL Server
     String sql = "DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
         .executeUpdate();
   }
@@ -238,8 +229,7 @@ final class SqlserverAuxiliaryOperations
   public void deleteConditionsByChildJobId(UUID childJobId) {
     // language=SQL Server
     String sql = "DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(childJobId))
         .executeUpdate();
   }
@@ -265,7 +255,7 @@ final class SqlserverAuxiliaryOperations
           """;
       @SuppressWarnings("unchecked")
       List<Object> lockedLimits =
-          ctx.em().createNativeQuery(lockSql).setParameter(1, resource).getResultList();
+          NativeQueries.create(ctx.em(), lockSql).setParameter(1, resource).getResultList();
       if (lockedLimits.isEmpty()) {
         throw new ResourceNotConfiguredException(resource);
       }
@@ -273,8 +263,8 @@ final class SqlserverAuxiliaryOperations
       // Plain RCSI reads get a fresh statement snapshot after the resource lock.
       // language=SQL Server
       List<?> claims =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT q.status, q.claim_seq, q.priority, q.scheduled_time,
                          w.priority, w.wait_since, w.resource_name, q.picked_by
@@ -299,8 +289,8 @@ final class SqlserverAuxiliaryOperations
       int retryDelayMs = ((Number) limit[1]).intValue();
       // language=SQL Server
       int updated =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_resource_permit SET node_id = ?, acquired_at = SYSUTCDATETIME()
                   WHERE id = ?
@@ -336,8 +326,7 @@ final class SqlserverAuxiliaryOperations
             ) < max_concurrent
           """;
       int inserted =
-          ctx.em()
-              .createNativeQuery(insertSql)
+          NativeQueries.create(ctx.em(), insertSql)
               .setParameter(
                   1,
                   UuidByteArrayConverter.toBytes(
@@ -368,7 +357,8 @@ final class SqlserverAuxiliaryOperations
         """
         SELECT COUNT(*) FROM scheduler_resource_permit WHERE resource_name = ?
         """;
-    return ((Number) ctx.em().createNativeQuery(sql).setParameter(1, resource).getSingleResult())
+    return ((Number)
+            NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult())
         .intValue();
   }
 
@@ -388,8 +378,7 @@ final class SqlserverAuxiliaryOperations
         ORDER BY w.priority DESC, w.wait_since ASC, w.job_id ASC
         OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, resource)
         .setParameter(2, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(3, priority)
@@ -419,8 +408,7 @@ final class SqlserverAuxiliaryOperations
         WHERE job_id = ? AND status = 'RUNNING' AND claim_seq = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, paused ? "PAUSED" : "PENDING")
             .setParameter(2, paused ? "PENDING" : null)
             .setParameter(3, "Waiting for resource: " + resource)
@@ -441,8 +429,7 @@ final class SqlserverAuxiliaryOperations
         SELECT resource_name FROM scheduler_job WITH (UPDLOCK, READPAST, ROWLOCK) WHERE job_id = ?
         """;
     List<?> resources =
-        ctx.em()
-            .createNativeQuery(currentResource)
+        NativeQueries.create(ctx.em(), currentResource)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (resources.isEmpty() || !resource.equals(resources.get(0))) {
@@ -462,8 +449,7 @@ final class SqlserverAuxiliaryOperations
           WHERE job_id = ?
           """;
       renewed =
-          ctx.em()
-              .createNativeQuery(renew)
+          NativeQueries.create(ctx.em(), renew)
               .setParameter(1, (int) (leaseMillis % 1000))
               .setParameter(2, (int) (leaseMillis / 1000))
               .setParameter(3, resource)
@@ -482,8 +468,7 @@ final class SqlserverAuxiliaryOperations
             (job_id, resource_name, priority, wait_since, lease_until)
           VALUES (?, ?, ?, ?, DATEADD(MILLISECOND, ?, DATEADD(SECOND, ?, SYSUTCDATETIME())))
           """;
-      ctx.em()
-          .createNativeQuery(insert)
+      NativeQueries.create(ctx.em(), insert)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .setParameter(2, resource)
           .setParameter(3, claim[4] != null && resource.equals(claim[6]) ? claim[4] : claim[2])
@@ -501,8 +486,7 @@ final class SqlserverAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(2, resource)
         .executeUpdate();
@@ -517,7 +501,8 @@ final class SqlserverAuxiliaryOperations
           SELECT max_concurrent, retry_delay_ms FROM scheduler_resource_limit WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
           WHERE resource_name = ?
           """;
-      List<?> limits = ctx.em().createNativeQuery(lock).setParameter(1, resource).getResultList();
+      List<?> limits =
+          NativeQueries.create(ctx.em(), lock).setParameter(1, resource).getResultList();
       if (limits.isEmpty()) {
         return List.of();
       }
@@ -533,8 +518,7 @@ final class SqlserverAuxiliaryOperations
           OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
           """;
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(heads)
+          NativeQueries.create(ctx.em(), heads)
               .setParameter(1, resource)
               .setParameter(2, max)
               .getResultList();
@@ -566,8 +550,7 @@ final class SqlserverAuxiliaryOperations
             WHERE q.job_id = ? AND q.status = 'PENDING' AND q.scheduled_time = ?
               AND c.resource_name = ?
             """;
-        if (ctx.em()
-                .createNativeQuery(wake)
+        if (NativeQueries.create(ctx.em(), wake)
                 .setParameter(1, row[4])
                 .setParameter(
                     2, UuidByteArrayConverter.toBytes(SqlserverJobRowMapper.uuidOrNull(row[0])))
@@ -609,7 +592,7 @@ final class SqlserverAuxiliaryOperations
           """;
     }
     try {
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       if (after != null) {
         query.setParameter(1, after);
         query.setParameter(2, limit);
@@ -644,7 +627,7 @@ final class SqlserverAuxiliaryOperations
         ORDER BY w.job_id OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
         """;
     try {
-      List<?> ids = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+      List<?> ids = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
       int deleted = 0;
       // Fenced on the lease read above: a park that renewed the row after the read keeps it.
       for (Object value : ids) {
@@ -663,8 +646,7 @@ final class SqlserverAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND lease_until = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, jobId)
         .setParameter(2, leaseUntil)
         .executeUpdate();
@@ -678,8 +660,7 @@ final class SqlserverAuxiliaryOperations
           """
           DELETE FROM scheduler_resource_permit WHERE id = ? AND resource_name = ? AND job_id = ?
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(
               1,
               UuidByteArrayConverter.toBytes(ResourcePermitEntity.idFor(resource, jobId, claimSeq)))
@@ -696,8 +677,7 @@ final class SqlserverAuxiliaryOperations
     try {
       // language=SQL Server
       String sql = "DELETE FROM scheduler_resource_permit WHERE job_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -710,7 +690,8 @@ final class SqlserverAuxiliaryOperations
     try {
       // language=SQL Server
       String sql = "SELECT retry_delay_ms FROM scheduler_resource_limit WHERE resource_name = ?";
-      Object result = ctx.em().createNativeQuery(sql).setParameter(1, resource).getSingleResult();
+      Object result =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult();
       return ((Number) result).intValue();
     } catch (NoResultException e) {
       return ResourceLimitEntity.DEFAULT_RETRY_DELAY_MS;
@@ -729,7 +710,7 @@ final class SqlserverAuxiliaryOperations
           FROM scheduler_resource_limit WHERE resource_name = ?
           """;
       Object[] row =
-          (Object[]) ctx.em().createNativeQuery(sql).setParameter(1, name).getSingleResult();
+          (Object[]) NativeQueries.create(ctx.em(), sql).setParameter(1, name).getSingleResult();
       return Optional.of(mapResourceLimit(row));
     } catch (NoResultException e) {
       return Optional.empty();
@@ -747,7 +728,7 @@ final class SqlserverAuxiliaryOperations
           SELECT resource_name, max_concurrent, retry_delay_ms, description
           FROM scheduler_resource_limit
           """;
-      List<?> rows = ctx.em().createNativeQuery(sql).getResultList();
+      List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
       List<ResourceLimit> limits = new ArrayList<>(rows.size());
       for (Object row : rows) {
         limits.add(mapResourceLimit((Object[]) row));
@@ -787,8 +768,7 @@ final class SqlserverAuxiliaryOperations
             VALUES (src.resource_name, src.max_concurrent, src.retry_delay_ms, src.description,
                     SYSUTCDATETIME(), SYSUTCDATETIME());
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, name)
           .setParameter(2, maxConcurrent)
           .setParameter(3, retryDelayMs)
@@ -821,17 +801,19 @@ final class SqlserverAuxiliaryOperations
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
-      return ctx.em()
-          .createNativeQuery(
+      var bound = new ExclusiveMicrosecondCutoff(acquiredBefore);
+      return NativeQueries.create(
+              ctx.em(),
               """
               DELETE p FROM scheduler_resource_permit p
-              WHERE p.acquired_at < ? AND NOT EXISTS (
+              WHERE p.acquired_at %s ? AND NOT EXISTS (
                 SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
               AND NOT EXISTS (
                 SELECT 1 FROM scheduler_job_queue q
                 WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-              """)
-          .setParameter(1, SqlserverTimestamps.microTimestamp(acquiredBefore))
+              """
+                  .formatted(bound.operator()))
+          .setParameter(1, bound.timestamp())
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
@@ -849,7 +831,7 @@ final class SqlserverAuxiliaryOperations
           WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
         """
             .formatted(placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (String nodeId : staleNodeIds) {
       query.setParameter(parameter++, nodeId);
@@ -876,7 +858,7 @@ final class SqlserverAuxiliaryOperations
                condition_priority, definition_order, created_at
         FROM scheduler_workflow_condition
         """;
-    Query query = ctx.em().createNativeQuery(sqlPrefix + whereClause + " " + orderClause);
+    Query query = NativeQueries.create(ctx.em(), sqlPrefix + whereClause + " " + orderClause);
     for (int i = 0; i < params.size(); i++) {
       query.setParameter(i + 1, params.get(i));
     }
@@ -884,5 +866,11 @@ final class SqlserverAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(SqlserverAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
+    return findConditionsByParentJobId(parentJobId);
   }
 }
