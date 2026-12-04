@@ -20,17 +20,23 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.jboss.logging.Logger;
 import run.ratchet.store.internal.NativeQueries;
 
 /** Checks persisted key spellings offline on 0.5.0 and once at startup after migration. */
 public final class SqlStoredKeyCheck {
+  private static final Logger log = Logger.getLogger(SqlStoredKeyCheck.class);
+
   private SqlStoredKeyCheck() {}
 
   public enum Dialect {
@@ -175,9 +181,64 @@ public final class SqlStoredKeyCheck {
     return "'" + HexFormat.of().withUpperCase().formatHex(s.getBytes(StandardCharsets.UTF_8)) + "'";
   }
 
+  private static void scanTagOwners(
+      Connection connection, BiConsumer<TagStripReport.Owner, List<String>> receiver)
+      throws SQLException {
+    // The tag table has a polymorphic owner. Retain orphan and ambiguous owner IDs in the report.
+    Object after = null;
+    Object end;
+    while ((end = JobTagMigration.lastOwnerInPage(connection, after)) != null) {
+      scanTagPage(connection, after, end, receiver);
+      after = end;
+    }
+  }
+
+  private static void scanTagPage(
+      Connection connection,
+      Object after,
+      Object end,
+      BiConsumer<TagStripReport.Owner, List<String>> receiver)
+      throws SQLException {
+    String sql =
+        """
+        SELECT t.job_id, t.tag, j.job_id, r.id
+        FROM scheduler_job_tag t
+        LEFT JOIN scheduler_job j ON j.job_id = t.job_id
+        LEFT JOIN scheduler_recurring_job r ON r.id = t.job_id
+        WHERE t.job_id <= ?
+        """
+            + (after == null ? "" : " AND t.job_id > ?")
+            + " ORDER BY t.job_id";
+    try (var statement = connection.prepareStatement(sql)) {
+      statement.setObject(1, end);
+      if (after != null) statement.setObject(2, after);
+      try (var rows = statement.executeQuery()) {
+        TagStripReport.Owner current = null;
+        var tags = new ArrayList<String>();
+        while (rows.next()) {
+          Object rawId = rows.getObject(1);
+          String id =
+              rawId instanceof byte[] bytes ? HexFormat.of().formatHex(bytes) : rawId.toString();
+          boolean job = rows.getObject(3) != null;
+          boolean master = rows.getObject(4) != null;
+          String kind = master ? (job ? "job+master" : "master") : (job ? "job" : "unknown");
+          var owner = new TagStripReport.Owner(kind, id, master);
+          if (current != null && !owner.equals(current)) {
+            receiver.accept(current, tags);
+            tags.clear();
+          }
+          current = owner;
+          tags.add(rows.getString(2));
+        }
+        if (current != null) receiver.accept(current, tags);
+      }
+    }
+  }
+
   /** CLI for the stopped 0.5.0 database. Uses the JDBC driver on the application's classpath. */
   public static void main(String[] args) throws SQLException {
-    if (args.length != 1)
+    boolean tagReport = args.length >= 2 && "--tag-report".equals(args[1]);
+    if (args.length != 1 && !tagReport)
       throw new IllegalArgumentException("Supply mysql, oracle, postgresql, or sqlserver");
     var properties = new Properties();
     if (System.getenv("RATCHET_PREFLIGHT_USER") != null)
@@ -186,7 +247,16 @@ public final class SqlStoredKeyCheck {
       properties.setProperty("password", System.getenv("RATCHET_PREFLIGHT_PASSWORD"));
     try (var c =
         DriverManager.getConnection(System.getenv("RATCHET_PREFLIGHT_JDBC_URL"), properties)) {
-      validatePreviousRelease(c, Dialect.valueOf(args[0].toUpperCase(Locale.ROOT)));
+      var dialect = Dialect.valueOf(args[0].toUpperCase(Locale.ROOT));
+      if (tagReport) {
+        if (TagStripReport.<SQLException>inspect(
+            (receiver, malformed) -> scanTagOwners(c, receiver),
+            Arrays.copyOfRange(args, 2, args.length),
+            TagStripReport.logRecords(log)))
+          throw new IllegalStateException("Tag preflight requires operator review");
+        return;
+      }
+      validatePreviousRelease(c, dialect);
     }
     System.out.println("0.5.0 stored keys passed the whitespace check.");
   }
