@@ -34,6 +34,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
@@ -131,7 +132,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
             + targetSql
             + tagSql
             + " FOR UPDATE SKIP LOCKED";
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       query.setParameter(parameter++, UuidRawConverter.toBytes(id));
@@ -213,15 +214,15 @@ final class OracleJobClaimOperations implements JobClaimStore {
     int boostInterval = ctx.priorityBoostIntervalMinutes();
     String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "scheduler_job_queue");
     var query =
-        ctx.em()
-            .createNativeQuery(
-                buildClaimSql(
-                    CLAIM_SELECT_COLUMNS,
-                    EXECUTABLE_JOB_TYPE_FILTER,
-                    "",
-                    tagSql,
-                    "scheduled_time",
-                    boostInterval));
+        NativeQueries.create(
+            ctx.em(),
+            buildClaimSql(
+                CLAIM_SELECT_COLUMNS,
+                EXECUTABLE_JOB_TYPE_FILTER,
+                "",
+                tagSql,
+                "scheduled_time",
+                boostInterval));
     int parameter = 1;
     parameter = JobClaimSqlSupport.bindTagFilter(query, tagFilter, parameter);
     if (boostInterval > 0) {
@@ -252,15 +253,15 @@ final class OracleJobClaimOperations implements JobClaimStore {
           JobClaimSqlSupport.buildExecutionTargetFilterSql(
               executionTargetFilter, "execution_target");
       var query =
-          ctx.em()
-              .createNativeQuery(
-                  buildClaimSql(
-                      CLAIM_SELECT_COLUMNS,
-                      "job_type = ?",
-                      executionTargetSql,
-                      tagSql,
-                      "scheduled_time",
-                      boostInterval));
+          NativeQueries.create(
+              ctx.em(),
+              buildClaimSql(
+                  CLAIM_SELECT_COLUMNS,
+                  "job_type = ?",
+                  executionTargetSql,
+                  tagSql,
+                  "scheduled_time",
+                  boostInterval));
       int parameter = 1;
       query.setParameter(parameter++, jobType.name());
       parameter =
@@ -482,7 +483,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
           WHERE job_id IN (%s) AND status = 'PENDING'
           """
               .formatted(placeholders);
-      Query updateQuery = ctx.em().createNativeQuery(updateSql);
+      Query updateQuery = NativeQueries.create(ctx.em(), updateSql);
       int parameter = 1;
       updateQuery.setParameter(parameter++, nodeId);
       updateQuery.setParameter(parameter++, nowTs);
@@ -507,7 +508,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
           ORDER BY job_id ASC
           """
               .formatted(placeholders);
-      Query selectQuery = ctx.em().createNativeQuery(selectSql);
+      Query selectQuery = NativeQueries.create(ctx.em(), selectSql);
       parameter = 1;
       for (UUID id : jobIds) {
         selectQuery.setParameter(parameter++, UuidRawConverter.toBytes(id));

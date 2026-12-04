@@ -38,6 +38,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
@@ -305,7 +306,7 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
               + " OFFSET 0 ROWS FETCH NEXT "
               + Math.min(limit, MAX_IN_CLAUSE)
               + " ROWS ONLY";
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(OracleJobRowMapper::uuidOrNull).toList();
@@ -340,7 +341,7 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
                 + " ROWS ONLY";
       }
 
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -388,7 +389,7 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
         // language=Oracle
         sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
       }
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {

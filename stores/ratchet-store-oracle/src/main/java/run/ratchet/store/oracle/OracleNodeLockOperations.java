@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlOperations;
 
 final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
@@ -66,8 +67,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
             AND (expires_at < CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP) OR owner_node = ?)
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, nodeId)
               .setParameter(2, ttlMicros)
               .setParameter(3, name)
@@ -89,8 +89,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
           VALUES (?, ?, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP) + NUMTODSINTERVAL(? / 1000000, 'SECOND'))
           """;
       int inserted =
-          ctx.em()
-              .createNativeQuery(insertSql)
+          NativeQueries.create(ctx.em(), insertSql)
               .setParameter(1, name)
               .setParameter(2, nodeId)
               .setParameter(3, ttlMicros)
@@ -108,7 +107,10 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
       Objects.requireNonNull(nodeId, "nodeId");
       // language=Oracle
       String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, name).setParameter(2, nodeId).executeUpdate();
+      NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, name)
+          .setParameter(2, nodeId)
+          .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("unlock", e);
     }
@@ -127,8 +129,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
           WHERE lock_name = ? AND owner_node = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, durationMicros(extension))
               .setParameter(2, name)
               .setParameter(3, nodeId)
@@ -153,8 +154,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
           WHEN NOT MATCHED THEN INSERT (node_id, heartbeat_ts, started_at)
             VALUES (s.node_id, s.heartbeat_ts, s.started_at)
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, tsTs)
           .setParameter(3, tsTs)
@@ -179,8 +179,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=Oracle
       String sql = "SELECT * FROM scheduler_node WHERE heartbeat_ts < ? FETCH FIRST ? ROWS ONLY";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
           .setParameter(2, MAX_INACTIVE_NODES)
           .getResultList();
@@ -200,8 +199,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
       String sql =
           "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC"
               + " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, limit)
           .getResultList();
     } catch (RuntimeException e) {
@@ -214,8 +212,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=Oracle
       String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -240,7 +237,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
           """
               + placeholders
               + ")";
-      var heldQuery = ctx.em().createNativeQuery(heldSql);
+      var heldQuery = NativeQueries.create(ctx.em(), heldSql);
       int parameter = 1;
       for (String nodeId : remaining) {
         heldQuery.setParameter(parameter++, nodeId);
@@ -254,7 +251,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
       placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
       // language=Oracle
       String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
-      var query = ctx.em().createNativeQuery(sql);
+      var query = NativeQueries.create(ctx.em(), sql);
       parameter = 1;
       for (String nodeId : remaining) {
         query.setParameter(parameter++, nodeId);
@@ -281,7 +278,7 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
           FROM (SELECT CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
                        - TIMESTAMP '1970-01-01 00:00:00' AS d FROM dual)
           """;
-      Object epochMillis = ctx.em().createNativeQuery(sql).getSingleResult();
+      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
       if (epochMillis instanceof Number n) {
         return Instant.ofEpochMilli(n.longValue());
       }

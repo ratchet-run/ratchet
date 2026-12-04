@@ -22,6 +22,7 @@ import java.util.Locale;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.IsolationCheckFailedException;
 
 /**
@@ -127,7 +128,7 @@ public final class IsolationCheck {
     Exception lastFailure = null;
     for (String query : queries) {
       try {
-        Object result = em.createNativeQuery(query).getSingleResult();
+        Object result = NativeQueries.create(em, query).getSingleResult();
         actual = result != null ? result.toString() : null;
         if (actual != null) {
           break;

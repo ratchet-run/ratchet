@@ -46,6 +46,7 @@ class OracleBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
+                        case "setHint" -> proxy;
                         case "setParameter" -> {
                           if (args[0].equals(3)) cursors.add(args[1]);
                           yield proxy;
@@ -70,7 +71,7 @@ class OracleBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
-                        case "setParameter" -> proxy;
+                        case "setHint", "setParameter" -> proxy;
                         case "executeUpdate" -> 1;
                         default -> throw new UnsupportedOperationException(method.getName());
                       });
@@ -81,7 +82,7 @@ class OracleBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
-                        case "setParameter" -> proxy;
+                        case "setHint", "setParameter" -> proxy;
                         case "getResultList" ->
                             List.of(operation.equals("pause") ? "PAUSED" : "PENDING");
                         default -> throw new UnsupportedOperationException(method.getName());
@@ -108,6 +109,7 @@ class OracleBatchOperationsTest {
                                 Query.class.getClassLoader(),
                                 new Class<?>[] {Query.class},
                                 (p, m, a) -> {
+                                  if (m.getName().equals("setHint")) return p;
                                   if (m.getName().equals("setParameter")) {
                                     if (a[0].equals(1)) assertEquals(3, a[1]);
                                     return p;

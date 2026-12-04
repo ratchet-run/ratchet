@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
@@ -68,8 +69,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?)
         """;
     int inserted =
-        ctx.em()
-            .createNativeQuery(insertSql)
+        NativeQueries.create(ctx.em(), insertSql)
             .setParameter(1, encodedJobId)
             .setParameter(2, key)
             .setParameter(3, value)
@@ -85,8 +85,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         WHERE job_id = ? AND property_key = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(updateSql)
+        NativeQueries.create(ctx.em(), updateSql)
             .setParameter(1, value)
             .setParameter(2, encodedJobId)
             .setParameter(3, key)
@@ -109,8 +108,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .setParameter(2, key)
             .getResultList();
@@ -135,8 +133,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .setParameter(2, escapeLike(prefix) + "%")
             .getResultList();
@@ -163,8 +160,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .getResultList();
@@ -204,8 +200,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?, ?, ?, 0, ?)
         """;
     try {
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidRawConverter.toBytes(jobId))
           .setParameter(2, namespace)
           .setParameter(3, stored)
@@ -246,8 +241,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -280,8 +274,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -303,8 +296,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         """;
     try {
       int inserted =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .setParameter(3, active)
@@ -318,8 +310,8 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
       }
       // Bind the CLOB only in plain UPDATE SET. The guarded insert and payload update share
       // the caller's REQUIRED transaction, so the empty locator is never published separately.
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_job_extension_state SET state = ?
               WHERE job_id = ? AND namespace = ?
@@ -362,8 +354,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
           """;
       try {
         int inserted =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, UuidRawConverter.toBytes(jobId))
                 .setParameter(2, namespace)
                 .setParameter(3, active)
@@ -379,8 +370,8 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         }
         // Bind the CLOB only in plain UPDATE SET. The guarded insert and payload update share
         // the caller's REQUIRED transaction, so the empty locator is never published separately.
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 UPDATE scheduler_job_extension_state SET state = ?
                 WHERE job_id = ? AND namespace = ?
@@ -428,8 +419,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
                         WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -453,8 +443,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -480,8 +469,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));

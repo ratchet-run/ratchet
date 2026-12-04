@@ -25,6 +25,7 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.ClaimFence;
 
 /*
@@ -104,7 +105,7 @@ final class PostgresqlJobTerminalOperations {
         """
             .formatted(
                 error == null ? "" : "last_error = ?, ", expected == null ? "" : " AND status = ?");
-    Query update = ctx.em().createNativeQuery(sql).setParameter(1, status.name());
+    Query update = NativeQueries.create(ctx.em(), sql).setParameter(1, status.name());
     int jobIdParameter = 2;
     if (error != null) {
       update.setParameter(2, error);
@@ -136,7 +137,7 @@ final class PostgresqlJobTerminalOperations {
           try {
             Query query =
                 ClaimFence.bind(
-                    ctx.em().createNativeQuery(sql), expectedClaimSeq, expectedAttempts, 2);
+                    NativeQueries.create(ctx.em(), sql), expectedClaimSeq, expectedAttempts, 2);
             Object result = query.setParameter(1, id).getSingleResult();
             return ((Number) result).intValue();
           } catch (NoResultException e) {
@@ -261,7 +262,7 @@ final class PostgresqlJobTerminalOperations {
       int attempts,
       @Nullable Long expectedClaimSeq,
       @Nullable Integer waitingVersion) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     if (waitingVersion != null) {
       return query
           .setParameter(3, attempts)
@@ -285,7 +286,7 @@ final class PostgresqlJobTerminalOperations {
         FOR UPDATE
         """;
     try {
-      List<?> parents = ctx.em().createNativeQuery(sql).setParameter(1, id).getResultList();
+      List<?> parents = NativeQueries.create(ctx.em(), sql).setParameter(1, id).getResultList();
       return !parents.isEmpty() && "PAUSED".equals(parents.get(0));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("read retry batch status", e);
@@ -321,8 +322,7 @@ final class PostgresqlJobTerminalOperations {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(gateSql)
+        NativeQueries.create(ctx.em(), gateSql)
             .setParameter(1, id)
             .setParameter(2, expected.name())
             .getResultList();
@@ -354,8 +354,8 @@ final class PostgresqlJobTerminalOperations {
           try {
             // Lock the queue row before the job row, the order of cancelRunningJob, the terminal
             // writes, delete and save.
-            if (ctx.em()
-                .createNativeQuery("SELECT 1 FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE")
+            if (NativeQueries.create(
+                    ctx.em(), "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE")
                 .setParameter(1, id)
                 .getResultList()
                 .isEmpty()) {
@@ -384,7 +384,8 @@ final class PostgresqlJobTerminalOperations {
           FOR UPDATE
           """;
       @SuppressWarnings("unchecked")
-      List<Object> rows = ctx.em().createNativeQuery(selectSql).setParameter(1, id).getResultList();
+      List<Object> rows =
+          NativeQueries.create(ctx.em(), selectSql).setParameter(1, id).getResultList();
       if (rows.isEmpty()) {
         return false;
       }
@@ -434,19 +435,20 @@ final class PostgresqlJobTerminalOperations {
             AND q.status IN ('PENDING','RUNNING','PAUSED','WAITING')
           """;
       int coldUpdated =
-          ctx.em().createNativeQuery(updateColdSql).setParameter(1, id).executeUpdate();
+          NativeQueries.create(ctx.em(), updateColdSql).setParameter(1, id).executeUpdate();
       if (coldUpdated == 0) {
         return false;
       }
-      int hotDeleted = ctx.em().createNativeQuery(deleteHotSql).setParameter(1, id).executeUpdate();
+      int hotDeleted =
+          NativeQueries.create(ctx.em(), deleteHotSql).setParameter(1, id).executeUpdate();
       if (hotDeleted == 0) {
         throw new IllegalStateException(
             "cancel updated cold row but did not remove hot row for job " + id);
       }
 
       var batchRows =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   "SELECT depends_on FROM scheduler_job WHERE job_id = ? AND job_type ="
                       + " 'BATCH_CHILD'")
               .setParameter(1, id)
@@ -479,7 +481,7 @@ final class PostgresqlJobTerminalOperations {
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em().createNativeQuery(selectSql).setParameter(1, id).getResultList();
+          NativeQueries.create(ctx.em(), selectSql).setParameter(1, id).getResultList();
       if (rows.isEmpty()) {
         return false;
       }
@@ -515,7 +517,7 @@ final class PostgresqlJobTerminalOperations {
               total_attempts = NULL, terminated_at = NULL
           WHERE job_id = ? AND terminal_status = 'FAILED'
           """;
-      ctx.em().createNativeQuery(clearTerminalSql).setParameter(1, id).executeUpdate();
+      NativeQueries.create(ctx.em(), clearTerminalSql).setParameter(1, id).executeUpdate();
 
       // language=PostgreSQL
       String insertHotSql =
@@ -526,8 +528,7 @@ final class PostgresqlJobTerminalOperations {
           VALUES (?, 'PENDING', ?, ?, statement_timestamp(), ?, ?, ?, 0, 0,
                   statement_timestamp(), ?, ?)
           """;
-      ctx.em()
-          .createNativeQuery(insertHotSql)
+      NativeQueries.create(ctx.em(), insertHotSql)
           .setParameter(1, id)
           .setParameter(2, jobType)
           .setParameter(3, priority)
@@ -646,8 +647,8 @@ final class PostgresqlJobTerminalOperations {
 
   private boolean lockOpenRetryBatch(UUID batchId) {
     List<?> parents =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT status FROM scheduler_job_queue
                 WHERE job_id = ? FOR UPDATE
@@ -662,7 +663,7 @@ final class PostgresqlJobTerminalOperations {
         SELECT completion_processed FROM scheduler_batch
         WHERE batch_id = ? FOR UPDATE
         """;
-    List<?> rows = ctx.em().createNativeQuery(sql).setParameter(1, batchId).getResultList();
+    List<?> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).getResultList();
     if (rows.isEmpty()) {
       return false;
     }
@@ -674,8 +675,8 @@ final class PostgresqlJobTerminalOperations {
   private void pauseRetriedChildren(UUID batchId, List<UUID> ids) {
     // The reset already owns these child hot rows and has locked the parent and batch.
     List<?> parents =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT status FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
                 """)
@@ -702,7 +703,7 @@ final class PostgresqlJobTerminalOperations {
         WHERE job_id IN (%s)
         """
             .formatted(String.join(", ", Collections.nCopies(childIds.size(), "?")));
-    var update = ctx.em().createNativeQuery(updateSql);
+    var update = NativeQueries.create(ctx.em(), updateSql);
     for (int i = 0; i < childIds.size(); i++) {
       update.setParameter(i + 1, childIds.get(i));
     }
@@ -715,11 +716,14 @@ final class PostgresqlJobTerminalOperations {
         UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?)
         WHERE batch_id = ?
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, count).setParameter(2, batchId).executeUpdate();
+    NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, count)
+        .setParameter(2, batchId)
+        .executeUpdate();
   }
 
   private Query bindIds(String sql, List<UUID> ids) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < ids.size(); i++) {
       query.setParameter(i + 1, ids.get(i));
     }
@@ -786,7 +790,7 @@ final class PostgresqlJobTerminalOperations {
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     var query =
         ClaimFence.bind(
-                ctx.em().createNativeQuery(updateColdSql),
+                NativeQueries.create(ctx.em(), updateColdSql),
                 expectedClaimSeq,
                 totalAttempts == null ? 4 : 5)
             .setParameter(1, terminalError);
@@ -807,7 +811,7 @@ final class PostgresqlJobTerminalOperations {
         "DELETE FROM scheduler_job_queue WHERE job_id = ? AND status = ?"
             + (expectedClaimSeq == null ? "" : " AND claim_seq = ?");
     int hotDeleted =
-        ClaimFence.bind(ctx.em().createNativeQuery(deleteHotSql), expectedClaimSeq, 3)
+        ClaimFence.bind(NativeQueries.create(ctx.em(), deleteHotSql), expectedClaimSeq, 3)
             .setParameter(1, id)
             .setParameter(2, expectedStatus.name())
             .executeUpdate();
@@ -847,8 +851,7 @@ final class PostgresqlJobTerminalOperations {
           AND c.terminal_status IS NULL AND q.status = 'RUNNING'
         """;
     int coldUpdated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, resultJson)
             .setParameter(2, resultType)
             .setParameter(3, start != null ? Timestamp.from(start) : null)
@@ -885,8 +888,7 @@ final class PostgresqlJobTerminalOperations {
           AND c.terminal_status IS NULL AND q.status = 'RUNNING'
         """;
     int coldUpdated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, start != null ? Timestamp.from(start) : null)
             .setParameter(2, end != null ? Timestamp.from(end) : null)
             .setParameter(3, durationMs)
@@ -903,7 +905,7 @@ final class PostgresqlJobTerminalOperations {
   private void deleteHotRowAndReservationAfterSuccess(UUID id) {
     // language=PostgreSQL
     String sql = "DELETE FROM scheduler_job_queue WHERE job_id = ? AND status = 'RUNNING'";
-    int deleted = ctx.em().createNativeQuery(sql).setParameter(1, id).executeUpdate();
+    int deleted = NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate();
     if (deleted == 0) {
       throw new IllegalStateException(
           "terminal success updated cold row but failed to remove hot row for job " + id);

@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
+import run.ratchet.store.internal.NativeQueries;
 
 public final class ArchiveExtensionData {
 
@@ -94,7 +95,7 @@ public final class ArchiveExtensionData {
         """
             .formatted(placeholders);
     @SuppressWarnings("unchecked")
-    List<Object[]> rows = bindIds(em.createNativeQuery(sql), jobIds, idEncoder).getResultList();
+    List<Object[]> rows = bindIds(NativeQueries.create(em, sql), jobIds, idEncoder).getResultList();
     for (Object[] row : rows) {
       UUID jobId = idDecoder.apply(row[0]);
       String value = RowValues.stringOrNull(row[2]);
@@ -121,7 +122,7 @@ public final class ArchiveExtensionData {
         """
             .formatted(placeholders);
     @SuppressWarnings("unchecked")
-    List<Object[]> rows = bindIds(em.createNativeQuery(sql), jobIds, idEncoder).getResultList();
+    List<Object[]> rows = bindIds(NativeQueries.create(em, sql), jobIds, idEncoder).getResultList();
     for (Object[] row : rows) {
       UUID jobId = idDecoder.apply(row[0]);
       statesByJobId

@@ -22,6 +22,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -66,7 +67,8 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
   public void validateStoredKeys(EntityManager em) {
     String charset =
         (String)
-            em.createNativeQuery(
+            NativeQueries.create(
+                    em,
                     "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
                 .getSingleResult();
     if (!"AL32UTF8".equals(charset)) {
@@ -79,7 +81,8 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void writeDependencyPayload(
       EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             """
             UPDATE scheduler_job SET row_version = row_version + 1, payload = ?, encryption_key_id = ? WHERE job_id = ?
             """)

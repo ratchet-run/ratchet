@@ -106,6 +106,7 @@ class SqlserverExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, operation, parameters) -> {
                         switch (operation.getName()) {
+                          case "setHint":
                           case "setParameter":
                             return query;
                           case "getResultList":
@@ -184,6 +185,8 @@ class SqlserverExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         switch (queryMethod.getName()) {
+                          case "setHint":
+                            return query;
                           case "setParameter":
                             if (statement == 2 && Integer.valueOf(4).equals(parameters[0])) {
                               assertEquals(7, parameters[1]);
@@ -515,7 +518,8 @@ class SqlserverExceptionTranslationTest {
               if ("createNativeQuery".equals(method.getName())) {
                 return queries[nextQuery.getAndIncrement()];
               }
-              if ("contains".equals(method.getName())) {
+              if ("contains".equals(method.getName())
+                  || "isJoinedToTransaction".equals(method.getName())) {
                 return false;
               }
               throw new UnsupportedOperationException(method.getName());
@@ -559,7 +563,7 @@ class SqlserverExceptionTranslationTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "executeUpdate" -> {
                   if (executeFailure != null) {
                     throw executeFailure;

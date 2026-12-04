@@ -22,6 +22,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -60,7 +61,8 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void writeDependencyPayload(
       EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             """
             UPDATE scheduler_job SET row_version = row_version + 1, payload = CAST(? AS jsonb), encryption_key_id = ? WHERE job_id = ?
             """)

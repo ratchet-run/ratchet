@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
@@ -83,7 +84,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
           """
               .formatted(using);
       byte[] jobIdBytes = UuidRawConverter.toBytes(jobId);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int param = 1;
       for (String tag : distinctTags) {
         query.setParameter(param++, jobIdBytes);
@@ -100,8 +101,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
     try {
       // language=Oracle
       String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidRawConverter.toBytes(jobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -118,8 +118,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
           "SELECT job_id FROM scheduler_job_tag WHERE tag = ? ORDER BY job_id"
               + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, tag)
               .setParameter(2, offset)
               .setParameter(3, limit)
@@ -148,7 +147,10 @@ final class OracleTagOperations implements SqlOperations.Tags {
           ) u GROUP BY s
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
       for (Object[] row : rows) {
         counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -187,7 +189,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
               .formatted(pathLiteral);
       Map<String, Long> counts = new TreeMap<>();
       try (Stream<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultStream()) {
+          NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultStream()) {
         rows.forEach(
             row -> {
               String value = RowValues.stringOrNull(row[0] != null ? row[0] : row[1]);
@@ -229,7 +231,10 @@ final class OracleTagOperations implements SqlOperations.Tags {
           ) u GROUP BY node ORDER BY node
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       return toStringCountMap(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
@@ -243,8 +248,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
       // language=Oracle
       String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
       List<String> tags =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(job.getId()))
               .getResultList();
       if (!tags.isEmpty()) {
@@ -273,7 +277,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
           "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
               + placeholders
               + ") ORDER BY job_id";
-      Query tagQuery = ctx.em().createNativeQuery(sql);
+      Query tagQuery = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : ids) {
         tagQuery.setParameter(parameter++, UuidRawConverter.toBytes(id));

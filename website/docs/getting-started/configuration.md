@@ -179,6 +179,13 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
+When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
+query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and
+to decide whether pending changes require a flush. If pending changes overlap a query
+space, Hibernate can flush other changes in the same persistence context as well.
+Checkpoint writes still flush before locking the claim, and operations that clear the
+persistence context retain their existing flush behavior.
+
 ### Database timezone
 
 For SQL stores, configure the JDBC connection so it agrees with the database server on UTC.
