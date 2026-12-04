@@ -23,9 +23,9 @@ import run.ratchet.spi.internal.StringKeyNormalizer;
  * The spelling and portable storage width of each kind of scheduler key.
  *
  * <p>Widths count UTF-16 code units ({@link String#length()}). Some existing write paths accept
- * values beyond a column's width. The tag, lock, signal and execution target rules retain that
- * behavior. Normalization does not perform Unicode composition or remove interior whitespace. The
- * cluster wake-up representation of a node is defined separately by {@link NodeIdentity}.
+ * values beyond a column's width. The tag, signal and execution target rules retain that behavior.
+ * Normalization does not perform Unicode composition or remove interior whitespace. The cluster
+ * wake-up representation of a node is defined separately by {@link NodeIdentity}.
  */
 @Incubating
 public enum KeyRule {
@@ -41,7 +41,10 @@ public enum KeyRule {
   PARTITION_SET_KEY("Partition key", 36),
   /** Required, stripped node ID used for routing, heartbeats and distributed lock ownership. */
   NODE_ID("Node id", 64),
-  /** Required, stripped lock name. New acquisitions reject ISO control characters. */
+  /**
+   * Required, stripped lock name. New acquisitions reject ISO controls and enforce the storage
+   * width.
+   */
   LOCK_NAME("Lock name", 128),
   /** Required, stripped signal key. New waits reject ISO control characters. */
   SIGNAL_KEY("Signal key", 255),
@@ -94,9 +97,8 @@ public enum KeyRule {
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
         rejectControls(value);
         String key = requiredStripped(value);
-        if (this == NODE_ID && key.length() > maxLength) {
-          throw new IllegalArgumentException(
-              label + " must be at most " + maxLength + " UTF-16 code units, got " + key.length());
+        if (this == NODE_ID || this == LOCK_NAME) {
+          KeyCharacters.requireWidth(key, maxLength, label);
         }
         yield key;
       }
