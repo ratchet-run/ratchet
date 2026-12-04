@@ -102,7 +102,7 @@ class OracleJobPropertyWriterTest {
                   fixture.runInTransaction(
                       () -> {
                         waiterSession.complete(fixture.currentSessionId(SESSION_ID));
-                        properties.putProperty(id, PROPERTY, "replacement");
+                        properties.putProperty(id, PROPERTY, "");
                         properties.putProperty(id, FOLLOW_UP, "committed");
                       });
                 } catch (RuntimeException | Error failure) {
@@ -118,7 +118,7 @@ class OracleJobPropertyWriterTest {
       waiter.get(15, TimeUnit.SECONDS);
 
       assertEquals(
-          Map.of(PROPERTY, "replacement", FOLLOW_UP, "committed"),
+          Map.of(PROPERTY, "", FOLLOW_UP, "committed"),
           properties.getPropertiesByPrefix(id, "write."));
       properties.putProperty(id, PROPERTY, "serial-replacement");
       assertEquals("serial-replacement", properties.getProperty(id, PROPERTY).orElseThrow());

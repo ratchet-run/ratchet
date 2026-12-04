@@ -315,7 +315,7 @@ final class OracleArchiveOperations implements ArchiveStore {
 
   private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {
     return ArchiveExtensionData.fetch(
-        ctx.em(), jobIds, true, true, SqlDialectCodec.ORACLE::uuid, RowValues::uuidOrNull);
+        ctx.em(), jobIds, true, true, SqlDialectCodec.ORACLE::uuid, RowValues::uuidOrNull, true);
   }
 
   private void populateExtensionData(

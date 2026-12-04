@@ -33,6 +33,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.internal.SqlserverPropertyFilter;
 import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.util.PropertyValueSupport;
 
 /** Shared, parameterized recurring-master predicates and pagination for SQL backends. */
 public final class RecurringSqlQuery {
@@ -153,13 +154,19 @@ public final class RecurringSqlQuery {
                   p.values.add(key);
                   return;
                 }
+                p.values.add(key);
+                String valuePredicate;
+                if (dialect == Dialect.ORACLE) {
+                  valuePredicate = PropertyValueSupport.markedValuePredicate("x", values, p.values);
+                } else {
+                  valuePredicate = "x.value IN (" + placeholders(values.size()) + ")";
+                  p.values.addAll(values);
+                }
                 p.and(
                     "EXISTS (SELECT 1 FROM scheduler_job_properties x WHERE x.job_id = r.id"
-                        + " AND x.property_key = ? AND x.value IN ("
-                        + placeholders(values.size())
-                        + "))");
-                p.values.add(key);
-                p.values.addAll(values);
+                        + " AND x.property_key = ? AND "
+                        + valuePredicate
+                        + ")");
               });
     if (seek && f.cursor() != null && !f.cursor().isBlank()) {
       JobQueryCursor cursor = JobQueryCursor.decode(f.cursor());

@@ -71,6 +71,19 @@ work and external effects since the backup. After wider keys have been written, 
 columns back to byte widths can fail. An Oracle transaction rollback cannot reverse the DDL.
 See the [upgrade and rollback procedure](./rolling-upgrades.md).
 
+### Preserving empty job properties (V023)
+
+Apply V023 after V022 and before starting workers that use the new Oracle property format.
+For externally managed schemas, apply the same Oracle migration to the existing schema.
+It records newly written empty strings separately from SQL NULL, without rebuilding the
+property value index. Existing NULL values and archive snapshots keep their historical
+meaning. The database did not retain enough information to recover old empty values.
+
+Keep older writers stopped once V023 is in use. An older worker cannot interpret the empty
+value marker or maintain it on replacement. To roll back once new writers have run, stop
+workers and restore the pre-upgrade backup, then reconcile new work and external effects as
+described above. Oracle commits this schema change independently of worker transactions.
+
 ### Verify installation
 
 ```sql

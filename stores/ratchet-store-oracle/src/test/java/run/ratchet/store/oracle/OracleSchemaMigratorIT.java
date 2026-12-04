@@ -16,6 +16,8 @@
 package run.ratchet.store.oracle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -167,21 +169,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
       throws Exception {
     resetDatabase();
     SchemaMigrator migrator = new SchemaMigrator(dataSource(), dialect());
-    Path legacy = Files.createDirectory(resources.resolve("oracle-v021"));
-    for (var script : migrator.discoverMigrations()) {
-      if (Integer.parseInt(script.version()) > 21) break;
-      Files.writeString(legacy.resolve(Path.of(script.resourceName()).getFileName()), script.sql());
-    }
-    // Give only the historical scripts to the same migrator that executes and records V022.
-    Thread thread = Thread.currentThread();
-    ClassLoader original = thread.getContextClassLoader();
-    try (var loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, original)) {
-      thread.setContextClassLoader(loader);
-      var baseline = new SchemaMigrator(dataSource(), dialect(), "oracle-v021").migrate();
-      assertEquals(21, baseline.appliedCount());
-    } finally {
-      thread.setContextClassLoader(original);
-    }
+    migrateThrough(resources, migrator, 21);
     String prefix = "界".repeat(63);
     try (var c = newJdbcConnection();
         var s = c.createStatement()) {
@@ -194,7 +182,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
       }
     }
     assertEquals(
-        List.of("022"),
+        List.of("022", "023"),
         migrator.migrate().applied().stream().map(script -> script.version()).toList());
     try (var c = newJdbcConnection();
         var s = c.createStatement()) {
@@ -262,6 +250,140 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
         while (order.next()) directions.add(order.getString(1));
         assertEquals(List.of("ASC", "DESC", "ASC", "ASC"), directions);
       }
+    }
+  }
+
+  @Test
+  void v023PreservesPopulatedNullsTextAndPropertyIndexAcrossRetry(@TempDir Path resources)
+      throws Exception {
+    resetDatabase();
+    SchemaMigrator migrator = new SchemaMigrator(dataSource(), dialect());
+    migrateThrough(resources, migrator, 22);
+
+    try (var connection = newJdbcConnection();
+        var sql = connection.createStatement()) {
+      sql.executeUpdate(
+          """
+          INSERT INTO scheduler_job (job_id, job_type, payload, idempotency_key, created_at)
+          VALUES (HEXTORAW('00000000000000000000000000000001'), 'SINGLE', '{}', 'property646', SYSTIMESTAMP)
+          """);
+      sql.executeUpdate(
+          """
+          INSERT INTO scheduler_job_properties (job_id, property_key, value) VALUES
+              (HEXTORAW('00000000000000000000000000000001'), 'legacy.null', NULL),
+              (HEXTORAW('00000000000000000000000000000001'), 'legacy.text', 'café')
+          """);
+    }
+    assertEquals(
+        List.of("023"),
+        migrator.migrate().applied().stream().map(script -> script.version()).toList());
+    try (var connection = newJdbcConnection();
+        var sql = connection.createStatement()) {
+      try (var rows =
+          sql.executeQuery(
+              "SELECT property_key, value, value_is_empty FROM scheduler_job_properties ORDER BY property_key")) {
+        assertTrue(rows.next());
+        assertEquals("legacy.null", rows.getString(1));
+        assertNull(rows.getString(2));
+        assertFalse(rows.getBoolean(3));
+        assertTrue(rows.next());
+        assertEquals("legacy.text", rows.getString(1));
+        assertEquals("café", rows.getString(2));
+        assertFalse(rows.getBoolean(3));
+        assertFalse(rows.next());
+      }
+      try (var index =
+          sql.executeQuery(
+              """
+          SELECT i.status, c.column_name FROM user_indexes i
+          JOIN user_ind_columns c ON c.index_name = i.index_name
+          WHERE i.index_name = 'IDX_PROPERTY_KV' ORDER BY c.column_position
+          """)) {
+        var columns = new ArrayList<String>();
+        while (index.next()) {
+          assertEquals("VALID", index.getString(1));
+          columns.add(index.getString(2));
+        }
+        assertEquals(List.of("PROPERTY_KEY", "VALUE"), columns);
+      }
+
+      assertEquals(
+          2290,
+          assertThrows(
+                  SQLException.class,
+                  () ->
+                      sql.executeUpdate(
+                          "UPDATE scheduler_job_properties SET value_is_empty = TRUE WHERE property_key = 'legacy.text'"))
+              .getErrorCode());
+      sql.executeUpdate(
+          "UPDATE scheduler_job_properties SET value_is_empty = TRUE WHERE property_key = 'legacy.null'");
+      // Model an interruption after Oracle commits the DDL and before the ledger write.
+      sql.executeUpdate("DELETE FROM ratchet_schema_version WHERE version = '023'");
+    }
+    assertEquals(
+        List.of("023"),
+        migrator.migrate().applied().stream().map(script -> script.version()).toList());
+    assertEquals(0, migrator.migrate().appliedCount());
+    try (var connection = newJdbcConnection();
+        var sql = connection.createStatement();
+        var rows =
+            sql.executeQuery(
+                "SELECT value, value_is_empty FROM scheduler_job_properties WHERE property_key = 'legacy.null'")) {
+      assertTrue(rows.next());
+      assertNull(rows.getString(1));
+      assertTrue(rows.getBoolean(2));
+    }
+  }
+
+  @Test
+  void v023RejectsAnIncompatiblePreexistingMarker(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    SchemaMigrator migrator = new SchemaMigrator(dataSource(), dialect());
+    migrateThrough(resources, migrator, 22);
+
+    String expectedCheck =
+        ", CONSTRAINT chk_job_property_empty CHECK (value_is_empty = FALSE OR value IS NULL)";
+    var incompatibleDefinitions =
+        List.of(
+            "VARCHAR2(5) DEFAULT 'FALSE' NOT NULL",
+            "BOOLEAN DEFAULT FALSE" + expectedCheck,
+            "BOOLEAN DEFAULT TRUE NOT NULL" + expectedCheck,
+            "BOOLEAN DEFAULT FALSE NOT NULL",
+            "BOOLEAN DEFAULT FALSE NOT NULL" + expectedCheck + " DISABLE NOVALIDATE",
+            "BOOLEAN DEFAULT FALSE NOT NULL" + expectedCheck + " ENABLE NOVALIDATE",
+            "BOOLEAN DEFAULT FALSE NOT NULL, CONSTRAINT chk_job_property_empty CHECK (value_is_empty IS NOT NULL)");
+    for (String definition : incompatibleDefinitions) {
+      try (var connection = newJdbcConnection();
+          var sql = connection.createStatement()) {
+        sql.execute("ALTER TABLE scheduler_job_properties ADD (value_is_empty " + definition + ")");
+        SQLException failure = assertThrows(SQLException.class, migrator::migrate, definition);
+        assertEquals(1430, failure.getErrorCode(), definition);
+        try (var versions =
+            sql.executeQuery("SELECT 1 FROM ratchet_schema_version WHERE version = '023'")) {
+          assertFalse(versions.next(), definition);
+        }
+        sql.execute(
+            "ALTER TABLE scheduler_job_properties DROP COLUMN value_is_empty CASCADE CONSTRAINTS");
+      }
+    }
+  }
+
+  private void migrateThrough(Path resources, SchemaMigrator migrator, int lastVersion)
+      throws Exception {
+    String prefix = "oracle-v" + lastVersion;
+    Path legacy = Files.createDirectory(resources.resolve(prefix));
+    for (var script : migrator.discoverMigrations()) {
+      if (Integer.parseInt(script.version()) > lastVersion) break;
+      Files.writeString(legacy.resolve(Path.of(script.resourceName()).getFileName()), script.sql());
+    }
+    Thread thread = Thread.currentThread();
+    ClassLoader original = thread.getContextClassLoader();
+    try (var loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, original)) {
+      thread.setContextClassLoader(loader);
+      var baseline = new SchemaMigrator(dataSource(), dialect(), prefix).migrate();
+      assertEquals(lastVersion, baseline.appliedCount());
+    } finally {
+      thread.setContextClassLoader(original);
     }
   }
 

@@ -43,6 +43,7 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.util.PropertyValueSupport;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -665,17 +666,17 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
     if (propertyFilters == null || propertyFilters.isEmpty()) {
       return;
     }
-    // One EXISTS per key (AND across keys); IN over the allowed values, served by the
-    // (property_key, value) index on scheduler_job_properties.
+    // One EXISTS per key (AND across keys), using the (property_key, value) index.
     for (Map.Entry<String, Set<String>> entry : propertyFilters.entrySet()) {
+      params.add(entry.getKey());
+      String valuePredicate =
+          PropertyValueSupport.markedValuePredicate("p", entry.getValue(), params);
       and(
           where,
           "EXISTS (SELECT 1 FROM scheduler_job_properties p"
-              + " WHERE p.job_id = c.job_id AND p.property_key = ? AND p.value IN ("
-              + placeholders(entry.getValue().size())
-              + "))");
-      params.add(entry.getKey());
-      params.addAll(entry.getValue());
+              + " WHERE p.job_id = c.job_id AND p.property_key = ? AND "
+              + valuePredicate
+              + ")");
     }
   }
 

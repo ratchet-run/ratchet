@@ -49,6 +49,17 @@ public final class ArchiveExtensionData {
       boolean copyState,
       Function<UUID, Object> idEncoder,
       Function<Object, UUID> idDecoder) {
+    return fetch(em, jobIds, copyProperties, copyState, idEncoder, idDecoder, false);
+  }
+
+  public static ArchiveExtensionData fetch(
+      EntityManager em,
+      Collection<UUID> jobIds,
+      boolean copyProperties,
+      boolean copyState,
+      Function<UUID, Object> idEncoder,
+      Function<Object, UUID> idDecoder,
+      boolean hasEmptyPropertyMarker) {
     Objects.requireNonNull(em, "em");
     Objects.requireNonNull(jobIds, "jobIds");
     Objects.requireNonNull(idEncoder, "idEncoder");
@@ -63,7 +74,7 @@ public final class ArchiveExtensionData {
     for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
       List<UUID> chunk = ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size()));
       if (copyProperties) {
-        fetchProperties(em, chunk, idEncoder, idDecoder, propertiesByJobId);
+        fetchProperties(em, chunk, idEncoder, idDecoder, propertiesByJobId, hasEmptyPropertyMarker);
       }
       if (copyState) {
         fetchStates(em, chunk, idEncoder, idDecoder, statesByJobId);
@@ -85,20 +96,24 @@ public final class ArchiveExtensionData {
       List<UUID> jobIds,
       Function<UUID, Object> idEncoder,
       Function<Object, UUID> idDecoder,
-      Map<UUID, Map<String, String>> propertiesByJobId) {
+      Map<UUID, Map<String, String>> propertiesByJobId,
+      boolean hasEmptyPropertyMarker) {
     String placeholders = String.join(",", Collections.nCopies(jobIds.size(), "?"));
     String sql =
         """
-        SELECT job_id, property_key, value
+        SELECT job_id, property_key, value%s
         FROM scheduler_job_properties
         WHERE job_id IN (%s)
         """
-            .formatted(placeholders);
+            .formatted(hasEmptyPropertyMarker ? ", value_is_empty" : "", placeholders);
     @SuppressWarnings("unchecked")
     List<Object[]> rows = bindIds(NativeQueries.create(em, sql), jobIds, idEncoder).getResultList();
     for (Object[] row : rows) {
       UUID jobId = idDecoder.apply(row[0]);
-      String value = RowValues.stringOrNull(row[2]);
+      String value =
+          hasEmptyPropertyMarker
+              ? PropertyValueSupport.readMarkedValue(row[2], row[3])
+              : RowValues.stringOrNull(row[2]);
       if (value != null) {
         propertiesByJobId
             .computeIfAbsent(jobId, ignored -> new LinkedHashMap<>())

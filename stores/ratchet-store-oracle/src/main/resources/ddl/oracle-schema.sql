@@ -452,6 +452,8 @@ CREATE TABLE IF NOT EXISTS scheduler_job_properties
     job_id       RAW(16)        NOT NULL,
     property_key VARCHAR2(255)  NOT NULL,
     value        VARCHAR2(1024),
+    value_is_empty BOOLEAN       DEFAULT FALSE NOT NULL,
+    CONSTRAINT chk_job_property_empty CHECK (value_is_empty = FALSE OR value IS NULL),
     CONSTRAINT pk_scheduler_job_properties PRIMARY KEY (job_id, property_key),
     CONSTRAINT fk_job_properties_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
 );

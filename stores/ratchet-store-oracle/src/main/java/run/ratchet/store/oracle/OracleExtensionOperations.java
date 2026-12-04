@@ -36,6 +36,7 @@ import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.PropertyValueSupport;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -59,20 +60,22 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
     requireKey(key);
     requireValue(value);
     var encodedJobId = UuidRawConverter.toBytes(jobId);
+    boolean empty = "".equals(value);
     // Oracle MERGE can take the insert branch after a competing writer commits the key.
     // Ignore only the property primary key, then replace the value in the same transaction.
     // language=Oracle
     String insertSql =
         """
         INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_properties (job_id, property_key)) */
-        INTO scheduler_job_properties (job_id, property_key, value)
-        VALUES (?, ?, ?)
+        INTO scheduler_job_properties (job_id, property_key, value, value_is_empty)
+        VALUES (?, ?, ?, ?)
         """;
     int inserted =
         NativeQueries.create(ctx.em(), insertSql)
             .setParameter(1, encodedJobId)
             .setParameter(2, key)
             .setParameter(3, value)
+            .setParameter(4, empty)
             .executeUpdate();
     if (inserted != 0) {
       return;
@@ -81,14 +84,15 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
     // language=Oracle
     String updateSql =
         """
-        UPDATE scheduler_job_properties SET value = ?
+        UPDATE scheduler_job_properties SET value = ?, value_is_empty = ?
         WHERE job_id = ? AND property_key = ?
         """;
     int updated =
         NativeQueries.create(ctx.em(), updateSql)
             .setParameter(1, value)
-            .setParameter(2, encodedJobId)
-            .setParameter(3, key)
+            .setParameter(2, empty)
+            .setParameter(3, encodedJobId)
+            .setParameter(4, key)
             .executeUpdate();
     if (updated == 0) {
       throw new IllegalStateException(
@@ -102,12 +106,12 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
     // language=Oracle
     String sql =
         """
-        SELECT value
+        SELECT value, value_is_empty
         FROM scheduler_job_properties
         WHERE job_id = ? AND property_key = ?
         """;
     @SuppressWarnings("unchecked")
-    List<Object> rows =
+    List<Object[]> rows =
         NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidRawConverter.toBytes(jobId))
             .setParameter(2, key)
@@ -115,7 +119,8 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
     if (rows.isEmpty()) {
       return Optional.empty();
     }
-    return Optional.ofNullable(RowValues.stringOrNull(rows.get(0)));
+    Object[] row = rows.get(0);
+    return Optional.ofNullable(PropertyValueSupport.readMarkedValue(row[0], row[1]));
   }
 
   @Override
@@ -126,7 +131,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
     // language=Oracle
     String sql =
         """
-        SELECT property_key, value
+        SELECT property_key, value, value_is_empty
         FROM scheduler_job_properties
         WHERE job_id = ? AND property_key LIKE ? ESCAPE '\\'
         ORDER BY property_key
@@ -139,7 +144,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
             .getResultList();
     Map<String, String> result = new LinkedHashMap<>();
     for (Object[] row : rows) {
-      String value = RowValues.stringOrNull(row[1]);
+      String value = PropertyValueSupport.readMarkedValue(row[1], row[2]);
       if (value != null) {
         result.put((String) row[0], value);
       }
