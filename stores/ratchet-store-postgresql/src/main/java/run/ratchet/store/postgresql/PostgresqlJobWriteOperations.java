@@ -21,6 +21,7 @@ import static run.ratchet.store.util.JobWriteSupport.checkHotField;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -33,10 +34,12 @@ import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 
 final class PostgresqlJobWriteOperations {
 
@@ -147,7 +150,7 @@ final class PostgresqlJobWriteOperations {
       try {
         // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
         executeBusinessKeyBulkInsert(jobs);
-        SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, id -> id, false);
+        SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.POSTGRESQL);
         executeColdBulkInsert(jobs, nowTs);
         executeHotBulkInsert(jobs, nowTs);
         executeTerminalBackfills(jobs, nowTs);
@@ -176,13 +179,35 @@ final class PostgresqlJobWriteOperations {
         });
   }
 
+  JobEntity create(JobEntity job) {
+    assignIdIfMissing(job);
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    saveInsert(job, false, now);
+    // Only a supplied sub-microsecond value needs the database's precision conversion.
+    if (job.getCreatedAt().getNano() % 1_000 != 0) {
+      try {
+        Object stored =
+            NativeQueries.create(ctx.em(), "SELECT created_at FROM scheduler_job WHERE job_id = ?")
+                .setParameter(1, job.getId())
+                .getSingleResult();
+        job.setCreatedAt(Objects.requireNonNull(RowValues.instantOrNull(stored)));
+      } catch (RuntimeException e) {
+        throw ctx.translateTransientStoreException("read job creation time", e);
+      }
+    }
+    return job;
+  }
+
   void saveInsert(JobEntity job) {
     saveInsert(job, false);
   }
 
   void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
     assignIdIfMissing(job);
-    Instant now = Instant.now();
+    saveInsert(job, idempotencyKeyReserved, Instant.now());
+  }
+
+  private void saveInsert(JobEntity job, boolean idempotencyKeyReserved, Instant now) {
     Timestamp nowTs = Timestamp.from(now);
     if (job.getCreatedAt() == null) {
       job.setCreatedAt(now);
@@ -197,11 +222,11 @@ final class PostgresqlJobWriteOperations {
         job.getStatus() != null && PostgresqlJobRowMapper.isTerminalStatus(job.getStatus());
 
     try {
-      Query coldInsert = ctx.em().createNativeQuery(COLD_INSERT_SQL);
+      Query coldInsert = NativeQueries.create(ctx.em(), COLD_INSERT_SQL);
       bindColdInsert(coldInsert, job, nowTs);
       Query hotInsert = null;
       if (!bornTerminal && !recurring) {
-        hotInsert = ctx.em().createNativeQuery(HOT_INSERT_SQL);
+        hotInsert = NativeQueries.create(ctx.em(), HOT_INSERT_SQL);
         bindHotInsert(hotInsert, job, nowTs);
       }
       if (hasBkey && !bornTerminal) {
@@ -258,8 +283,7 @@ final class PostgresqlJobWriteOperations {
         VALUES (?, ?, ?)
         ON CONFLICT (idempotency_key) DO NOTHING
         """;
-    return ctx.em()
-            .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
             .setParameter(1, job.getIdempotencyKey())
             .setParameter(2, job.getId())
             .setParameter(3, nowTs)
@@ -276,8 +300,7 @@ final class PostgresqlJobWriteOperations {
             canceled_claim_seq = NULL, terminal_status = ?, terminal_error = ?, total_attempts = ?, terminated_at = ?
         WHERE job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, job.getStatus().name())
         .setParameter(2, job.getLastError())
         .setParameter(3, job.getAttempts())
@@ -371,9 +394,8 @@ final class PostgresqlJobWriteOperations {
       List<JobEntity> chunk =
           jobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, jobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindColdInsert(query, job, nowTs, parameter);
@@ -395,8 +417,8 @@ final class PostgresqlJobWriteOperations {
       List<JobEntity> chunk =
           hotJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, hotJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = bindHotInsert(query, job, nowTs, parameter);
@@ -432,7 +454,7 @@ final class PostgresqlJobWriteOperations {
           WHERE c.job_id = v.job_id
           """
               .formatted(values);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (JobEntity job : chunk) {
         query.setParameter(parameter++, job.getId());
@@ -467,9 +489,8 @@ final class PostgresqlJobWriteOperations {
       List<JobEntity> chunk =
           keyedJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, keyedJobs.size()));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
+          NativeQueries.create(
+              ctx.em(), BKRES_INSERT_PREFIX + repeatValues(BKRES_INSERT_VALUES, chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         parameter = reservations.bindInsert(query, job, parameter);
@@ -490,7 +511,7 @@ final class PostgresqlJobWriteOperations {
         """
         SELECT job_id FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, id).getResultList();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, id).getResultList();
   }
 
   private void saveColdUpdate(JobEntity job) {
@@ -527,8 +548,7 @@ final class PostgresqlJobWriteOperations {
         """;
     boolean active = JobEncryption.activeFor(job);
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, PostgresqlJobRowMapper.paramsToJson(job, active))
             .setParameter(
                 2,
@@ -591,8 +611,7 @@ final class PostgresqlJobWriteOperations {
         WHERE job_id = ? AND status = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(updateSql)
+        NativeQueries.create(ctx.em(), updateSql)
             .setParameter(1, incomingSched != null ? Timestamp.from(incomingSched) : null)
             .setParameter(2, id)
             .setParameter(3, storedStatus)
@@ -615,7 +634,10 @@ final class PostgresqlJobWriteOperations {
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name <> ?
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, id).setParameter(2, resource).executeUpdate();
+    NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, id)
+        .setParameter(2, resource)
+        .executeUpdate();
   }
 
   private void deleteWaiter(UUID id) {
@@ -624,7 +646,7 @@ final class PostgresqlJobWriteOperations {
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ?
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, id).executeUpdate();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate();
   }
 
   private void updateHotLiveViaVersion(JobEntity incoming, int expectedVersion) {
@@ -640,8 +662,7 @@ final class PostgresqlJobWriteOperations {
         WHERE job_id = ? AND version = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, status.name())
             .setParameter(
                 2,
@@ -671,8 +692,8 @@ final class PostgresqlJobWriteOperations {
     UUID id = incoming.getId();
     // Read the authoritative sequence while the queue row is locked, before deleting it.
     List<?> sequences =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT claim_seq, status FROM scheduler_job_queue
                 WHERE job_id = ? AND version = ?
@@ -689,8 +710,8 @@ final class PostgresqlJobWriteOperations {
     Long canceledClaimSeq =
         incoming.getStatus() == JobStatus.CANCELED && "RUNNING".equals(hot[1]) ? claimSeq : null;
     int deleted =
-        ctx.em()
-            .createNativeQuery("DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
+        NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job_queue WHERE job_id = ? AND version = ?")
             .setParameter(1, id)
             .setParameter(2, expectedVersion)
             .executeUpdate();
@@ -708,8 +729,7 @@ final class PostgresqlJobWriteOperations {
             terminated_at = statement_timestamp()
         WHERE job_id = ? AND terminal_status IS NULL
         """;
-    ctx.em()
-        .createNativeQuery(updateSql)
+    NativeQueries.create(ctx.em(), updateSql)
         .setParameter(1, incoming.getStatus().name())
         .setParameter(2, claimSeq)
         .setParameter(3, canceledClaimSeq)
@@ -734,7 +754,7 @@ final class PostgresqlJobWriteOperations {
         WHERE c.job_id = ?
         FOR UPDATE OF c
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).setParameter(1, id).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, id).getResultList();
     return rows.isEmpty() ? null : rows.get(0);
   }
 

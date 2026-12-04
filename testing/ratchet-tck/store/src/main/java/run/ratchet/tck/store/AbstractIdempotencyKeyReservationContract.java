@@ -112,13 +112,13 @@ public abstract class AbstractIdempotencyKeyReservationContract implements JobSt
 
   @Test
   void partitionConflict_writesNothing() {
+    var partitions = partitionStore();
     String key = uniqueKey();
     JobEntity holder = create(jobWithIdempotencyKey(key));
     var write = AbstractPartitionStoreContract.generation(this, uniqueKey(), 2);
     write.parent().setIdempotencyKey(key);
 
-    assertThrows(
-        DuplicateIdempotencyKeyException.class, () -> partitionStore().createOrAdvance(write));
+    assertThrows(DuplicateIdempotencyKeyException.class, () -> partitions.createOrAdvance(write));
 
     assertPartitionAbsent(write);
     assertOwner(key, holder);

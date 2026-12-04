@@ -40,17 +40,17 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class PostgresqlAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -128,9 +128,9 @@ final class PostgresqlAuxiliaryOperations
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    // language=JPAQL
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts < :cutoff";
-    return ctx.em().createQuery(jpql).setParameter("cutoff", cutoff).executeUpdate();
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
+    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
   }
 
   @Override
@@ -152,8 +152,7 @@ final class PostgresqlAuxiliaryOperations
           definition_order = EXCLUDED.definition_order,
           created_at = EXCLUDED.created_at
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, condition.getId())
         .setParameter(2, condition.getParentJobId())
         .setParameter(3, condition.getChildJobId())
@@ -203,21 +202,21 @@ final class PostgresqlAuxiliaryOperations
   public void deleteConditionById(UUID id) {
     // language=PostgreSQL
     String sql = "DELETE FROM scheduler_workflow_condition WHERE id = ?";
-    ctx.em().createNativeQuery(sql).setParameter(1, id).executeUpdate();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate();
   }
 
   @Override
   public void deleteConditionsByParentJobId(UUID parentJobId) {
     // language=PostgreSQL
     String sql = "DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?";
-    ctx.em().createNativeQuery(sql).setParameter(1, parentJobId).executeUpdate();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, parentJobId).executeUpdate();
   }
 
   @Override
   public void deleteConditionsByChildJobId(UUID childJobId) {
     // language=PostgreSQL
     String sql = "DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?";
-    ctx.em().createNativeQuery(sql).setParameter(1, childJobId).executeUpdate();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, childJobId).executeUpdate();
   }
 
   @Override
@@ -236,15 +235,16 @@ final class PostgresqlAuxiliaryOperations
           SELECT max_concurrent, retry_delay_ms FROM scheduler_resource_limit
           WHERE resource_name = ? FOR UPDATE
           """;
-      List<?> limits = ctx.em().createNativeQuery(sql).setParameter(1, resource).getResultList();
+      List<?> limits =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getResultList();
       if (limits.isEmpty()) {
         throw new ResourceNotConfiguredException(resource);
       }
       // READ COMMITTED reads the latest committed claim after the resource lock.
       // language=PostgreSQL
       List<?> claims =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT q.status, q.claim_seq, q.priority, q.scheduled_time,
                          w.priority, w.wait_since, w.resource_name, q.picked_by
@@ -270,8 +270,8 @@ final class PostgresqlAuxiliaryOperations
       // The resource row serializes acquisitions; this plain read has a fresh snapshot.
       // language=PostgreSQL
       List<?> permits =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT id FROM scheduler_resource_permit
                   WHERE resource_name = ?
@@ -302,8 +302,7 @@ final class PostgresqlAuxiliaryOperations
                  WHERE resource_name = ?) < max_concurrent
           """;
       int inserted =
-          ctx.em()
-              .createNativeQuery(insertSql)
+          NativeQueries.create(ctx.em(), insertSql)
               .setParameter(1, ResourcePermitEntity.idFor(resource, jobId, claimSeq))
               .setParameter(2, jobId)
               .setParameter(3, nodeId)
@@ -340,8 +339,7 @@ final class PostgresqlAuxiliaryOperations
             OR (w.priority = ? AND w.wait_since = ? AND w.job_id < ?))
         ORDER BY w.priority DESC, w.wait_since ASC, w.job_id ASC LIMIT ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, resource)
         .setParameter(2, jobId)
         .setParameter(3, priority)
@@ -368,8 +366,7 @@ final class PostgresqlAuxiliaryOperations
         WHERE job_id = ? AND status = 'RUNNING' AND claim_seq = ?
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, paused ? "PAUSED" : "PENDING")
             .setParameter(2, paused ? "PENDING" : null)
             .setParameter(3, "Waiting for resource: " + resource)
@@ -390,7 +387,7 @@ final class PostgresqlAuxiliaryOperations
         SELECT resource_name FROM scheduler_job WHERE job_id = ? FOR SHARE SKIP LOCKED
         """;
     List<?> resources =
-        ctx.em().createNativeQuery(currentResource).setParameter(1, jobId).getResultList();
+        NativeQueries.create(ctx.em(), currentResource).setParameter(1, jobId).getResultList();
     if (resources.isEmpty() || !resource.equals(resources.get(0))) {
       return AcquireResult.AT_CAPACITY;
     }
@@ -407,8 +404,7 @@ final class PostgresqlAuxiliaryOperations
           WHERE job_id = ?
           """;
       renewed =
-          ctx.em()
-              .createNativeQuery(renew)
+          NativeQueries.create(ctx.em(), renew)
               .setParameter(1, leaseMillis)
               .setParameter(2, resource)
               .setParameter(3, claim[4] != null && resource.equals(claim[6]) ? claim[4] : claim[2])
@@ -426,8 +422,7 @@ final class PostgresqlAuxiliaryOperations
             (job_id, resource_name, priority, wait_since, lease_until)
           VALUES (?, ?, ?, ?, statement_timestamp() + (? * INTERVAL '1 millisecond'))
           """;
-      ctx.em()
-          .createNativeQuery(insert)
+      NativeQueries.create(ctx.em(), insert)
           .setParameter(1, jobId)
           .setParameter(2, resource)
           .setParameter(3, claim[4] != null && resource.equals(claim[6]) ? claim[4] : claim[2])
@@ -444,8 +439,7 @@ final class PostgresqlAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, jobId)
         .setParameter(2, resource)
         .executeUpdate();
@@ -460,7 +454,8 @@ final class PostgresqlAuxiliaryOperations
           SELECT max_concurrent, retry_delay_ms FROM scheduler_resource_limit
           WHERE resource_name = ? FOR UPDATE
           """;
-      List<?> limits = ctx.em().createNativeQuery(lock).setParameter(1, resource).getResultList();
+      List<?> limits =
+          NativeQueries.create(ctx.em(), lock).setParameter(1, resource).getResultList();
       if (limits.isEmpty()) {
         return List.of();
       }
@@ -475,8 +470,7 @@ final class PostgresqlAuxiliaryOperations
           ORDER BY w.priority DESC, w.wait_since ASC, w.job_id ASC LIMIT ?
           """;
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(heads)
+          NativeQueries.create(ctx.em(), heads)
               .setParameter(1, resource)
               .setParameter(2, max)
               .getResultList();
@@ -492,7 +486,9 @@ final class PostgresqlAuxiliaryOperations
       int free =
           max
               - ((Number)
-                      ctx.em().createNativeQuery(held).setParameter(1, resource).getSingleResult())
+                      NativeQueries.create(ctx.em(), held)
+                          .setParameter(1, resource)
+                          .getSingleResult())
                   .intValue();
       if (free <= 0) {
         return List.of();
@@ -519,7 +515,7 @@ final class PostgresqlAuxiliaryOperations
           FOR UPDATE OF q SKIP LOCKED FOR SHARE OF c SKIP LOCKED
           """
               .formatted(placeholders);
-      Query availableQuery = ctx.em().createNativeQuery(available);
+      Query availableQuery = NativeQueries.create(ctx.em(), available);
       for (int i = 0; i < pending.size(); i++) {
         availableQuery.setParameter(i + 1, pending.get(i)[0]);
       }
@@ -547,8 +543,7 @@ final class PostgresqlAuxiliaryOperations
             UPDATE scheduler_job_queue SET scheduled_time = ?, updated_at = statement_timestamp(), version = version + 1
             WHERE job_id = ? AND status = 'PENDING'
             """;
-        if (ctx.em()
-                .createNativeQuery(wake)
+        if (NativeQueries.create(ctx.em(), wake)
                 .setParameter(1, row[4])
                 .setParameter(2, row[0])
                 .executeUpdate()
@@ -587,7 +582,7 @@ final class PostgresqlAuxiliaryOperations
           """;
     }
     try {
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       if (after != null) {
         query.setParameter(1, after);
         query.setParameter(2, limit);
@@ -605,7 +600,7 @@ final class PostgresqlAuxiliaryOperations
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     try {
       return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, id -> id);
+          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.POSTGRESQL::uuid);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }
@@ -621,7 +616,7 @@ final class PostgresqlAuxiliaryOperations
         WHERE q.job_id IS NULL OR q.status NOT IN ('PENDING', 'RUNNING', 'PAUSED') LIMIT ?
         """;
     try {
-      List<?> ids = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+      List<?> ids = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
       int deleted = 0;
       // Fenced on the lease read above: a park that renewed the row after the read keeps it.
       for (Object value : ids) {
@@ -640,8 +635,7 @@ final class PostgresqlAuxiliaryOperations
         """
         DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND lease_until = ?
         """;
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, jobId)
         .setParameter(2, leaseUntil)
         .executeUpdate();
@@ -655,8 +649,7 @@ final class PostgresqlAuxiliaryOperations
           """
           DELETE FROM scheduler_resource_permit WHERE id = ? AND resource_name = ? AND job_id = ?
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, ResourcePermitEntity.idFor(resource, jobId, claimSeq))
           .setParameter(2, resource)
           .setParameter(3, jobId)
@@ -671,7 +664,7 @@ final class PostgresqlAuxiliaryOperations
     try {
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_resource_permit WHERE job_id = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, jobId).executeUpdate();
+      NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("release all permits", e);
     }
@@ -682,7 +675,8 @@ final class PostgresqlAuxiliaryOperations
     try {
       // language=PostgreSQL
       String sql = "SELECT retry_delay_ms FROM scheduler_resource_limit WHERE resource_name = ?";
-      Object result = ctx.em().createNativeQuery(sql).setParameter(1, resource).getSingleResult();
+      Object result =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult();
       return ((Number) result).intValue();
     } catch (NoResultException e) {
       return ResourceLimitEntity.DEFAULT_RETRY_DELAY_MS;
@@ -701,7 +695,7 @@ final class PostgresqlAuxiliaryOperations
           FROM scheduler_resource_limit WHERE resource_name = ?
           """;
       Object[] row =
-          (Object[]) ctx.em().createNativeQuery(sql).setParameter(1, name).getSingleResult();
+          (Object[]) NativeQueries.create(ctx.em(), sql).setParameter(1, name).getSingleResult();
       return Optional.of(mapResourceLimit(row));
     } catch (NoResultException e) {
       return Optional.empty();
@@ -719,7 +713,7 @@ final class PostgresqlAuxiliaryOperations
           SELECT resource_name, max_concurrent, retry_delay_ms, description
           FROM scheduler_resource_limit
           """;
-      List<?> rows = ctx.em().createNativeQuery(sql).getResultList();
+      List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
       List<ResourceLimit> limits = new ArrayList<>(rows.size());
       for (Object row : rows) {
         limits.add(mapResourceLimit((Object[]) row));
@@ -754,8 +748,7 @@ final class PostgresqlAuxiliaryOperations
             description = EXCLUDED.description,
             updated_at = statement_timestamp()
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, name)
           .setParameter(2, maxConcurrent)
           .setParameter(3, retryDelayMs)
@@ -788,17 +781,19 @@ final class PostgresqlAuxiliaryOperations
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
-      return ctx.em()
-          .createNativeQuery(
+      var bound = new ExclusiveMicrosecondCutoff(Objects.requireNonNull(acquiredBefore));
+      return NativeQueries.create(
+              ctx.em(),
               """
               DELETE FROM scheduler_resource_permit p
-              WHERE p.acquired_at < ? AND NOT EXISTS (
+              WHERE p.acquired_at %s ? AND NOT EXISTS (
                 SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
               AND NOT EXISTS (
                 SELECT 1 FROM scheduler_job_queue q
                 WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-              """)
-          .setParameter(1, Timestamp.from(acquiredBefore))
+              """
+                  .formatted(bound.operator()))
+          .setParameter(1, bound.timestamp())
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
@@ -816,7 +811,7 @@ final class PostgresqlAuxiliaryOperations
           WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
         """
             .formatted(placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (String nodeId : staleNodeIds) {
       query.setParameter(parameter++, nodeId);
@@ -843,7 +838,7 @@ final class PostgresqlAuxiliaryOperations
                condition_priority, definition_order, created_at
         FROM scheduler_workflow_condition
         """;
-    Query query = ctx.em().createNativeQuery(sqlPrefix + whereClause + " " + orderClause);
+    Query query = NativeQueries.create(ctx.em(), sqlPrefix + whereClause + " " + orderClause);
     for (int i = 0; i < params.size(); i++) {
       query.setParameter(i + 1, params.get(i));
     }
@@ -851,5 +846,11 @@ final class PostgresqlAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(PostgresqlAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    // READ COMMITTED already reads current committed rows per statement.
+    return findConditionsByParentJobId(parentJobId);
   }
 }

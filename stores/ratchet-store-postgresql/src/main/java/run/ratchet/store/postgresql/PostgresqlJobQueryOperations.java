@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -35,8 +37,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -52,7 +56,7 @@ import run.ratchet.store.util.RowValues;
  * same result set. See MySQL counterpart for column-mapping details; the PostgreSQL projection is
  * identical in structure.
  */
-final class PostgresqlJobQueryOperations {
+final class PostgresqlJobQueryOperations implements SqlOperations.Queries {
 
   /*
    * Keep this builder dialect-local. It mirrors the MySQL builder in shape, but the common-looking
@@ -134,6 +138,7 @@ final class PostgresqlJobQueryOperations {
       NULL,
       NULL,
       0,
+      NULL,
       NULL\
       """;
 
@@ -148,9 +153,9 @@ final class PostgresqlJobQueryOperations {
   private static final int POS_JOB_ID = 1;
   private static final int POS_PRIORITY = 3;
   private static final int POS_CREATED_AT = 21;
-  private static final int POS_TERMINAL_STATUS = 56;
-  private static final int POS_Q_SCHEDULED_TIME = 57;
-  private static final int POS_Q_UPDATED_AT = 58;
+  private static final int POS_TERMINAL_STATUS = PostgresqlJobRowMapper.HYDRATION_COL_COUNT + 1;
+  private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
+  private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
 
   private final PostgresqlStoreContext ctx;
   private final PostgresqlTagOperations tags;
@@ -296,7 +301,8 @@ final class PostgresqlJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
+  @Override
+  public List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
     try {
       List<Object> params = new ArrayList<>();
       String where = buildWhere(filter, params);
@@ -317,7 +323,7 @@ final class PostgresqlJobQueryOperations {
               + eligibility
               + buildOrderBy(filter)
               + limitOffsetClause(Math.min(limit, MAX_RESULT_LIMIT), 0);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
@@ -327,9 +333,9 @@ final class PostgresqlJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
-    int safeLimit = Math.min(limit, MAX_RESULT_LIMIT);
+    int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
     // A valid cursor uses keyset pagination, so offset applies only without a usable cursor.
     int effectiveOffset = cursor != null ? 0 : offset;
@@ -350,7 +356,7 @@ final class PostgresqlJobQueryOperations {
     }
 
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -374,7 +380,7 @@ final class PostgresqlJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     boolean archive = useArchive(filter);
     List<Object> params = new ArrayList<>();
     String sql;
@@ -393,7 +399,7 @@ final class PostgresqlJobQueryOperations {
       sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
     }
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {

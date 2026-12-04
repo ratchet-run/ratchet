@@ -24,6 +24,7 @@ import java.util.Optional;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 
 final class OracleJobCountOperations {
 
@@ -60,7 +61,7 @@ final class OracleJobCountOperations {
         WHERE terminal_status IS NOT NULL
         GROUP BY terminal_status
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
     for (Object[] row : rows) {
       counts.merge(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue(), Long::sum);
@@ -142,7 +143,7 @@ final class OracleJobCountOperations {
         WHERE status = 'PENDING'
         GROUP BY priority
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobPriority, Long> counts = new EnumMap<>(JobPriority.class);
     for (Object[] row : rows) {
       int persistedCode = ((Number) row[0]).intValue();
@@ -172,7 +173,7 @@ final class OracleJobCountOperations {
         WHERE status = 'PENDING'
         GROUP BY job_type
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobExecutionType, Long> counts = new EnumMap<>(JobExecutionType.class);
     for (Object[] row : rows) {
       counts.put(JobExecutionType.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -254,7 +255,7 @@ final class OracleJobCountOperations {
   Optional<Instant> getOldestPendingJobTime() {
     // language=Oracle
     String sql = "SELECT MIN(scheduled_time) FROM scheduler_job_queue WHERE status = 'PENDING'";
-    List<?> results = ctx.em().createNativeQuery(sql).getResultList();
+    List<?> results = NativeQueries.create(ctx.em(), sql).getResultList();
     if (results.isEmpty() || results.get(0) == null) {
       return Optional.empty();
     }
@@ -284,7 +285,7 @@ final class OracleJobCountOperations {
         """;
     @SuppressWarnings("unchecked")
     List<Object> percentileResults =
-        ctx.em().createNativeQuery(percentileSql).setParameter(1, percentile).getResultList();
+        NativeQueries.create(ctx.em(), percentileSql).setParameter(1, percentile).getResultList();
     Object result = percentileResults.stream().findFirst().orElse(0L);
     return ((Number) result).longValue();
   }

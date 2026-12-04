@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 class SqlserverOrphanRecoveryLockingTest {
@@ -52,12 +53,9 @@ class SqlserverOrphanRecoveryLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-sqlserver-tck", props);
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em) {
-    var store =
-        new SqlserverJobStoreImpl(
-            () -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em) {
+    return SqlserverJobStoreFactory.create(
+        em, RatchetOptions.defaults(), mock(MetricsCollector.class));
   }
 
   @AfterEach
@@ -269,7 +267,7 @@ class SqlserverOrphanRecoveryLockingTest {
     }
   }
 
-  private UUID runningJob(SqlserverJobStoreImpl store, String owner, Instant pickedAt) {
+  private UUID runningJob(SqlJobStore store, String owner, Instant pickedAt) {
     var job = store.create(fixture.newPendingJob());
     job.setStatus(JobStatus.RUNNING);
     job.setPickedBy(owner);

@@ -113,6 +113,7 @@ class MysqlBusinessKeyReservationsTest {
                 Query.class.getClassLoader(),
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
+                  if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
                     boundValues.add(args[1]);
                     return proxy;
@@ -154,6 +155,7 @@ class MysqlBusinessKeyReservationsTest {
             Query.class.getClassLoader(),
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
+              if (method.getName().equals("setHint")) return proxy;
               if (method.getName().equals("setParameter")) {
                 parameterBindings.incrementAndGet();
                 return proxy;

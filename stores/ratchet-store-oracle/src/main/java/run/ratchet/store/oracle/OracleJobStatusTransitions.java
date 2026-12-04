@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
-final class OracleJobStatusTransitions {
+final class OracleJobStatusTransitions implements SqlJobLifecycleOperations.StatusTransitions {
 
   private static final Logger log = Logger.getLogger(OracleJobStatusTransitions.class);
 
@@ -31,7 +33,8 @@ final class OracleJobStatusTransitions {
     this.ctx = ctx;
   }
 
-  boolean tryPickUpJob(UUID id, String nodeId) {
+  @Override
+  public boolean tryPickUpJob(UUID id, String nodeId) {
     // language=Oracle
     String sql =
         """
@@ -43,8 +46,7 @@ final class OracleJobStatusTransitions {
             "pickup_job",
             () -> {
               try {
-                return ctx.em()
-                    .createNativeQuery(sql)
+                return NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, nodeId)
                     .setParameter(2, UuidRawConverter.toBytes(id))
                     .executeUpdate();
@@ -56,7 +58,8 @@ final class OracleJobStatusTransitions {
         > 0;
   }
 
-  boolean transitionToPaused(UUID id, JobStatus expected) {
+  @Override
+  public boolean transitionToPaused(UUID id, JobStatus expected) {
     try {
       if (expected == JobStatus.PAUSED) {
         throw new IllegalArgumentException("transitionToPaused expects expected != PAUSED");
@@ -81,8 +84,7 @@ final class OracleJobStatusTransitions {
           WHERE job_id = ? AND status = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, expected.name())
               .setParameter(2, UuidRawConverter.toBytes(id))
               .setParameter(3, expected.name())
@@ -93,7 +95,8 @@ final class OracleJobStatusTransitions {
     }
   }
 
-  boolean transitionFromPaused(UUID id, JobStatus target) {
+  @Override
+  public boolean transitionFromPaused(UUID id, JobStatus target) {
     try {
       if (!OracleJobRowMapper.isLiveStatus(target)
           || target == JobStatus.PAUSED
@@ -109,8 +112,7 @@ final class OracleJobStatusTransitions {
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, target.name())
               .setParameter(2, UuidRawConverter.toBytes(id))
               .executeUpdate();
@@ -120,9 +122,10 @@ final class OracleJobStatusTransitions {
     }
   }
 
-  JobStatus transitionFromPausedAtomic(UUID id) {
+  @Override
+  public JobStatus transitionFromPausedAtomic(UUID id) {
     /*
-     * Transaction contract: OracleJobStoreImpl calls this through REQUIRED, so the SELECT ... FOR
+     * Transaction contract: SqlJobStoreImpl calls this through REQUIRED, so the SELECT ... FOR
      * UPDATE lock spans the following UPDATE.
      */
     try {
@@ -134,8 +137,7 @@ final class OracleJobStatusTransitions {
           FOR UPDATE
           """;
       List<?> results =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidRawConverter.toBytes(id))
               .getResultList();
       if (results.isEmpty()) {
@@ -151,8 +153,7 @@ final class OracleJobStatusTransitions {
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, target.name())
               .setParameter(2, UuidRawConverter.toBytes(id))
               .executeUpdate();

@@ -463,8 +463,7 @@ CREATE INDEX idx_resource_permit_resource ON scheduler_resource_permit (resource
 CREATE INDEX idx_resource_permit_job ON scheduler_resource_permit (job_id);
 
 -- 13. scheduler_job_properties (write-once indexed scalars; plaintext by design — no secrets)
--- property_key/value are non-unicode VARCHAR so the (property_key, value) index key fits SQL
--- Server's 1700-byte nonclustered-index limit (255 + 1024 = 1279 < 1700). NVARCHAR would require 2558 bytes.
+-- Bound the indexed prefix to 512 UTF-16 units. The full value remains available for comparison.
 -- Select a binary collation that preserves this database's VARCHAR code page.
 DECLARE @binary sysname = (
     SELECT TOP (1) h.name
@@ -478,12 +477,13 @@ DECLARE @ddl nvarchar(max) = REPLACE(N'CREATE TABLE scheduler_job_properties
 (
     job_id       BINARY(16)    NOT NULL,
     property_key VARCHAR(255) COLLATE {binary_collation}  NOT NULL,
-    value        VARCHAR(1024) COLLATE {binary_collation},
+    value        NVARCHAR(1024) COLLATE Latin1_General_100_BIN2,
+    value_prefix AS CONVERT(NVARCHAR(512), value),
     CONSTRAINT pk_scheduler_job_properties PRIMARY KEY (job_id, property_key),
     CONSTRAINT fk_job_properties_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
 )
 
-CREATE INDEX idx_property_kv ON scheduler_job_properties (property_key, value)
+CREATE INDEX idx_property_kv ON scheduler_job_properties (value_prefix, property_key) INCLUDE (value)
 
 CREATE TABLE scheduler_job_extension_state
 (

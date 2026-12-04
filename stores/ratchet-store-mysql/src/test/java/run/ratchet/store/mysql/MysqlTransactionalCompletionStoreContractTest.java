@@ -15,10 +15,19 @@
  */
 package run.ratchet.store.mysql;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobStore;
@@ -29,6 +38,46 @@ class MysqlTransactionalCompletionStoreContractTest
     extends AbstractTransactionalCompletionStoreContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+
+  @ParameterizedTest
+  @CsvSource({"-1, 0", "2, -1"})
+  void negativeCompletionPageBoundsLeaveTheCallerTransactionCommittable(int limit, int offset) {
+    var parent = persist(newPendingJob());
+    var marker = newPendingJob();
+    var failure = new AtomicReference<RuntimeException>();
+    inOwnerTransaction(
+        () -> {
+          store().create(marker);
+          failure.set(
+              assertThrows(
+                  RuntimeException.class,
+                  () ->
+                      transactionalCompletionStore()
+                          .findDependantsForCompletion(parent.getId(), limit, offset)));
+        });
+
+    assertAll(
+        () -> assertInstanceOf(IllegalArgumentException.class, failure.get()),
+        () ->
+            assertTrue(store().findById(marker.getId()).isPresent(), "earlier write must commit"));
+  }
+
+  @Test
+  void zeroCompletionPageLimitReturnsNoRows() {
+    var parent = persist(newPendingJob());
+    for (int i = 0; i < 2; i++) {
+      var child = newPendingJob();
+      child.setDependsOn(parent.getId());
+      persist(child);
+    }
+
+    inOwnerTransaction(
+        () ->
+            assertTrue(
+                transactionalCompletionStore()
+                    .findDependantsForCompletion(parent.getId(), 0, 1)
+                    .isEmpty()));
+  }
 
   @Override
   public JobStore store() {

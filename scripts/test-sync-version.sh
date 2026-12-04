@@ -85,6 +85,9 @@ if ! grep -Fq '<!-- spring-starter-unreleased:start -->' \
   fi
 fi
 
+# A manually assembled SQL runtime also uses the shared helper JAR.
+echo "ratchet-store-sql-$initial_public_version.jar" >> "$FIXTURE/website/docs/deployment/database-setup.md"
+
 # A local development bump must not invent an unpublished public coordinate.
 env -u RELEASE_VERSION "$FIXTURE/scripts/sync-version.sh" 9.8.7-SNAPSHOT >/dev/null
 assert_contains README.md "<version>$initial_public_version</version>"
@@ -117,6 +120,7 @@ assert_contains README.md '<version>9.8.7</version>'
 assert_contains examples/quarkus/pom.xml '<ratchet.version>9.8.7</ratchet.version>'
 assert_contains README.md 'Ratchet is in **9.8.7**.'
 assert_contains website/docs/deployment/database-setup.md 'ratchet-store-postgresql-9.8.7.jar'
+assert_contains website/docs/deployment/database-setup.md 'ratchet-store-sql-9.8.7.jar'
 assert_contains website/docs/deployment/oracle.md 'ratchet-store-oracle-9.8.7.jar'
 assert_contains website/docs/deployment/sqlserver.md 'ratchet-store-sqlserver-9.8.7.jar'
 assert_count website/docs/deployment/quarkus.md '<version>9.8.7</version>' 5

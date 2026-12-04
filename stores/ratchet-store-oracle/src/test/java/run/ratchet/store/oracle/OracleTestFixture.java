@@ -119,8 +119,6 @@ public class OracleTestFixture extends JpaContainerFixture {
 
   @Override
   protected JobStore createStore(EntityManager em, MetricsCollector metrics) {
-    OracleJobStoreImpl store = new OracleJobStoreImpl(() -> em, metrics, RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+    return OracleJobStoreFactory.create(em, RatchetOptions.defaults(), metrics);
   }
 }

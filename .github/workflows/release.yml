@@ -150,7 +150,7 @@ jobs:
           for m in ratchet-api ratchet-security-jakarta ratchet ratchet-encryption; do
             JAR_PATHS="$JAR_PATHS ${m}:${m}"
           done
-          for m in ratchet-store-core ratchet-store-mysql \
+          for m in ratchet-store-core ratchet-store-sql ratchet-store-mysql \
                    ratchet-store-postgresql ratchet-store-oracle \
                    ratchet-store-sqlserver ratchet-store-mongodb; do
             JAR_PATHS="$JAR_PATHS stores/${m}:${m}"

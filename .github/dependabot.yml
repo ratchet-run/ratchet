@@ -27,6 +27,7 @@ updates:
       - /ratchet-security-jakarta
       - /ratchet
       - /stores/ratchet-store-core
+      - /stores/ratchet-store-sql
       - /stores/ratchet-store-mysql
       - /stores/ratchet-store-postgresql
       - /stores/ratchet-store-oracle
