@@ -18,14 +18,22 @@ package run.ratchet.tck.store.clocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import jakarta.json.JsonException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -35,10 +43,17 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobPriority;
+import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
+import run.ratchet.spi.KeyProvider;
+import run.ratchet.spi.LocalEncryptionKey;
 import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
@@ -47,6 +62,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
@@ -123,6 +139,189 @@ class InMemoryCoreContractsTest {
     assertEquals(second.getId(), memory.findExecutionsByJobId(job.getId(), 1, 1).get(0).getId());
     assertEquals(second.getId(), memory.findLatestExecution(job.getId()).orElseThrow().getId());
     assertEquals(2, memory.countExecutionAttempts(job.getId()));
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = JobQuerySortField.class,
+      names = {"PRIORITY", "SCHEDULED_TIME"})
+  void malformedRetryCursorSelectsTheFirstPage(JobQuerySortField field) {
+    Instant earlier = Instant.parse("2020-01-01T09:00:00Z");
+    var first = failedJob(earlier, earlier, JobPriority.LOW);
+    var second = failedJob(earlier.plusSeconds(60), earlier.plusSeconds(60), JobPriority.HIGH);
+    String invalid = new JobQueryCursor(field, true, "invalid", first.getId()).encode();
+
+    assertEquals(
+        1,
+        memory.resetFailedToPending(
+            JobFilter.builder().sortField(field).sortAscending(true).cursor(invalid).build(), 1));
+
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(first.getId()));
+    assertEquals(JobStatus.FAILED, memory.getJobStatus(second.getId()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void failedRetrySortsAndSeeksByTerminalSchedule(boolean useCursor) {
+    Instant nine = Instant.parse("2020-01-01T09:00:00Z");
+    Instant ten = nine.plusSeconds(3600);
+    Instant eleven = ten.plusSeconds(3600);
+    var later = failedJob(ten, eleven, JobPriority.NORMAL);
+    var earlier = failedJob(nine.minusSeconds(3600), ten, JobPriority.NORMAL);
+    var fallback = new JobEntity();
+    fallback.setStatus(JobStatus.FAILED);
+    fallback.setJobType(JobExecutionType.SINGLE);
+    fallback.setCreatedAt(nine);
+    fallback.setScheduledTime(eleven.plusSeconds(3600));
+    memory.create(fallback);
+    var filter =
+        JobFilter.builder().sortField(JobQuerySortField.SCHEDULED_TIME).sortAscending(true);
+    if (useCursor) {
+      filter.cursor(
+          new JobQueryCursor(
+                  JobQuerySortField.SCHEDULED_TIME, true, nine.toString(), fallback.getId())
+              .encode());
+    }
+
+    assertEquals(1, memory.resetFailedToPending(filter.build(), 1));
+
+    assertEquals(JobStatus.FAILED, memory.getJobStatus(later.getId()));
+    assertEquals(
+        useCursor ? JobStatus.PENDING : JobStatus.FAILED, memory.getJobStatus(earlier.getId()));
+    assertEquals(
+        useCursor ? JobStatus.FAILED : JobStatus.PENDING, memory.getJobStatus(fallback.getId()));
+  }
+
+  @Test
+  void saveCannotRecreateADeletedJob() {
+    var job = memory.save(new JobEntity());
+    var stored = memory.findById(job.getId()).orElseThrow();
+    memory.delete(job.getId());
+    stored.setScheduledTime(Instant.parse("2020-01-01T09:00:00Z"));
+
+    assertThrows(IllegalStateException.class, () -> memory.save(stored));
+
+    assertTrue(memory.findById(job.getId()).isEmpty());
+  }
+
+  @Test
+  void ordinaryAndTypedClaimSkipNonExecutableJobs() {
+    Instant due = Instant.parse("2020-01-01T09:00:00Z");
+    var parent = pendingJob(JobExecutionType.BATCH_PARENT, due, JobPriority.HIGH);
+    var child = pendingJob(JobExecutionType.CHAIN_STEP, due, JobPriority.NORMAL);
+
+    assertEquals(
+        List.of(child.getId()),
+        memory.claimNextBatch(1, "worker").stream().map(JobEntity::getId).toList());
+
+    assertTrue(
+        memory.claimNextBatchOptimized(JobExecutionType.BATCH_PARENT, 1, "worker").isEmpty());
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(parent.getId()));
+  }
+
+  @Test
+  void cancelByTagLeavesRecurringRowsActive() {
+    Instant due = Instant.parse("2020-01-01T09:00:00Z");
+    var recurring = memory.seedRecurringMaster(due, JobPriority.HIGH);
+    var single = pendingJob(JobExecutionType.SINGLE, due, JobPriority.NORMAL);
+    memory.insertTags(recurring.getId(), List.of("run"));
+    memory.insertTags(single.getId(), List.of("run"));
+
+    assertEquals(1, memory.cancelJobsByTag("run"));
+
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(recurring.getId()));
+    assertEquals(JobStatus.CANCELED, memory.getJobStatus(single.getId()));
+  }
+
+  @Test
+  void explicitNodeDeleteKeepsHoldsButCutoffDeleteRemovesHeartbeat() {
+    Instant timestamp = Instant.parse("2020-01-01T09:00:00Z");
+    var job = new JobEntity();
+    job.setBusinessKey("reserved");
+    job.setJobType(JobExecutionType.SINGLE);
+    memory.create(job);
+    memory.upsertHeartbeat("worker", timestamp);
+    memory.upsertHeartbeat("recent", timestamp.plusSeconds(60));
+    assertTrue(memory.tryPickUpJob(job.getId(), "worker"));
+    assertTrue(memory.cancelRunningJob(job.getId(), memory.getDatabaseTime().plusSeconds(60)));
+
+    assertEquals(0, memory.deleteInactiveNodesByIds(List.of("worker")));
+    assertEquals(1, memory.deleteInactiveNodesSince(timestamp.plusNanos(1)));
+
+    assertTrue(memory.findNodeById("worker").isEmpty());
+    assertTrue(memory.findNodeById("recent").isPresent());
+    assertTrue(memory.findBusinessKeyHolder("reserved").isPresent());
+  }
+
+  @Test
+  void bulkShutdownClosesOnlyExecutionsOfResetJobs() {
+    var owned = memory.create(new JobEntity());
+    var other = memory.create(new JobEntity());
+    var unclaimed = memory.create(new JobEntity());
+    assertTrue(memory.tryPickUpJob(owned.getId(), "worker"));
+    assertTrue(memory.tryPickUpJob(other.getId(), "other"));
+    memory.saveExecution(JobExecutionEntity.start(owned.getId(), 2, "worker"));
+    memory.saveExecution(JobExecutionEntity.start(other.getId(), 1, "other"));
+    memory.saveExecution(JobExecutionEntity.start(unclaimed.getId(), 1, "worker"));
+    var earlier = JobExecutionEntity.start(owned.getId(), 1, "worker");
+    earlier.setStatus(ExecutionStatus.SUCCEEDED);
+    memory.saveExecution(earlier);
+
+    assertEquals(1, memory.resetRunningJobs("worker"));
+
+    var closed = memory.findLatestExecution(owned.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(owned.getId()));
+    assertEquals(ExecutionStatus.FAILED, closed.getStatus());
+    assertEquals(JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE, closed.getErrorMessage());
+    assertNotNull(closed.getEndedAt());
+    assertEquals(
+        ExecutionStatus.SUCCEEDED,
+        memory.findExecutionsByJobId(owned.getId(), 1, 0).get(0).getStatus());
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        memory.findLatestExecution(other.getId()).orElseThrow().getStatus());
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        memory.findLatestExecution(unclaimed.getId()).orElseThrow().getStatus());
+  }
+
+  @Test
+  void terminalizationAndRevivalAdvanceTheSecondVersionOnce() {
+    var job = memory.create(new JobEntity());
+    assertTrue(memory.tryPickUpJob(job.getId(), "worker"));
+    var running = memory.findById(job.getId()).orElseThrow();
+
+    assertTrue(memory.markJobFailedTerminal(job.getId(), "failure", 1, running.getClaimSeq()));
+    var failed = memory.findById(job.getId()).orElseThrow();
+    assertEquals(running.getRowVersion() + 1, failed.getRowVersion());
+    assertThrows(RatchetOptimisticLockException.class, () -> memory.save(running));
+
+    assertTrue(memory.resetFailedToPending(job.getId()));
+    var pending = memory.findById(job.getId()).orElseThrow();
+    assertEquals(failed.getRowVersion() + 1, pending.getRowVersion());
+    assertThrows(RatchetOptimisticLockException.class, () -> memory.save(failed));
+
+    int oldVersion = pending.getRowVersion();
+    pending.setStatus(JobStatus.CANCELED);
+    assertEquals(oldVersion + 1, memory.save(pending).getRowVersion());
+  }
+
+  private JobEntity failedJob(Instant schedule, Instant started, JobPriority priority) {
+    var job = new JobEntity();
+    job.setStatus(JobStatus.FAILED);
+    job.setJobType(JobExecutionType.SINGLE);
+    job.setScheduledTime(schedule);
+    job.setExecutionStartTime(started);
+    job.setPriority(priority);
+    return memory.create(job);
+  }
+
+  private JobEntity pendingJob(JobExecutionType type, Instant schedule, JobPriority priority) {
+    var job = new JobEntity();
+    job.setJobType(type);
+    job.setScheduledTime(schedule);
+    job.setPriority(priority);
+    return memory.create(job);
   }
 
   @Test
@@ -454,6 +653,54 @@ class InMemoryCoreContractsTest {
 
   @Nested
   class PayloadEncryptionStore extends AbstractPayloadEncryptionStoreContract implements Binding {
+    @Test
+    void createAndReloadReportGloballyEnabledEncryption() {
+      var job = newPendingJob();
+      assertFalse(job.isEncryptedPayload());
+      var created = memory.create(job);
+
+      var stored = memory.findById(created.getId()).orElseThrow();
+      assertTrue(stored.isEncryptedPayload());
+      assertEquals(JobEncryption.keyId(true), stored.getEncryptionKeyId());
+      assertEquals(stored.isEncryptedPayload(), created.isEncryptedPayload());
+      assertEquals(stored.getEncryptionKeyId(), created.getEncryptionKeyId());
+      assertEquals(job.getPayload(), stored.getPayload());
+      assertEquals(stored.getPayload(), created.getPayload());
+    }
+
+    @Test
+    void changingScheduleDoesNotReencryptBodyUnderTheNewWriteKey() {
+      var job = newPendingJob();
+      job.setPayload(
+          new JobPayload(
+              "example.Main", "run", "(Ljava/lang/String;)V", false, List.of("body"), null));
+      memory.create(job);
+      var stored = memory.findById(job.getId()).orElseThrow();
+      var first = (LocalEncryptionKey) EncryptionHolder.keyProvider().currentKey();
+      var rotated = mock(LocalEncryptionKey.class);
+      when(rotated.keyId()).thenReturn("rotated");
+      when(rotated.material()).thenReturn(first.material());
+      var provider = mock(KeyProvider.class);
+      when(provider.currentKey()).thenReturn(rotated);
+      when(provider.keyById(first.keyId())).thenReturn(first);
+      when(provider.keyById(rotated.keyId())).thenReturn(rotated);
+      var engine = spy(EncryptionHolder.writeEngine());
+      EncryptionHolder.install(List.of(engine), engine.algorithmId(), provider, true);
+      stored.setScheduledTime(stored.getScheduledTime().plusSeconds(60));
+
+      memory.save(stored);
+
+      var updated = memory.findById(job.getId()).orElseThrow();
+      assertEquals(stored.getScheduledTime(), updated.getScheduledTime());
+      assertEquals(job.getPayload(), updated.getPayload());
+      assertEquals(first.keyId(), updated.getEncryptionKeyId());
+      verify(engine, never()).encrypt(any(), any());
+      updated.setParams(Map.of("mutable", "value"));
+      memory.save(updated);
+      assertEquals(
+          Map.of("mutable", "value"), memory.findById(job.getId()).orElseThrow().getParams());
+    }
+
     @Test
     void completionUpdatesRoutingForAnEncryptedReplacement() {
       var parent = memory.create(new JobEntity());
