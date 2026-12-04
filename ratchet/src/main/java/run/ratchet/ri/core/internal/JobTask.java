@@ -513,6 +513,7 @@ public class JobTask implements Callable<Void> {
     // after the bind so a throw from the startup observability calls (metrics, execution recording)
     // cannot leak this job's identity onto the pooled worker thread. The inner try owns
     // execution-failure handling; this outer try only guarantees the bound context is cleared.
+    Throwable workerFailure = null;
     try (var use =
         jobEntity.getResourceName() == null
             ? null
@@ -680,18 +681,42 @@ public class JobTask implements Callable<Void> {
         log.debugf("Job %s execution complete - cleaning up context", jobId);
         currentScope.close();
       }
+    } catch (RuntimeException | Error failure) {
+      workerFailure = failure;
+      throw failure;
     } finally {
-      // Must be Throwable, not Exception — Error must still clear MDC. See
-      // JobMdcContextThrowableTest
       try {
-        if (checkpointWriter != null) checkpointWriter.close();
-        if (progressWriter != null) progressWriter.close();
-        JobMdcContext.clear();
+        closeStateWritersAndClearContext(workerFailure);
       } finally {
         if (workerInterrupted || bodyThrewInterrupt) Thread.currentThread().interrupt();
       }
     }
     return null;
+  }
+
+  private void closeStateWritersAndClearContext(@Nullable Throwable workerFailure) {
+    Throwable failure = workerFailure;
+    if (checkpointWriter != null) {
+      failure = runCleanup(failure, checkpointWriter::close);
+    }
+    if (progressWriter != null) {
+      failure = runCleanup(failure, progressWriter::close);
+    }
+    failure = runCleanup(failure, JobMdcContext::clear);
+    if (workerFailure == null) {
+      if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
+      if (failure instanceof Error error) throw error;
+    }
+  }
+
+  private static @Nullable Throwable runCleanup(@Nullable Throwable primary, Runnable cleanup) {
+    try {
+      cleanup.run();
+    } catch (RuntimeException | Error failure) {
+      if (primary == null) return failure;
+      if (primary != failure) primary.addSuppressed(failure);
+    }
+    return primary;
   }
 
   private void flushStateQuietly() {
