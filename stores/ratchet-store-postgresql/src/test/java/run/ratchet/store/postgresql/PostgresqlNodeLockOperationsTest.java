@@ -60,6 +60,7 @@ class PostgresqlNodeLockOperationsTest {
             Query.class.getClassLoader(),
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
+              if (method.getName().equals("setHint")) return proxy;
               if ("executeUpdate".equals(method.getName())) {
                 return 1;
               }

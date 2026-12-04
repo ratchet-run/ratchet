@@ -31,6 +31,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.util.JobWriteSupport;
 
 final class MysqlJobCrudOperations implements SqlOperations.Jobs {
 
@@ -55,6 +56,7 @@ final class MysqlJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     writes.saveInsert(job);
     return job;
   }
@@ -242,6 +244,7 @@ final class MysqlJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public void bulkInsert(List<JobEntity> jobs) {
+    jobs.forEach(JobWriteSupport::requireOrdinaryJob);
     writes.bulkInsert(jobs);
   }
 

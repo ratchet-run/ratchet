@@ -69,7 +69,7 @@ public final class MicrometerMetricTagPolicy {
         .allowValues("source", "job_submit", "cluster_listener")
         .allowValues("transport", "jms", "none", "postgresql", "hazelcast", "infinispan")
         .allowValues("outcome", "success", "failure", "skipped", "delivered", "ignored_self")
-        .allowValues("outcome", "empty", "hit", "transient_failure")
+        .allowValues("outcome", "empty", "hit", "miss", "updated", "transient_failure")
         .allowValues(
             "outcome",
             "parse_failure",

@@ -7,12 +7,16 @@ description: Run Ratchet on Oracle Database 23ai. Covers prerequisites, schema s
 
 Ratchet on Oracle Database 23ai.
 
-Use `AL32UTF8` for full Unicode coverage in scheduler keys. Other database character sets
-support their own repertoire. For example, `WE8MSWIN1252` supports Western European characters.
-The bundled `VARCHAR2(n)` key columns use the length semantics in effect when the table was created,
-usually `BYTE`. With byte semantics, multibyte keys can reach the limit with fewer than `n`
-characters. Check the `NLS_CHARACTERSET` entry in `NLS_DATABASE_PARAMETERS` and `USER_TAB_COLUMNS.CHAR_USED`
-(`B` for bytes, `C` for characters) on an existing installation.
+With Ratchet 0.6.0 and 0.6.1, use `AL32UTF8` for full Unicode coverage in scheduler keys.
+The bundled key columns inherit the creating session's length semantics, usually `BYTE`.
+With byte semantics, a multibyte key can exhaust the column's byte limit with fewer characters
+than the declared width.
+
+::: warning Upcoming Oracle migration (V022)
+Starting with the first Ratchet release that ships V022, the migration and worker startup
+require `AL32UTF8`, including when you manage the schema externally. Check the target PDB with
+`SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'`.
+:::
 
 ## Prerequisites
 
@@ -39,6 +43,33 @@ Or copy it into your migration tool's versioned scripts:
 cp ddl/oracle-schema.sql src/main/resources/db/migration/V1__ratchet_schema.sql
 flyway migrate
 ```
+
+### Upgrading a 0.6.0 schema
+
+Use this procedure when upgrading to the first release that ships V022. The migration changes
+scheduler key columns to explicit character widths. For example, `scheduler_node.node_id` holds 64 characters
+and `scheduler_job_queue.signal_key` holds 255 regardless of the session's
+`NLS_LENGTH_SEMANTICS`. Fresh installations using that release use the same character widths.
+Business keys, resource names, idempotency keys and partition set keys keep their existing ASCII
+rules. Oracle counts Unicode code points for a `CHAR` width. A supplementary code point uses two
+Java UTF-16 units and fits within that column's character budget.
+
+1. Stop workers and writers, check the target database character set, and take a restorable
+   backup. If the database uses a different character set, migrate to an AL32UTF8 database using
+   Oracle's supported conversion procedures first. Compare existing keys with the original
+   application records where unsupported characters could already have been substituted.
+2. Apply the bundled migration. Oracle commits each DDL statement. V022 temporarily drops and
+   recreates `IDX_RESOURCE_WAITER_ORDER` with its original descending priority. If the migration
+   is interrupted, keep workers stopped, correct the error and rerun V022. Check custom
+   function-based indexes on the affected columns before upgrading.
+3. Check `USER_TAB_COLUMNS.CHAR_USED` (`C`) and `CHAR_LENGTH` for the scheduler key columns, and
+   confirm `IDX_RESOURCE_WAITER_ORDER` is `VALID` in `USER_INDEXES` before restarting workers.
+   The 0.6.0 schema inherited its length semantics from the creating session, usually `BYTE`.
+
+To return to the pre-upgrade schema, restore the backup with writers stopped and reconcile
+work and external effects since the backup. After wider keys have been written, narrowing
+columns back to byte widths can fail. An Oracle transaction rollback cannot reverse the DDL.
+See the [upgrade and rollback procedure](./rolling-upgrades.md).
 
 ### Verify installation
 

@@ -36,6 +36,16 @@ class DashAuditTest(unittest.TestCase):
         self.assertIn("Review required", message)
         self.assertIn("1 of 2", message)
 
+    def test_restricted_row_without_declared_license_needs_review(self):
+        with self.report.open("a") as stream:
+            stream.write(
+                "maven/mavencentral/example/review/1.0, , restricted, clearlydefined\n"
+            )
+        status, message = classify(self.report, 0)
+        self.assertEqual(1, status)
+        self.assertIn("Review required", message)
+        self.assertIn("1 of 2", message)
+
     def test_timeouts_and_process_failures_are_unavailable_even_with_partial_report(
         self,
     ):
@@ -55,6 +65,8 @@ class DashAuditTest(unittest.TestCase):
             "id, Apache-2.0, approved\n",
             "id, Apache-2.0, unexpected, source\n",
             "id, , approved, source\n",
+            ", , restricted, source\n",
+            "id, , restricted, \n",
         ):
             with self.subTest(contents=contents):
                 self.report.write_text(contents)
