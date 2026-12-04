@@ -320,7 +320,7 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
     try {
       boolean archive = useArchive(filter);
       int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
-      int effectiveOffset = (filter != null && filter.cursor() != null) ? 0 : offset;
+      int effectiveOffset = searchOffset(filter, offset);
 
       List<Object> params = new ArrayList<>();
       String sql;
@@ -678,15 +678,27 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
     }
   }
 
-  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
+  private static int searchOffset(JobFilter filter, int offset) {
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      return matchingCursor(filter) == null ? offset : 0;
+    } catch (IllegalArgumentException ignored) {
+      // The WHERE builder reports undecodable cursors and omits their seek predicate.
+      return offset;
+    }
+  }
+
+  private static JobQueryCursor matchingCursor(JobFilter filter) {
+    if (filter == null || filter.cursor() == null) {
+      return null;
+    }
+    JobQueryCursor cursor = JobQueryCursor.decode(filter.cursor());
+    return cursor.matchesFilterSort(filter) ? cursor : null;
+  }
+
+  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
+    try {
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = sortColumn(c.sortField());
@@ -703,14 +715,9 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
 
   private void appendArchiveCursorCondition(
       JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = archiveSortColumn(c.sortField());

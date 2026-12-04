@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobQueryStoreContract;
@@ -22,6 +24,12 @@ import run.ratchet.tck.store.AbstractJobQueryStoreContract;
 class PostgresqlJobQueryStoreContractTest extends AbstractJobQueryStoreContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void cursorOffsetFollowsRequestedSort(boolean includeArchived) {
+    assertSqlCursorOffset(includeArchived);
+  }
 
   @Override
   public JobStore store() {

@@ -78,7 +78,9 @@ class MicronautNativeCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(prefixes, [lane_prefix + "${{ matrix.lane }}-", lane_prefix])
         self.assertEqual(setting(shared, "if"), "steps.m2.outputs.cache-matched-key == ''")
         self.assertEqual(setting(shared, "path"), setting(warmer, "path"))
-        self.assertEqual(setting(shared, "key"), setting(warmer, "key"))
+        self.assertEqual(setting(warmer, "key"), "${{ needs.changes.outputs.m2_shared_key }}")
+        fingerprint = next(step for step in job_steps("changes") if "id: cache-key" in step)
+        self.assertEqual(setting(shared, "key"), setting(fingerprint, "M2_SHARED_KEY"))
         self.assertEqual(setting(shared, "restore-keys"), "m2-shared-")
 
         seed = next(step for step in steps if step.startswith("name: Seed the native repository"))

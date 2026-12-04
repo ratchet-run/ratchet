@@ -38,6 +38,12 @@ public interface JobBulkStore {
    * business key. A store whose writes wait on uncommitted keys must write the business-key
    * reservations before the idempotency keys and job rows, as create does. Otherwise a bulk insert
    * and a create that share both keys can deadlock.
+   *
+   * <p>Create recurring masters through {@link RecurringJobStore#createRecurring}. If the list
+   * contains a recurring master, this method rejects the whole list before changing the supplied
+   * jobs, writing job data, or reserving keys.
+   *
+   * @throws IllegalArgumentException if any job has type {@code RECURRING}
    */
   void bulkInsert(List<JobEntity> jobs);
 
