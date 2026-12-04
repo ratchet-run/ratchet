@@ -25,6 +25,12 @@ import run.ratchet.tck.store.JpaContainerFixture;
 class PostgresqlNativeClearContractTest extends AbstractJpaNativeClearContract {
   private final JpaContainerFixture fixture =
       new PostgresqlTestFixture() {
+        {
+          executeNativeSql(
+              "CREATE TABLE IF NOT EXISTS ratchet_tck_clear_witness"
+                  + " (id BIGINT PRIMARY KEY, label VARCHAR(32) NOT NULL)");
+        }
+
         @Override
         protected String persistenceUnitName() {
           return "ratchet-postgresql-native-clear";

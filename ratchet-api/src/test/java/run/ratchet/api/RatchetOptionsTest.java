@@ -692,6 +692,15 @@ class RatchetOptionsTest {
   }
 
   @Test
+  void suppliedNodeIdRejectsControlsBeforeWhitespaceIsStripped() {
+    for (String id : new String[] {"edge\t", "\u0000start", "old\towner", "c1\u0085"}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> RatchetOptions.builder().node(node -> node.nodeId(id)).build());
+    }
+  }
+
+  @Test
   void nestedBuildersRejectBlankTextAndInvalidMinimums() {
     assertThrows(
         IllegalArgumentException.class,

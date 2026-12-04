@@ -101,7 +101,8 @@ public record JobCompletionPlan(
   }
 
   /**
-   * A dependent's snapshot guard and its desired schedule/status; cancellation releases its key.
+   * A dependent's snapshot guard and its desired schedule/status. Cancellation releases its key.
+   * Pending and waiting dependents cannot become recurring definitions.
    */
   public record DependencyTransition(
       UUID jobId,
@@ -143,6 +144,10 @@ public record JobCompletionPlan(
           && status != JobStatus.CANCELED) {
         throw new IllegalArgumentException(
             "A dependency must remain pending/waiting or be canceled");
+      }
+      if (status != JobStatus.CANCELED && jobType == JobExecutionType.RECURRING) {
+        throw new IllegalArgumentException(
+            "A live dependency cannot become a recurring definition");
       }
     }
   }

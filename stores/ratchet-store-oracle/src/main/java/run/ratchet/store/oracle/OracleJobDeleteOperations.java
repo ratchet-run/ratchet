@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
@@ -139,14 +140,13 @@ final class OracleJobDeleteOperations {
 
   int deleteDlqOlderThan(Instant cutoff) {
     /*
-     * Transaction contract: this method is reached through OracleJobStoreImpl's REQUIRED boundary.
+     * Transaction contract: this method is reached through SqlJobStoreImpl's REQUIRED boundary.
      * The reservation cleanup and cold-row delete must commit or roll back together.
      */
     try {
       // language=Oracle
-      String selectSql =
+      String eligibility =
           """
-          SELECT job_id FROM scheduler_job
           WHERE terminal_status = 'FAILED'
             AND terminated_at < ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
@@ -154,25 +154,65 @@ final class OracleJobDeleteOperations {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
           """;
-      @SuppressWarnings("unchecked")
+      Timestamp cutoffTimestamp = OracleTimestamps.microTimestamp(cutoff);
       List<?> idRows =
-          NativeQueries.create(ctx.em(), selectSql)
-              .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
+          NativeQueries.create(ctx.em(), "SELECT job_id FROM scheduler_job " + eligibility)
+              .setParameter(1, cutoffTimestamp)
               .getResultList();
       if (idRows.isEmpty()) {
         return 0;
       }
-      List<UUID> ids = new ArrayList<>(idRows.size());
-      for (Object n : idRows) {
-        ids.add(OracleJobRowMapper.uuidOrNull(n));
+      List<UUID> ids =
+          idRows.stream()
+              .map(OracleJobRowMapper::uuidOrNull)
+              .sorted(Comparator.comparing(UUID::toString))
+              .toList();
+      // FAILED rows have no live queue entry. Use the same cold-row lock as retry before it
+      // inserts a queue row, and avoid locking a missing queue key.
+      List<UUID> eligible = new ArrayList<>();
+      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
+        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query recheck =
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT job_id FROM scheduler_job "
+                    + eligibility
+                    + " AND job_id IN ("
+                    + placeholders
+                    + ") ORDER BY job_id FOR UPDATE");
+        recheck.setParameter(1, cutoffTimestamp);
+        bindUuidList(recheck, chunk, 2);
+        for (Object row : recheck.getResultList()) {
+          eligible.add(OracleJobRowMapper.uuidOrNull(row));
+        }
       }
-      reservations.deleteReservationsByOwners(ids);
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=Oracle
-      String jobSql = "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")";
-      Query jobDelete = NativeQueries.create(ctx.em(), jobSql);
-      bindUuidList(jobDelete, ids, 1);
-      return jobDelete.executeUpdate();
+
+      int deleted = 0;
+      for (int start = 0; start < eligible.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            eligible.subList(
+                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, eligible.size()));
+        reservations.deleteReservationsByOwners(chunk);
+        String eligiblePlaceholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query jobDelete =
+            NativeQueries.create(
+                ctx.em(),
+                "DELETE FROM scheduler_job "
+                    + eligibility
+                    + " AND job_id IN ("
+                    + eligiblePlaceholders
+                    + ")");
+        jobDelete.setParameter(1, cutoffTimestamp);
+        bindUuidList(jobDelete, chunk, 2);
+        int chunkDeleted = jobDelete.executeUpdate();
+        if (chunkDeleted != chunk.size()) {
+          throw new RatchetTransientStoreException("DLQ purge eligibility changed during deletion");
+        }
+        deleted += chunkDeleted;
+      }
+      return deleted;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than", e);
     }

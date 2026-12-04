@@ -18,7 +18,12 @@ package run.ratchet.store.oracle;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 
 import jakarta.persistence.EntityManager;
@@ -32,6 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 
 class OracleJobDeleteOperationsTest {
@@ -141,5 +148,77 @@ class OracleJobDeleteOperationsTest {
       assertArrayEquals(
           UuidRawConverter.toBytes(CANDIDATES.get(i)), (byte[]) parameters.get(i + offset));
     }
+  }
+
+  @Test
+  void dlqPurgeLocksOnlyDiscoveredColdIdsBeforeWriting() {
+    assertEquals(1, runDlqPurgeWithStaleCandidate(1));
+  }
+
+  @Test
+  void dlqPurgeSignalsRollbackWhenGuardedDeleteRetainsARecheckedRow() {
+    assertThrows(RatchetTransientStoreException.class, () -> runDlqPurgeWithStaleCandidate(0));
+  }
+
+  private int runDlqPurgeWithStaleCandidate(int deleted) {
+    var em = mock(EntityManager.class);
+    var discovery = mock(Query.class, Answers.RETURNS_SELF);
+    var recheck = mock(Query.class, Answers.RETURNS_SELF);
+    var jobDelete = mock(Query.class, Answers.RETURNS_SELF);
+    var reservations = mock(OracleBusinessKeyReservations.class);
+    var cutoff = Instant.parse("2020-01-02T03:04:05Z");
+    var eligible = new UUID(0, 1);
+    var stale = new UUID(0, 2);
+    String[] eligibility = new String[1];
+    when(em.createNativeQuery(anyString()))
+        .thenAnswer(
+            invocation -> {
+              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              assertFalse(
+                  sql.contains("scheduler_job_queue"), "DLQ must not lock absent queue keys");
+              if (sql.endsWith("ORDER BY job_id FOR UPDATE")) {
+                assertTrue(sql.contains(eligibility[0]));
+                assertTrue(sql.contains("job_id IN (?,?)"));
+                return recheck;
+              }
+              if (sql.startsWith("DELETE FROM")) {
+                assertTrue(sql.contains(eligibility[0]));
+                assertTrue(sql.endsWith("job_id IN (?)"));
+                return jobDelete;
+              }
+              assertTrue(sql.contains("terminal_status = 'FAILED'"));
+              assertTrue(sql.contains("terminated_at < ?"));
+              assertTrue(sql.contains("ps.sealed_generation < pb.generation"));
+              eligibility[0] = sql.substring(sql.indexOf("WHERE"));
+              return discovery;
+            });
+    when(discovery.getResultList())
+        .thenReturn(List.of(UuidRawConverter.toBytes(stale), UuidRawConverter.toBytes(eligible)));
+    when(recheck.getResultList()).thenReturn(List.of(UuidRawConverter.toBytes(eligible)));
+    when(jobDelete.executeUpdate()).thenReturn(deleted);
+
+    var operations = new OracleJobDeleteOperations(new OracleStoreContext(em, null), reservations);
+    RatchetTransientStoreException failure = null;
+    int actual = -1;
+    try {
+      actual = operations.deleteDlqOlderThan(cutoff);
+    } catch (RatchetTransientStoreException actualFailure) {
+      failure = actualFailure;
+    }
+
+    var order = inOrder(discovery, recheck, reservations, jobDelete);
+    order.verify(discovery).getResultList();
+    order.verify(recheck).setParameter(1, Timestamp.from(cutoff));
+    order.verify(recheck).setParameter(2, UuidRawConverter.toBytes(eligible));
+    order.verify(recheck).setParameter(3, UuidRawConverter.toBytes(stale));
+    order.verify(recheck).getResultList();
+    order.verify(reservations).deleteReservationsByOwners(List.of(eligible));
+    order.verify(jobDelete).setParameter(1, Timestamp.from(cutoff));
+    order.verify(jobDelete).setParameter(2, UuidRawConverter.toBytes(eligible));
+    order.verify(jobDelete).executeUpdate();
+    if (failure != null) {
+      throw failure;
+    }
+    return actual;
   }
 }

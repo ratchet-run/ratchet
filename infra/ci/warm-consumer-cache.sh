@@ -18,27 +18,35 @@ maven=(mvn -B -ntp "-Dmaven.repo.local=$repository")
   -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
 
 consumer_pom="integrations/ratchet-$framework/consumer-tests/pom.xml"
-resolve=("${maven[@]}" -f "$consumer_pom")
-profiles=()
-if [[ $framework == spring-boot ]]; then
-  resolve+=("-Dspring-boot.version=$version")
-  if [[ $mode == native ]]; then
-    profiles=("-Paot,native")
-  fi
-else
-  profiles=("-P$version")
-  if [[ $mode == native ]]; then
-    profiles=("-P$version,native")
-    resolve+=(-Dgoogle-java-format.version=1.35.0)
-  fi
+versions=("$version")
+if [[ $framework == micronaut && $mode == native ]]; then
+  # Either native lane can restore this cache, and their dependency versions differ.
+  versions=(mn4 mn5)
 fi
 
-for store in "${stores[@]}"; do
-  consumer=:sql-consumer
-  if [[ $store == mongodb ]]; then
-    consumer=:mongodb-consumer
+for consumer_version in "${versions[@]}"; do
+  resolve=("${maven[@]}" -f "$consumer_pom")
+  profiles=()
+  if [[ $framework == spring-boot ]]; then
+    resolve+=("-Dspring-boot.version=$consumer_version")
+    if [[ $mode == native ]]; then
+      profiles=("-Paot,native")
+    fi
+  else
+    profiles=("-P$consumer_version")
+    if [[ $mode == native ]]; then
+      profiles=("-P$consumer_version,native")
+      resolve+=(-Dgoogle-java-format.version=1.35.0)
+    fi
   fi
-  "${resolve[@]}" -pl "$consumer" -am "-Dstore=$store" "${profiles[@]}" dependency:go-offline
+
+  for store in "${stores[@]}"; do
+    consumer=:sql-consumer
+    if [[ $store == mongodb ]]; then
+      consumer=:mongodb-consumer
+    fi
+    "${resolve[@]}" -pl "$consumer" -am "-Dstore=$store" "${profiles[@]}" dependency:go-offline
+  done
 done
 
 if [[ $framework == spring-boot && $mode == jvm ]]; then

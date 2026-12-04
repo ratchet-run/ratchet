@@ -20,13 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobFilter;
+import run.ratchet.store.sql.api.SqlJobStoreImpl;
 import run.ratchet.tck.store.AbstractJobStoreTransactionBoundaryContract;
 
 class SqlserverJobStoreImplTransactionTest extends AbstractJobStoreTransactionBoundaryContract {
 
   @Override
   protected Class<?> jobStoreImplClass() {
-    return SqlserverJobStoreImpl.class;
+    return SqlJobStoreImpl.class;
   }
 
   @Test
@@ -48,7 +49,7 @@ class SqlserverJobStoreImplTransactionTest extends AbstractJobStoreTransactionBo
   private static void assertNoMethodLevelTransactional(
       String methodName, Class<?>... parameterTypes) throws NoSuchMethodException {
     Transactional annotation =
-        SqlserverJobStoreImpl.class
+        SqlJobStoreImpl.class
             .getMethod(methodName, parameterTypes)
             .getAnnotation(Transactional.class);
     assertNull(annotation);

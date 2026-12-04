@@ -46,6 +46,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 class SqlserverBoostedClaimLockingTest {
@@ -107,22 +108,19 @@ class SqlserverBoostedClaimLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-sqlserver-tck", props);
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em) {
+  private SqlJobStore store(EntityManager em) {
     return store(em, OPTIONS);
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em, RatchetOptions options) {
-    var store = new SqlserverJobStoreImpl(() -> em, mock(MetricsCollector.class), options);
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em, RatchetOptions options) {
+    return SqlserverJobStoreFactory.create(em, options, mock(MetricsCollector.class));
   }
 
-  private List<String> waited(Map<String, Consumer<SqlserverJobStoreImpl>> operations) {
+  private List<String> waited(Map<String, Consumer<SqlJobStore>> operations) {
     return waited(store(other), operations);
   }
 
-  private List<String> waited(
-      SqlserverJobStoreImpl store, Map<String, Consumer<SqlserverJobStoreImpl>> operations) {
+  private List<String> waited(SqlJobStore store, Map<String, Consumer<SqlJobStore>> operations) {
     var result = new ArrayList<String>();
     for (var entry : operations.entrySet()) {
       try {

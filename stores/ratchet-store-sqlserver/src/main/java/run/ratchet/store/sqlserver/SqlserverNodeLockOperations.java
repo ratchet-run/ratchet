@@ -31,10 +31,9 @@ import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.LockStore;
-import run.ratchet.store.spi.NodeStore;
+import run.ratchet.store.sql.SqlOperations;
 
-final class SqlserverNodeLockOperations implements LockStore, NodeStore {
+final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
 
   private static final int MAX_INACTIVE_NODES = 1000;
   // SQL Server allows at most 2,100 parameters, and chunks leave room below that limit.

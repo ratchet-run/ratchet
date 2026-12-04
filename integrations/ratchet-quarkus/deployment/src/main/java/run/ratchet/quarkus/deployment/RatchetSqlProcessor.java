@@ -22,6 +22,7 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.hibernate.orm.deployment.JpaModelPersistenceUnitContributionBuildItem;
 import io.quarkus.hibernate.orm.deployment.spi.AdditionalJpaModelBuildItem;
@@ -42,22 +43,22 @@ class RatchetSqlProcessor {
           new SqlStoreArtifact(
               "ratchet-store-postgresql",
               "run.ratchet.store.postgresql.PostgresqlSchemaMigrationDialect",
-              "run.ratchet.store.postgresql.PostgresqlEntityManagerProvider",
+              "run.ratchet.store.postgresql.PostgresqlSqlDialectProvider",
               null),
           new SqlStoreArtifact(
               "ratchet-store-mysql",
               "run.ratchet.store.mysql.MysqlSchemaMigrationDialect",
-              "run.ratchet.store.mysql.MysqlEntityManagerProvider",
+              "run.ratchet.store.mysql.MysqlSqlDialectProvider",
               "run.ratchet.store.mysql.converter"),
           new SqlStoreArtifact(
               "ratchet-store-oracle",
               "run.ratchet.store.oracle.OracleSchemaMigrationDialect",
-              "run.ratchet.store.oracle.OracleEntityManagerProvider",
+              "run.ratchet.store.oracle.OracleSqlDialectProvider",
               "run.ratchet.store.oracle.converter"),
           new SqlStoreArtifact(
               "ratchet-store-sqlserver",
               "run.ratchet.store.sqlserver.SqlserverSchemaMigrationDialect",
-              "run.ratchet.store.sqlserver.SqlserverEntityManagerProvider",
+              "run.ratchet.store.sqlserver.SqlserverSqlDialectProvider",
               "run.ratchet.store.sqlserver.converter"));
 
   /** Registers SQL-flavor beans only for the Hibernate-backed extension. */
@@ -79,18 +80,29 @@ class RatchetSqlProcessor {
       CurateOutcomeBuildItem curateOutcome,
       BuildProducer<IndexDependencyBuildItem> indexes,
       BuildProducer<AdditionalBeanBuildItem> beans,
-      BuildProducer<ExcludedTypeBuildItem> excludedTypes) {
-    for (SqlStoreArtifact store : SQL_STORE_ARTIFACTS) {
-      if (hasDependency(curateOutcome, store.artifactId())) {
-        indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, store.artifactId()));
-        excludedTypes.produce(new ExcludedTypeBuildItem(store.entityManagerProviderClass()));
-        beans.produce(
-            AdditionalBeanBuildItem.builder()
-                .addBeanClass(store.dialectClass())
-                .setUnremovable()
-                .build());
-      }
-    }
+      BuildProducer<ExcludedTypeBuildItem> excludedTypes,
+      BuildProducer<ServiceProviderBuildItem> providers) {
+    var installed =
+        SQL_STORE_ARTIFACTS.stream()
+            .filter(store -> hasDependency(curateOutcome, store.artifactId()))
+            .toList();
+    if (installed.size() != 1)
+      throw new IllegalStateException(
+          "Ratchet requires exactly one SQL dialect; found "
+              + installed.stream().map(SqlStoreArtifact::providerClass).sorted().toList());
+    var store = installed.get(0);
+    indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, "ratchet-store-sql"));
+    indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, store.artifactId()));
+    excludedTypes.produce(
+        new ExcludedTypeBuildItem("run.ratchet.store.sql.api.SqlEntityManagerProvider"));
+    providers.produce(
+        new ServiceProviderBuildItem(
+            "run.ratchet.store.sql.SqlDialectProvider", store.providerClass()));
+    beans.produce(
+        AdditionalBeanBuildItem.builder()
+            .addBeanClass(store.dialectClass())
+            .setUnremovable()
+            .build());
   }
 
   /**
@@ -144,8 +156,5 @@ class RatchetSqlProcessor {
   }
 
   record SqlStoreArtifact(
-      String artifactId,
-      String dialectClass,
-      String entityManagerProviderClass,
-      String converterPackage) {}
+      String artifactId, String dialectClass, String providerClass, String converterPackage) {}
 }

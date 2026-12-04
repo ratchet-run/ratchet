@@ -91,10 +91,8 @@ public enum KeyRule {
         yield printableAscii(key);
       }
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
-        if (this == SIGNAL_KEY
-            && value != null
-            && value.chars().anyMatch(Character::isISOControl)) {
-          throw new IllegalArgumentException("Signal key must not contain ISO control characters");
+        if (this == SIGNAL_KEY || this == NODE_ID) {
+          rejectControls(value);
         }
         String key = requiredStripped(value);
         if (this == NODE_ID && key.length() > maxLength) {
@@ -124,6 +122,12 @@ public enum KeyRule {
       case TAG -> normalize(value);
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> requiredStripped(value);
     };
+  }
+
+  void rejectControls(@Nullable String value) {
+    if (value != null && value.chars().anyMatch(Character::isISOControl)) {
+      throw new IllegalArgumentException(label + " must not contain ISO control characters");
+    }
   }
 
   private String requiredStripped(@Nullable String value) {

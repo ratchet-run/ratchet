@@ -41,18 +41,16 @@ import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class PostgresqlAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -130,9 +128,9 @@ final class PostgresqlAuxiliaryOperations
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    // language=JPAQL
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts < :cutoff";
-    return ctx.em().createQuery(jpql).setParameter("cutoff", cutoff).executeUpdate();
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
+    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
   }
 
   @Override
@@ -783,17 +781,19 @@ final class PostgresqlAuxiliaryOperations
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(Objects.requireNonNull(acquiredBefore));
       return NativeQueries.create(
               ctx.em(),
               """
               DELETE FROM scheduler_resource_permit p
-              WHERE p.acquired_at < ? AND NOT EXISTS (
+              WHERE p.acquired_at %s ? AND NOT EXISTS (
                 SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
               AND NOT EXISTS (
                 SELECT 1 FROM scheduler_job_queue q
                 WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-              """)
-          .setParameter(1, Timestamp.from(acquiredBefore))
+              """
+                  .formatted(bound.operator()))
+          .setParameter(1, bound.timestamp())
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
@@ -846,5 +846,11 @@ final class PostgresqlAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(PostgresqlAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    // READ COMMITTED already reads current committed rows per statement.
+    return findConditionsByParentJobId(parentJobId);
   }
 }

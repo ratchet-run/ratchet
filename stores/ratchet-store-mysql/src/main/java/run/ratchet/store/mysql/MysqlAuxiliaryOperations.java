@@ -44,18 +44,16 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
-import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
-final class MysqlAuxiliaryOperations
-    implements JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
@@ -133,9 +131,9 @@ final class MysqlAuxiliaryOperations
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    // language=JPAQL
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts < :cutoff";
-    return ctx.em().createQuery(jpql).setParameter("cutoff", cutoff).executeUpdate();
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
+    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
   }
 
   @Override
@@ -784,6 +782,7 @@ final class MysqlAuxiliaryOperations
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(Objects.requireNonNull(acquiredBefore));
       // Keep scheduler_node out of locking statements to avoid heartbeat-upsert gap locks.
       List<String> missing =
           ((List<?>)
@@ -792,12 +791,13 @@ final class MysqlAuxiliaryOperations
                           """
                           SELECT DISTINCT p.node_id FROM scheduler_resource_permit p
                           LEFT JOIN scheduler_node n ON n.node_id = p.node_id
-                          WHERE n.node_id IS NULL AND p.acquired_at < ?
-                          """)
-                      .setParameter(1, Timestamp.from(acquiredBefore))
+                          WHERE n.node_id IS NULL AND p.acquired_at %s ?
+                          """
+                              .formatted(bound.operator()))
+                      .setParameter(1, bound.timestamp())
                       .getResultList())
               .stream().map(Object::toString).toList();
-      return cleanupPermits(missing, acquiredBefore);
+      return cleanupPermits(missing, bound);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
     }
@@ -819,7 +819,7 @@ final class MysqlAuxiliaryOperations
     return ((List<?>) discovery.getResultList()).stream().map(Object::toString).toList();
   }
 
-  private int cleanupPermits(List<String> nodeIds, Instant acquiredBefore) {
+  private int cleanupPermits(List<String> nodeIds, ExclusiveMicrosecondCutoff acquiredBefore) {
     List<List<String>> chunks = new ArrayList<>();
     Set<String> discovered = new TreeSet<>();
     for (int start = 0; start < nodeIds.size(); start += PERMIT_CLEANUP_CHUNK_SIZE) {
@@ -883,7 +883,9 @@ final class MysqlAuxiliaryOperations
                   WHERE p.node_id IN (%s)
                   """
                       .formatted(placeholders)
-                  + (acquiredBefore == null ? "" : "AND p.acquired_at < ?\n")
+                  + (acquiredBefore == null
+                      ? ""
+                      : "AND p.acquired_at " + acquiredBefore.operator() + " ?\n")
                   + """
                       AND p.resource_name IN (%s) AND q.job_id IS NULL
                       """
@@ -893,7 +895,7 @@ final class MysqlAuxiliaryOperations
         deletable.setParameter(parameter++, nodeId);
       }
       if (acquiredBefore != null) {
-        deletable.setParameter(parameter++, Timestamp.from(acquiredBefore));
+        deletable.setParameter(parameter++, acquiredBefore.timestamp());
       }
       for (String resource : resources) {
         deletable.setParameter(parameter++, resource);
@@ -973,5 +975,10 @@ final class MysqlAuxiliaryOperations
         ((List<Object[]>) query.getResultList())
             .stream().map(MysqlAuxiliaryOperations::mapCondition).toList();
     return WorkflowConditionOrdering.sorted(conditions);
+  }
+
+  @Override
+  public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
+    return findConditionsByParentJobId(parentJobId, true);
   }
 }

@@ -13,21 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.mysql;
+package run.ratchet.store.sqlserver;
 
-import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
-import run.ratchet.store.spi.RatchetEntityManagerProvider;
+import run.ratchet.tck.store.JpaContainerFixture;
+import run.ratchet.tck.store.sql.AbstractSqlMaintenanceCutoffTest;
 
-/** Default MySQL EntityManager provider using the deployment's unnamed persistence context. */
-@ApplicationScoped
-class MysqlEntityManagerProvider implements RatchetEntityManagerProvider {
+class SqlserverMaintenanceCutoffTest extends AbstractSqlMaintenanceCutoffTest {
 
-  @PersistenceContext private EntityManager em;
+  private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Override
-  public EntityManager getEntityManager() {
-    return em;
+  protected JpaContainerFixture fixture() {
+    return fixture;
   }
 }

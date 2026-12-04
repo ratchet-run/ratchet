@@ -62,6 +62,7 @@ import org.hibernate.query.NativeQuery;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.internal.NativeQueries;
 
@@ -72,8 +73,9 @@ class PostgresqlReturningCacheTest {
     var statements = new ArrayList<String>();
     try (EntityManagerFactory emf = cachedFactory(fixture, statements);
         EntityManager em = emf.createEntityManager()) {
-      var store = new PostgresqlJobStoreImpl(() -> em, null, RatchetOptions.defaults());
-      store.checkIsolationLevel();
+      var store =
+          PostgresqlJobStoreFactory.create(
+              em, RatchetOptions.defaults(), mock(MetricsCollector.class));
       try {
         em.getTransaction().begin();
         UUID id = store.create(fixture.newPendingJob()).getId();
@@ -117,8 +119,9 @@ class PostgresqlReturningCacheTest {
     try (EntityManagerFactory emf = cachedFactory(fixture, statements);
         EntityManager em = emf.createEntityManager();
         EntityManager concurrent = emf.createEntityManager()) {
-      var store = new PostgresqlJobStoreImpl(() -> em, null, RatchetOptions.defaults());
-      store.checkIsolationLevel();
+      var store =
+          PostgresqlJobStoreFactory.create(
+              em, RatchetOptions.defaults(), mock(MetricsCollector.class));
       try {
         em.getTransaction().begin();
         UUID id = store.create(fixture.newPendingJob()).getId();
@@ -200,8 +203,9 @@ class PostgresqlReturningCacheTest {
     try (EntityManagerFactory emf =
             cachedFactory(fixture, statements, "ratchet-postgresql-returning-collection-cache");
         EntityManager em = emf.createEntityManager()) {
-      var store = new PostgresqlJobStoreImpl(() -> em, null, RatchetOptions.defaults());
-      store.checkIsolationLevel();
+      var store =
+          PostgresqlJobStoreFactory.create(
+              em, RatchetOptions.defaults(), mock(MetricsCollector.class));
       try {
         em.getTransaction().begin();
         UUID id = store.create(fixture.newPendingJob()).getId();

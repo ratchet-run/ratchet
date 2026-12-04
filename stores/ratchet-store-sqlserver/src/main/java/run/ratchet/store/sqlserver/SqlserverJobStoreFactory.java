@@ -16,9 +16,10 @@
 package run.ratchet.store.sqlserver;
 
 import jakarta.persistence.EntityManager;
-import java.util.Objects;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.sql.api.SqlJobStore;
+import run.ratchet.store.sql.api.SqlJobStoreImpl;
 
 /** Creates a SQL Server store around an application-managed {@link EntityManager}. */
 public final class SqlserverJobStoreFactory {
@@ -32,14 +33,9 @@ public final class SqlserverJobStoreFactory {
    * Server optional store capability. Transaction annotations remain on its implementation so the
    * hosting container can apply its transaction interceptor or proxy.
    */
-  public static SqlserverJobStore create(
+  public static SqlJobStore create(
       EntityManager entityManager, RatchetOptions options, MetricsCollector metricsCollector) {
-    Objects.requireNonNull(entityManager, "entityManager");
-    Objects.requireNonNull(options, "options");
-    Objects.requireNonNull(metricsCollector, "metricsCollector");
-    SqlserverJobStoreImpl store =
-        new SqlserverJobStoreImpl(() -> entityManager, metricsCollector, options);
-    store.checkIsolationLevel();
-    return store;
+    return SqlJobStoreImpl.create(
+        entityManager, options, metricsCollector, SqlserverSqlDialectProvider.class);
   }
 }

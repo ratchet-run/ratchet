@@ -17,18 +17,15 @@ package run.ratchet.spring.boot.autoconfigure.jpa;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
 
 class SqlStoreTransactionAttributesTest {
-  @ParameterizedTest
-  @ValueSource(strings = {"Mysql", "Oracle", "Postgresql", "Sqlserver"})
-  void resolvesEveryStoreSpiSignature(String vendor) throws Exception {
+  @org.junit.jupiter.api.Test
+  void resolvesEveryStoreSpiSignature() throws Exception {
     var source = new AnnotationTransactionAttributeSource();
-    var composite = SqlStoreTransactionInventory.composite(vendor);
+    var composite = SqlStoreTransactionInventory.composite();
     var implementation = Class.forName(composite.getName() + "Impl");
     for (var entry : SqlStoreTransactionInventory.pins(composite).entrySet()) {
       var pin = entry.getValue();

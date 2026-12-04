@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
 import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.Subselect;
 import org.hibernate.boot.spi.SessionFactoryOptions;
 import org.hibernate.cache.cfg.spi.DomainDataRegionBuildingContext;
 import org.hibernate.cache.cfg.spi.DomainDataRegionConfig;
@@ -82,8 +83,7 @@ class MysqlNativeQuerySpacesTest {
         var em = emf.createEntityManager();
         var observer = fixture.openConnection()) {
       var store =
-          new MysqlJobStoreImpl(() -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-      store.checkIsolationLevel();
+          MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
 
       var tx = em.getTransaction();
       try {
@@ -136,6 +136,35 @@ class MysqlNativeQuerySpacesTest {
   }
 
   @Test
+  void unrelatedSubselectKeepsRatchetSpaces() {
+    var properties = propertiesFor(ApplicationProjection.class, QualifiedStateMapping.class);
+
+    try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+        var em = emf.createEntityManager()) {
+      var query = NativeQueries.create(em, "SELECT 1 FROM scheduler_job_extension_state");
+      var spaces = query.unwrap(NativeQuery.class).getSynchronizedQuerySpaces();
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_extension_state"), spaces::toString);
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_tag"), spaces::toString);
+      assertTrue(spaces.contains("scheduler_partition_set"), spaces::toString);
+    }
+  }
+
+  @Test
+  void excludesSameNamedEntityAndCollectionTablesInAnotherCatalog() {
+    var properties = propertiesFor(QualifiedStateMapping.class, ReportingStateMapping.class);
+
+    try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+        var em = emf.createEntityManager()) {
+      var query = NativeQueries.create(em, "SELECT 1 FROM scheduler_job_extension_state");
+      var spaces = query.unwrap(NativeQuery.class).getSynchronizedQuerySpaces();
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_extension_state"), spaces::toString);
+      assertTrue(spaces.contains("ratchet_test.scheduler_job_tag"), spaces::toString);
+      assertFalse(spaces.contains("reporting.scheduler_job_extension_state"), spaces::toString);
+      assertFalse(spaces.contains("`reporting.archive`.scheduler_job_tag"), spaces::toString);
+    }
+  }
+
+  @Test
   void checkpointRefreshesQualifiedStateAndKeepsUnrelatedCacheWarm() throws SQLException {
     fixture.cleanupStore();
     executeSql("CREATE TABLE test_application_record (id INT PRIMARY KEY)");
@@ -148,9 +177,8 @@ class MysqlNativeQuerySpacesTest {
     try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
         var writer = emf.createEntityManager()) {
       var store =
-          new MysqlJobStoreImpl(
-              () -> writer, mock(MetricsCollector.class), RatchetOptions.defaults());
-      store.checkIsolationLevel();
+          MysqlJobStoreFactory.create(
+              writer, RatchetOptions.defaults(), mock(MetricsCollector.class));
       var tx = writer.getTransaction();
       try {
         tx.begin();
@@ -244,6 +272,18 @@ class MysqlNativeQuerySpacesTest {
     @Id int id;
   }
 
+  @Entity
+  @Subselect("select a.id, a.id as first_copy, a.id as second_copy from test_application_record a")
+  static class ApplicationProjection {
+    @Id int id;
+
+    @Column(name = "first_copy")
+    int firstCopy;
+
+    @Column(name = "second_copy")
+    int secondCopy;
+  }
+
   // No production JPA entity maps the state table. This models a shared unit adding its own
   // mapping.
   @Entity
@@ -257,6 +297,22 @@ class MysqlNativeQuerySpacesTest {
     @CollectionTable(
         name = "scheduler_job_tag",
         catalog = "ratchet_test",
+        joinColumns = @JoinColumn(name = "job_id"))
+    @Column(name = "tag")
+    List<String> tags;
+  }
+
+  @Entity
+  @Table(name = "scheduler_job_extension_state", catalog = "reporting")
+  static class ReportingStateMapping {
+    @Id
+    @Column(name = "job_id")
+    int id;
+
+    @ElementCollection
+    @CollectionTable(
+        name = "scheduler_job_tag",
+        catalog = "`reporting.archive`",
         joinColumns = @JoinColumn(name = "job_id"))
     @Column(name = "tag")
     List<String> tags;
