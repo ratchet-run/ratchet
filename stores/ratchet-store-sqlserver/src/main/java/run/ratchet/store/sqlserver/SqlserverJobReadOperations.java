@@ -30,11 +30,12 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.SqlIdempotencyKeys;
 import run.ratchet.store.util.StatusClassifier;
 
 final class SqlserverJobReadOperations {
@@ -67,8 +68,7 @@ final class SqlserverJobReadOperations {
               + HYDRATION_FROM
               + " WHERE c.job_id = ?";
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (rows.isEmpty()) {
@@ -95,8 +95,7 @@ final class SqlserverJobReadOperations {
           SELECT status, claim_seq, attempts FROM scheduler_job_queue WHERE job_id = ?
           """;
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .getResultList();
       if (rows.isEmpty()) {
@@ -116,8 +115,8 @@ final class SqlserverJobReadOperations {
   boolean wasCanceledUnderClaim(UUID id, long claimSeq) {
     if (claimSeq <= 0) return false;
     try {
-      return !ctx.em()
-          .createNativeQuery(
+      return !NativeQueries.create(
+              ctx.em(),
               """
               SELECT canceled_claim_seq FROM scheduler_job
               WHERE job_id = ? AND terminal_status = 'CANCELED' AND canceled_claim_seq = ?
@@ -143,8 +142,7 @@ final class SqlserverJobReadOperations {
           WHERE c.job_id = ?
           """;
       List<Object[]> results =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (results.isEmpty()) {
@@ -184,7 +182,7 @@ final class SqlserverJobReadOperations {
           WHERE c.job_id IN (%s)
           """
               .formatted(String.join(",", Collections.nCopies(uniqueIds.size(), "?")));
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : uniqueIds) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -208,11 +206,13 @@ final class SqlserverJobReadOperations {
       if (ids.isEmpty()) {
         return List.of();
       }
-      List<JobEntity> jobs = new ArrayList<>(ids.size());
-      for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
+      List<UUID> uniqueIds = ids.stream().distinct().toList();
+      List<JobEntity> jobs = new ArrayList<>(uniqueIds.size());
+      for (int start = 0; start < uniqueIds.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
         jobs.addAll(
             findByIdsChunk(
-                ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size()))));
+                uniqueIds.subList(
+                    start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size()))));
       }
       tags.hydrateTagsBatch(jobs);
       return jobs;
@@ -233,7 +233,7 @@ final class SqlserverJobReadOperations {
             + " WHERE c.job_id IN ("
             + placeholders
             + ")";
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -264,7 +264,7 @@ final class SqlserverJobReadOperations {
           WHERE br.business_key = ?
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, businessKey).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
       if (rows.isEmpty()) {
         return Optional.empty();
       }
@@ -317,7 +317,7 @@ final class SqlserverJobReadOperations {
               + HYDRATION_FROM
               + " WHERE c.idempotency_key = ?";
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, idempotencyKey).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, idempotencyKey).getResultList();
       if (rows.isEmpty()) {
         return Optional.empty();
       }
@@ -340,8 +340,7 @@ final class SqlserverJobReadOperations {
               + HYDRATION_FROM
               + " WHERE c.depends_on = ? ORDER BY c.created_at ASC, c.job_id ASC";
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
               .setFirstResult(offset)
               .setMaxResults(limit)

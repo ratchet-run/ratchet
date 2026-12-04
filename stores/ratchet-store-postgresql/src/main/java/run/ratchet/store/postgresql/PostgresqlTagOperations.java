@@ -27,9 +27,10 @@ import java.util.TreeMap;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlOperations;
 
-final class PostgresqlTagOperations implements TagStore {
+final class PostgresqlTagOperations implements SqlOperations.Tags {
 
   private static final int MAX_TAG_HYDRATION_IDS = 250;
   private static final int INSERT_TAG_BATCH_SIZE = 250;
@@ -77,7 +78,7 @@ final class PostgresqlTagOperations implements TagStore {
         ON CONFLICT (job_id, tag) DO NOTHING
         """
             .formatted(placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (String tag : tags) {
       query.setParameter(parameter++, jobId);
@@ -91,14 +92,14 @@ final class PostgresqlTagOperations implements TagStore {
     try {
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
-      return ctx.em().createNativeQuery(sql).setParameter(1, jobId).executeUpdate();
+      return NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete job tags", e);
     }
   }
 
   @SuppressWarnings("unchecked")
-  List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
+  public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // language=PostgreSQL
       String sql =
@@ -107,8 +108,7 @@ final class PostgresqlTagOperations implements TagStore {
           ORDER BY job_id LIMIT ? OFFSET ?
           """;
       List<?> results =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, tag)
               .setParameter(2, limit)
               .setParameter(3, offset)
@@ -137,7 +137,10 @@ final class PostgresqlTagOperations implements TagStore {
           ) u GROUP BY s
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
       for (Object[] row : rows) {
         counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -161,8 +164,7 @@ final class PostgresqlTagOperations implements TagStore {
           ORDER BY param_value
           """;
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, paramKey)
               .setParameter(2, tag)
               .setParameter(3, paramKey)
@@ -200,7 +202,10 @@ final class PostgresqlTagOperations implements TagStore {
           ) u GROUP BY node ORDER BY node
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       return toStringCountMap(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
@@ -214,7 +219,7 @@ final class PostgresqlTagOperations implements TagStore {
       // language=PostgreSQL
       String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
       List<String> tags =
-          ctx.em().createNativeQuery(sql).setParameter(1, job.getId()).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, job.getId()).getResultList();
       if (!tags.isEmpty()) {
         job.setTags(tags);
       }
@@ -243,7 +248,7 @@ final class PostgresqlTagOperations implements TagStore {
             "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
                 + placeholders
                 + ") ORDER BY job_id";
-        Query tagQuery = ctx.em().createNativeQuery(sql);
+        Query tagQuery = NativeQueries.create(ctx.em(), sql);
         int parameter = 1;
         for (UUID id : chunk) {
           tagQuery.setParameter(parameter++, id);

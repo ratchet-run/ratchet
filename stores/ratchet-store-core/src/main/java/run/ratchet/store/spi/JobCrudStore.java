@@ -36,7 +36,12 @@ public interface JobCrudStore {
   int DEFAULT_PAGE_LIMIT = 100;
 
   /**
-   * Inserts a new job row and returns the persisted entity view.
+   * Inserts a new job row and returns the persisted entity view, including the creation timestamp
+   * at the precision the store retains. Stores may assign their own creation time even when the
+   * input entity supplies one.
+   *
+   * <p>Create recurring masters through {@link RecurringJobStore#createRecurring}. A recurring
+   * master passed to this method is rejected before writing job data or reserving either key.
    *
    * <p>The business-key reservation is written before the idempotency key and job rows. If the key
    * is already held, throws {@link BusinessKeyReservationConflictException} without writing
@@ -48,6 +53,8 @@ public interface JobCrudStore {
    * business-key reservation made in this call and leave the caller's transaction usable.
    *
    * <p>Transaction attribute: {@code REQUIRED}.
+   *
+   * @throws IllegalArgumentException if the job has type {@code RECURRING}
    */
   JobEntity create(JobEntity job);
 
@@ -153,13 +160,14 @@ public interface JobCrudStore {
   boolean wasCanceledUnderClaim(UUID id, long claimSeq);
 
   /**
-   * Batch-loads jobs by primary key for hot-path recovery and draining flows.
+   * Batch-loads jobs by primary key for hot-path recovery and draining flows. Each existing ID
+   * appears once in the result. Missing IDs are omitted.
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    */
   List<JobEntity> findByIds(List<UUID> ids);
 
-  /** Largest number of ids one {@link #findStatusesByIds} call accepts. */
+  /** Largest number of distinct IDs one {@link #findStatusesByIds} call accepts. */
   int STATUS_READ_LIMIT = 500;
 
   /**
@@ -170,9 +178,10 @@ public interface JobCrudStore {
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    *
-   * @param ids at most {@link #STATUS_READ_LIMIT} job ids; callers chunk larger sets
+   * @param ids at most {@link #STATUS_READ_LIMIT} distinct job IDs. Repeated IDs count once.
    * @return status by job id for the jobs that exist
-   * @throws IllegalArgumentException if more than {@link #STATUS_READ_LIMIT} ids are passed
+   * @throws IllegalArgumentException if more than {@link #STATUS_READ_LIMIT} distinct IDs are
+   *     passed
    */
   Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids);
 

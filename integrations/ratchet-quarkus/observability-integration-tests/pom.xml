@@ -4,11 +4,26 @@
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>run.ratchet</groupId><artifactId>ratchet-quarkus-parent</artifactId>
-    <version>0.6.0-SNAPSHOT</version>
+    <version>0.6.2-SNAPSHOT</version>
   </parent>
   <artifactId>ratchet-quarkus-observability-integration-tests</artifactId>
   <name>Ratchet :: Quarkus :: Observability Consumer Tests</name>
   <properties><maven.deploy.skip>true</maven.deploy.skip></properties>
+  <dependencyManagement>
+    <dependencies>
+      <!-- Keep the fixture on Ratchet's OpenTelemetry baseline despite the older Quarkus BOM. -->
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-api</artifactId>
+        <version>${opentelemetry.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-context</artifactId>
+        <version>${opentelemetry.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
   <!-- Quarkus reloads this model after upstream publishing POMs are flattened.
        Keep sibling versions explicit so test code generation can resolve them. -->
   <dependencies>
@@ -16,6 +31,19 @@
     <dependency><groupId>run.ratchet</groupId><artifactId>ratchet-otel</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>run.ratchet</groupId><artifactId>ratchet-micrometer</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-junit5</artifactId><scope>test</scope></dependency>
+    <!-- Keep Guava and its FailureAccess dependency aligned on the test classpath. -->
+    <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava</artifactId>
+      <version>33.7.2-jre</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>failureaccess</artifactId>
+      <version>1.0.3</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
   <build><plugins>
     <plugin>

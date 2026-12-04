@@ -36,9 +36,11 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.hibernate.SessionFactory;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -54,14 +56,18 @@ import run.ratchet.store.converter.RuntimeContextInstallation;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.postgresql.PostgresqlSqlDialectProvider;
 import run.ratchet.store.schema.RatchetJpaModel;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
+import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 
 /**
  * Boots Micronaut's real Hibernate infrastructure against migrated PostgreSQL, without a poller.
  */
 @Testcontainers
+@Tag("postgresql-boot")
 class RatchetJpaBootTest {
   @Container
   static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine");
@@ -69,6 +75,11 @@ class RatchetJpaBootTest {
   @ParameterizedTest
   @ValueSource(strings = {"default", "jobs"})
   void mapsMigratesAndHonorsStoreTransactions(String datasource) throws Exception {
+    assertEquals(
+        List.of(PostgresqlSqlDialectProvider.class),
+        ServiceLoader.load(SqlDialectProvider.class).stream()
+            .map(ServiceLoader.Provider::type)
+            .toList());
     var options =
         RatchetOptionsFactory.builderFromEnvironment()
             .schema(schema -> schema.autoMigrate(true))
@@ -107,6 +118,17 @@ class RatchetJpaBootTest {
             RatchetJpaModel.ENTITY_CLASS_NAMES.size(), factory.getMetamodel().getEntities().size());
         assertTrue(count(dataSource, "select count(*) from ratchet_schema_version") > 0);
         assertEquals(JobEntity.class, factory.getMetamodel().entity(JobEntity.class).getJavaType());
+
+        SqlStoreCompletionTransaction.verify(
+            store,
+            work ->
+                transactions.execute(
+                    TransactionDefinition.DEFAULT,
+                    status -> {
+                      work.run();
+                      status.setRollbackOnly();
+                      return null;
+                    }));
 
         JobEntity job = job();
         String nodeId = "tx-" + UUID.randomUUID();

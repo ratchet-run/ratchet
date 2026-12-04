@@ -42,6 +42,19 @@ mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
 
 Repeat the SQL command for `oracle` and `sqlserver`. The tests cover application-bean circuit breakers (method, class, inherited class, default names, ignored exceptions, half-open recovery, reopening, transaction ordering, and MongoDB without a transaction manager), normal submissions, transaction commit and rollback behavior, recurring work, batches, workflows, signals, lifecycle handling, and the applicable API contracts. `verify` also runs the packaged-jar proof in a fresh JVM against the selected real database.
 
+## Multiple SQL dialects in an executable JAR
+
+The `multiple-sql-dialects` profile packages MySQL alongside the PostgreSQL store.
+The test checks both nested libraries, starts the executable against PostgreSQL, and requires
+startup to fail with both installed provider names. Stage both store artifacts first.
+
+```bash
+mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 -Dstore=postgresql -Pmultiple-sql-dialects \
+  -pl :sql-consumer -am -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dit.test=MultipleSqlDialectsIT -Dfailsafe.failIfNoSpecifiedTests=false verify
+```
+
 ## Alternative JPA provider
 
 Run the same PostgreSQL consumer with EclipseLink and Hibernate excluded:

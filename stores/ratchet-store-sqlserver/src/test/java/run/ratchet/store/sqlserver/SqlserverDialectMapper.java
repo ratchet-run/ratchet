@@ -44,6 +44,9 @@ final class SqlserverDialectMapper implements DialectTypeMapper {
   @Override
   public List<String> composeIndexColumns(
       List<String> columns, Optional<LogicalPredicate> predicate) {
+    if (columns.equals(List.of("property_key", "value"))) {
+      return List.of("value_prefix", "property_key");
+    }
     // Nonclustered indexes implicitly carry the clustered primary key.
     return columns.equals(List.of("depends_on", "job_id")) ? List.of("depends_on") : columns;
   }

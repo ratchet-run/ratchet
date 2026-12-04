@@ -28,7 +28,9 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
@@ -87,8 +89,8 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = ctx.em().createNativeQuery(INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, id -> id);
+      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
+      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.POSTGRESQL::uuid);
       query.executeUpdate();
       return archive;
     } catch (RuntimeException e) {
@@ -129,16 +131,18 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
-                  INSERT INTO scheduler_job_archive (%s)
-                  VALUES %s
-                  """
-                      .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
+          NativeQueries.create(
+              ctx.em(),
+              """
+              INSERT INTO scheduler_job_archive (%s)
+              VALUES %s
+              """
+                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
       int parameter = 1;
       for (ArchivedJobEntity archive : archives) {
-        parameter = ArchiveParameterBinder.bind(query, archive, parameter, id -> id);
+        parameter =
+            ArchiveParameterBinder.bind(
+                query, archive, parameter, SqlDialectCodec.POSTGRESQL::uuid);
       }
       query.executeUpdate();
       return ArchiveHelper.requireAllDeleted(ids, deletes.deleteTerminalJobsByIds(ids));
@@ -157,7 +161,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
     // language=PostgreSQL
     String sql =
         "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = ctx.em().createNativeQuery(sql);
+    Query lock = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       lock.setParameter(parameter++, id);
@@ -190,8 +194,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
           """
               .formatted(PostgresqlJobRowMapper.hydrationSelect());
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(olderThan))
               .setParameter(2, limit)
               .getResultList();
@@ -235,7 +238,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
           LIMIT 1
           """
               .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, originalJobId);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -257,7 +260,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
       var searchQuery =
           ArchiveQuerySupport.buildFindArchivedJobsQuery(
               ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
-      Query query = ctx.em().createNativeQuery(searchQuery.sql());
+      Query query = NativeQueries.create(ctx.em(), searchQuery.sql());
       ArchiveQuerySupport.bindParameters(query, searchQuery);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -272,8 +275,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
     try {
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, Timestamp.from(olderThan))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -283,7 +285,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
 
   private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {
     return ArchiveExtensionData.fetch(
-        ctx.em(), jobIds, true, true, id -> id, RowValues::uuidOrNull);
+        ctx.em(), jobIds, true, true, SqlDialectCodec.POSTGRESQL::uuid, RowValues::uuidOrNull);
   }
 
   private void populateExtensionData(

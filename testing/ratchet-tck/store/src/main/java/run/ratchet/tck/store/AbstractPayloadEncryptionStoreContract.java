@@ -15,6 +15,7 @@
  */
 package run.ratchet.tck.store;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -194,6 +195,9 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     JobEntity reloaded = store().findById(child.getId()).orElseThrow();
     assertEquals(List.of("combined-batch-secret"), reloaded.getPayload().args());
     assertEquals("com.example.BatchCallback", reloaded.getPayload().target());
+    assertAll(
+        () -> assertEquals(bound.target(), reloaded.getTargetClass(), "routing target class"),
+        () -> assertEquals(bound.method(), reloaded.getMethodName(), "routing method name"));
   }
 
   @Test

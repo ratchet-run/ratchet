@@ -35,6 +35,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -429,5 +430,79 @@ class MysqlJobDeleteOperationsTest {
       assertTrue(sql.contains("job_id IN ("));
       assertFalse(sql.contains("status = 'RUNNING' AND picked_by = ?"));
     }
+  }
+
+  @Test
+  void dlqPurgeLocksOnlyDiscoveredColdIdsBeforeWriting() {
+    assertEquals(1, runDlqPurgeWithStaleCandidate(1));
+  }
+
+  @Test
+  void dlqPurgeSignalsRollbackWhenGuardedDeleteRetainsARecheckedRow() {
+    assertThrows(RatchetTransientStoreException.class, () -> runDlqPurgeWithStaleCandidate(0));
+  }
+
+  private int runDlqPurgeWithStaleCandidate(int deleted) {
+    var em = mock(EntityManager.class);
+    var discovery = mock(Query.class, Answers.RETURNS_SELF);
+    var recheck = mock(Query.class, Answers.RETURNS_SELF);
+    var jobDelete = mock(Query.class, Answers.RETURNS_SELF);
+    var reservations = mock(MysqlBusinessKeyReservations.class);
+    var cutoff = Instant.parse("2020-01-02T03:04:05Z");
+    var eligible = new UUID(0, 1);
+    var stale = new UUID(0, 2);
+    String[] eligibility = new String[1];
+    when(em.createNativeQuery(anyString()))
+        .thenAnswer(
+            invocation -> {
+              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              assertFalse(
+                  sql.contains("scheduler_job_queue"), "DLQ must not lock absent queue keys");
+              if (sql.endsWith("ORDER BY job_id FOR UPDATE")) {
+                assertTrue(sql.contains(eligibility[0]));
+                assertTrue(sql.contains("job_id IN (?,?)"));
+                return recheck;
+              }
+              if (sql.startsWith("DELETE FROM")) {
+                assertTrue(sql.contains(eligibility[0]));
+                assertTrue(sql.endsWith("job_id IN (?)"));
+                return jobDelete;
+              }
+              assertTrue(sql.contains("terminal_status = 'FAILED'"));
+              assertTrue(sql.contains("terminated_at < ?"));
+              assertTrue(sql.contains("ps.sealed_generation < pb.generation"));
+              eligibility[0] = sql.substring(sql.indexOf("WHERE"));
+              return discovery;
+            });
+    when(discovery.getResultList())
+        .thenReturn(
+            List.of(
+                UuidByteArrayConverter.toBytes(stale), UuidByteArrayConverter.toBytes(eligible)));
+    when(recheck.getResultList()).thenReturn(List.of(UuidByteArrayConverter.toBytes(eligible)));
+    when(jobDelete.executeUpdate()).thenReturn(deleted);
+
+    var operations = new MysqlJobDeleteOperations(new MysqlStoreContext(em, null), reservations);
+    RatchetTransientStoreException failure = null;
+    int actual = -1;
+    try {
+      actual = operations.deleteDlqOlderThan(cutoff);
+    } catch (RatchetTransientStoreException actualFailure) {
+      failure = actualFailure;
+    }
+
+    var order = inOrder(discovery, recheck, reservations, jobDelete);
+    order.verify(discovery).getResultList();
+    order.verify(recheck).setParameter(1, Timestamp.from(cutoff));
+    order.verify(recheck).setParameter(2, UuidByteArrayConverter.toBytes(eligible));
+    order.verify(recheck).setParameter(3, UuidByteArrayConverter.toBytes(stale));
+    order.verify(recheck).getResultList();
+    order.verify(reservations).deleteReservationsByOwners(List.of(eligible));
+    order.verify(jobDelete).setParameter(1, Timestamp.from(cutoff));
+    order.verify(jobDelete).setParameter(2, UuidByteArrayConverter.toBytes(eligible));
+    order.verify(jobDelete).executeUpdate();
+    if (failure != null) {
+      throw failure;
+    }
+    return actual;
   }
 }

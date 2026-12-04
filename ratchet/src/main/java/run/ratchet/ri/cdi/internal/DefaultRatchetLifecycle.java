@@ -53,6 +53,7 @@ import run.ratchet.spi.SchedulerLifecycleHook;
 public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private static final Logger log = Logger.getLogger(DefaultRatchetLifecycle.class);
   private final RatchetRuntime runtime;
+  private RatchetOptions pendingOptions;
   @Inject CdiRuntimeContextInstallation runtimeInstallation;
   @Inject JobExecutorService jobExecutor;
 
@@ -186,6 +187,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
               if (lifecycleHooks != null) lifecycleHooks.destroy(hook);
             },
             () -> {});
+    this.pendingOptions = options;
   }
 
   void onStartup(
@@ -210,7 +212,17 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     start();
   }
 
+  // Quarkus constructs the lifecycle during native image generation. Resolve the options proxy
+  // only when the runtime actually starts or a directly constructed lifecycle is stopped.
+  private synchronized void configureShutdownTimeout() {
+    if (pendingOptions != null) {
+      runtime.setShutdownTimeout(pendingOptions.shutdownTimeout());
+      pendingOptions = null;
+    }
+  }
+
   public void start() {
+    configureShutdownTimeout();
     if (runtimeInstallation != null) runtimeInstallation.bindRuntime(this::onShutdown, jobExecutor);
     runtime.start();
   }
@@ -218,6 +230,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   @Override
   @PreDestroy
   public void onShutdown() {
+    configureShutdownTimeout();
     runtime.onShutdown();
   }
 }
