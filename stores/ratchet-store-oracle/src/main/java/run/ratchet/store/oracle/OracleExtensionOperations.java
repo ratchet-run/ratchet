@@ -273,17 +273,21 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
               version = version + 1, updated_at = ?
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, stored)
-              .setParameter(2, active)
-              .setParameter(3, JobEncryption.keyId(active))
-              .setParameter(4, Timestamp.from(Instant.now()))
-              .setParameter(5, UuidRawConverter.toBytes(jobId))
-              .setParameter(6, namespace)
-              .setParameter(7, expectedVersion)
-              .executeUpdate();
-      return updated == 1 ? StateWriteResult.UPDATED : StateWriteResult.VERSION_CONFLICT;
+      try {
+        int updated =
+            NativeQueries.create(ctx.em(), sql)
+                .setParameter(1, stored)
+                .setParameter(2, active)
+                .setParameter(3, JobEncryption.keyId(active))
+                .setParameter(4, Timestamp.from(Instant.now()))
+                .setParameter(5, UuidRawConverter.toBytes(jobId))
+                .setParameter(6, namespace)
+                .setParameter(7, expectedVersion)
+                .executeUpdate();
+        return updated == 1 ? StateWriteResult.UPDATED : StateWriteResult.VERSION_CONFLICT;
+      } catch (RuntimeException e) {
+        throw ctx.translateTransientStoreException("update claim state", e);
+      }
     }
     // language=Oracle
     String sql =
@@ -325,7 +329,7 @@ final class OracleExtensionOperations implements SqlOperations.Extensions {
       if (ctx.constraintDetector().isDuplicateKey(e)) {
         return StateWriteResult.VERSION_CONFLICT;
       }
-      throw e;
+      throw ctx.translateTransientStoreException("insert claim state", e);
     }
   }
 

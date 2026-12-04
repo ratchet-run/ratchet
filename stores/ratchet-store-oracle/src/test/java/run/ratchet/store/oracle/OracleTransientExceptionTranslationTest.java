@@ -34,6 +34,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -72,6 +75,32 @@ class OracleTransientExceptionTranslationTest {
             () -> states.updateState(UUID.randomUUID(), "test", "{}", 0, 7L)));
   }
 
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(ints = 3)
+  void claimStateTranslatesTransientWriteFailures(Integer expectedVersion) {
+    RuntimeException failure = new RuntimeException(new SQLTransientConnectionException("lost"));
+    var states = stateOperations(failure, false);
+    var thrown =
+        assertThrows(
+            RatchetTransientStoreException.class,
+            () -> states.writeClaimState(UUID.randomUUID(), "test", "{}", expectedVersion));
+    assertSame(failure, thrown.getCause());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(ints = 3)
+  void claimStatePreservesPermanentWriteFailures(Integer expectedVersion) {
+    RuntimeException failure = new RuntimeException(new SQLException("syntax error", "42000"));
+    var states = stateOperations(failure, false);
+    assertSame(
+        failure,
+        assertThrows(
+            RuntimeException.class,
+            () -> states.writeClaimState(UUID.randomUUID(), "test", "{}", expectedVersion)));
+  }
+
   @Test
   void plainStateInitPreservesDuplicateMessageAndCause() {
     RuntimeException duplicate = new RuntimeException(new SQLException("duplicate", "23000", 1));
@@ -89,6 +118,9 @@ class OracleTransientExceptionTranslationTest {
     assertEquals(
         StateWriteResult.VERSION_CONFLICT,
         stateOperations(duplicate, true).initState(UUID.randomUUID(), "test", "{}", 7L));
+    assertEquals(
+        StateWriteResult.VERSION_CONFLICT,
+        stateOperations(duplicate, true).writeClaimState(UUID.randomUUID(), "test", "{}", null));
   }
 
   private OracleExtensionOperations stateOperations(RuntimeException failure, boolean duplicate) {
