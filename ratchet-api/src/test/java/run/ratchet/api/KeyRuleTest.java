@@ -122,7 +122,7 @@ class KeyRuleTest {
   }
 
   @Test
-  void nodeAndLockWidthsCountUtf16UnitsAndExecutionTargetsRetainOverwidthInput() {
+  void nodeAndLockWidthsCountUtf16Units() {
     String maximum = "😀".repeat(32);
     assertEquals(maximum, KeyRule.NODE_ID.normalize(" " + maximum + " "));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalize(maximum + "A"));
@@ -130,7 +130,17 @@ class KeyRuleTest {
     assertEquals(lock, KeyRule.LOCK_NAME.normalize("\u3000" + lock + "\u3000"));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.LOCK_NAME.normalize(lock + "x"));
     assertEquals(lock + "x", KeyRule.LOCK_NAME.normalizeForLookup(lock + "x"));
-    String overwidth = "A".repeat(KeyRule.EXECUTION_TARGET.maxLength() + 1);
-    assertEquals(overwidth, KeyRule.EXECUTION_TARGET.normalize(overwidth));
+  }
+
+  @Test
+  void targetWidthCountsStrippedUtf16UnitsAndLookupRetainsOlderLongNames() {
+    String maximum = "😀".repeat(32);
+    String historical = maximum + "x";
+    assertEquals(maximum, KeyRule.EXECUTION_TARGET.normalize("\u3000" + maximum + "\u3000"));
+    assertThrows(
+        IllegalArgumentException.class, () -> KeyRule.EXECUTION_TARGET.normalize(historical));
+    assertThrows(
+        IllegalArgumentException.class, () -> KeyRule.EXECUTION_TARGET.normalize("x".repeat(65)));
+    assertEquals(historical, KeyRule.EXECUTION_TARGET.normalizeForLookup(historical));
   }
 }

@@ -76,6 +76,16 @@ class NotifyPayloadCodecTest {
   }
 
   @Test
+  void receivesOverwidthTargetFromVersionTwoEnvelope() {
+    String target = "😀".repeat(32) + "x";
+    String json = "{\"v\":2,\"node\":\"nodeA\",\"prio\":\"HIGH\",\"target\":\"" + target + "\"}";
+    NotifyPayload decoded = codec.decode(json);
+    var hint = new JobWakeupHint(decoded.priority(), decoded.node(), decoded.executionTarget());
+    assertEquals(target, hint.executionTarget());
+    assertEquals(target, codec.decode(codec.encode(decoded)).executionTarget());
+  }
+
+  @Test
   void receivesLegacyTargetFromVersionTwoEnvelope() {
     String json = "{\"v\":2,\"node\":\"nodeA\",\"prio\":\"HIGH\",\"target\":\"Ops\\tQueue\"}";
     NotifyPayload decoded = codec.decode(json);

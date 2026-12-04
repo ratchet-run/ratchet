@@ -75,6 +75,18 @@ class JobClaimSqlSupportTest {
   }
 
   @Test
+  void targetFiltersDistinguishAHistoricalLongNameFromItsPrefix() {
+    String boundary = "😀".repeat(32);
+    String historical = boundary + "x";
+    var allowed = ExecutionTargetFilter.matching(List.of(historical), false);
+    var excluded = ExecutionTargetFilter.excluding(List.of(historical), false);
+    assertTrue(allowed.matches(historical));
+    assertFalse(allowed.matches(boundary));
+    assertFalse(excluded.matches(historical));
+    assertTrue(excluded.matches(boundary));
+  }
+
+  @Test
   void claimFiltersKeepHistoricalTargetsDistinct() {
     String legacy = "Ops\tQueue";
     var allowed = ExecutionTargetFilter.matching(List.of(legacy), false);
