@@ -36,7 +36,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
-import run.ratchet.store.spi.JobAuditStore;
 
 /** A native update and an ordinary application entity sharing a persistence context. */
 public abstract class AbstractJpaNativeClearContract {
@@ -45,6 +44,7 @@ public abstract class AbstractJpaNativeClearContract {
   private static final String EXECUTION_UPDATE = "update scheduler_job_execution";
   private static final long WITNESS_ID = 1L;
 
+  /** Returns a fixture with the witness table provisioned and a non-null label column. */
   protected abstract JpaContainerFixture fixture();
 
   protected static String recordSql(String sql) {
@@ -58,10 +58,6 @@ public abstract class AbstractJpaNativeClearContract {
   @BeforeEach
   void seedApplicationRecord() {
     fixture().cleanupStore();
-    fixture()
-        .executeNativeSql(
-            "CREATE TABLE IF NOT EXISTS ratchet_tck_clear_witness"
-                + " (id BIGINT PRIMARY KEY, label VARCHAR(32) NOT NULL)");
     fixture().executeNativeSql("DELETE FROM ratchet_tck_clear_witness");
     fixture()
         .runInTransaction(() -> fixture().currentEntityManager().persist(new ApplicationRecord()));
@@ -196,18 +192,15 @@ public abstract class AbstractJpaNativeClearContract {
   }
 
   private UUID createExecution() {
+    var audit = fixture().auditStore();
     var job = fixture().store().create(fixture().newPendingJob());
     var execution = JobExecutionEntity.start(job.getId(), 1, "stale");
     execution.setStartedAt(Instant.parse("2020-01-02T03:04:05Z"));
-    return audit().saveExecution(execution).getId();
+    return audit.saveExecution(execution).getId();
   }
 
   private void closeStaleExecutions() {
     assertEquals(1, fixture().store().closeStaleExecutions(Instant.now().plusSeconds(60), 1));
-  }
-
-  private JobAuditStore audit() {
-    return fixture().store().capability(JobAuditStore.class).orElseThrow();
   }
 
   private ExecutionStatus executionStatus(UUID id) {

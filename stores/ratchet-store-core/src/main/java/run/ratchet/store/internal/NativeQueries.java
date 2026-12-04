@@ -19,6 +19,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Query;
 import jakarta.persistence.metamodel.Metamodel;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashSet;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
@@ -125,7 +127,8 @@ public final class NativeQueries {
     List<String> cached = SPACES.get(metamodel);
     if (cached != null) return cached;
     List<String> resolved = hibernateSpaces(em, metamodel.getClass().getClassLoader());
-    SPACES.put(metamodel, resolved);
+    // A successful lookup always includes the bare Ratchet table names.
+    if (!resolved.isEmpty()) SPACES.put(metamodel, resolved);
     return resolved;
   }
 
@@ -193,7 +196,7 @@ public final class NativeQueries {
           mappedClass != null && RATCHET_ENTITIES.contains(mappedClass.invoke(descriptor));
       for (Object value : (Object[]) querySpaces.invoke(descriptor)) {
         if (value instanceof String space
-            && (ratchetEntity || ratchetNames.contains(identifiers.tableName(space)))) {
+            && (ratchetEntity || identifiers.matchesTable(space, ratchetNames))) {
           spaces.add(space);
         }
       }
@@ -204,22 +207,24 @@ public final class NativeQueries {
   }
 
   private static final class HibernateIdentifiers {
-    private final Object parser;
-    private final Method parse;
-    private final Method objectName;
+    private static final String IDENTIFIER =
+        "[\\p{L}\\p{N}_$#]+|\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`|\\[(?:[^\\]]|\\]\\])+\\]";
+    private static final Pattern TABLE_SPACE =
+        Pattern.compile(
+            "(?:(?:(?<catalog>%1$s)\\.(?<schema>%1$s)?|(?<qualifier>%1$s))\\.)?(?<table>%1$s)"
+                .formatted(IDENTIFIER));
+
     private final Object identifierHelper;
-    private final Method canonicalName;
+    private final Method toIdentifier;
+    private final Method objectName;
+    private final Method catalogName;
+    private final Method schemaName;
+    private final String currentCatalog;
+    private final String currentSchema;
+    private final boolean catalogOnly;
 
     HibernateIdentifiers(ClassLoader loader, Class<?> factoryType, Object factory)
         throws ReflectiveOperationException {
-      Class<?> parserType =
-          Class.forName("org.hibernate.boot.model.relational.QualifiedNameParser", false, loader);
-      parser = parserType.getField("INSTANCE").get(null);
-      parse = parserType.getMethod("parse", String.class);
-      Class<?> nameType =
-          Class.forName("org.hibernate.boot.model.relational.QualifiedName", false, loader);
-      objectName = nameType.getMethod("getObjectName");
-
       Object services = factoryType.getMethod("getJdbcServices").invoke(factory);
       Class<?> servicesType =
           Class.forName("org.hibernate.engine.jdbc.spi.JdbcServices", false, loader);
@@ -231,12 +236,70 @@ public final class NativeQueries {
           Class.forName("org.hibernate.engine.jdbc.env.spi.IdentifierHelper", false, loader);
       Class<?> identifierType =
           Class.forName("org.hibernate.boot.model.naming.Identifier", false, loader);
-      canonicalName = helperType.getMethod("toMetaDataObjectName", identifierType);
+      toIdentifier = identifierType.getMethod("toIdentifier", String.class);
+      objectName = helperType.getMethod("toMetaDataObjectName", identifierType);
+      catalogName = helperType.getMethod("toMetaDataCatalogName", identifierType);
+      schemaName = helperType.getMethod("toMetaDataSchemaName", identifierType);
+
+      Object qualifierSupport =
+          environmentType.getMethod("getNameQualifierSupport").invoke(environment);
+      catalogOnly = ((Enum<?>) qualifierSupport).name().equals("CATALOG");
+
+      // Ratchet's SQL uses unqualified identifiers resolved by the connection. Prefer the JDBC
+      // spelling verbatim because the current namespace may itself use quoted mixed-case names.
+      Object metadata =
+          environmentType.getMethod("getExtractedDatabaseMetaData").invoke(environment);
+      Class<?> metadataType =
+          Class.forName(
+              "org.hibernate.engine.jdbc.env.spi.ExtractedDatabaseMetaData", false, loader);
+      currentCatalog = namespace(metadataType, metadata, "getConnectionCatalogName", catalogName);
+      currentSchema = namespace(metadataType, metadata, "getConnectionSchemaName", schemaName);
     }
 
-    String tableName(String space) throws ReflectiveOperationException {
-      Object name = objectName.invoke(parse.invoke(parser, space));
-      return (String) canonicalName.invoke(identifierHelper, name);
+    private String namespace(
+        Class<?> metadataType, Object metadata, String accessor, Method normalize)
+        throws ReflectiveOperationException {
+      String value = (String) metadataType.getMethod(accessor).invoke(metadata);
+      return value != null ? value : (String) normalize.invoke(identifierHelper, (Object) null);
+    }
+
+    String tableName(String name) throws ReflectiveOperationException {
+      return normalize(name, objectName);
+    }
+
+    boolean matchesTable(String space, Set<String> tableNames) throws ReflectiveOperationException {
+      // A query space can also be a SQL expression from @Subselect.
+      var name = TABLE_SPACE.matcher(space);
+      if (!name.matches()) return false;
+      String table = tableName(name.group("table"));
+      if (table == null || !tableNames.contains(table)) return false;
+
+      String catalog = name.group("catalog");
+      String schema = name.group("schema");
+      String qualifier = name.group("qualifier");
+      // A two-part name uses the catalog on MySQL and the schema on schema-capable dialects.
+      if (qualifier != null) {
+        if (catalogOnly) catalog = qualifier;
+        else schema = qualifier;
+      }
+      return (catalog == null || matchesNamespace(catalog, currentCatalog, catalogName))
+          && (schema == null || matchesNamespace(schema, currentSchema, schemaName));
+    }
+
+    private boolean matchesNamespace(String name, String current, Method normalize)
+        throws ReflectiveOperationException {
+      return current != null && current.equals(normalize(name, normalize));
+    }
+
+    private String normalize(String name, Method normalize) throws ReflectiveOperationException {
+      Object identifier;
+      try {
+        identifier = toIdentifier.invoke(null, name);
+      } catch (InvocationTargetException rejected) {
+        if (rejected.getCause() instanceof RuntimeException) return null;
+        throw rejected;
+      }
+      return identifier == null ? null : (String) normalize.invoke(identifierHelper, identifier);
     }
   }
 }

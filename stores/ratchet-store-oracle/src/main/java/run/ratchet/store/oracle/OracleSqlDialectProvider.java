@@ -67,7 +67,8 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
   public void validateStoredKeys(EntityManager em) {
     String charset =
         (String)
-            em.createNativeQuery(
+            NativeQueries.create(
+                    em,
                     "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
                 .getSingleResult();
     if (!"AL32UTF8".equals(charset)) {
