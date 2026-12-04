@@ -15,6 +15,7 @@
  */
 package run.ratchet.tck.store;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,12 +24,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.UUID;
+import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -127,6 +132,85 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     assertTrue(
         archiveStore().findJobsForArchiving(cutoff, 100).stream()
             .anyMatch(j -> j.getId().equals(child.getId())));
+  }
+
+  /** Verifies strict fold ownership against the physical timestamp on a stock SQL fixture. */
+  protected final void assertSqlFoldClaimCutoffs(
+      JpaContainerFixture fixture, ChronoUnit precision, Function<UUID, Object> encodeId)
+      throws SQLException {
+    Instant stored = Instant.parse("2020-01-02T03:04:05.123456Z").truncatedTo(precision);
+    Instant now = stored.plusSeconds(60);
+    long tick = precision.getDuration().toNanos();
+    for (long offset : new long[] {-tick, -1, 0, 1, 499, 500, tick - 1, tick}) {
+      UUID batchId = persist(newBatchParentJob()).getId();
+      persistBatch(batchId, 1);
+      assertSqlFoldClaim(fixture, batchId, stored, stored, true);
+      assertEquals(stored, readSqlFoldClaim(fixture, batchId, encodeId));
+
+      Instant cutoff = stored.plusNanos(offset);
+      boolean stale = offset > 0;
+      assertAll(
+          "fold cutoff " + offset + "ns from the stored timestamp",
+          () -> assertSqlFoldClaim(fixture, batchId, now, cutoff, stale),
+          () -> assertEquals(stale ? now : stored, readSqlFoldClaim(fixture, batchId, encodeId)));
+    }
+
+    Instant claimedAt = stored.truncatedTo(ChronoUnit.MILLIS);
+    Instant renewal = claimedAt.plusSeconds(60);
+    UUID batchId = persist(newBatchParentJob()).getId();
+    persistBatch(batchId, 1);
+    assertSqlFoldClaim(fixture, batchId, claimedAt, claimedAt, true);
+    assertSqlFoldClaim(fixture, batchId, renewal, claimedAt.plusMillis(1), true);
+    assertSqlFoldClaim(fixture, batchId, renewal.plusSeconds(1), claimedAt.plusMillis(1), false);
+    assertEquals(renewal, readSqlFoldClaim(fixture, batchId, encodeId));
+
+    batchStore().closeBatch(batchId);
+    assertSqlFoldClaim(fixture, batchId, renewal.plusSeconds(2), renewal.plusMillis(1), false);
+    assertEquals(renewal, readSqlFoldClaim(fixture, batchId, encodeId));
+    assertSqlFoldClaim(fixture, new UUID(0, Long.MAX_VALUE), renewal, renewal, false);
+  }
+
+  private void assertSqlFoldClaim(
+      JpaContainerFixture fixture, UUID batchId, Instant now, Instant cutoff, boolean expected) {
+    var affected = new ArrayList<Integer>();
+    fixture.observeNativeQueries(
+        (sql, event) -> {
+          if (sql.contains("SET fold_claimed_at")
+              && event.completed()
+              && event.operation().equals("executeUpdate")) {
+            affected.add(((Number) event.result()).intValue());
+          }
+        });
+    boolean claimed;
+    try {
+      claimed = batchStore().claimFold(batchId, now, cutoff);
+    } finally {
+      fixture.observeNativeQueries((sql, event) -> {});
+    }
+    assertAll(
+        () -> assertEquals(expected, claimed, "claim result"),
+        () -> assertEquals(List.of(expected ? 1 : 0), affected, "affected rows"));
+  }
+
+  private static Instant readSqlFoldClaim(
+      JpaContainerFixture fixture, UUID batchId, Function<UUID, Object> encodeId)
+      throws SQLException {
+    try (var connection = fixture.openConnection();
+        var statement =
+            connection.prepareStatement(
+                "SELECT fold_claimed_at FROM scheduler_batch WHERE batch_id = ?")) {
+      Object id = encodeId.apply(batchId);
+      if (id instanceof byte[] bytes) {
+        statement.setBytes(1, bytes);
+      } else {
+        statement.setObject(1, id);
+      }
+      try (var rows = statement.executeQuery()) {
+        assertTrue(rows.next());
+        var utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        return rows.getTimestamp(1, utc).toInstant();
+      }
+    }
   }
 
   @BeforeEach

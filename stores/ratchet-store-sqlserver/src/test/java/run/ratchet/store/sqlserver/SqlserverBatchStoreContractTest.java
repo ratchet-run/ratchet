@@ -15,13 +15,22 @@
  */
 package run.ratchet.store.sqlserver;
 
+import java.sql.SQLException;
+import java.time.temporal.ChronoUnit;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.tck.store.AbstractBatchStoreContract;
 
 class SqlserverBatchStoreContractTest extends AbstractBatchStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void foldClaimHonorsStrictStoredTimestampCutoff() throws SQLException {
+    assertSqlFoldClaimCutoffs(fixture, ChronoUnit.MILLIS, UuidByteArrayConverter::toBytes);
+  }
 
   @Override
   public JobStore store() {
