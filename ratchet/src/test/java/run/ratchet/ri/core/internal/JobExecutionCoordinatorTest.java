@@ -17,7 +17,6 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -104,11 +103,12 @@ class JobExecutionCoordinatorTest {
     var resetFailure = new IllegalStateException("claim reset failed");
     JobExecutorService executor = mock(JobExecutorService.class);
     JobStateManager state = mock(JobStateManager.class);
+    List<Boolean> shutdownInterruptFlags = new ArrayList<>();
     when(state.resetRunningJobsForNode()).thenThrow(resetFailure);
     when(executor.shutdownActiveExecutions())
         .thenAnswer(
             call -> {
-              assertFalse(Thread.currentThread().isInterrupted());
+              shutdownInterruptFlags.add(Thread.currentThread().isInterrupted());
               return 1;
             });
     JobExecutionCoordinator coordinator =
@@ -124,6 +124,7 @@ class JobExecutionCoordinatorTest {
     InOrder order = inOrder(state, executor);
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
+    assertEquals(List.of(false), shutdownInterruptFlags);
     assertTrue(Thread.currentThread().isInterrupted());
   }
 
