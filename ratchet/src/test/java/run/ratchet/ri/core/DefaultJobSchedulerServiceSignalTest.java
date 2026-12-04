@@ -461,20 +461,21 @@ class DefaultJobSchedulerServiceSignalTest {
   @Test
   void bothBroadcastOverloadsPassTheLegacySignalKeyToTheStore() {
     var service = newService(payloadSerializer);
-    String old = "Approval\tQueue";
-    service.deliverSignal("\u3000" + old + "\u3000", (Serializable) null);
-    service.deliverSignal(old, SignalDecision.approved(null));
+    for (String old : new String[] {"Approval\tQueue", "😀".repeat(128)}) {
+      service.deliverSignal("\u3000" + old + "\u3000", (Serializable) null);
+      service.deliverSignal(old, SignalDecision.approved(null));
 
-    verify(signalStore, times(2))
-        .deliverSignalByKey(
-            eq(old),
-            isNull(),
-            anyString(),
-            eq("APPROVED"),
-            isNull(),
-            anyString(),
-            eq(FIXED_NOW),
-            anyString());
+      verify(signalStore, times(2))
+          .deliverSignalByKey(
+              eq(old),
+              isNull(),
+              anyString(),
+              eq("APPROVED"),
+              isNull(),
+              anyString(),
+              eq(FIXED_NOW),
+              anyString());
+    }
   }
 
   @Test

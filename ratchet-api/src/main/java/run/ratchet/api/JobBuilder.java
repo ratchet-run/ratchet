@@ -68,8 +68,9 @@ public interface JobBuilder {
    * @param signalKey the named signal this job waits for; used for broadcast delivery
    * @param timeout maximum wait duration before the job fails; must be positive
    * @return this builder
-   * @throws IllegalArgumentException if {@code signalKey} is blank or contains an ISO control
-   *     character, or if {@code timeout} is null or non-positive
+   * @throws IllegalArgumentException if {@code signalKey} is blank, contains an ISO control
+   *     character, or exceeds 255 UTF-16 code units after stripping surrounding whitespace, or if
+   *     {@code timeout} is null or non-positive
    */
   JobBuilder awaitSignal(String signalKey, Duration timeout);
 

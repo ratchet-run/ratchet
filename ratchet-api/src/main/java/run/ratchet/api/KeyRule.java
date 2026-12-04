@@ -23,7 +23,7 @@ import run.ratchet.spi.internal.StringKeyNormalizer;
  * The spelling and portable storage width of each kind of scheduler key.
  *
  * <p>Widths count UTF-16 code units ({@link String#length()}). Some existing write paths accept
- * values beyond a column's width. The tag, signal and execution target rules retain that behavior.
+ * values beyond a column's width. The tag and execution target rules retain that behavior.
  * Normalization does not perform Unicode composition or remove interior whitespace. The cluster
  * wake-up representation of a node is defined separately by {@link NodeIdentity}.
  */
@@ -46,7 +46,10 @@ public enum KeyRule {
    * width.
    */
   LOCK_NAME("Lock name", 128),
-  /** Required, stripped signal key. New waits reject ISO control characters. */
+  /**
+   * Required, stripped signal key. New waits reject ISO control characters and enforce the declared
+   * width.
+   */
   SIGNAL_KEY("Signal key", 255),
   /** Required, stripped name of an explicit execution target. New names reject ISO controls. */
   EXECUTION_TARGET("Execution target", 64);
@@ -97,7 +100,7 @@ public enum KeyRule {
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> {
         rejectControls(value);
         String key = requiredStripped(value);
-        if (this == NODE_ID || this == LOCK_NAME) {
+        if (this == NODE_ID || this == LOCK_NAME || this == SIGNAL_KEY) {
           KeyCharacters.requireWidth(key, maxLength, label);
         }
         yield key;

@@ -113,7 +113,16 @@ class KeyRuleTest {
   }
 
   @Test
-  void nodeAndLockWidthsCountUtf16UnitsWhileOtherUnicodeWidthsDescribeStorage() {
+  void signalWidthCountsStrippedUtf16UnitsOnlyForNewWaits() {
+    String maximum = "😀".repeat(127) + "x";
+    String historical = "😀".repeat(128);
+    assertEquals(maximum, KeyRule.SIGNAL_KEY.normalize("\u3000" + maximum + "\u3000"));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalize(historical));
+    assertEquals(historical, KeyRule.SIGNAL_KEY.normalizeForLookup(historical));
+  }
+
+  @Test
+  void nodeAndLockWidthsCountUtf16UnitsAndExecutionTargetsRetainOverwidthInput() {
     String maximum = "😀".repeat(32);
     assertEquals(maximum, KeyRule.NODE_ID.normalize(" " + maximum + " "));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalize(maximum + "A"));
@@ -121,9 +130,7 @@ class KeyRuleTest {
     assertEquals(lock, KeyRule.LOCK_NAME.normalize("\u3000" + lock + "\u3000"));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.LOCK_NAME.normalize(lock + "x"));
     assertEquals(lock + "x", KeyRule.LOCK_NAME.normalizeForLookup(lock + "x"));
-    for (var rule : new KeyRule[] {KeyRule.SIGNAL_KEY, KeyRule.EXECUTION_TARGET}) {
-      String overwidth = "A".repeat(rule.maxLength() + 1);
-      assertEquals(overwidth, rule.normalize(overwidth));
-    }
+    String overwidth = "A".repeat(KeyRule.EXECUTION_TARGET.maxLength() + 1);
+    assertEquals(overwidth, KeyRule.EXECUTION_TARGET.normalize(overwidth));
   }
 }
