@@ -22,6 +22,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.sql.IsolationCheck;
@@ -57,7 +58,8 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void writeDependencyPayload(
       EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    em.createNativeQuery(
+    NativeQueries.create(
+            em,
             """
             UPDATE scheduler_job SET row_version = row_version + 1, payload = CAST(? AS JSON), encryption_key_id = ? WHERE job_id = ?
             """)

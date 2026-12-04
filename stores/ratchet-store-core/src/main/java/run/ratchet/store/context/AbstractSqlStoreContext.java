@@ -16,10 +16,12 @@
 package run.ratchet.store.context;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.FlushModeType;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.internal.NativeQueries;
 
 /**
  * Shared scaffolding for the JDBC/JPA store dialects (MySQL, PostgreSQL, Oracle, SQL Server).
@@ -43,6 +45,16 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
   }
 
   /**
+   * Preserves the automatic flush before native work that clears the persistence context. Call
+   * before the first native statement so a shared persistence context keeps its pending changes.
+   */
+  public void flushBeforeNativeClear() {
+    if (em.isJoinedToTransaction() && em.getFlushMode() == FlushModeType.AUTO) {
+      em.flush();
+    }
+  }
+
+  /**
    * Executes a trusted, package-local SQL count query. Callers must pass hard-coded SQL templates
    * only; runtime values belong in {@code params}.
    */
@@ -50,7 +62,7 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
   @SuppressWarnings("SqlSourceToSinkFlow")
   public long countByNative(String sql, Object... params) {
     try {
-      var query = em.createNativeQuery(sql);
+      var query = NativeQueries.create(em, sql);
       for (int i = 0; i < params.length; i++) {
         query.setParameter(i + 1, params[i]);
       }
@@ -80,7 +92,7 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
   @SuppressWarnings("SqlSourceToSinkFlow")
   public double doubleByNativeOrZero(String sql, Object... params) {
     try {
-      var query = em.createNativeQuery(sql);
+      var query = NativeQueries.create(em, sql);
       for (int i = 0; i < params.length; i++) {
         query.setParameter(i + 1, params[i]);
       }

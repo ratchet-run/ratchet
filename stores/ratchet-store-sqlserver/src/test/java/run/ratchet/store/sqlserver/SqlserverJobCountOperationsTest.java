@@ -68,6 +68,7 @@ class SqlserverJobCountOperationsTest {
                 Query.class.getClassLoader(),
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
+                  if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
                     parameter.set(args[1]);
                     return proxy;

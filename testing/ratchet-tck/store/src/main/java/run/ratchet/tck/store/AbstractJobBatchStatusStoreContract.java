@@ -151,6 +151,55 @@ public abstract class AbstractJobBatchStatusStoreContract implements JobStoreCon
   }
 
   @Test
+  void sameStatusCompareAndSwapWithNullErrorPreservesBatchParentError() {
+    UUID id = persist(newBatchParentJob()).getId();
+    store().updateJobStatus(id, JobStatus.PAUSED, "parent diagnostic");
+    JobEntity before = store().findById(id).orElseThrow();
+    assertEquals("parent diagnostic", before.getLastError());
+
+    assertFalse(store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.WAITING, "stale"));
+    JobEntity afterMiss = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PAUSED, afterMiss.getStatus());
+    assertEquals(before.getVersion(), afterMiss.getVersion());
+    assertEquals("parent diagnostic", afterMiss.getLastError());
+
+    assertTrue(store().compareAndSwapStatus(id, JobStatus.PAUSED, JobStatus.PAUSED, null));
+
+    JobEntity after = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PAUSED, after.getStatus());
+    assertEquals(before.getVersion() + 1, after.getVersion());
+    assertEquals("parent diagnostic", after.getLastError());
+
+    assertTrue(
+        store().compareAndSwapStatus(id, JobStatus.PAUSED, JobStatus.PENDING, "new diagnostic"));
+    JobEntity replaced = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, replaced.getStatus());
+    assertEquals(after.getVersion() + 1, replaced.getVersion());
+    assertEquals("new diagnostic", replaced.getLastError());
+  }
+
+  @Test
+  void liveStatusUpdateWithNullErrorPreservesExistingError() {
+    UUID id = persist(newPendingJob()).getId();
+    store().updateJobStatus(id, JobStatus.PENDING, "prior diagnostic");
+    JobEntity before = store().findById(id).orElseThrow();
+    assertEquals("prior diagnostic", before.getLastError());
+
+    store().updateJobStatus(id, JobStatus.PAUSED, null);
+
+    JobEntity after = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PAUSED, after.getStatus());
+    assertEquals(before.getVersion() + 1, after.getVersion());
+    assertEquals("prior diagnostic", after.getLastError());
+
+    store().updateJobStatus(id, JobStatus.PENDING, "new diagnostic");
+    JobEntity replaced = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, replaced.getStatus());
+    assertEquals(after.getVersion() + 1, replaced.getVersion());
+    assertEquals("new diagnostic", replaced.getLastError());
+  }
+
+  @Test
   void updateJobStatus_terminalTarget_terminalizesRunningJob() {
     // A terminal target routes through the guarded terminal transition on every store, so a RUNNING
     // job becomes SUCCEEDED. Mongo must route here too rather than blindly setting the status

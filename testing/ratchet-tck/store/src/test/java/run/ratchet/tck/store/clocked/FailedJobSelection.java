@@ -16,6 +16,7 @@
 package run.ratchet.tck.store.clocked;
 
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -36,9 +37,7 @@ final class FailedJobSelection {
         switch (filter.sortField() == null ? JobQuerySortField.CREATED_AT : filter.sortField()) {
           case CREATED_AT -> Comparator.comparing(JobEntity::getCreatedAt);
           case UPDATED_AT -> Comparator.comparing(JobEntity::getUpdatedAt);
-          case SCHEDULED_TIME ->
-              Comparator.comparing(
-                  JobEntity::getScheduledTime, Comparator.nullsFirst(Comparator.naturalOrder()));
+          case SCHEDULED_TIME -> Comparator.comparing(FailedJobSelection::terminalSchedule);
           case PRIORITY -> Comparator.comparingInt(row -> row.getPriority().persistedCode());
           case STATUS -> Comparator.comparing(row -> row.getStatus().name());
         };
@@ -52,33 +51,43 @@ final class FailedJobSelection {
         .toList();
   }
 
-  private static JobQueryCursor cursor(JobFilter filter) {
+  private static Seek cursor(JobFilter filter) {
     if (filter.cursor() == null) return null;
     try {
       var cursor = JobQueryCursor.decode(filter.cursor());
-      return cursor.matchesFilterSort(filter) ? cursor : null;
-    } catch (IllegalArgumentException ignored) {
+      if (!cursor.matchesFilterSort(filter)) return null;
+      Object value =
+          switch (cursor.sortField()) {
+            case CREATED_AT, UPDATED_AT, SCHEDULED_TIME -> Instant.parse(cursor.sortValue());
+            case PRIORITY -> Integer.parseInt(cursor.sortValue());
+            case STATUS -> cursor.sortValue();
+          };
+      return new Seek(cursor, value);
+    } catch (IllegalArgumentException | DateTimeParseException ignored) {
       return null;
     }
   }
 
-  private static boolean after(JobEntity row, JobQueryCursor cursor) {
-    String value = cursor.sortValue();
+  private static boolean after(JobEntity row, Seek seek) {
+    JobQueryCursor cursor = seek.cursor();
+    Object value = seek.value();
     int order =
         switch (cursor.sortField()) {
-          case CREATED_AT -> row.getCreatedAt().compareTo(Instant.parse(value));
-          case UPDATED_AT -> row.getUpdatedAt().compareTo(Instant.parse(value));
-          case SCHEDULED_TIME ->
-              row.getScheduledTime() == null
-                  ? -1
-                  : row.getScheduledTime().compareTo(Instant.parse(value));
-          case PRIORITY ->
-              Integer.compare(row.getPriority().persistedCode(), Integer.parseInt(value));
-          case STATUS -> row.getStatus().name().compareTo(value);
+          case CREATED_AT -> row.getCreatedAt().compareTo((Instant) value);
+          case UPDATED_AT -> row.getUpdatedAt().compareTo((Instant) value);
+          case SCHEDULED_TIME -> terminalSchedule(row).compareTo((Instant) value);
+          case PRIORITY -> Integer.compare(row.getPriority().persistedCode(), (Integer) value);
+          case STATUS -> row.getStatus().name().compareTo((String) value);
         };
     if (order == 0) return row.getId().toString().compareTo(cursor.jobId().toString()) > 0;
     return cursor.sortAscending() ? order > 0 : order < 0;
   }
+
+  private static Instant terminalSchedule(JobEntity row) {
+    return row.getExecutionStartTime() == null ? row.getCreatedAt() : row.getExecutionStartTime();
+  }
+
+  private record Seek(JobQueryCursor cursor, Object value) {}
 
   private static boolean matches(JobEntity row, JobFilter f) {
     return row.getStatus() == JobStatus.FAILED

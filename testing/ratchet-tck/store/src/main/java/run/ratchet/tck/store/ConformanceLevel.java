@@ -36,14 +36,18 @@ public enum ConformanceLevel {
       "Core",
       "Fundamental persistence primitives required by all conforming store implementations. The"
           + " core-only projection contract is optional validation that a full store can expose"
-          + " only those mandatory capabilities.",
+          + " only those mandatory capabilities. The SQL tag contract applies to stores with"
+          + " a fixture supporting independent resource-local transactions.",
       List.of(
           "AbstractJobCrudStoreContract",
           "AbstractJobClaimStoreContract",
           "AbstractNodeStoreContract",
           "AbstractTagStoreContract",
           "AbstractPayloadEncryptionStoreContract"),
-      List.of("AbstractCoreOnlyStoreContract", "AbstractUnicodeStringKeyStoreContract")),
+      List.of(
+          "AbstractCoreOnlyStoreContract",
+          "AbstractSqlTagStoreContract",
+          "AbstractUnicodeStringKeyStoreContract")),
 
   BEHAVIORAL(
       "Behavioral",
@@ -93,6 +97,7 @@ public enum ConformanceLevel {
           "AbstractSchemaConformanceContract",
           "AbstractBundledSqlSchemaContract",
           "AbstractSchemaMigratorContract",
+          "AbstractJpaNativeClearContract",
           "AbstractJpaRecurringClaimConcurrencyContract",
           "AbstractJobStoreTransactionBoundaryContract"));
 

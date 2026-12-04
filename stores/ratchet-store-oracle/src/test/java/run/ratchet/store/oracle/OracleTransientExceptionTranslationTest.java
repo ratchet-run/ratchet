@@ -34,6 +34,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -72,6 +75,32 @@ class OracleTransientExceptionTranslationTest {
             () -> states.updateState(UUID.randomUUID(), "test", "{}", 0, 7L)));
   }
 
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(ints = 3)
+  void claimStateTranslatesTransientWriteFailures(Integer expectedVersion) {
+    RuntimeException failure = new RuntimeException(new SQLTransientConnectionException("lost"));
+    var states = stateOperations(failure, false);
+    var thrown =
+        assertThrows(
+            RatchetTransientStoreException.class,
+            () -> states.writeClaimState(UUID.randomUUID(), "test", "{}", expectedVersion));
+    assertSame(failure, thrown.getCause());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(ints = 3)
+  void claimStatePreservesPermanentWriteFailures(Integer expectedVersion) {
+    RuntimeException failure = new RuntimeException(new SQLException("syntax error", "42000"));
+    var states = stateOperations(failure, false);
+    assertSame(
+        failure,
+        assertThrows(
+            RuntimeException.class,
+            () -> states.writeClaimState(UUID.randomUUID(), "test", "{}", expectedVersion)));
+  }
+
   @Test
   void plainStateInitPreservesDuplicateMessageAndCause() {
     RuntimeException duplicate = new RuntimeException(new SQLException("duplicate", "23000", 1));
@@ -89,6 +118,9 @@ class OracleTransientExceptionTranslationTest {
     assertEquals(
         StateWriteResult.VERSION_CONFLICT,
         stateOperations(duplicate, true).initState(UUID.randomUUID(), "test", "{}", 7L));
+    assertEquals(
+        StateWriteResult.VERSION_CONFLICT,
+        stateOperations(duplicate, true).writeClaimState(UUID.randomUUID(), "test", "{}", null));
   }
 
   private OracleExtensionOperations stateOperations(RuntimeException failure, boolean duplicate) {
@@ -106,6 +138,7 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, operation, parameters) -> {
                         switch (operation.getName()) {
+                          case "setHint":
                           case "setParameter":
                             return query;
                           case "getResultList":
@@ -184,6 +217,8 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         switch (queryMethod.getName()) {
+                          case "setHint":
+                            return query;
                           case "setParameter":
                             if (statement == 2 && Integer.valueOf(4).equals(parameters[0])) {
                               assertEquals(7, parameters[1]);
@@ -269,7 +304,7 @@ class OracleTransientExceptionTranslationTest {
                       new Class<?>[] {Query.class},
                       (query, queryMethod, parameters) -> {
                         return switch (queryMethod.getName()) {
-                          case "setParameter" -> query;
+                          case "setHint", "setParameter" -> query;
                           case "getResultList" ->
                               reads.getAndIncrement() == 0
                                   ? List.of(JOB_ID)
@@ -493,6 +528,9 @@ class OracleTransientExceptionTranslationTest {
                   if ("createNativeQuery".equals(method.getName())) {
                     return queryThrowingOn(throwingQueryMethod, rows);
                   }
+                  if ("isJoinedToTransaction".equals(method.getName())) {
+                    return false;
+                  }
                   throw new UnsupportedOperationException(method.getName());
                 });
     return new OracleStoreContext(em, null);
@@ -510,7 +548,7 @@ class OracleTransientExceptionTranslationTest {
                 throw failure;
               }
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "getResultList" -> rows;
                 default -> throw new UnsupportedOperationException(method.getName());
               };
@@ -527,10 +565,8 @@ class OracleTransientExceptionTranslationTest {
               if ("createNativeQuery".equals(method.getName())) {
                 return queries[nextQuery.getAndIncrement()];
               }
-              if ("contains".equals(method.getName())) {
-                return false;
-              }
-              if ("contains".equals(method.getName())) {
+              if ("contains".equals(method.getName())
+                  || "isJoinedToTransaction".equals(method.getName())) {
                 return false;
               }
               throw new UnsupportedOperationException(method.getName());
@@ -561,7 +597,7 @@ class OracleTransientExceptionTranslationTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 case "executeUpdate" -> {
                   if (executeFailure != null) {
                     throw executeFailure;

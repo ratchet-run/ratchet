@@ -33,7 +33,13 @@ jobs:
   # The steps below mirror the Maven goals of the jobs that restore the shared key
   # (build, unit-tests, mysql-read-committed, spotbugs, license-gate) without running tests.
   cache-warm:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A later lane-selection failure does not invalidate an available cache key.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.changes.outputs.m2_shared_key != ''
+    needs: changes
+    concurrency:
+      group: cache-warm-${{ needs.changes.outputs.m2_shared_key }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -48,7 +54,7 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: ${{ needs.changes.outputs.m2_shared_key }}
           restore-keys: |
             m2-shared-
             m2-
@@ -140,6 +146,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      m2_shared_key: ${{ steps.cache-key.outputs.key }}
       mode: ${{ steps.select.outputs.mode }}
       code: ${{ steps.select.outputs.code }}
       web: ${{ steps.select.outputs.web }}
@@ -171,6 +178,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Fingerprint shared Maven cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: cache-key
+        env:
+          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+        run: echo "key=$M2_SHARED_KEY" >> "$GITHUB_OUTPUT"
       - name: Select affected lanes
         id: select
         shell: bash
@@ -1339,11 +1352,11 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+          key: m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-v2-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-v2-${{ runner.os }}-
-      # Cache versions include the archived path. On a complete native v2 miss,
+            m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-
+            m2-micronaut-native-v3-${{ runner.os }}-
+      # Cache versions include the archived path. On a complete native cache miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
         if: steps.m2.outputs.cache-matched-key == ''
@@ -1378,7 +1391,7 @@ jobs:
             -P${{ matrix.lane }},native "${selection[@]}" clean verify \
             -Dgoogle-java-format.version=1.35.0 \
             -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee micronaut-native-build.log
-      - name: Warm the cache for every store
+      - name: Warm the cache for every store in both Micronaut lanes
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         env:
           CONSUMER_VERSION: ${{ matrix.lane }}

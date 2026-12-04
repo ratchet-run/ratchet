@@ -18,6 +18,8 @@ package run.ratchet.store.oracle;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.Set;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobQueryStoreContract;
@@ -25,6 +27,12 @@ import run.ratchet.tck.store.AbstractJobQueryStoreContract;
 class OracleJobQueryStoreContractTest extends AbstractJobQueryStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void cursorOffsetFollowsRequestedSort(boolean includeArchived) {
+    assertSqlCursorOffset(includeArchived);
+  }
 
   @Override
   protected void assertArchivedSearchTags(JobEntity archived, Set<String> storedTags) {

@@ -26,6 +26,7 @@ import java.util.Optional;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
 final class PostgresqlJobCountOperations {
@@ -63,7 +64,7 @@ final class PostgresqlJobCountOperations {
         WHERE terminal_status IS NOT NULL
         GROUP BY terminal_status
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
     for (Object[] row : rows) {
       counts.merge(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue(), Long::sum);
@@ -136,7 +137,7 @@ final class PostgresqlJobCountOperations {
         WHERE status = 'PENDING'
         GROUP BY priority
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobPriority, Long> counts = new EnumMap<>(JobPriority.class);
     for (Object[] row : rows) {
       int persistedCode = ((Number) row[0]).intValue();
@@ -166,7 +167,7 @@ final class PostgresqlJobCountOperations {
         WHERE status = 'PENDING'
         GROUP BY job_type
         """;
-    List<Object[]> rows = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
     Map<JobExecutionType, Long> counts = new EnumMap<>(JobExecutionType.class);
     for (Object[] row : rows) {
       counts.put(JobExecutionType.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -216,8 +217,7 @@ final class PostgresqlJobCountOperations {
                   WHERE terminated_at >= ?)), 0), 0)
           """;
       Object result =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, sinceTs)
               .setParameter(2, sinceTs)
               .setParameter(3, sinceTs)
@@ -238,7 +238,9 @@ final class PostgresqlJobCountOperations {
           AND terminated_at >= ?
         """;
     Object result =
-        ctx.em().createNativeQuery(sql).setParameter(1, Timestamp.from(since)).getSingleResult();
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, Timestamp.from(since))
+            .getSingleResult();
     return result == null ? 0.0 : ((Number) result).doubleValue();
   }
 
@@ -252,7 +254,9 @@ final class PostgresqlJobCountOperations {
         WHERE COALESCE(q.updated_at, c.terminated_at) >= ?
         """;
     Object result =
-        ctx.em().createNativeQuery(sql).setParameter(1, Timestamp.from(since)).getSingleResult();
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, Timestamp.from(since))
+            .getSingleResult();
     return result == null ? 0.0 : ((Number) result).doubleValue();
   }
 
@@ -260,7 +264,7 @@ final class PostgresqlJobCountOperations {
   Optional<Instant> getOldestPendingJobTime() {
     // language=PostgreSQL
     String sql = "SELECT MIN(scheduled_time) FROM scheduler_job_queue WHERE status = 'PENDING'";
-    List<Object> results = ctx.em().createNativeQuery(sql).getResultList();
+    List<Object> results = NativeQueries.create(ctx.em(), sql).getResultList();
     if (results.isEmpty() || results.get(0) == null) {
       return Optional.empty();
     }
@@ -281,7 +285,8 @@ final class PostgresqlJobCountOperations {
         FROM scheduler_job WHERE queue_wait_ms IS NOT NULL
           AND terminal_status = 'SUCCEEDED'
         """;
-    Object result = ctx.em().createNativeQuery(sql).setParameter(1, percentile).getSingleResult();
+    Object result =
+        NativeQueries.create(ctx.em(), sql).setParameter(1, percentile).getSingleResult();
     return result == null ? 0L : ((Number) result).longValue();
   }
 }

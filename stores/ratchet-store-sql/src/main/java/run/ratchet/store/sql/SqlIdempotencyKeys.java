@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
 /** Permanent key reservations; callers must join the job creation transaction. */
@@ -30,8 +31,8 @@ public final class SqlIdempotencyKeys {
   public static Optional<UUID> find(AbstractSqlStoreContext ctx, String key) {
     try {
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   "SELECT original_job_id FROM scheduler_idempotency_key WHERE idempotency_key = ?")
               .setParameter(1, key)
               .getResultList();
@@ -45,7 +46,7 @@ public final class SqlIdempotencyKeys {
       AbstractSqlStoreContext ctx, List<JobEntity> jobs, Timestamp now, SqlDialectCodec dialect) {
     for (int start = 0; start < jobs.size(); start += 500) {
       List<JobEntity> chunk = jobs.subList(start, Math.min(start + 500, jobs.size()));
-      var query = ctx.em().createNativeQuery(dialect.reservationInsert(chunk.size()));
+      var query = NativeQueries.create(ctx.em(), dialect.reservationInsert(chunk.size()));
       int parameter = 1;
       for (JobEntity job : chunk) {
         query.setParameter(parameter++, job.getIdempotencyKey());

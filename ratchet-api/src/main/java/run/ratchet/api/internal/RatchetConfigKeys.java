@@ -179,6 +179,22 @@ public final class RatchetConfigKeys {
           "RATCHET_RETRY_BUFFER_DRAIN_INTERVAL_MS",
           1000L,
           50L);
+  public static final RatchetConfigKey<Duration> SHUTDOWN_TIMEOUT =
+      new RatchetConfigKey<>(
+          "ratchet.lifecycle.shutdown-timeout",
+          "RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT",
+          Duration.ofSeconds(30),
+          raw -> validateShutdownTimeout(Duration.parse(raw)));
+
+  public static Duration validateShutdownTimeout(Duration timeout) {
+    if (timeout == null
+        || timeout.isNegative()
+        || timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) > 0) {
+      throw new IllegalArgumentException("Shutdown timeout must fit in non-negative nanoseconds");
+    }
+    return timeout;
+  }
+
   public static final RatchetConfigKey<Integer> SOFT_TIMEOUT_PERCENT =
       new RatchetConfigKey<>(
           "ratchet.timeout.soft-timeout-percent",
