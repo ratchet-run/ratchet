@@ -159,6 +159,8 @@ public class InMemoryJobStore implements JobStore {
     JobEntity row = copy(job);
     StoredPayloads columns = StoredPayloads.capture(row);
     publishNewJob(row, columns);
+    job.setEncryptedPayload(row.isEncryptedPayload());
+    job.setEncryptionKeyId(row.getEncryptionKeyId());
     return job;
   }
 

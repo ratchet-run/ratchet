@@ -654,15 +654,18 @@ class InMemoryCoreContractsTest {
   @Nested
   class PayloadEncryptionStore extends AbstractPayloadEncryptionStoreContract implements Binding {
     @Test
-    void globallyEnabledEncryptionIsRecordedOnReload() {
+    void createAndReloadReportGloballyEnabledEncryption() {
       var job = newPendingJob();
       assertFalse(job.isEncryptedPayload());
-      memory.create(job);
+      var created = memory.create(job);
 
-      var stored = memory.findById(job.getId()).orElseThrow();
+      var stored = memory.findById(created.getId()).orElseThrow();
       assertTrue(stored.isEncryptedPayload());
       assertEquals(JobEncryption.keyId(true), stored.getEncryptionKeyId());
+      assertEquals(stored.isEncryptedPayload(), created.isEncryptedPayload());
+      assertEquals(stored.getEncryptionKeyId(), created.getEncryptionKeyId());
       assertEquals(job.getPayload(), stored.getPayload());
+      assertEquals(stored.getPayload(), created.getPayload());
     }
 
     @Test
