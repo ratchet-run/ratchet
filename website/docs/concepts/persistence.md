@@ -49,6 +49,10 @@ its holds and clean up that node when its grace period expires. In a rolling dep
 listeners can still receive wakeups carrying an older node's encoded wire identity. As before,
 a blank configuration property supplies no explicit ID and the default provider generates one.
 
+New singleton lease and startup action names reject ISO control characters. Held leases retain
+their original names for renewal, owner-scoped release and cleanup. When releasing an older
+startup lease, pass the original action name. The coordinator adds its usual `startup:` prefix.
+
 ### Check the stopped database before migration
 
 Stop all writers, take a restorable backup and run the **0.6.0** check against that database

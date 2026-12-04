@@ -33,14 +33,15 @@ public interface StartupCoordinator {
   /**
    * Attempts to acquire a startup lease for the named action.
    *
-   * @param actionName non-blank logical name of the startup action
+   * @param actionName non-blank logical name of the startup action, free of ISO controls
    * @param leaseTtl how long the lease should remain valid if acquired; must be positive
    * @return {@code true} if this node acquired the lease and may proceed
    */
   boolean tryAcquire(String actionName, Duration leaseTtl);
 
   /**
-   * Releases a startup lease previously acquired by this node.
+   * Releases a startup lease previously acquired by this node, including names accepted by older
+   * versions.
    *
    * <p>Implementations must make this a no-op when the current node does not hold the named lease.
    *

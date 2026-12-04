@@ -86,6 +86,23 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
+  void retainedLockNameCanBeRenewedAndReleasedByExactOwner() {
+    String name = "startup:\u3000old\taction";
+    String near = "startup:oldaction";
+    var locks = lockStore();
+    var ttl = Duration.ofMinutes(5);
+    assertTrue(locks.tryLock(name, ttl, "old-owner"));
+    assertTrue(locks.tryLock(near, ttl, "other-owner"));
+    assertFalse(locks.renewLock(name, ttl, "other-owner"));
+    assertTrue(locks.renewLock(name, ttl, "old-owner"));
+    locks.unlock(name, "other-owner");
+    assertFalse(locks.tryLock(name, ttl, "other-owner"));
+    locks.unlock(name, "old-owner");
+    assertTrue(locks.tryLock(name, ttl, "new-owner"));
+    assertTrue(locks.renewLock(near, ttl, "other-owner"));
+  }
+
+  @Test
   void nodeHeartbeatAndLookupUseTheTrimmedKey() {
     Instant now = Instant.parse("2026-05-12T12:00:00Z");
     store().upsertHeartbeat(" k ", now);

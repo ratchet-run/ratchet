@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.jboss.logging.Logger;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.internal.StringKeyNormalizer;
@@ -110,6 +111,7 @@ public class SingletonLeaseService {
   }
 
   public Optional<SingletonLease> tryAcquire(String leaseName, Duration ttl) {
+    KeyCharacters.rejectControls(leaseName, "Lease name");
     String normalizedName = requireLeaseName(leaseName);
     requirePositiveDuration(ttl, "ttl");
 
