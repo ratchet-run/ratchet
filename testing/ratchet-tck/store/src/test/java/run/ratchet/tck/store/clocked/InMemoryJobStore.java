@@ -293,7 +293,8 @@ public class InMemoryJobStore implements JobStore {
     if (expected.isTerminal()) throw new IllegalArgumentException("Expected status must be live");
     JobEntity job = jobs.get(id);
     if (job == null || job.getStatus() != expected) return false;
-    setStatus(job, newStatus, error);
+    setStatus(
+        job, newStatus, error == null && !newStatus.isTerminal() ? job.getLastError() : error);
     return true;
   }
 
@@ -1246,7 +1247,7 @@ public class InMemoryJobStore implements JobStore {
     if (status == JobStatus.CANCELED) cancelJob(id);
     else if (status == JobStatus.FAILED) markJobFailedTerminal(id, error, 0, null);
     else if (status == JobStatus.SUCCEEDED) markJobSucceededMinimal(id, null, null, null, null);
-    else setStatus(job, status, error);
+    else setStatus(job, status, error == null ? job.getLastError() : error);
   }
 
   @Override
