@@ -147,6 +147,7 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
     JobWriteSupport.assignIdIfMissing(job);
     if (jobs.containsKey(job.getId()))
       throw new IllegalStateException("Duplicate job id " + job.getId());
@@ -1212,6 +1213,7 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized void bulkInsert(List<JobEntity> batch) {
+    batch.forEach(JobWriteSupport::requireOrdinaryJob);
     var ids = new LinkedHashSet<UUID>();
     var iks = new LinkedHashSet<String>();
     var bks = new LinkedHashSet<String>();
