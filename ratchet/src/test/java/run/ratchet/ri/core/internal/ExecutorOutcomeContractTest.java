@@ -1072,11 +1072,6 @@ public class ExecutorOutcomeContractTest {
     }
 
     @Override
-    public void releaseAll(UUID jobId) {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
     public void configureResource(
         String resourceName, int maxConcurrent, int retryDelayMs, String description) {
       throw new UnsupportedOperationException();

@@ -964,11 +964,6 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public void releaseAllPermits(UUID jobId) {
-    auxiliary.releaseAllPermits(jobId);
-  }
-
-  @Override
   public int getPermitRetryDelay(String resource) {
     return auxiliary.getPermitRetryDelay(resource);
   }

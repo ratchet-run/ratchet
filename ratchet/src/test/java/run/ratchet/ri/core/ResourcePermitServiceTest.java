@@ -106,7 +106,6 @@ class ResourcePermitServiceTest {
       List<Consumer<DefaultResourcePermitService>> mutations =
           List.of(
               service -> service.release("api", jobId, 7L),
-              service -> service.releaseAll(jobId),
               service -> service.configureResource("api", 10, 100, null),
               service -> service.cleanupOrphanedPermits(List.of("stale")),
               service -> service.cleanupPermitsOfMissingNodes(Instant.EPOCH));
@@ -268,7 +267,6 @@ class ResourcePermitServiceTest {
     assertEquals(AcquireResult.ACQUIRED, service.tryAcquire("api", jobId, 7L, "node"));
     assertEquals(ResourcePermitService.DEFAULT_RETRY_DELAY_MS, service.getRetryDelay("api"));
     service.release("api", jobId, 7L);
-    service.releaseAll(jobId);
     assertEquals(0, service.cleanupOrphanedPermits(List.of("node")));
     assertEquals(0, service.cleanupPermitsOfMissingNodes(Instant.EPOCH));
     service.sweepWaiters();

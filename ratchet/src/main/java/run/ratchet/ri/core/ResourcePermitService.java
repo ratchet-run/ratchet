@@ -57,9 +57,6 @@ public interface ResourcePermitService {
   /** Releases a permit held by the supplied claim. Safe to call even if the job holds no permit. */
   void release(String resourceName, UUID jobId, long claimSeq);
 
-  /** Releases all permits held by a job. */
-  void releaseAll(UUID jobId);
-
   /**
    * @return delay in milliseconds, or {@link #DEFAULT_RETRY_DELAY_MS} as default if resource not
    *     found

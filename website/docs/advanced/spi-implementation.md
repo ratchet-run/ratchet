@@ -995,7 +995,7 @@ the same lock. MongoDB relies on the write conflict on the job document.
 - A user reschedule that changes `scheduled_time` deletes the waiter row, and so does a save that
   changes the job's resource. Compare with the resource stored when the save holds the job-row
   lock, not with an earlier unlocked read. Engine reschedules keep it.
-- `releasePermit`, `releaseAllPermits`, `configureResource` and `cleanupOrphanedPermits` do not
+- `releasePermit`, `configureResource` and `cleanupOrphanedPermits` do not
   wake anyone. After they commit, the engine calls `wakeWaiters` for the released or configured
   resource, or runs the sweep when it does not know the resource.
 

@@ -666,19 +666,6 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   @Override
-  public void releaseAllPermits(UUID jobId) {
-    try {
-      // language=MySQL
-      String sql = "DELETE FROM scheduler_resource_permit WHERE job_id = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("release all permits", e);
-    }
-  }
-
-  @Override
   public int getPermitRetryDelay(String resource) {
     try {
       // language=MySQL
@@ -848,10 +835,8 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
       }
     }
     // Lock the union across ALL node chunks in one ascending pass before any delete, matching
-    // acquire's limit-before-permit order. Sort the stored limit keys, not the permit spellings:
-    // the collation ignores case, so "a" and "A" name the same row, and only the stored keys
-    // give every cleanup the same order. The delete read matches the discovered names by
-    // collation, so it covers every case variant and names with no limit row.
+    // acquire's limit-before-permit order. Resource names use utf8mb4_bin, so limits whose
+    // names differ in case are distinct. The delete also covers permits with no limit row.
     // Late permits are removed by the next stale-node sweep while the row remains, or the
     // missing-node sweep after the row is gone and the permit is older than its cutoff.
     for (String resource : storedKeys) {

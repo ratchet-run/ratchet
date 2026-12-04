@@ -156,7 +156,6 @@ pauseRecurring(UUID) REQUIRED
 purgeArchivedJobs(Instant) REQUIRED
 purgeLogsOlderThan(Instant) REQUIRED
 putProperty(UUID,String,String) REQUIRED
-releaseAllPermits(UUID) REQUIRED
 releaseBusinessKeyHold(UUID,long) REQUIRED
 releaseBusinessKeyHolds(List) REQUIRED
 releaseClaim(RecurringClaim) REQUIRED inherited-default

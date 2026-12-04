@@ -229,28 +229,6 @@ public abstract class AbstractResourcePermitStoreContract implements JobStoreCon
   }
 
   @Test
-  void releaseAllPermits_freesAllForJob() {
-    resourcePermitStore().configureResource("res-A", 1, 1000, "resource A");
-    resourcePermitStore().configureResource("res-B", 1, 1000, "resource B");
-    var job = claimNewJob("res-A", "node-1");
-
-    assertEquals(ACQUIRED, acquire("res-A", job, "node-1"));
-    assertEquals(ACQUIRED, acquire("res-B", job, "node-1"));
-
-    resourcePermitStore().releaseAllPermits(job.getId());
-
-    var otherJob = claimNewJob("res-A", "node-1");
-    assertEquals(
-        ACQUIRED,
-        acquire("res-A", otherJob, "node-1"),
-        "Resource A should be freed after releaseAllPermits");
-    assertEquals(
-        ACQUIRED,
-        acquire("res-B", otherJob, "node-1"),
-        "Resource B should be freed after releaseAllPermits");
-  }
-
-  @Test
   void getPermitRetryDelay_returnsConfiguredDelay() {
     resourcePermitStore().configureResource("res-delay", 1, 2500, "delay test");
 

@@ -9,3 +9,7 @@ The four dialect-specific store interfaces have been replaced by `run.ratchet.st
 Package exactly one SQL dialect per deployment, including all libraries visible to the application server class loader. Remove the extra dialect if startup reports multiple providers. MongoDB applications that use their own store are unaffected.
 
 SQL store native queries supply Hibernate with Ratchet's query spaces. When Ratchet shares your application's persistence unit, Hibernate can preserve unrelated second-level cache regions and defer pending changes that do not overlap the declared spaces. The checkpoint claim fence and operations that clear the persistence context retain their existing flush behavior.
+
+## Resource permit SPI
+
+Ratchet removed the job-wide release methods `ResourcePermitStore.releaseAllPermits(UUID)` and `ResourcePermitService.releaseAll(UUID)`. Custom stores should remove the obsolete override. Code that releases a permit must identify its owning attempt. Use `ResourcePermitStore.releasePermit(resource, jobId, claimSeq)` at the store boundary or `ResourcePermitService.release(resource, jobId, claimSeq)` at the engine boundary. An earlier attempt may still be running and hold its own permit.

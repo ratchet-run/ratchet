@@ -660,17 +660,6 @@ final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   @Override
-  public void releaseAllPermits(UUID jobId) {
-    try {
-      // language=PostgreSQL
-      String sql = "DELETE FROM scheduler_resource_permit WHERE job_id = ?";
-      NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("release all permits", e);
-    }
-  }
-
-  @Override
   public int getPermitRetryDelay(String resource) {
     try {
       // language=PostgreSQL
