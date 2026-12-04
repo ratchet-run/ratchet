@@ -48,7 +48,7 @@ public abstract class AbstractPartitionStoreContract implements JobStoreContract
     cleanupStore();
   }
 
-  static PartitionGenerationWrite generation(
+  protected static PartitionGenerationWrite generation(
       JobStoreContractFixture fixture, String key, int count) {
     JobEntity parent = fixture.newBatchParentJob();
     parent.setId(UUID.randomUUID());
