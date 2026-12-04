@@ -75,9 +75,14 @@ public record SqlOperations(
     List<JobEntity> searchJobs(JobFilter filter, int limit, int offset);
 
     long countJobs(JobFilter filter);
+
+    List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit);
   }
 
-  public interface Lifecycle extends JobBatchStatusStore, JobRetryStore, JobPauseStore {
+  public interface Lifecycle
+      extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {}
+
+  public interface TerminalOutcomes {
     boolean markJobSucceeded(
         UUID id,
         String resultJson,

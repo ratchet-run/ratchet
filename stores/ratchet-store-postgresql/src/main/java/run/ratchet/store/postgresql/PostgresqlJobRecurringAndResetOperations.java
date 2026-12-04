@@ -23,11 +23,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
 // pause / resume / cancel / orphan-cleanup live on PostgresqlRecurringJobOperations against
 // scheduler_recurring_job.
-final class PostgresqlJobRecurringAndResetOperations {
+final class PostgresqlJobRecurringAndResetOperations
+    implements SqlJobLifecycleOperations.RecurringAndReset {
 
   private final PostgresqlStoreContext ctx;
 
@@ -35,7 +37,8 @@ final class PostgresqlJobRecurringAndResetOperations {
     this.ctx = ctx;
   }
 
-  boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
+  @Override
+  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
     // language=PostgreSQL
     String sql =
         """
@@ -56,7 +59,8 @@ final class PostgresqlJobRecurringAndResetOperations {
         > 0;
   }
 
-  int resetRunningJobs(String nodeId) {
+  @Override
+  public int resetRunningJobs(String nodeId) {
     // language=PostgreSQL
     String sql =
         """
@@ -87,7 +91,8 @@ final class PostgresqlJobRecurringAndResetOperations {
         updated -> updated > 0 ? "updated" : "miss");
   }
 
-  int cancelJobsByTag(String tag) {
+  @Override
+  public int cancelJobsByTag(String tag) {
     return ctx.timedStoreOperation(
         "cancel_jobs_by_tag",
         () -> doCancelJobsByTag(tag),

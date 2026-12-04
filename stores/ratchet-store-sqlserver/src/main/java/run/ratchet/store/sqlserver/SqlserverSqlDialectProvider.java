@@ -30,6 +30,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
@@ -137,7 +138,12 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var batches = new SqlserverBatchOperations(ctx);
     var partitions = new SqlserverPartitionOperations(ctx, jobs, batches);
     var claims = new SqlserverJobClaimOperations(ctx, reads);
-    var lifecycle = new SqlserverJobLifecycleOperations(ctx, reservations, batches, query);
+    var lifecycle =
+        new SqlJobLifecycleOperations(
+            new SqlserverJobStatusTransitions(ctx),
+            new SqlserverJobTerminalOperations(ctx, reservations, batches),
+            new SqlserverJobRecurringAndResetOperations(ctx, reservations),
+            query);
     var nodeLocks = new SqlserverNodeLockOperations(ctx);
     var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     var auxiliary = new SqlserverAuxiliaryOperations(ctx);

@@ -26,6 +26,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ClaimFence;
 
@@ -35,7 +36,7 @@ import run.ratchet.store.util.ClaimFence;
  * SYSUTCDATETIME() and UPDATE ... FROM semantics. UUID columns are BINARY(16), so ids bind as
  * canonical bytes via UuidByteArrayConverter.toBytes.
  */
-final class SqlserverJobTerminalOperations {
+final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.Terminal {
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
@@ -50,7 +51,8 @@ final class SqlserverJobTerminalOperations {
     this.batches = batches;
   }
 
-  void updateJobStatus(UUID id, JobStatus status, String errorMessage) {
+  @Override
+  public void updateJobStatus(UUID id, JobStatus status, String errorMessage) {
     ctx.timedStoreOperation(
         "update_status",
         () -> {
@@ -71,7 +73,9 @@ final class SqlserverJobTerminalOperations {
         updated -> updated > 0 ? "updated" : "miss");
   }
 
-  boolean compareAndSwapStatus(UUID id, JobStatus expected, JobStatus newStatus, String error) {
+  @Override
+  public boolean compareAndSwapStatus(
+      UUID id, JobStatus expected, JobStatus newStatus, String error) {
     return ctx.timedStoreOperation(
         "compare_and_swap_status",
         () -> {
@@ -120,7 +124,8 @@ final class SqlserverJobTerminalOperations {
     return update.executeUpdate();
   }
 
-  int incrementRetryAttempt(
+  @Override
+  public int incrementRetryAttempt(
       UUID id, @Nullable Long expectedClaimSeq, @Nullable Integer expectedAttempts) {
     // language=SQL Server
     String sql =
@@ -150,7 +155,8 @@ final class SqlserverJobTerminalOperations {
         attempts -> attempts > 0 ? "updated" : "miss");
   }
 
-  boolean markJobSucceeded(
+  @Override
+  public boolean markJobSucceeded(
       UUID id,
       String resultJson,
       String resultType,
@@ -166,7 +172,8 @@ final class SqlserverJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean markJobSucceededMinimal(
+  @Override
+  public boolean markJobSucceededMinimal(
       UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs) {
     return ctx.timedStoreOperation(
         "mark_succeeded_minimal",
@@ -174,7 +181,8 @@ final class SqlserverJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean markJobSucceededAndUpdateBatch(
+  @Override
+  public boolean markJobSucceededAndUpdateBatch(
       UUID jobId,
       String resultJson,
       String resultType,
@@ -196,7 +204,8 @@ final class SqlserverJobTerminalOperations {
     return succeeded;
   }
 
-  boolean scheduleJobRetry(
+  @Override
+  public boolean scheduleJobRetry(
       UUID id,
       String error,
       Instant newScheduledTime,
@@ -205,12 +214,14 @@ final class SqlserverJobTerminalOperations {
     return reschedule(id, error, newScheduledTime, attempts, expectedClaimSeq, false, null);
   }
 
-  boolean retryWaitingAfterSignalTimeout(
+  @Override
+  public boolean retryWaitingAfterSignalTimeout(
       UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
     return reschedule(id, error, scheduledTime, expectedAttempts + 1, null, false, expectedVersion);
   }
 
-  boolean releaseClaim(
+  @Override
+  public boolean releaseClaim(
       UUID id,
       @Nullable String reason,
       Instant scheduledTime,
@@ -298,7 +309,8 @@ final class SqlserverJobTerminalOperations {
     }
   }
 
-  boolean markJobFailedTerminal(
+  @Override
+  public boolean markJobFailedTerminal(
       UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
 
     return ctx.timedStoreOperation(
@@ -333,7 +345,8 @@ final class SqlserverJobTerminalOperations {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
-  boolean cancelRunningJob(UUID id, @Nullable Instant keyHeldUntil) {
+  @Override
+  public boolean cancelRunningJob(UUID id, @Nullable Instant keyHeldUntil) {
     return ctx.timedStoreOperation(
         "cancel_running_job",
         () -> {
@@ -347,11 +360,13 @@ final class SqlserverJobTerminalOperations {
         updated -> updated ? "updated" : "miss");
   }
 
-  boolean releaseBusinessKeyHold(UUID jobId, long claimSeq) {
+  @Override
+  public boolean releaseBusinessKeyHold(UUID jobId, long claimSeq) {
     return reservations.releaseBusinessKeyHold(jobId, claimSeq);
   }
 
-  boolean cancelJob(UUID id) {
+  @Override
+  public boolean cancelJob(UUID id) {
     return ctx.timedStoreOperation(
         "cancel_job",
         () -> {
@@ -477,7 +492,8 @@ final class SqlserverJobTerminalOperations {
     }
   }
 
-  boolean resetFailedToPending(UUID id) {
+  @Override
+  public boolean resetFailedToPending(UUID id) {
     try {
       // language=SQL Server
       String selectSql =
@@ -576,7 +592,8 @@ final class SqlserverJobTerminalOperations {
     }
   }
 
-  int resetFailedToPending(List<UUID> ids) {
+  @Override
+  public int resetFailedToPending(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }

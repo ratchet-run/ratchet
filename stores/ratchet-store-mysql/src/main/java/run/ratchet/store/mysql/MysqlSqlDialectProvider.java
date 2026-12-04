@@ -28,6 +28,7 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 
 /**
@@ -92,7 +93,12 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
     var batches = new MysqlBatchOperations(ctx);
     var partitions = new MysqlPartitionOperations(ctx, jobs, batches);
     var claims = new MysqlJobClaimOperations(ctx, jobs);
-    var lifecycle = new MysqlJobLifecycleOperations(ctx, reservations, batches, query);
+    var lifecycle =
+        new SqlJobLifecycleOperations(
+            new MysqlJobStatusTransitions(ctx),
+            new MysqlJobTerminalOperations(ctx, reservations, batches),
+            new MysqlJobRecurringAndResetOperations(ctx, reservations),
+            query);
     var nodeLocks = new MysqlNodeLockOperations(ctx);
     var archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     var auxiliary = new MysqlAuxiliaryOperations(ctx);

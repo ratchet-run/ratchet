@@ -27,6 +27,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 
 /**
@@ -96,7 +97,12 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     var batches = new PostgresqlBatchOperations(ctx);
     var partitions = new PostgresqlPartitionOperations(ctx, jobs, batches);
     var claims = new PostgresqlJobClaimOperations(ctx, reads);
-    var lifecycle = new PostgresqlJobLifecycleOperations(ctx, reservations, batches, query);
+    var lifecycle =
+        new SqlJobLifecycleOperations(
+            new PostgresqlJobStatusTransitions(ctx),
+            new PostgresqlJobTerminalOperations(ctx, reservations, batches),
+            new PostgresqlJobRecurringAndResetOperations(ctx),
+            query);
     var nodeLocks = new PostgresqlNodeLockOperations(ctx);
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
     var auxiliary = new PostgresqlAuxiliaryOperations(ctx);

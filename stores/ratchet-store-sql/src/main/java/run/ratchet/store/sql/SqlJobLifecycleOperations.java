@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.sqlserver;
+package run.ratchet.store.sql;
 
 import java.time.Instant;
 import java.util.List;
@@ -21,24 +21,45 @@ import java.util.UUID;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.spi.JobPauseStore;
+import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.util.BulkRetryFilters;
 
-final class SqlserverJobLifecycleOperations implements SqlOperations.Lifecycle {
+/** Routes lifecycle operations to the installed SQL dialect within the composite's transaction. */
+public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle {
+  public interface StatusTransitions extends JobPauseStore {
+    boolean tryPickUpJob(UUID id, String nodeId);
+  }
 
-  private final SqlserverJobStatusTransitions transitions;
-  private final SqlserverJobTerminalOperations terminals;
-  private final SqlserverJobRecurringAndResetOperations recurring;
-  private final SqlserverJobQueryOperations query;
+  public interface RecurringAndReset {
+    boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq);
 
-  SqlserverJobLifecycleOperations(
-      SqlserverStoreContext ctx,
-      SqlserverBusinessKeyReservations reservations,
-      SqlserverBatchOperations batches,
-      SqlserverJobQueryOperations query) {
-    this.transitions = new SqlserverJobStatusTransitions(ctx);
-    this.terminals = new SqlserverJobTerminalOperations(ctx, reservations, batches);
-    this.recurring = new SqlserverJobRecurringAndResetOperations(ctx, reservations);
+    int resetRunningJobs(String nodeId);
+
+    int cancelJobsByTag(String tag);
+  }
+
+  public interface Terminal extends JobRetryStore, SqlOperations.TerminalOutcomes {
+    void updateJobStatus(UUID id, JobStatus status, String errorMessage);
+
+    boolean compareAndSwapStatus(UUID id, JobStatus expected, JobStatus newStatus, String error);
+
+    int resetFailedToPending(List<UUID> ids);
+  }
+
+  private final StatusTransitions transitions;
+  private final Terminal terminals;
+  private final RecurringAndReset recurring;
+  private final SqlOperations.Queries query;
+
+  public SqlJobLifecycleOperations(
+      StatusTransitions transitions,
+      Terminal terminals,
+      RecurringAndReset recurring,
+      SqlOperations.Queries query) {
+    this.transitions = transitions;
+    this.terminals = terminals;
+    this.recurring = recurring;
     this.query = query;
   }
 
@@ -64,6 +85,7 @@ final class SqlserverJobLifecycleOperations implements SqlOperations.Lifecycle {
     return transitions.tryPickUpJob(id, nodeId);
   }
 
+  @Override
   public boolean markJobSucceeded(
       UUID id,
       String resultJson,
@@ -76,11 +98,13 @@ final class SqlserverJobLifecycleOperations implements SqlOperations.Lifecycle {
         id, resultJson, resultType, start, end, durationMs, queueWaitMs);
   }
 
+  @Override
   public boolean markJobSucceededMinimal(
       UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs) {
     return terminals.markJobSucceededMinimal(id, start, end, durationMs, queueWaitMs);
   }
 
+  @Override
   public boolean markJobSucceededAndUpdateBatch(
       UUID jobId,
       String resultJson,
@@ -114,17 +138,20 @@ final class SqlserverJobLifecycleOperations implements SqlOperations.Lifecycle {
     return terminals.scheduleJobRetry(id, error, newScheduledTime, attempts, expectedClaimSeq);
   }
 
+  @Override
   public boolean retryWaitingAfterSignalTimeout(
       UUID id, String error, Instant scheduledTime, int expectedAttempts, int expectedVersion) {
     return terminals.retryWaitingAfterSignalTimeout(
         id, error, scheduledTime, expectedAttempts, expectedVersion);
   }
 
+  @Override
   public boolean markJobFailedTerminal(
       UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
     return terminals.markJobFailedTerminal(id, terminalError, totalAttempts, expectedClaimSeq);
   }
 
+  @Override
   public boolean cancelJob(UUID id) {
     return terminals.cancelJob(id);
   }
@@ -174,10 +201,12 @@ final class SqlserverJobLifecycleOperations implements SqlOperations.Lifecycle {
     return transitions.transitionFromPausedAtomic(id);
   }
 
+  @Override
   public boolean cancelRunningJob(UUID id, @Nullable Instant keyHeldUntil) {
     return terminals.cancelRunningJob(id, keyHeldUntil);
   }
 
+  @Override
   public boolean releaseBusinessKeyHold(UUID jobId, long claimSeq) {
     return terminals.releaseBusinessKeyHold(jobId, claimSeq);
   }

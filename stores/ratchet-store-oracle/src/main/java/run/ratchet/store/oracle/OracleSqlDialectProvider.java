@@ -29,6 +29,7 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 
 /**
@@ -116,7 +117,12 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     var batches = new OracleBatchOperations(ctx);
     var partitions = new OraclePartitionOperations(ctx, jobs, batches);
     var claims = new OracleJobClaimOperations(ctx, jobs);
-    var lifecycle = new OracleJobLifecycleOperations(ctx, reservations, batches, query);
+    var lifecycle =
+        new SqlJobLifecycleOperations(
+            new OracleJobStatusTransitions(ctx),
+            new OracleJobTerminalOperations(ctx, reservations, batches),
+            new OracleJobRecurringAndResetOperations(ctx, reservations),
+            query);
     var nodeLocks = new OracleNodeLockOperations(ctx);
     var archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     var auxiliary = new OracleAuxiliaryOperations(ctx);

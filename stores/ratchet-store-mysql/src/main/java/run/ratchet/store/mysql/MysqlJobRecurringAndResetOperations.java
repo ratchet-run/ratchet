@@ -25,11 +25,13 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
 // pause / resume / cancel / orphan-cleanup live on MysqlRecurringJobOperations against
 // scheduler_recurring_job.
-final class MysqlJobRecurringAndResetOperations {
+final class MysqlJobRecurringAndResetOperations
+    implements SqlJobLifecycleOperations.RecurringAndReset {
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
@@ -40,7 +42,8 @@ final class MysqlJobRecurringAndResetOperations {
     this.reservations = reservations;
   }
 
-  boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
+  @Override
+  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
     // language=MySQL
     String sql =
         """
@@ -61,7 +64,8 @@ final class MysqlJobRecurringAndResetOperations {
         > 0;
   }
 
-  int resetRunningJobs(String nodeId) {
+  @Override
+  public int resetRunningJobs(String nodeId) {
     // language=MySQL
     String sql =
         """
@@ -92,7 +96,8 @@ final class MysqlJobRecurringAndResetOperations {
         updated -> updated > 0 ? "updated" : "miss");
   }
 
-  int cancelJobsByTag(String tag) {
+  @Override
+  public int cancelJobsByTag(String tag) {
     return ctx.timedStoreOperation(
         "cancel_jobs_by_tag",
         () -> doCancelJobsByTag(tag),
