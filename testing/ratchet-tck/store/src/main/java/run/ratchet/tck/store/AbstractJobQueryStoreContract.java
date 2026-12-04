@@ -1071,6 +1071,58 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
     return store().findById(id).orElseThrow();
   }
 
+  /** SQL stores apply the offset only when a cursor cannot supply the requested sort. */
+  protected final void assertSqlCursorOffset(boolean includeArchived) {
+    JobEntity low = newPendingJob();
+    low.setPriority(JobPriority.LOW);
+    UUID first = persist(low).getId();
+    JobEntity high = newPendingJob();
+    high.setPriority(JobPriority.HIGH);
+    UUID last = persist(high).getId();
+    JobEntity middle = newPendingJob();
+    middle.setPriority(JobPriority.NORMAL);
+    UUID second = includeArchived ? archiveOnly(middle) : persist(middle).getId();
+
+    JobFilter filter =
+        JobFilter.builder()
+            .includeArchived(includeArchived)
+            .sortField(JobQuerySortField.PRIORITY)
+            .sortAscending(true)
+            .build();
+    String compatible =
+        new JobQueryCursor(
+                JobQuerySortField.PRIORITY,
+                true,
+                Integer.toString(JobPriority.NORMAL.persistedCode()),
+                second)
+            .encode();
+    String mismatched =
+        new JobQueryCursor(JobQuerySortField.STATUS, true, JobStatus.PENDING.name(), first)
+            .encode();
+
+    assertEquals(
+        List.of(second),
+        queryStore().searchJobs(filter, 1, 1).stream().map(JobEntity::getId).toList());
+    assertEquals(
+        List.of(last),
+        queryStore().searchJobs(filter.toBuilder().cursor(compatible).build(), 1, 1).stream()
+            .map(JobEntity::getId)
+            .toList(),
+        "matching cursor seeks past the anchor and ignores the offset");
+    assertEquals(
+        List.of(second),
+        queryStore().searchJobs(filter.toBuilder().cursor("not-a-cursor!").build(), 1, 1).stream()
+            .map(JobEntity::getId)
+            .toList(),
+        "undecodable cursor preserves the requested offset");
+    assertEquals(
+        List.of(second),
+        queryStore().searchJobs(filter.toBuilder().cursor(mismatched).build(), 1, 1).stream()
+            .map(JobEntity::getId)
+            .toList(),
+        "mismatched cursor preserves the requested offset");
+  }
+
   /**
    * Creates a terminal job, archives it, and deletes the live cold row so the job exists only in
    * the archive table — the state an archive-inclusive search must surface from the archive branch.
