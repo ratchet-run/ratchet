@@ -20,7 +20,6 @@ import jakarta.persistence.FlushModeType;
 import jakarta.persistence.Query;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.List;
 import java.util.Set;
 
 final class HibernateReturningMutation {
@@ -43,7 +42,7 @@ final class HibernateReturningMutation {
       EntityManager em,
       Query query,
       Class<?> metamodelType,
-      List<String> flushSpaces,
+      Set<String> flushSpaces,
       Set<String> writeSpaces,
       Set<String> directCollectionRoles) {
     Access access = ACCESS.get(metamodelType);
@@ -57,14 +56,14 @@ final class HibernateReturningMutation {
     }
     // Same order as Hibernate's native executeUpdate, with separate read and write dependencies.
     try {
-      invoke(access.autoFlush, session, Set.copyOf(flushSpaces));
+      invoke(access.autoFlush, session, flushSpaces);
     } catch (RuntimeException failure) {
       // Native select execution converts provider exceptions and applies its JPA rollback rules.
       if (!access.hibernateException.isInstance(failure)) throw failure;
       Object converter = invoke(access.exceptionConverter, session);
       throw (RuntimeException) invoke(access.convert, converter, failure, access.noLocks);
     }
-    invoke(access.schedule, null, session, writeSpaces);
+    if (!writeSpaces.isEmpty()) invoke(access.schedule, null, session, writeSpaces);
     if (!directCollectionRoles.isEmpty()) {
       HibernateReturningCollectionCleanup.enlist(
           em, session, access.sessionType, directCollectionRoles);

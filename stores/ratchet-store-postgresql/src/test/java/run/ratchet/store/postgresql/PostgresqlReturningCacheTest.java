@@ -39,6 +39,8 @@ import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.Persistence;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,8 +67,12 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.api.SqlJobStore;
 
 class PostgresqlReturningCacheTest {
+  private static final String EARLIER_SCHEMA = "returning_cache_test";
+  private static final String COLLECTION_UNIT = "ratchet-postgresql-returning-collection-cache";
+
   @Test
   void returningBatchWritesRefreshOnlyTheirQualifiedCache() {
     var fixture = new PostgresqlTestFixture();
@@ -113,10 +119,16 @@ class PostgresqlReturningCacheTest {
   }
 
   @Test
-  void returningPreflushConvertsOptimisticLockFailureBeforeMutation() {
+  void returningPreflushConvertsOptimisticLockFailureBeforeMutation() throws SQLException {
     var fixture = new PostgresqlTestFixture();
     var statements = new ArrayList<String>();
-    try (EntityManagerFactory emf = cachedFactory(fixture, statements);
+    executeSql(fixture, "CREATE SCHEMA " + EARLIER_SCHEMA);
+    try (EntityManagerFactory emf =
+            cachedFactory(
+                fixture,
+                statements,
+                "ratchet-postgresql-returning-cache",
+                EARLIER_SCHEMA + ",public");
         EntityManager em = emf.createEntityManager();
         EntityManager concurrent = emf.createEntityManager()) {
       var store =
@@ -159,6 +171,8 @@ class PostgresqlReturningCacheTest {
         if (em.getTransaction().isActive()) em.getTransaction().rollback();
         fixture.cleanupStore();
       }
+    } finally {
+      executeSql(fixture, "DROP SCHEMA " + EARLIER_SCHEMA);
     }
   }
 
@@ -245,6 +259,145 @@ class PostgresqlReturningCacheTest {
     }
   }
 
+  @Test
+  void returningWritesInvalidateACollectionInALaterSearchPathSchema() throws SQLException {
+    var fixture = new PostgresqlTestFixture();
+    var statements = new ArrayList<String>();
+    executeSql(fixture, "CREATE SCHEMA " + EARLIER_SCHEMA);
+    try (EntityManagerFactory emf =
+            cachedFactory(fixture, statements, COLLECTION_UNIT, EARLIER_SCHEMA + ",public");
+        EntityManager em = emf.createEntityManager()) {
+      var store =
+          PostgresqlJobStoreFactory.create(
+              em, RatchetOptions.defaults(), mock(MetricsCollector.class));
+      try {
+        assertEquals(
+            EARLIER_SCHEMA, em.createNativeQuery("SELECT current_schema()").getSingleResult());
+        UUID id = seedSearchPathBatch(fixture, em, store);
+        assertCollection(emf, statements, id, 0, true);
+        assertCollection(emf, statements, id, 0, false);
+        assertQueue(emf, statements, id, true);
+
+        em.getTransaction().begin();
+        statements.clear();
+        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        em.getTransaction().commit();
+        assertPersistedBatch(fixture, "public", id, 1);
+        assertCollection(emf, statements, id, 1, true);
+        assertCollection(emf, statements, id, 1, false);
+        assertQueue(emf, statements, id, false);
+
+        em.getTransaction().begin();
+        statements.clear();
+        assertEquals(2, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        em.getTransaction().rollback();
+        assertPersistedBatch(fixture, "public", id, 1);
+        assertCollection(emf, statements, id, 1, true);
+        assertCollection(emf, statements, id, 1, false);
+        assertQueue(emf, statements, id, false);
+      } finally {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+      }
+    } finally {
+      executeSql(fixture, "DROP SCHEMA " + EARLIER_SCHEMA + " CASCADE");
+      fixture.cleanupStore();
+    }
+  }
+
+  @Test
+  void returningWritesToAnEarlierShadowTablePreserveThePublicCollection() throws SQLException {
+    var fixture = new PostgresqlTestFixture();
+    var statements = new ArrayList<String>();
+    executeSql(fixture, "CREATE SCHEMA " + EARLIER_SCHEMA);
+    try (EntityManagerFactory emf =
+            cachedFactory(fixture, statements, COLLECTION_UNIT, EARLIER_SCHEMA + ",public");
+        EntityManager em = emf.createEntityManager()) {
+      var store =
+          PostgresqlJobStoreFactory.create(
+              em, RatchetOptions.defaults(), mock(MetricsCollector.class));
+      try {
+        UUID id = seedSearchPathBatch(fixture, em, store);
+        assertCollection(emf, statements, id, 0, true);
+        assertCollection(emf, statements, id, 0, false);
+        assertQueue(emf, statements, id, true);
+        executeSql(
+            fixture,
+            "CREATE TABLE " + EARLIER_SCHEMA + ".scheduler_batch AS TABLE public.scheduler_batch");
+
+        em.getTransaction().begin();
+        statements.clear();
+        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        em.getTransaction().commit();
+        assertPersistedBatch(fixture, EARLIER_SCHEMA, id, 1);
+        assertPersistedBatch(fixture, "public", id, 0);
+        assertCollection(emf, statements, id, 0, false);
+        assertQueue(emf, statements, id, false);
+
+        em.getTransaction().begin();
+        em.createNativeQuery("SELECT pg_catalog.set_config('search_path', ?, true)")
+            .setParameter(1, "public," + EARLIER_SCHEMA)
+            .getSingleResult();
+        statements.clear();
+        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertOneReturning(statements);
+        em.getTransaction().commit();
+        assertPersistedBatch(fixture, EARLIER_SCHEMA, id, 1);
+        assertPersistedBatch(fixture, "public", id, 1);
+        assertCollection(emf, statements, id, 1, true);
+        assertCollection(emf, statements, id, 1, false);
+        assertQueue(emf, statements, id, false);
+      } finally {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+      }
+    } finally {
+      executeSql(fixture, "DROP SCHEMA " + EARLIER_SCHEMA + " CASCADE");
+      fixture.cleanupStore();
+    }
+  }
+
+  private static UUID seedSearchPathBatch(
+      PostgresqlTestFixture fixture, EntityManager em, SqlJobStore store) {
+    em.getTransaction().begin();
+    UUID id = store.create(fixture.newPendingJob()).getId();
+    assertTrue(store.tryPickUpJob(id, "returning-search-path-test"));
+    var batch = new BatchEntity();
+    batch.setId(id);
+    batch.setTotalItems(4);
+    store.saveBatch(batch);
+    em.getTransaction().commit();
+    return id;
+  }
+
+  private static void executeSql(PostgresqlTestFixture fixture, String sql) throws SQLException {
+    var container = fixture.container();
+    try (var connection =
+            DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+        var statement = connection.createStatement()) {
+      statement.execute(sql);
+    }
+  }
+
+  private static void assertPersistedBatch(
+      PostgresqlTestFixture fixture, String schema, UUID id, int completed) throws SQLException {
+    var container = fixture.container();
+    try (var connection =
+            DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+        var statement =
+            connection.prepareStatement(
+                "SELECT completed_items FROM " + schema + ".scheduler_batch WHERE batch_id = ?")) {
+      statement.setObject(1, id);
+      try (var rows = statement.executeQuery()) {
+        assertTrue(rows.next());
+        assertEquals(completed, rows.getInt(1));
+      }
+    }
+  }
+
   private static void assertCollection(
       EntityManagerFactory emf, List<String> statements, UUID id, int completed, boolean dbRead) {
     try (EntityManager reader = emf.createEntityManager()) {
@@ -262,6 +415,11 @@ class PostgresqlReturningCacheTest {
 
   private static EntityManagerFactory cachedFactory(
       PostgresqlTestFixture fixture, List<String> statements, String unit) {
+    return cachedFactory(fixture, statements, unit, null);
+  }
+
+  private static EntityManagerFactory cachedFactory(
+      PostgresqlTestFixture fixture, List<String> statements, String unit, String searchPath) {
     var container = fixture.container();
     StatementInspector inspector =
         sql -> {
@@ -270,7 +428,10 @@ class PostgresqlReturningCacheTest {
         };
     Map<String, Object> properties =
         Map.of(
-            "jakarta.persistence.jdbc.url", container.getJdbcUrl(),
+            "jakarta.persistence.jdbc.url",
+                searchPath == null
+                    ? container.getJdbcUrl()
+                    : container.getJdbcUrl() + "&currentSchema=" + searchPath,
             "jakarta.persistence.jdbc.user", container.getUsername(),
             "jakarta.persistence.jdbc.password", container.getPassword(),
             "hibernate.cache.region.factory_class", TestCache.class.getName(),
@@ -297,8 +458,9 @@ class PostgresqlReturningCacheTest {
   }
 
   private static void assertOneReturning(List<String> statements) {
-    assertEquals(1, statements.size());
-    assertTrue(statements.get(0).toUpperCase(Locale.ROOT).contains("RETURNING"));
+    assertEquals(2, statements.size());
+    assertTrue(statements.get(0).contains("pg_catalog.to_regclass"));
+    assertTrue(statements.get(1).toUpperCase(Locale.ROOT).contains("RETURNING"));
   }
 
   @Entity
