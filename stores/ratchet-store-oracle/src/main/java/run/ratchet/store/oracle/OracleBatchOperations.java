@@ -33,6 +33,7 @@ import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.util.BatchProgressRows;
@@ -62,7 +63,7 @@ final class OracleBatchOperations implements BatchStore {
           """
               .formatted(cursor);
       var query =
-          ctx.em().createNativeQuery(sql).setParameter(1, UuidRawConverter.toBytes(batchId));
+          NativeQueries.create(ctx.em(), sql).setParameter(1, UuidRawConverter.toBytes(batchId));
       int parameter = 2;
       if (afterJobId != null) query.setParameter(parameter++, UuidRawConverter.toBytes(afterJobId));
       query.setParameter(parameter, limit);
@@ -85,8 +86,8 @@ final class OracleBatchOperations implements BatchStore {
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
     try {
-      return ctx.em()
-              .createNativeQuery(
+      return NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_batch SET fold_claimed_at = ?
                   WHERE batch_id = ? AND completion_processed = FALSE
@@ -133,8 +134,8 @@ final class OracleBatchOperations implements BatchStore {
     if (!operation.equals("cancel")) {
       // Hold the parent lock through the entire sweep, including repeated repair calls.
       List<?> parents =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT status FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
                   """)
@@ -171,7 +172,8 @@ final class OracleBatchOperations implements BatchStore {
           """
               .formatted(statuses, statuses, cursor == null ? "" : "AND h.job_id > ?");
       var selection =
-          ctx.em().createNativeQuery(selectSql).setParameter(1, UuidRawConverter.toBytes(batchId));
+          NativeQueries.create(ctx.em(), selectSql)
+              .setParameter(1, UuidRawConverter.toBytes(batchId));
       selection.setParameter(2, UuidRawConverter.toBytes(batchId));
       if (cursor != null) selection.setParameter(3, cursor);
       List<?> ids = selection.getResultList();
@@ -204,7 +206,7 @@ final class OracleBatchOperations implements BatchStore {
             """
                 .formatted(assignments, placeholders);
       }
-      var update = ctx.em().createNativeQuery(sql);
+      var update = NativeQueries.create(ctx.em(), sql);
       for (int i = 0; i < ids.size(); i++) {
         update.setParameter(i + 1, ids.get(i));
       }
@@ -215,7 +217,8 @@ final class OracleBatchOperations implements BatchStore {
                 "scheduler_job_queue WHERE job_id",
                 "scheduler_business_key_reservation WHERE owner_job_id")) {
           var delete =
-              ctx.em().createNativeQuery("DELETE FROM " + target + " IN (" + placeholders + ")");
+              NativeQueries.create(
+                  ctx.em(), "DELETE FROM " + target + " IN (" + placeholders + ")");
           for (int i = 0; i < ids.size(); i++) {
             delete.setParameter(i + 1, ids.get(i));
           }
@@ -224,8 +227,8 @@ final class OracleBatchOperations implements BatchStore {
       }
     }
     if (operation.equals("cancel") && total > 0) {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch SET failed_items = failed_items + ?
               WHERE batch_id = ?
@@ -240,8 +243,8 @@ final class OracleBatchOperations implements BatchStore {
   @Override
   public void closeBatch(UUID batchId) {
     try {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch
               SET completion_processed = TRUE
@@ -288,8 +291,7 @@ final class OracleBatchOperations implements BatchStore {
   }
 
   private Query bindBatch(String sql, BatchEntity batch) {
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, batch.getTotalItems())
         .setParameter(2, batch.getCompletedItems())
         .setParameter(3, batch.getFailedItems())
@@ -329,7 +331,7 @@ final class OracleBatchOperations implements BatchStore {
         WHERE batch_id IN (%s)
         """
             .formatted(placeholders);
-    var query = ctx.em().createNativeQuery(sql);
+    var query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < batchIds.size(); i++) {
       query.setParameter(i + 1, UuidRawConverter.toBytes(batchIds.get(i)));
     }
@@ -367,8 +369,7 @@ final class OracleBatchOperations implements BatchStore {
           """;
       Object[] locked =
           (Object[])
-              ctx.em()
-                  .createNativeQuery(selectSql)
+              NativeQueries.create(ctx.em(), selectSql)
                   .setParameter(1, UuidRawConverter.toBytes(batchId))
                   .getSingleResult();
 
@@ -376,8 +377,7 @@ final class OracleBatchOperations implements BatchStore {
       // language=Oracle
       String updateSql =
           "UPDATE scheduler_batch SET " + counter.columnName + " = ? WHERE batch_id = ?";
-      ctx.em()
-          .createNativeQuery(updateSql)
+      NativeQueries.create(ctx.em(), updateSql)
           .setParameter(1, newValue)
           .setParameter(2, UuidRawConverter.toBytes(batchId))
           .executeUpdate();
@@ -401,8 +401,7 @@ final class OracleBatchOperations implements BatchStore {
             AND (completed_items + failed_items) >= total_items
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(batchId))
               .executeUpdate();
       return updated > 0;
@@ -423,7 +422,7 @@ final class OracleBatchOperations implements BatchStore {
           FETCH FIRST ? ROWS ONLY
           """;
       @SuppressWarnings("unchecked")
-      List<?> results = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+      List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
       return results.stream().map(OracleJobRowMapper::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find recoverable batch ids", e);
@@ -436,8 +435,7 @@ final class OracleBatchOperations implements BatchStore {
       // language=Oracle
       String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, totalItems)
               .setParameter(2, UuidRawConverter.toBytes(batchId))
               .executeUpdate();
@@ -476,8 +474,7 @@ final class OracleBatchOperations implements BatchStore {
               success_count = success_count + 1
           WHERE batch_id = ?
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, durationMs)
           .setParameter(2, UuidRawConverter.toBytes(batchId))
           .executeUpdate();
@@ -516,8 +513,7 @@ final class OracleBatchOperations implements BatchStore {
               + durMs
               + " - child_execution_ms, 0)"
               + " WHERE batch_id = ? AND completed_at IS NULL";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidRawConverter.toBytes(batchId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -530,8 +526,7 @@ final class OracleBatchOperations implements BatchStore {
     try {
       // language=Oracle
       String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, childCount)
           .setParameter(2, UuidRawConverter.toBytes(batchId))
           .executeUpdate();

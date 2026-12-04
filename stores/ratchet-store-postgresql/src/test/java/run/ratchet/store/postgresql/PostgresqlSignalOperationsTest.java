@@ -65,7 +65,7 @@ class PostgresqlSignalOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter", "setMaxResults" -> proxy;
+                    case "setHint", "setParameter", "setMaxResults" -> proxy;
                     case "getResultList" -> Collections.singletonList(row);
                     default -> throw new UnsupportedOperationException(method.getName());
                   };

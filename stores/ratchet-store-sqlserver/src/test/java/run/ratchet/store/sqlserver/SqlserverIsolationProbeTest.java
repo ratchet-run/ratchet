@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Verifies that the session-isolation probe driving {@link
- * SqlserverJobStoreImpl#checkIsolationLevel()} is valid T-SQL that actually returns the level.
+ * SqlserverSqlDialectProvider#checkIsolation} is valid T-SQL that actually returns the level.
  *
  * <p>Regression guard: the probe was originally copied verbatim from the PostgreSQL store ({@code
  * SHOW transaction_isolation}), which is invalid on SQL Server. Because {@code IsolationCheck}
@@ -42,7 +42,7 @@ class SqlserverIsolationProbeTest {
   void isolationProbeReturnsReadCommitted() throws Exception {
     try (Connection conn = fixture.openConnection();
         Statement stmt = conn.createStatement();
-        ResultSet rs = stmt.executeQuery(SqlserverJobStoreImpl.STARTUP_PROBE_SQL)) {
+        ResultSet rs = stmt.executeQuery(SqlserverSqlDialectProvider.STARTUP_PROBE_SQL)) {
       assertTrue(rs.next(), "isolation probe returned no row");
       String level = rs.getString(1);
       assertNotNull(level, "isolation probe returned NULL — the CASE did not match a known level");
@@ -57,7 +57,7 @@ class SqlserverIsolationProbeTest {
   void rcsiProbeReturnsOn() throws Exception {
     try (Connection conn = fixture.openConnection();
         Statement stmt = conn.createStatement();
-        ResultSet rs = stmt.executeQuery(SqlserverJobStoreImpl.STARTUP_PROBE_SQL)) {
+        ResultSet rs = stmt.executeQuery(SqlserverSqlDialectProvider.STARTUP_PROBE_SQL)) {
       assertTrue(rs.next(), "RCSI probe returned no row");
       assertEquals("on", rs.getString(2));
     }

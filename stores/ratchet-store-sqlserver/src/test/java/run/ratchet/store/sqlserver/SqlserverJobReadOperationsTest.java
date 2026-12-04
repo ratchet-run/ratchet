@@ -52,7 +52,7 @@ class SqlserverJobReadOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getResultList" -> rows;
                     default -> throw new UnsupportedOperationException(method.getName());
                   };

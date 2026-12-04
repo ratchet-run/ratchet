@@ -16,8 +16,11 @@
 package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -26,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.tck.store.AbstractRecurringJobStoreContract;
 import run.ratchet.tck.store.JobStoreContractFixture;
@@ -56,6 +60,71 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     assertTrue(recurringStore().findArchivedRecurring(legacy).isPresent());
     assertTrue(recurringStore().findArchivedRecurring(canonical).isPresent());
     assertTrue(recurringStore().getRecurring(unrelated).isPresent());
+  }
+
+  @Test
+  void rejectedArchiveKeepsTheMasterLive() throws SQLException {
+    var id = UUID.randomUUID();
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    try (var connection = fixture.openConnection();
+        var stmt = connection.createStatement()) {
+      stmt.execute(
+          "ALTER TABLE scheduler_recurring_job_archive ADD CONSTRAINT reject_canceled "
+              + "CHECK (archive_reason <> 'CANCELED')");
+      try {
+        assertArchiveRejected(id, 3819);
+      } finally {
+        stmt.execute("ALTER TABLE scheduler_recurring_job_archive DROP CHECK reject_canceled");
+      }
+    }
+    assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
+    assertTrue(recurringStore().findArchivedRecurring(id).isPresent());
+  }
+
+  @Test
+  void uniqueConflictWithAnotherArchiveKeepsTheMasterLive() throws SQLException {
+    var first = UUID.randomUUID();
+    var second = UUID.randomUUID();
+    var fire = Instant.now().plusSeconds(60);
+    recurringStore().createRecurring(definition(first, "0 * * * * ?", fire));
+    recurringStore().createRecurring(definition(second, "0 * * * * ?", fire));
+    assertTrue(recurringStore().cancelRecurringAndArchive(first, ArchiveReason.CANCELED));
+    try (var connection = fixture.openConnection();
+        var stmt = connection.createStatement()) {
+      stmt.execute(
+          "CREATE UNIQUE INDEX one_archive_per_zone ON scheduler_recurring_job_archive (zone_id)");
+      try {
+        assertArchiveRejected(second, 1062);
+        assertTrue(recurringStore().findArchivedRecurring(first).isPresent());
+      } finally {
+        stmt.execute("DROP INDEX one_archive_per_zone ON scheduler_recurring_job_archive");
+      }
+    }
+  }
+
+  private void assertArchiveRejected(UUID id, int errorCode) {
+    Throwable cause =
+        assertThrows(
+            RuntimeException.class,
+            () -> recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
+    while (cause.getCause() != null) cause = cause.getCause();
+    assertEquals(errorCode, assertInstanceOf(SQLException.class, cause).getErrorCode());
+    assertTrue(recurringStore().getRecurring(id).isPresent());
+    assertTrue(recurringStore().findArchivedRecurring(id).isEmpty());
+  }
+
+  @Test
+  void existingArchiveOfTheSameMasterIsPreserved() {
+    var id = UUID.randomUUID();
+    var fire = Instant.now().plusSeconds(60);
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", fire));
+    assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.EXHAUSTED));
+    var first = recurringStore().findArchivedRecurring(id).orElseThrow();
+
+    recurringStore().createRecurring(definition(id, "0 0 * * * ?", fire));
+    assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
+    assertTrue(recurringStore().getRecurring(id).isEmpty());
+    assertEquals(first, recurringStore().findArchivedRecurring(id).orElseThrow());
   }
 
   @Override

@@ -35,6 +35,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 class SqlserverBatchSweepLockingTest {
@@ -54,12 +55,9 @@ class SqlserverBatchSweepLockingTest {
     return Persistence.createEntityManagerFactory("ratchet-sqlserver-tck", props);
   }
 
-  private SqlserverJobStoreImpl store(EntityManager em) {
-    var store =
-        new SqlserverJobStoreImpl(
-            () -> em, mock(MetricsCollector.class), RatchetOptions.defaults());
-    store.checkIsolationLevel();
-    return store;
+  private SqlJobStore store(EntityManager em) {
+    return SqlserverJobStoreFactory.create(
+        em, RatchetOptions.defaults(), mock(MetricsCollector.class));
   }
 
   @AfterEach

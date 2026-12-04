@@ -143,6 +143,12 @@ The engine consults both:
 
 This layered design means the `RetryPolicy` SPI can override both the retry decision and the delay, or defer to the per-job configuration.
 
+Hard execution timeouts and cooperative stops that honor a timeout request use this same rule.
+The retry policy receives a `TimeoutException` in both cases. With the default policy and
+`BackoffPolicy.NONE`, a timed-out job with retries remaining is eligible to run again immediately.
+If the retry policy throws a runtime exception while handling a timeout, the job follows the
+terminal timeout path.
+
 ### Default Implementation
 
 The default `DefaultRetryPolicy` always returns `true` for `shouldRetry()` and `Duration.ZERO` for `getDelay()`. This means it defers entirely to the job's configured `maxRetries` and `BackoffPolicy`.

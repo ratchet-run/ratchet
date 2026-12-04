@@ -8,9 +8,24 @@
   </parent>
   <artifactId>sql-consumer</artifactId>
   <properties>
+    <!-- Boot repackages the main JAR. Rebuild its input when the selected stores change. -->
+    <maven.jar.forceCreation>true</maven.jar.forceCreation>
     <consumer.build-profiles>${store},verification</consumer.build-profiles>
   </properties>
   <dependencies>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-tck-store</artifactId>
+      <version>${ratchet.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
     <dependency>
       <groupId>org.springframework.security</groupId>
       <artifactId>spring-security-core</artifactId>
@@ -68,6 +83,35 @@
     </dependency>
   </dependencies>
   <profiles>
+    <profile>
+      <id>multiple-sql-dialects</id>
+      <dependencies>
+        <dependency>
+          <groupId>run.ratchet</groupId>
+          <artifactId>ratchet-store-mysql</artifactId>
+          <version>${ratchet.version}</version>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <version>3.6.1</version>
+            <executions>
+              <execution>
+                <id>multiple-sql-dialect-test</id>
+                <phase>generate-test-sources</phase>
+                <goals><goal>add-test-source</goal></goals>
+                <configuration>
+                  <sources><source>src/multiple-dialects-it/java</source></sources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <profile>
       <id>chaos</id>
       <dependencies>

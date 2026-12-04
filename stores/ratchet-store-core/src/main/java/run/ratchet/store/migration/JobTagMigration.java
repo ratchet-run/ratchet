@@ -100,7 +100,7 @@ public final class JobTagMigration {
 
   // Page by owner. All variants of a tag belonging to the same job must be compared together.
   // Keep identifiers in the driver's native UUID or binary form for indexed range predicates.
-  private static Object lastOwnerInPage(Connection connection, Object after) throws SQLException {
+  static Object lastOwnerInPage(Connection connection, Object after) throws SQLException {
     String condition = after == null ? "" : " WHERE job_id > ?";
     try (var statement =
         connection.prepareStatement(

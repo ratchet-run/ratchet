@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobClaimSqlSupport;
@@ -118,7 +119,7 @@ final class SqlserverBoostedClaimCandidates {
             AND %s%s
           """
               .formatted(columns, placeholders, typeSql, filters);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int p = 1;
       for (Candidate candidate : batch) query.setParameter(p++, candidate.id());
       query.setParameter(p++, now);
@@ -151,7 +152,7 @@ final class SqlserverBoostedClaimCandidates {
               + streams.get(i).pageSql()
               + ") candidate");
     }
-    Query query = ctx.em().createNativeQuery(String.join(" UNION ALL ", branches));
+    Query query = NativeQueries.create(ctx.em(), String.join(" UNION ALL ", branches));
     int p = 1;
     for (Stream stream : streams) p = stream.bindPage(query, p);
     @SuppressWarnings("unchecked")
@@ -212,7 +213,7 @@ final class SqlserverBoostedClaimCandidates {
 
     void ensureHead() {
       if (offset < page.size() || exhausted) return;
-      Query query = ctx.em().createNativeQuery(pageSql());
+      Query query = NativeQueries.create(ctx.em(), pageSql());
       bindPage(query, 1);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();

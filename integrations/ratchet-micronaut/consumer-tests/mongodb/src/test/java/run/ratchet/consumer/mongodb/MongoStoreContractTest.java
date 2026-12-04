@@ -15,6 +15,8 @@
  */
 package run.ratchet.consumer.mongodb;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import com.mongodb.client.MongoClient;
 import example.ratchet.mongo.MongoConsumerProperties;
 import io.micronaut.context.ApplicationContext;
@@ -208,7 +210,12 @@ class MongoStoreContractTest {
   class Archive extends AbstractArchiveStoreContract implements StoreFixture {}
 
   @Nested
-  class Analytics extends AbstractJobAnalyticsStoreContract implements StoreFixture {}
+  class Analytics extends AbstractJobAnalyticsStoreContract implements StoreFixture {
+    @Override
+    protected void assertParamsAbsentAfterNullWrite(JobEntity job) {
+      assertEquals(Map.of(), job.getParams());
+    }
+  }
 
   @Nested
   class Audit extends AbstractJobAuditStoreContract implements StoreFixture {}

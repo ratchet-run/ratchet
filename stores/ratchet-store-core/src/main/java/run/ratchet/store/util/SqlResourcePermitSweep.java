@@ -25,6 +25,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.ResourcePermitEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.PermitSweepPage;
 
 /** Scans persisted permit identities without taking job or resource-limit locks. */
@@ -47,7 +48,7 @@ public final class SqlResourcePermitSweep {
         WHERE p.node_id = ?
         """;
     Query page =
-        em.createNativeQuery(sql + (after == null ? "" : "AND p.id > ?\n") + "ORDER BY p.id");
+        NativeQueries.create(em, sql + (after == null ? "" : "AND p.id > ?\n") + "ORDER BY p.id");
     page.setParameter(1, nodeId);
     if (after != null) page.setParameter(2, bindId.apply(after));
     List<?> permits = page.setMaxResults(limit).getResultList();
@@ -66,7 +67,7 @@ public final class SqlResourcePermitSweep {
       // A later claim has a different permit id. Once a claim leaves RUNNING it cannot run
       // again under the same sequence, so deleting this id cannot remove a later claim's permit.
       int deleted =
-          em.createNativeQuery("DELETE FROM scheduler_resource_permit WHERE id = ?")
+          NativeQueries.create(em, "DELETE FROM scheduler_resource_permit WHERE id = ?")
               .setParameter(1, bindId.apply(last))
               .executeUpdate();
       if (deleted > 0) freed.add(resource);
