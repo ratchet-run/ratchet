@@ -57,8 +57,7 @@ final class MysqlJobCrudOperations implements SqlOperations.Jobs {
   @Override
   public JobEntity create(JobEntity job) {
     JobWriteSupport.requireOrdinaryJob(job);
-    writes.saveInsert(job);
-    return job;
+    return writes.create(job);
   }
 
   void reservePartitionParentKey(JobEntity parent) {
