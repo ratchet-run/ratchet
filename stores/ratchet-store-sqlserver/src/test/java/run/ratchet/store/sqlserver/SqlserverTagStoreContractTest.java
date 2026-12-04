@@ -15,31 +15,36 @@
  */
 package run.ratchet.store.sqlserver;
 
-import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractTagStoreContract;
+import java.time.Duration;
+import run.ratchet.tck.store.AbstractSqlTagStoreContract;
+import run.ratchet.tck.store.JdbcLockWait;
 
-class SqlserverTagStoreContractTest extends AbstractTagStoreContract {
+class SqlserverTagStoreContractTest extends AbstractSqlTagStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Override
-  public JobStore store() {
-    return fixture.store();
+  protected SqlserverTestFixture fixture() {
+    return fixture;
   }
 
   @Override
-  public JobEntity newPendingJob() {
-    return fixture.newPendingJob();
+  protected String sessionIdSql() {
+    return "SELECT CAST(@@SPID AS INT)";
   }
 
   @Override
-  public JobEntity newBatchParentJob() {
-    return fixture.newBatchParentJob();
+  protected boolean awaitBlocked(long waiter, long holder, Duration timeout) {
+    return JdbcLockWait.awaitBlockedSession(
+        fixture::openConnection,
+        "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = ? AND blocking_session_id = ?",
+        timeout,
+        Math.toIntExact(waiter),
+        Math.toIntExact(holder));
   }
 
   @Override
-  public void cleanupStore() {
-    fixture.cleanupStore();
+  protected int nullTagErrorCode() {
+    return 515;
   }
 }

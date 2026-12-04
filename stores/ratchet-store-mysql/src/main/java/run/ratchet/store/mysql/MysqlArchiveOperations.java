@@ -28,6 +28,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -91,7 +92,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = ctx.em().createNativeQuery(INSERT_ARCHIVE_SQL);
+      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
       ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.MYSQL::uuid);
       query.executeUpdate();
       return archive;
@@ -133,13 +134,13 @@ final class MysqlArchiveOperations implements ArchiveStore {
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
-                  INSERT INTO scheduler_job_archive (%s)
-                  VALUES %s
-                  """
-                      .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
+          NativeQueries.create(
+              ctx.em(),
+              """
+              INSERT INTO scheduler_job_archive (%s)
+              VALUES %s
+              """
+                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
       int parameter = 1;
       for (ArchivedJobEntity archive : archives) {
         parameter =
@@ -162,7 +163,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
     // language=MySQL
     String sql =
         "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = ctx.em().createNativeQuery(sql);
+    Query lock = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       lock.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -194,8 +195,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           """
               .formatted(MysqlJobRowMapper.HYDRATION_SELECT);
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(olderThan))
               .setParameter(2, limit)
               .getResultList();
@@ -231,8 +231,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
           """;
       Object result =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(olderThan))
               .getSingleResult();
       return ((Number) result).longValue();
@@ -253,7 +252,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           LIMIT 1
           """
               .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, UuidByteArrayConverter.toBytes(originalJobId));
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -275,7 +274,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
       var searchQuery =
           ArchiveQuerySupport.buildFindArchivedJobsQuery(
               ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
-      Query query = ctx.em().createNativeQuery(searchQuery.sql());
+      Query query = NativeQueries.create(ctx.em(), searchQuery.sql());
       ArchiveQuerySupport.bindParameters(query, searchQuery);
       @SuppressWarnings("unchecked")
       List<Object[]> rows = query.getResultList();
@@ -290,8 +289,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
     try {
       // language=MySQL
       String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, Timestamp.from(olderThan))
           .executeUpdate();
     } catch (RuntimeException e) {

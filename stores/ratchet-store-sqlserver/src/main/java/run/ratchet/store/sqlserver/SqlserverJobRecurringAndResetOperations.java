@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
@@ -55,8 +56,7 @@ final class SqlserverJobRecurringAndResetOperations
     return ctx.timedStoreOperation(
             "reset_running_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, UuidByteArrayConverter.toBytes(id))
                     .setParameter(2, nodeId)
                     .setParameter(3, expectedClaimSeq)
@@ -78,8 +78,8 @@ final class SqlserverJobRecurringAndResetOperations
     return ctx.timedStoreOperation(
         "reset_running_jobs",
         () -> {
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_job_execution
                   SET status = 'FAILED', ended_at = SYSUTCDATETIME(),
@@ -92,7 +92,7 @@ final class SqlserverJobRecurringAndResetOperations
               .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE)
               .setParameter(2, nodeId)
               .executeUpdate();
-          return ctx.em().createNativeQuery(sql).setParameter(1, nodeId).executeUpdate();
+          return NativeQueries.create(ctx.em(), sql).setParameter(1, nodeId).executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");
   }
@@ -131,7 +131,7 @@ final class SqlserverJobRecurringAndResetOperations
         ORDER BY q.job_id
         """;
     List<?> candidateRows =
-        ctx.em().createNativeQuery(candidatesSql).setParameter(1, tag).getResultList();
+        NativeQueries.create(ctx.em(), candidatesSql).setParameter(1, tag).getResultList();
     List<UUID> candidates = new ArrayList<>(candidateRows.size());
     for (Object row : candidateRows) {
       candidates.add(SqlserverJobRowMapper.uuidOrNull(row));
@@ -211,7 +211,7 @@ final class SqlserverJobRecurringAndResetOperations
   }
 
   private Query bindIds(String sql, List<UUID> ids) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));

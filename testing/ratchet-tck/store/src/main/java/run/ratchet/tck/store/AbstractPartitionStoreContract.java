@@ -157,6 +157,21 @@ public abstract class AbstractPartitionStoreContract implements JobStoreContract
   }
 
   @Test
+  void caseDistinctPartitionKeysFindTheirOwnSets() {
+    var first = generation(this, "Import-A", 1);
+    var second = generation(this, "import-a", 1);
+    assertTrue(partitionStore().createOrAdvance(first));
+    assertTrue(partitionStore().createOrAdvance(second));
+
+    assertEquals(
+        first.set().getSetId(),
+        partitionStore().findPartitionSet("Import-A").orElseThrow().getSetId());
+    assertEquals(
+        second.set().getSetId(),
+        partitionStore().findPartitionSet("import-a").orElseThrow().getSetId());
+  }
+
+  @Test
   void duplicateKeyWritesNothing() {
     var original = create(2);
     var duplicate = generation(this, original.set().getSetKey(), 3);

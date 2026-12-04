@@ -30,6 +30,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
@@ -74,8 +75,7 @@ final class MysqlJobReadOperations {
               + " WHERE c.job_id = ?"
               + (sharedLock ? " LOCK IN SHARE MODE" : "");
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (rows.isEmpty()) {
@@ -103,8 +103,7 @@ final class MysqlJobReadOperations {
           SELECT status, claim_seq, attempts FROM scheduler_job_queue WHERE job_id = ?
           """;
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .getResultList();
       if (rows.isEmpty()) {
@@ -124,8 +123,8 @@ final class MysqlJobReadOperations {
   boolean wasCanceledUnderClaim(UUID id, long claimSeq) {
     if (claimSeq <= 0) return false;
     try {
-      return !ctx.em()
-          .createNativeQuery(
+      return !NativeQueries.create(
+              ctx.em(),
               """
               SELECT canceled_claim_seq FROM scheduler_job
               WHERE job_id = ? AND terminal_status = 'CANCELED' AND canceled_claim_seq = ?
@@ -151,8 +150,7 @@ final class MysqlJobReadOperations {
           WHERE c.job_id = ?
           """;
       List<Object[]> results =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (results.isEmpty()) {
@@ -192,7 +190,7 @@ final class MysqlJobReadOperations {
           WHERE c.job_id IN (%s)
           """
               .formatted(String.join(",", Collections.nCopies(uniqueIds.size(), "?")));
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : uniqueIds) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -221,11 +219,13 @@ final class MysqlJobReadOperations {
       if (ids.isEmpty()) {
         return List.of();
       }
-      List<JobEntity> jobs = new ArrayList<>(ids.size());
-      for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
+      List<UUID> uniqueIds = ids.stream().distinct().toList();
+      List<JobEntity> jobs = new ArrayList<>(uniqueIds.size());
+      for (int start = 0; start < uniqueIds.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
         jobs.addAll(
             findByIdsChunk(
-                ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size())),
+                uniqueIds.subList(
+                    start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size())),
                 sharedLock));
       }
       tags.hydrateTagsBatch(jobs);
@@ -248,7 +248,7 @@ final class MysqlJobReadOperations {
             + placeholders
             + ")"
             + (sharedLock ? " LOCK IN SHARE MODE" : "");
-    Query idsQuery = ctx.em().createNativeQuery(sql);
+    Query idsQuery = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       idsQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -279,7 +279,7 @@ final class MysqlJobReadOperations {
           WHERE br.business_key = ?
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, businessKey).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
       if (rows.isEmpty()) {
         return Optional.empty();
       }
@@ -332,7 +332,7 @@ final class MysqlJobReadOperations {
               + HYDRATION_FROM
               + " WHERE c.idempotency_key = ? LIMIT 1";
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, idempotencyKey).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, idempotencyKey).getResultList();
       if (rows.isEmpty()) {
         return Optional.empty();
       }
@@ -350,6 +350,9 @@ final class MysqlJobReadOperations {
 
   @SuppressWarnings("unchecked")
   List<JobEntity> findDependants(UUID parentJobId, int limit, int offset, boolean sharedLock) {
+    if (sharedLock && (limit < 0 || offset < 0)) {
+      throw new IllegalArgumentException("limit and offset must be non-negative");
+    }
     try {
       // language=MySQL
       String sql =
@@ -360,8 +363,7 @@ final class MysqlJobReadOperations {
               + " WHERE c.depends_on = ? ORDER BY c.created_at ASC, c.job_id ASC"
               + (sharedLock ? " LIMIT ? OFFSET ? LOCK IN SHARE MODE" : "");
       Query query =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId));
       if (sharedLock) {
         // Keep LIMIT/OFFSET before the lock clause instead of relying on provider SQL rewriting.

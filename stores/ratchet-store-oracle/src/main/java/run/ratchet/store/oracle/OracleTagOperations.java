@@ -25,10 +25,13 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.util.RowValues;
 
 final class OracleTagOperations implements SqlOperations.Tags {
 
@@ -61,10 +64,8 @@ final class OracleTagOperations implements SqlOperations.Tags {
       return;
     }
     try {
-      // Oracle has no INSERT IGNORE; MERGE ... WHEN NOT MATCHED is the idempotent insert. The
-      // source
-      // tags are de-duplicated first so the MERGE source never matches one target row twice
-      // (ORA-30926), making duplicate tags within a single call a no-op.
+      // Keep the duplicate check for committed rows. If another transaction inserts the same
+      // association after that read, the insert hint skips only the conflicting primary key.
       List<String> distinctTags = tags.stream().distinct().toList();
       // language=Oracle
       String using =
@@ -72,12 +73,18 @@ final class OracleTagOperations implements SqlOperations.Tags {
               .map(t -> "SELECT ? AS job_id, ? AS tag FROM dual")
               .collect(Collectors.joining(" UNION ALL "));
       String sql =
-          "MERGE INTO scheduler_job_tag d USING ("
-              + using
-              + ") s ON (d.job_id = s.job_id AND d.tag = s.tag)"
-              + " WHEN NOT MATCHED THEN INSERT (job_id, tag) VALUES (s.job_id, s.tag)";
+          """
+          INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_tag(job_id, tag)) */
+          INTO scheduler_job_tag (job_id, tag)
+          SELECT s.job_id, s.tag FROM (%s) s
+          WHERE NOT EXISTS (
+            SELECT 1 FROM scheduler_job_tag d
+            WHERE d.job_id = s.job_id AND d.tag = s.tag
+          )
+          """
+              .formatted(using);
       byte[] jobIdBytes = UuidRawConverter.toBytes(jobId);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int param = 1;
       for (String tag : distinctTags) {
         query.setParameter(param++, jobIdBytes);
@@ -94,8 +101,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
     try {
       // language=Oracle
       String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidRawConverter.toBytes(jobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -112,8 +118,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
           "SELECT job_id FROM scheduler_job_tag WHERE tag = ? ORDER BY job_id"
               + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
       List<?> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, tag)
               .setParameter(2, offset)
               .setParameter(3, limit)
@@ -142,7 +147,10 @@ final class OracleTagOperations implements SqlOperations.Tags {
           ) u GROUP BY s
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
       for (Object[] row : rows) {
         counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
@@ -156,29 +164,41 @@ final class OracleTagOperations implements SqlOperations.Tags {
   @SuppressWarnings("unchecked")
   Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
-      // Oracle requires the JSON_VALUE path to be a literal, not a bind variable (ORA-40454), so
-      // the
-      // path is inlined as a SQL string literal. toJsonFieldPath already escapes the field name for
-      // JSON; single quotes are doubled here to keep the SQL literal safe. JSON_VALUE replaces
-      // MySQL's JSON_UNQUOTE(JSON_EXTRACT(...)), and because Oracle cannot GROUP BY a select-list
-      // alias, the extraction happens in an inline view that the grouping wraps.
+      // Oracle requires a path literal. Escape its JSON property name and then its SQL quotes.
       String pathLiteral = "'" + toJsonFieldPath(paramKey).replace("'", "''") + "'";
+      // Group short values in Oracle. CLOBs cannot be grouped, so carry the IDs of overflow
+      // rows and extract their full values in the same statement snapshot.
       // language=Oracle
       String sql =
-          ("SELECT param_value, COUNT(*) FROM ("
-              + " SELECT JSON_VALUE(j.params, "
-              + pathLiteral
-              + ") AS param_value"
-              + " FROM scheduler_job j"
-              + " JOIN scheduler_job_tag t ON j.job_id = t.job_id"
-              + " WHERE t.tag = ?"
-              + " AND JSON_VALUE(j.params, "
-              + pathLiteral
-              + ") IS NOT NULL)"
-              + " GROUP BY param_value"
-              + " ORDER BY param_value");
-      List<Object[]> rows = ctx.em().createNativeQuery(sql).setParameter(1, tag).getResultList();
-      return toStringCountMap(rows);
+          """
+          WITH matched AS (
+            SELECT j.job_id, JSON_VALUE(j.params, %1$s) AS short_value
+            FROM scheduler_job j
+            JOIN scheduler_job_tag t ON j.job_id = t.job_id
+            WHERE t.tag = ? AND JSON_EXISTS(j.params, %1$s)
+          ), counted AS (
+            SELECT short_value, CASE WHEN short_value IS NULL THEN job_id END AS overflow_id,
+                   COUNT(*) AS value_count
+            FROM matched
+            GROUP BY short_value, CASE WHEN short_value IS NULL THEN job_id END
+          )
+          SELECT c.short_value, JSON_VALUE(j.params, %1$s RETURNING CLOB), c.value_count
+          FROM counted c
+          LEFT JOIN scheduler_job j ON j.job_id = c.overflow_id
+          """
+              .formatted(pathLiteral);
+      Map<String, Long> counts = new TreeMap<>();
+      try (Stream<Object[]> rows =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultStream()) {
+        rows.forEach(
+            row -> {
+              String value = RowValues.stringOrNull(row[0] != null ? row[0] : row[1]);
+              if (value != null && !value.isBlank()) {
+                counts.merge(value, ((Number) row[2]).longValue(), Long::sum);
+              }
+            });
+      }
+      return counts;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by param for tag", e);
     }
@@ -211,7 +231,10 @@ final class OracleTagOperations implements SqlOperations.Tags {
           ) u GROUP BY node ORDER BY node
           """;
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, tag).setParameter(2, tag).getResultList();
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, tag)
+              .setParameter(2, tag)
+              .getResultList();
       return toStringCountMap(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
@@ -225,8 +248,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
       // language=Oracle
       String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
       List<String> tags =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidRawConverter.toBytes(job.getId()))
               .getResultList();
       if (!tags.isEmpty()) {
@@ -255,7 +277,7 @@ final class OracleTagOperations implements SqlOperations.Tags {
           "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
               + placeholders
               + ") ORDER BY job_id";
-      Query tagQuery = ctx.em().createNativeQuery(sql);
+      Query tagQuery = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : ids) {
         tagQuery.setParameter(parameter++, UuidRawConverter.toBytes(id));

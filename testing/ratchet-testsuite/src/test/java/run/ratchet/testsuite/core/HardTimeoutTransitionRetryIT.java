@@ -133,7 +133,6 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
     retry.release();
     retry.awaitReturned(Duration.ofSeconds(15));
     assertTrue(StoreCallGate.returnedOn(job.id(), "scheduleJobRetry", retry.thread(), true));
-    // Covers the hard-timeout reschedule delay (timeout plus jitter) and the second run.
     JobAssertions.assertJobCompleted(store, job, Duration.ofSeconds(45));
     // AbstractJobRetryStoreContract.scheduleJobRetryRejectsStaleSave stores 1 after one retry.
     // Attempts count retry charges, so the initial run plus its retry must still store only 1.

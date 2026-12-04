@@ -9,7 +9,7 @@ This page lists every fixed key read by `RatchetOptionsFactory.fromEnvironment()
 
 The table is checked against `RatchetConfigKeys` during the website build. Adding, removing, or renaming a fixed key fails the documentation check until this reference is regenerated with `npm run docs:sync-config-reference`.
 
-This build exposes **72 fixed keys**.
+This build exposes **73 fixed keys**.
 
 <!-- CONFIG_REFERENCE_START -->
 
@@ -55,6 +55,7 @@ This build exposes **72 fixed keys**.
 | `ratchet.recurring.convergence-window-seconds` | `RATCHET_RECURRING_CONVERGENCE_WINDOW_SECONDS` | `0` | `RECURRING_CONVERGENCE_WINDOW_SECONDS` |
 | `ratchet.recurring.lease-ttl-seconds` | `RATCHET_RECURRING_LEASE_TTL_SECONDS` | `300` | `RECURRING_LEASE_TTL_SECONDS` |
 | `ratchet.retry-buffer.drain-interval-ms` | `RATCHET_RETRY_BUFFER_DRAIN_INTERVAL_MS` | `1000` | `RETRY_BUFFER_DRAIN_INTERVAL_MS` |
+| `ratchet.lifecycle.shutdown-timeout` | `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT` | `PT30S` | `SHUTDOWN_TIMEOUT` |
 | `ratchet.timeout.soft-timeout-percent` | `RATCHET_SOFT_TIMEOUT_PERCENT` | `80` | `SOFT_TIMEOUT_PERCENT` |
 | `ratchet.timeout.default-sla-seconds` | `RATCHET_WORKER_DEFAULT_SLA` | `1800` | `WORKER_DEFAULT_SLA` |
 | `ratchet.timeout.signal-timeout-batch-size` | `RATCHET_SIGNAL_TIMEOUT_BATCH_SIZE` | `500` | `SIGNAL_TIMEOUT_BATCH_SIZE` |

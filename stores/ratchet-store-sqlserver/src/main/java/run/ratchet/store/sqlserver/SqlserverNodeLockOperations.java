@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlOperations;
 
 final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
@@ -74,8 +75,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
                             DATEADD(SECOND, src.ttl_micros / 1000000, SYSUTCDATETIME())));
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, name)
               .setParameter(2, nodeId)
               .setParameter(3, ttlMicros)
@@ -93,7 +93,10 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=SQL Server
       String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, name).setParameter(2, nodeId).executeUpdate();
+      NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, name)
+          .setParameter(2, nodeId)
+          .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("unlock", e);
     }
@@ -118,8 +121,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
           WHERE lock_name = ? AND owner_node = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, extensionMicros)
               .setParameter(2, extensionMicros)
               .setParameter(3, name)
@@ -147,8 +149,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
           WHEN NOT MATCHED THEN INSERT (node_id, heartbeat_ts, started_at)
             VALUES (src.node_id, src.heartbeat_ts, src.started_at);
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, Timestamp.from(ts))
           .setParameter(3, Timestamp.from(ts))
@@ -175,8 +176,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
       String sql =
           "SELECT * FROM scheduler_node WHERE heartbeat_ts < ?"
               + " ORDER BY (SELECT 1) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, SqlserverTimestamps.microTimestamp(cutoff))
           .setParameter(2, MAX_INACTIVE_NODES)
           .getResultList();
@@ -196,8 +196,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
       String sql =
           "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC"
               + " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, limit)
           .getResultList();
     } catch (RuntimeException e) {
@@ -210,8 +209,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=SQL Server
       String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, SqlserverTimestamps.microTimestamp(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -239,7 +237,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
             """
                 + placeholders
                 + ")";
-        var heldQuery = ctx.em().createNativeQuery(heldSql);
+        var heldQuery = NativeQueries.create(ctx.em(), heldSql);
         int parameter = 1;
         for (String nodeId : chunk) {
           heldQuery.setParameter(parameter++, nodeId);
@@ -258,7 +256,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         // language=SQL Server
         String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
-        var query = ctx.em().createNativeQuery(sql);
+        var query = NativeQueries.create(ctx.em(), sql);
         int parameter = 1;
         for (String nodeId : chunk) {
           query.setParameter(parameter++, nodeId);
@@ -276,7 +274,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=SQL Server
       String sql = "SELECT DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME())";
-      Object epochMillis = ctx.em().createNativeQuery(sql).getSingleResult();
+      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
       if (epochMillis instanceof Number n) {
         return Instant.ofEpochMilli(n.longValue());
       }

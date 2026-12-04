@@ -151,21 +151,17 @@ final class MongoJobLifecycleOperations
         "update_status",
         () -> {
           Instant now = Instant.now();
+          Bson updates =
+              combine(
+                  set(STATUS, status.name()),
+                  unset(CANCELED_CLAIM_SEQ),
+                  set(UPDATED_AT, DocumentMapper.toDate(now)),
+                  set(TERMINATED_AT, terminalDate(status, now)),
+                  inc(VERSION, 1));
+          Bson statusUpdate =
+              errorMessage == null ? updates : combine(updates, set(LAST_ERROR, errorMessage));
           transactionalStatusMutation(
-              id,
-              status,
-              session ->
-                  ctx.jobs()
-                      .updateOne(
-                          session,
-                          eq(ID, id),
-                          combine(
-                              set(STATUS, status.name()),
-                              unset(CANCELED_CLAIM_SEQ),
-                              set(LAST_ERROR, errorMessage),
-                              set(UPDATED_AT, DocumentMapper.toDate(now)),
-                              set(TERMINATED_AT, terminalDate(status, now)),
-                              inc(VERSION, 1))));
+              id, status, session -> ctx.jobs().updateOne(session, eq(ID, id), statusUpdate));
         });
   }
 
@@ -213,17 +209,18 @@ final class MongoJobLifecycleOperations
                               set(TERMINATED_AT, terminalDate(newStatus, now)),
                               inc(VERSION, 1)));
                 }
+                Bson updates =
+                    combine(
+                        set(STATUS, newStatus.name()),
+                        set(CANCELED_CLAIM_SEQ, cancelClaim),
+                        set(UPDATED_AT, DocumentMapper.toDate(now)),
+                        set(TERMINATED_AT, terminalDate(newStatus, now)),
+                        inc(VERSION, 1));
+                if (error != null || !StatusClassifier.isLiveStatus(newStatus)) {
+                  updates = combine(updates, set(LAST_ERROR, error));
+                }
                 return ctx.jobs()
-                    .updateOne(
-                        session,
-                        and(eq(ID, id), eq(STATUS, expected.name())),
-                        combine(
-                            set(STATUS, newStatus.name()),
-                            set(CANCELED_CLAIM_SEQ, cancelClaim),
-                            set(LAST_ERROR, error),
-                            set(UPDATED_AT, DocumentMapper.toDate(now)),
-                            set(TERMINATED_AT, terminalDate(newStatus, now)),
-                            inc(VERSION, 1)));
+                    .updateOne(session, and(eq(ID, id), eq(STATUS, expected.name())), updates);
               });
         },
         updated -> updated ? "updated" : "miss");

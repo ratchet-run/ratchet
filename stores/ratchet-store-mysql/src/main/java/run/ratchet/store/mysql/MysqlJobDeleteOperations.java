@@ -29,8 +29,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -56,8 +58,7 @@ final class MysqlJobDeleteOperations {
       reservations.deleteReservationByOwner(id);
       // language=MySQL
       String sql = "DELETE FROM scheduler_job WHERE job_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(id))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -76,13 +77,13 @@ final class MysqlJobDeleteOperations {
                 start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ordered.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query query =
-            ctx.em()
-                .createNativeQuery(
-                    "SELECT job_id FROM "
-                        + table
-                        + " FORCE INDEX (PRIMARY) WHERE job_id IN ("
-                        + placeholders
-                        + ") ORDER BY job_id FOR UPDATE");
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT job_id FROM "
+                    + table
+                    + " FORCE INDEX (PRIMARY) WHERE job_id IN ("
+                    + placeholders
+                    + ") ORDER BY job_id FOR UPDATE");
         int parameter = 1;
         for (UUID id : chunk) query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
         query.getResultList();
@@ -106,9 +107,8 @@ final class MysqlJobDeleteOperations {
             ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         Query jobDelete =
-            ctx.em()
-                .createNativeQuery(
-                    "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
+            NativeQueries.create(
+                ctx.em(), "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
         bindUuidList(jobDelete, chunk, 1);
         deleted += jobDelete.executeUpdate();
       }
@@ -130,7 +130,7 @@ final class MysqlJobDeleteOperations {
           "DELETE FROM scheduler_job WHERE job_id IN ("
               + placeholders
               + ") AND terminal_status IS NOT NULL";
-      Query jobDelete = ctx.em().createNativeQuery(jobSql);
+      Query jobDelete = NativeQueries.create(ctx.em(), jobSql);
       bindUuidList(jobDelete, ids, 1);
       return jobDelete.executeUpdate();
     } catch (RuntimeException e) {
@@ -145,9 +145,8 @@ final class MysqlJobDeleteOperations {
      */
     try {
       // language=MySQL
-      String selectSql =
+      String eligibility =
           """
-          SELECT job_id FROM scheduler_job
           WHERE terminal_status = 'FAILED'
             AND terminated_at < ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
@@ -155,26 +154,65 @@ final class MysqlJobDeleteOperations {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
           """;
-      @SuppressWarnings("unchecked")
+      Timestamp cutoffTimestamp = Timestamp.from(cutoff);
       List<?> idRows =
-          ctx.em()
-              .createNativeQuery(selectSql)
-              .setParameter(1, Timestamp.from(cutoff))
+          NativeQueries.create(ctx.em(), "SELECT job_id FROM scheduler_job " + eligibility)
+              .setParameter(1, cutoffTimestamp)
               .getResultList();
       if (idRows.isEmpty()) {
         return 0;
       }
-      List<UUID> ids = new ArrayList<>(idRows.size());
-      for (Object n : idRows) {
-        ids.add(MysqlJobRowMapper.uuidOrNull(n));
+      List<UUID> ids =
+          idRows.stream()
+              .map(MysqlJobRowMapper::uuidOrNull)
+              .sorted(Comparator.comparing(UUID::toString))
+              .toList();
+      // FAILED rows have no live queue entry. Use the same cold-row lock as retry before it
+      // inserts a queue row, and avoid locking a missing queue key.
+      List<UUID> eligible = new ArrayList<>();
+      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
+        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query recheck =
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT job_id FROM scheduler_job FORCE INDEX (PRIMARY) "
+                    + eligibility
+                    + " AND job_id IN ("
+                    + placeholders
+                    + ") ORDER BY job_id FOR UPDATE");
+        recheck.setParameter(1, cutoffTimestamp);
+        bindUuidList(recheck, chunk, 2);
+        for (Object row : recheck.getResultList()) {
+          eligible.add(MysqlJobRowMapper.uuidOrNull(row));
+        }
       }
-      reservations.deleteReservationsByOwners(ids);
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=MySQL
-      String jobSql = "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")";
-      Query jobDelete = ctx.em().createNativeQuery(jobSql);
-      bindUuidList(jobDelete, ids, 1);
-      return jobDelete.executeUpdate();
+
+      int deleted = 0;
+      for (int start = 0; start < eligible.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
+        List<UUID> chunk =
+            eligible.subList(
+                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, eligible.size()));
+        reservations.deleteReservationsByOwners(chunk);
+        String eligiblePlaceholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+        Query jobDelete =
+            NativeQueries.create(
+                ctx.em(),
+                "DELETE FROM scheduler_job "
+                    + eligibility
+                    + " AND job_id IN ("
+                    + eligiblePlaceholders
+                    + ")");
+        jobDelete.setParameter(1, cutoffTimestamp);
+        bindUuidList(jobDelete, chunk, 2);
+        int chunkDeleted = jobDelete.executeUpdate();
+        if (chunkDeleted != chunk.size()) {
+          throw new RatchetTransientStoreException("DLQ purge eligibility changed during deletion");
+        }
+        deleted += chunkDeleted;
+      }
+      return deleted;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than", e);
     }
@@ -196,8 +234,7 @@ final class MysqlJobDeleteOperations {
         WHERE j.job_id = ?
         """;
     List<?> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -237,12 +274,13 @@ final class MysqlJobDeleteOperations {
           ORDER BY e.started_at LIMIT ?
           """;
       Timestamp cutoffTimestamp = Timestamp.from(cutoff);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, STALE_EXECUTION_ERROR_MESSAGE);
       query.setParameter(2, cutoffTimestamp);
       query.setParameter(3, cutoffTimestamp);
       query.setParameter(4, cutoffTimestamp);
       query.setParameter(5, limit);
+      ctx.flushBeforeNativeClear();
       int closed = query.executeUpdate();
       ctx.em().clear();
       return closed;
@@ -303,13 +341,14 @@ final class MysqlJobDeleteOperations {
       // heartbeat committed after the candidate read is seen and later heartbeats wait.
       // LOCK IN SHARE MODE also works on MariaDB, which rejects FOR SHARE.
       Query candidates =
-          ctx.em()
-              .createNativeQuery(
-                  "SELECT job_id FROM scheduler_job_queue FORCE INDEX (idx_queue_orphan) WHERE "
-                      + predicate
-                      + " ORDER BY picked_at LIMIT ?");
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT job_id FROM scheduler_job_queue FORCE INDEX (idx_queue_orphan) WHERE "
+                  + predicate
+                  + " ORDER BY picked_at LIMIT ?");
       bindPredicate(candidates, parameters, 1);
       candidates.setParameter(parameters.size() + 1, limit);
+      ctx.flushBeforeNativeClear();
       List<?> candidateRows = candidates.getResultList();
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
@@ -333,15 +372,15 @@ final class MysqlJobDeleteOperations {
               """
               : "0 AS owner_live";
       Query lock =
-          ctx.em()
-              .createNativeQuery(
-                  "SELECT job_id, claim_seq, crash_count, picked_by, "
-                      + ownerLive
-                      + " FROM scheduler_job_queue FORCE INDEX (PRIMARY) WHERE job_id IN ("
-                      + placeholders
-                      + ") AND "
-                      + predicate
-                      + " ORDER BY job_id FOR UPDATE");
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT job_id, claim_seq, crash_count, picked_by, "
+                  + ownerLive
+                  + " FROM scheduler_job_queue FORCE INDEX (PRIMARY) WHERE job_id IN ("
+                  + placeholders
+                  + ") AND "
+                  + predicate
+                  + " ORDER BY job_id FOR UPDATE");
       int offset = liveSince != null ? 2 : 1;
       if (liveSince != null) {
         lock.setParameter(1, liveSince);
@@ -376,59 +415,59 @@ final class MysqlJobDeleteOperations {
         return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
       Query close =
-          ctx.em()
-              .createNativeQuery(
-                  """
-                  UPDATE scheduler_job_execution
-                  SET status = 'FAILED', ended_at = NOW(3), error_message = ?
-                  WHERE status = 'RUNNING' AND job_id IN (
-                  """
-                      + String.join(",", Collections.nCopies(confirmed.size(), "?"))
-                      + ")");
+          NativeQueries.create(
+              ctx.em(),
+              """
+              UPDATE scheduler_job_execution
+              SET status = 'FAILED', ended_at = NOW(3), error_message = ?
+              WHERE status = 'RUNNING' AND job_id IN (
+              """
+                  + String.join(",", Collections.nCopies(confirmed.size(), "?"))
+                  + ")");
       close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
       bindUuidList(close, confirmed, 2);
       close.executeUpdate();
       if (!resettable.isEmpty()) {
         Query reset =
-            ctx.em()
-                .createNativeQuery(
-                    """
-                    UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
-                    SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
-                        crash_count = crash_count + 1, updated_at = NOW(3), version = version + 1
-                    WHERE job_id IN (
-                    """
-                        + String.join(",", Collections.nCopies(resettable.size(), "?"))
-                        + ") AND status = 'RUNNING' ORDER BY job_id");
+            NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
+                SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
+                    crash_count = crash_count + 1, updated_at = NOW(3), version = version + 1
+                WHERE job_id IN (
+                """
+                    + String.join(",", Collections.nCopies(resettable.size(), "?"))
+                    + ") AND status = 'RUNNING' ORDER BY job_id");
         bindUuidList(reset, resettable, 1);
         count += reset.executeUpdate();
       }
       if (releaseOwner && !exhaustedIds.isEmpty()) {
         Query release =
-            ctx.em()
-                .createNativeQuery(
-                    """
-                    UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
-                    SET picked_by = NULL, version = version + 1
-                    WHERE job_id IN (
-                    """
-                        + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
-                        + ") ORDER BY job_id");
+            NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
+                SET picked_by = NULL, version = version + 1
+                WHERE job_id IN (
+                """
+                    + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
+                    + ") ORDER BY job_id");
         bindUuidList(release, exhaustedIds, 1);
         released = release.executeUpdate();
       }
 
       if (!releaseOwner && !exhaustedIds.isEmpty()) {
         Query defer =
-            ctx.em()
-                .createNativeQuery(
-                    """
-                    UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
-                    SET picked_at = ?, updated_at = ?, version = version + 1
-                    WHERE job_id IN (
-                    """
-                        + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
-                        + ") ORDER BY job_id");
+            NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_queue FORCE INDEX (PRIMARY)
+                SET picked_at = ?, updated_at = ?, version = version + 1
+                WHERE job_id IN (
+                """
+                    + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
+                    + ") ORDER BY job_id");
         Timestamp now = Timestamp.from(Instant.now());
         defer.setParameter(1, now);
         defer.setParameter(2, now);

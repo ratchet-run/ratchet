@@ -19,7 +19,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import run.ratchet.tck.store.AbstractSchemaConformanceContract;
+import run.ratchet.tck.store.AbstractBundledSqlSchemaContract;
 import run.ratchet.tck.store.schema.DialectTypeMapper;
 
 /**
@@ -27,7 +27,7 @@ import run.ratchet.tck.store.schema.DialectTypeMapper;
  * reuse enabled) so the conformance check is independent of the JPA fixture used by the rest of the
  * TCK suite.
  */
-class PostgresqlSchemaConformanceContractTest extends AbstractSchemaConformanceContract {
+class PostgresqlSchemaConformanceContractTest extends AbstractBundledSqlSchemaContract {
 
   @SuppressWarnings({"resource", "rawtypes"})
   private static final PostgreSQLContainer CONTAINER =

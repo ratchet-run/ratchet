@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -57,13 +58,17 @@ import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.ExecutionResult;
+import run.ratchet.ri.core.JobStateManager;
+import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.tck.api.ManualScheduler;
 
 @ExtendWith(MockitoExtension.class)
 class JobExecutorServiceTest {
@@ -187,9 +192,63 @@ class JobExecutorServiceTest {
     Mockito.verifyNoInteractions(store, permits);
   }
 
+  @Test
+  void manualSchedulerRunsAllFourReleaseHelpers() throws Exception {
+    ManualScheduler scheduler = new ManualScheduler(FIXED_NOW);
+    JobStore store = mock(JobStore.class);
+    ResourcePermitService permits = mock(ResourcePermitService.class);
+    var service = wiredReleaseService(store, permits, manualTiming(scheduler));
+    when(executorProvider.getReleaseExecutor()).thenReturn(scheduler);
+    AtomicBoolean outcomeWritten = new AtomicBoolean();
+    AtomicBoolean claimRejected = new AtomicBoolean();
+    try {
+      Thread.currentThread().interrupt();
+      serviceField(service, "holdReleases", HeldKeyReleases.class).release(JOB_ID, 1);
+      serviceField(service, "permitReleases", PermitReleases.class).release("gpu", JOB_ID, 1);
+      serviceField(service, "outcomeRetries", OutcomeWriteRetries.class)
+          .run("outcome", () -> outcomeWritten.set(true));
+      serviceField(service, "claimReschedules", ClaimReschedules.class)
+          .handOff(
+              JOB_ID,
+              1,
+              "reason",
+              FIXED_NOW,
+              0,
+              () -> false,
+              () -> {},
+              () -> claimRejected.set(true),
+              () -> {});
+    } finally {
+      Thread.interrupted();
+    }
+    Mockito.verifyNoInteractions(store, permits);
+    assertFalse(outcomeWritten.get());
+    scheduler.advance(Duration.ZERO);
+    verify(store).releaseBusinessKeyHold(JOB_ID, 1);
+    verify(permits).release("gpu", JOB_ID, 1);
+    assertTrue(outcomeWritten.get());
+    scheduler.advance(Duration.ofMillis(999));
+    assertFalse(claimRejected.get());
+    scheduler.advance(Duration.ofMillis(1));
+    verify(store).releaseClaim(JOB_ID, "reason", FIXED_NOW, 0, 1L);
+    assertTrue(claimRejected.get());
+  }
+
+  private static ExecutionTiming manualTiming(ManualScheduler scheduler) {
+    return new ExecutionTiming(
+        scheduler.clock(), scheduler::nanoTime, scheduler::sleep, scheduler::await);
+  }
+
   private DefaultJobExecutorService wiredReleaseService(
       JobStore store, ResourcePermitService permits) {
+    return wiredReleaseService(store, permits, ExecutionTiming.system(FIXED_CLOCK));
+  }
+
+  private DefaultJobExecutorService wiredReleaseService(
+      JobStore store, ResourcePermitService permits, ExecutionTiming timing) {
     return new DefaultJobExecutorService(
+        timing,
+        null,
         poolRegistry,
         timeoutHandler,
         executorProvider,
@@ -212,8 +271,6 @@ class JobExecutorServiceTest {
         null,
         mock(AfterCommitRegistrar.class),
         mock(JobStateFlusher.class),
-        FIXED_CLOCK,
-        null,
         RatchetOptions.builder().build());
   }
 
@@ -315,7 +372,73 @@ class JobExecutorServiceTest {
   }
 
   @Test
+  void shutdownLetsAnAcceptedJobFinishBeforeResettingClaims() throws Exception {
+    CountDownLatch bodyStarted = new CountDownLatch(1);
+    CountDownLatch finishBody = new CountDownLatch(1);
+    CountDownLatch drainStarted = new CountDownLatch(1);
+    RetryBufferDrainer drainer = mock(RetryBufferDrainer.class);
+    JobStateManager state = mock(JobStateManager.class);
+    JobExecutionCoordinator coordinator =
+        new JobExecutionCoordinator(
+            mock(JobSubmissionService.class), state, drainer, service, mock(JobStateFlusher.class));
+    doAnswer(
+            invocation -> {
+              drainStarted.countDown();
+              return null;
+            })
+        .when(drainer)
+        .shutdown();
+    when(poolRegistry.pool(any())).thenReturn(pool);
+    when(pool.getExecutor()).thenReturn(jobExecutor);
+    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+
+    ExecutorService workers = Executors.newSingleThreadExecutor();
+    ExecutorService shutdown = Executors.newSingleThreadExecutor();
+    doAnswer(
+            invocation -> {
+              workers.execute(invocation.getArgument(0));
+              return null;
+            })
+        .when(jobExecutor)
+        .execute(any(Runnable.class));
+    try {
+      ExecutionResult result =
+          invokeExecute(
+              () -> {
+                bodyStarted.countDown();
+                assertTrue(finishBody.await(5, TimeUnit.SECONDS));
+                return null;
+              },
+              new AtomicReference<>());
+      assertFalse(result.isRejected());
+      assertTrue(bodyStarted.await(5, TimeUnit.SECONDS));
+      assertFalse(service.awaitIdle(Duration.ZERO));
+      when(state.resetRunningJobsForNode())
+          .thenAnswer(
+              invocation -> {
+                assertTrue(result.future().isDone());
+                assertFalse(result.future().isCancelled());
+                return 0;
+              });
+
+      Future<?> stopping = shutdown.submit(() -> coordinator.shutdown(Duration.ofSeconds(5)));
+      assertTrue(drainStarted.await(5, TimeUnit.SECONDS));
+      finishBody.countDown();
+
+      stopping.get(5, TimeUnit.SECONDS);
+      result.future().get(5, TimeUnit.SECONDS);
+      verify(state).resetRunningJobsForNode();
+    } finally {
+      finishBody.countDown();
+      shutdown.shutdownNow();
+      workers.shutdownNow();
+    }
+  }
+
+  @Test
   void shutdownCancelsFinishedBodyWithoutInterrupting() throws Exception {
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    service = wiredReleaseService(null, null, manualTiming(scheduler));
     JobAttemptControl attempt =
         new JobAttemptControl(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     CountDownLatch writing = new CountDownLatch(1);
@@ -357,7 +480,10 @@ class JobExecutorServiceTest {
     worker.start();
     try {
       assertTrue(writing.await(5, TimeUnit.SECONDS));
+      assertFalse(service.awaitIdle(Duration.ofMillis(60)));
+      Assertions.assertEquals(Duration.ofMillis(60).toNanos(), scheduler.nanoTime());
       Assertions.assertEquals(1, service.shutdownActiveExecutions());
+      Assertions.assertEquals(Duration.ofMillis(2060).toNanos(), scheduler.nanoTime());
       assertTrue(future.isCancelled());
       assertFalse(quiescent.getAsBoolean());
       Assertions.assertEquals(1, idle.getCount());

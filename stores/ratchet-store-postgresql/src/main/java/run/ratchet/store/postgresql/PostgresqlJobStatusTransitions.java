@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 
 final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.StatusTransitions {
@@ -44,8 +45,7 @@ final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.
     return ctx.timedStoreOperation(
             "pickup_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, nodeId)
                     .setParameter(2, id)
                     .executeUpdate(),
@@ -78,8 +78,7 @@ final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.
           WHERE job_id = ? AND status = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, expected.name())
               .setParameter(2, id)
               .setParameter(3, expected.name())
@@ -107,8 +106,7 @@ final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, target.name())
               .setParameter(2, id)
               .executeUpdate();
@@ -129,7 +127,8 @@ final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.
           WHERE job_id = ? AND status = 'PAUSED'
           FOR UPDATE
           """;
-      List<?> results = ctx.em().createNativeQuery(selectSql).setParameter(1, id).getResultList();
+      List<?> results =
+          NativeQueries.create(ctx.em(), selectSql).setParameter(1, id).getResultList();
       if (results.isEmpty()) {
         return null;
       }
@@ -143,8 +142,7 @@ final class PostgresqlJobStatusTransitions implements SqlJobLifecycleOperations.
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, target.name())
               .setParameter(2, id)
               .executeUpdate();

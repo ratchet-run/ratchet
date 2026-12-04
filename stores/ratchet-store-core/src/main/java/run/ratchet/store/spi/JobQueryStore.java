@@ -32,6 +32,9 @@ import run.ratchet.store.entity.JobEntity;
 @Incubating
 public interface JobQueryStore {
 
+  /** Search fetch ceiling in the bundled stores, including one row for pagination lookahead. */
+  int MAX_SEARCH_FETCH_LIMIT = 1001;
+
   /**
    * Returns jobs matching the given filter, ordered by the filter's sort field.
    *

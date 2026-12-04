@@ -25,6 +25,7 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ClaimFence;
@@ -56,19 +57,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         "update_status",
         () -> {
           if (SqlserverJobRowMapper.isLiveStatus(status)) {
-            // language=SQL Server
-            String sql =
-                """
-                UPDATE scheduler_job_queue
-                SET status = ?, last_error = ?, updated_at = SYSUTCDATETIME(), version = version + 1
-                WHERE job_id = ?
-                """;
-            return ctx.em()
-                .createNativeQuery(sql)
-                .setParameter(1, status.name())
-                .setParameter(2, errorMessage)
-                .setParameter(3, UuidByteArrayConverter.toBytes(id))
-                .executeUpdate();
+            return writeLiveStatus(id, status, null, errorMessage);
           }
           if (status == JobStatus.CANCELED) {
             return cancelJob(id) ? 1 : 0;
@@ -95,21 +84,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
                 "compareAndSwapStatus expected must be a live status; got " + expected);
           }
           if (SqlserverJobRowMapper.isLiveStatus(newStatus)) {
-            // language=SQL Server
-            String sql =
-                """
-                UPDATE scheduler_job_queue
-                SET status = ?, last_error = ?, updated_at = SYSUTCDATETIME(), version = version + 1
-                WHERE job_id = ? AND status = ?
-                """;
-            return ctx.em()
-                    .createNativeQuery(sql)
-                    .setParameter(1, newStatus.name())
-                    .setParameter(2, error)
-                    .setParameter(3, UuidByteArrayConverter.toBytes(id))
-                    .setParameter(4, expected.name())
-                    .executeUpdate()
-                > 0;
+            return writeLiveStatus(id, newStatus, expected, error) > 0;
           }
           if (newStatus == JobStatus.CANCELED) {
             return lockExpectedQueueStatusForTerminalCas(id, expected) && cancelJob(id);
@@ -123,6 +98,30 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           throw new IllegalArgumentException("Unsupported CAS target newStatus: " + newStatus);
         },
         updated -> updated ? "updated" : "miss");
+  }
+
+  private int writeLiveStatus(
+      UUID id, JobStatus status, @Nullable JobStatus expected, @Nullable String error) {
+    // language=SQL Server
+    String sql =
+        """
+        UPDATE scheduler_job_queue
+        SET status = ?, %supdated_at = SYSUTCDATETIME(), version = version + 1
+        WHERE job_id = ?%s
+        """
+            .formatted(
+                error == null ? "" : "last_error = ?, ", expected == null ? "" : " AND status = ?");
+    Query update = NativeQueries.create(ctx.em(), sql).setParameter(1, status.name());
+    int jobIdParameter = 2;
+    if (error != null) {
+      update.setParameter(2, error);
+      jobIdParameter++;
+    }
+    update.setParameter(jobIdParameter, UuidByteArrayConverter.toBytes(id));
+    if (expected != null) {
+      update.setParameter(jobIdParameter + 1, expected.name());
+    }
+    return update.executeUpdate();
   }
 
   @Override
@@ -145,7 +144,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           try {
             Query query =
                 ClaimFence.bind(
-                    ctx.em().createNativeQuery(sql), expectedClaimSeq, expectedAttempts, 2);
+                    NativeQueries.create(ctx.em(), sql), expectedClaimSeq, expectedAttempts, 2);
             Object result =
                 query.setParameter(1, UuidByteArrayConverter.toBytes(id)).getSingleResult();
             return ((Number) result).intValue();
@@ -277,7 +276,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
       int attempts,
       @Nullable Long expectedClaimSeq,
       @Nullable Integer waitingVersion) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     if (waitingVersion != null) {
       return query
           .setParameter(3, attempts)
@@ -301,8 +300,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         """;
     try {
       List<?> parents =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       return !parents.isEmpty() && "PAUSED".equals(parents.get(0));
@@ -340,8 +338,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(gateSql)
+        NativeQueries.create(ctx.em(), gateSql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .setParameter(2, expected.name())
             .getResultList();
@@ -376,8 +373,8 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           try {
             // Lock the queue row before the job row, the order of cancelRunningJob, the terminal
             // writes, delete and save.
-            if (ctx.em()
-                .createNativeQuery(
+            if (NativeQueries.create(
+                    ctx.em(),
                     "SELECT 1 FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK) WHERE job_id = ?")
                 .setParameter(1, UuidByteArrayConverter.toBytes(id))
                 .getResultList()
@@ -407,8 +404,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           """;
       @SuppressWarnings("unchecked")
       List<Object> rows =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (rows.isEmpty()) {
@@ -459,16 +455,14 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
             AND q.status IN ('PENDING','RUNNING','PAUSED','WAITING')
           """;
       int coldUpdated =
-          ctx.em()
-              .createNativeQuery(updateColdSql)
+          NativeQueries.create(ctx.em(), updateColdSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();
       if (coldUpdated == 0) {
         return false;
       }
       int hotDeleted =
-          ctx.em()
-              .createNativeQuery(deleteHotSql)
+          NativeQueries.create(ctx.em(), deleteHotSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();
       if (hotDeleted == 0) {
@@ -477,8 +471,8 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
       }
 
       var batchRows =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   "SELECT depends_on FROM scheduler_job WHERE job_id = ? AND job_type ="
                       + " 'BATCH_CHILD'")
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
@@ -511,8 +505,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (rows.isEmpty()) {
@@ -550,8 +543,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
               total_attempts = NULL, terminated_at = NULL
           WHERE job_id = ? AND terminal_status = 'FAILED'
           """;
-      ctx.em()
-          .createNativeQuery(clearTerminalSql)
+      NativeQueries.create(ctx.em(), clearTerminalSql)
           .setParameter(1, UuidByteArrayConverter.toBytes(id))
           .executeUpdate();
 
@@ -567,8 +559,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           VALUES (?, 'PENDING', ?, ?, DATEADD(MICROSECOND, -1, SYSUTCDATETIME()), ?, ?, ?, 0, 0,
                   SYSUTCDATETIME(), ?, ?)
           """;
-      ctx.em()
-          .createNativeQuery(insertHotSql)
+      NativeQueries.create(ctx.em(), insertHotSql)
           .setParameter(1, UuidByteArrayConverter.toBytes(id))
           .setParameter(2, jobType)
           .setParameter(3, priority)
@@ -690,8 +681,8 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
 
   private boolean lockOpenRetryBatch(UUID batchId) {
     List<?> parents =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT status FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK)
                 WHERE job_id = ?
@@ -707,8 +698,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         WHERE batch_id = ?
         """;
     List<?> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -722,8 +712,8 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
   private void pauseRetriedChildren(UUID batchId, List<UUID> ids) {
     // The reset already owns these child hot rows and has locked the parent and batch.
     List<?> parents =
-        ctx.em()
-            .createNativeQuery(
+        NativeQueries.create(
+                ctx.em(),
                 """
                 SELECT status FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK) WHERE job_id = ?
                 """)
@@ -752,7 +742,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         WHERE job_id IN (%s)
         """
             .formatted(String.join(", ", Collections.nCopies(childIds.size(), "?")));
-    var update = ctx.em().createNativeQuery(updateSql);
+    var update = NativeQueries.create(ctx.em(), updateSql);
     for (int i = 0; i < childIds.size(); i++) {
       update.setParameter(i + 1, childIds.get(i));
     }
@@ -765,8 +755,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         UPDATE scheduler_batch SET failed_items = CASE WHEN failed_items > ? THEN failed_items - ? ELSE 0 END
         WHERE batch_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, count)
         .setParameter(2, count)
         .setParameter(3, UuidByteArrayConverter.toBytes(batchId))
@@ -774,7 +763,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
   }
 
   private Query bindIds(String sql, List<UUID> ids) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < ids.size(); i++) {
       query.setParameter(i + 1, UuidByteArrayConverter.toBytes(ids.get(i)));
     }
@@ -840,7 +829,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     var query =
         ClaimFence.bind(
-                ctx.em().createNativeQuery(updateColdSql),
+                NativeQueries.create(ctx.em(), updateColdSql),
                 expectedClaimSeq,
                 totalAttempts == null ? 4 : 5)
             .setParameter(1, terminalError);
@@ -861,7 +850,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
         "DELETE FROM scheduler_job_queue WHERE job_id = ? AND status = ?"
             + (expectedClaimSeq == null ? "" : " AND claim_seq = ?");
     int hotDeleted =
-        ClaimFence.bind(ctx.em().createNativeQuery(deleteHotSql), expectedClaimSeq, 3)
+        ClaimFence.bind(NativeQueries.create(ctx.em(), deleteHotSql), expectedClaimSeq, 3)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .setParameter(2, expectedStatus.name())
             .executeUpdate();
@@ -901,8 +890,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           AND c.terminal_status IS NULL AND q.status = 'RUNNING'
         """;
     int coldUpdated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, resultJson)
             .setParameter(2, resultType)
             .setParameter(3, start != null ? Timestamp.from(start) : null)
@@ -939,8 +927,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           AND c.terminal_status IS NULL AND q.status = 'RUNNING'
         """;
     int coldUpdated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, start != null ? Timestamp.from(start) : null)
             .setParameter(2, end != null ? Timestamp.from(end) : null)
             .setParameter(3, durationMs)
@@ -958,8 +945,7 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
     // language=SQL Server
     String sql = "DELETE FROM scheduler_job_queue WHERE job_id = ? AND status = 'RUNNING'";
     int deleted =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(id))
             .executeUpdate();
     if (deleted == 0) {

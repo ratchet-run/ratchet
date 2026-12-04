@@ -37,6 +37,13 @@ module run.ratchet.store.core {
   exports run.ratchet.store.schema;
   exports run.ratchet.store.util;
 
+  exports run.ratchet.store.internal to
+      run.ratchet.store.sql,
+      run.ratchet.store.mysql,
+      run.ratchet.store.postgresql,
+      run.ratchet.store.oracle,
+      run.ratchet.store.sqlserver;
+
   // Store-implementor scaffolding (abstract context bases). Internal to the bundled store modules,
   // not a public extension point; keep the visibility qualified so it can change without a break.
   exports run.ratchet.store.context to

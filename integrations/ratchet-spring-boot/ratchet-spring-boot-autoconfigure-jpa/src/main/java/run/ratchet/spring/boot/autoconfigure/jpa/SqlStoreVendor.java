@@ -118,7 +118,13 @@ enum SqlStoreVendor {
   }
 
   Class<? extends JobStore> storeType() {
-    return SqlJobStore.class;
+    // The proxy interface is shared, but the selected dialect still requires its store artifact.
+    try {
+      Class.forName(providerClassName(), false, getDeclaringClass().getClassLoader());
+      return SqlJobStore.class;
+    } catch (ClassNotFoundException | LinkageError e) {
+      throw missingVendor("SQL dialect provider", e);
+    }
   }
 
   SchemaMigrationDialect migrationDialect() {
@@ -146,20 +152,20 @@ enum SqlStoreVendor {
     try {
       return supplier.get();
     } catch (LinkageError e) {
-      throw new IllegalStateException(
-          "Ratchet detected "
-              + name()
-              + " but its "
-              + capability
-              + " is unavailable. Add "
-              + artifactId()
-              + " to the application dependencies.",
-          e);
+      throw missingVendor(capability, e);
     }
   }
 
-  private String artifactId() {
-    return artifactId;
+  private IllegalStateException missingVendor(String capability, Throwable cause) {
+    return new IllegalStateException(
+        "Ratchet detected "
+            + name()
+            + " but its "
+            + capability
+            + " is unavailable. Add "
+            + artifactId
+            + " to the application dependencies.",
+        cause);
   }
 
   static final class PostgresqlVendor implements Vendor {

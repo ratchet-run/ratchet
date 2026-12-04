@@ -48,6 +48,21 @@ class NotifyPayloadCodecTest {
   }
 
   @Test
+  void acceptsWakeupFromOldProviderWhoseIdContainedATab() {
+    String wireId = ":u:006f006c00640009006f0077006e00650072";
+    String json =
+        """
+        {"v":2,"node":"%s","prio":"HIGH","target":"old"}
+        """
+            .formatted(wireId);
+
+    var received = codec.decode(json);
+    assertEquals(wireId, received.node().value());
+    assertEquals(JobPriority.HIGH, received.priority());
+    assertEquals("old", received.executionTarget());
+  }
+
+  @Test
   void roundTripPreservesExecutionTarget() {
     NodeIdentity node = new NodeIdentity("nodeA");
     String json = codec.encode(NotifyPayload.current(node, JobPriority.HIGH, "virtual"));

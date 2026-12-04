@@ -93,6 +93,7 @@ class SqlserverTagOperationsTest {
                 @Override
                 public Object invoke(Object proxy, Method method, Object[] args) {
                   return switch (method.getName()) {
+                    case "setHint" -> proxy;
                     case "setParameter" -> {
                       parameterCount = Math.max(parameterCount, ((Number) args[0]).intValue());
                       yield proxy;

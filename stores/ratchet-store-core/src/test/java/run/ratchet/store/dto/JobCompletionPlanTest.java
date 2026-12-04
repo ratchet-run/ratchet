@@ -96,6 +96,43 @@ class JobCompletionPlanTest {
         () -> transition(id, JobStatus.PENDING, JobStatus.RUNNING, JobExecutionType.SINGLE));
   }
 
+  @Test
+  void dependencyRejectsRecurringPendingTarget() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            transition(
+                UUID.randomUUID(),
+                JobStatus.PENDING,
+                JobStatus.PENDING,
+                JobExecutionType.RECURRING));
+  }
+
+  @Test
+  void dependencyRejectsRecurringWaitingTarget() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            transition(
+                UUID.randomUUID(),
+                JobStatus.WAITING,
+                JobStatus.WAITING,
+                JobExecutionType.RECURRING));
+  }
+
+  @Test
+  void dependencyAllowsWorkflowPromotionAndRecurringCancellationShape() {
+    UUID id = UUID.randomUUID();
+    assertDoesNotThrow(
+        () ->
+            transition(id, JobStatus.PENDING, JobStatus.PENDING, JobExecutionType.WORKFLOW_BRANCH));
+    assertDoesNotThrow(
+        () ->
+            transition(id, JobStatus.WAITING, JobStatus.WAITING, JobExecutionType.WORKFLOW_BRANCH));
+    assertDoesNotThrow(
+        () -> transition(id, JobStatus.PENDING, JobStatus.CANCELED, JobExecutionType.RECURRING));
+  }
+
   private JobCompletionPlan.DependencyTransition transition(
       UUID id, JobStatus expected, JobStatus target, JobExecutionType type) {
     return new JobCompletionPlan.DependencyTransition(id, expected, null, null, target, null, type);

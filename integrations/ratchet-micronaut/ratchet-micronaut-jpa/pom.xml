@@ -4,7 +4,7 @@
   <parent>
     <groupId>run.ratchet</groupId>
     <artifactId>ratchet-parent</artifactId>
-    <version>0.6.0-SNAPSHOT</version>
+    <version>0.6.2-SNAPSHOT</version>
     <relativePath>../../../pom.xml</relativePath>
   </parent>
   <artifactId>ratchet-micronaut-jpa</artifactId>
@@ -111,6 +111,13 @@
       <artifactId>mockito-core</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Testcontainers 2.0.5 uses Compress 1.28.0. The Micronaut 4 BOM selects 1.26.0. -->
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+      <version>1.28.0</version>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>testcontainers-junit-jupiter</artifactId>
@@ -191,6 +198,37 @@
             <arg>-Amicronaut.processing.module=ratchet-micronaut-jpa</arg>
           </compilerArgs>
         </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <excludedGroups>postgresql-boot</excludedGroups>
+            </configuration>
+          </execution>
+          <execution>
+            <id>postgresql-boot</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <groups>postgresql-boot</groups>
+              <!-- Boot the PostgreSQL deployment with its real service provider alone.
+                   Migration and native metadata tests keep the full test classpath. -->
+              <includes>
+                <include>**/RatchetJpaBootTest.java</include>
+              </includes>
+              <classpathDependencyExcludes>
+                <classpathDependencyExclude>run.ratchet:ratchet-store-mysql</classpathDependencyExclude>
+                <classpathDependencyExclude>run.ratchet:ratchet-store-oracle</classpathDependencyExclude>
+                <classpathDependencyExclude>run.ratchet:ratchet-store-sqlserver</classpathDependencyExclude>
+              </classpathDependencyExcludes>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

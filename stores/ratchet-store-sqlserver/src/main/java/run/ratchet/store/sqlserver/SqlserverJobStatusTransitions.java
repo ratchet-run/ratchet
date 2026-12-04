@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
@@ -45,8 +46,7 @@ final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.S
     return ctx.timedStoreOperation(
             "pickup_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, nodeId)
                     .setParameter(2, UuidByteArrayConverter.toBytes(id))
                     .executeUpdate(),
@@ -79,8 +79,7 @@ final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.S
           WHERE job_id = ? AND status = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, expected.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .setParameter(3, expected.name())
@@ -108,8 +107,7 @@ final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.S
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, target.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();
@@ -130,8 +128,7 @@ final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.S
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       List<?> results =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
               .getResultList();
       if (results.isEmpty()) {
@@ -147,8 +144,7 @@ final class SqlserverJobStatusTransitions implements SqlJobLifecycleOperations.S
           WHERE job_id = ? AND status = 'PAUSED'
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(updateSql)
+          NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, target.name())
               .setParameter(2, UuidByteArrayConverter.toBytes(id))
               .executeUpdate();

@@ -26,6 +26,7 @@ import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionOutcome;
 import run.ratchet.store.entity.PartitionSetEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.PartitionStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
@@ -57,7 +58,7 @@ final class SqlserverPartitionOperations implements PartitionStore {
   }
 
   private Query query(String sql, Object... values) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < values.length; i++) query.setParameter(i + 1, values[i]);
     return query;
   }

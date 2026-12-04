@@ -32,6 +32,7 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
@@ -123,13 +124,13 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
       }
       String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "q");
       Query selectQuery =
-          ctx.em()
-              .createNativeQuery(
-                  buildHydratedQueueSelectSql(
-                      SqlserverJobRowMapper.hydrationSelect(),
-                      "q.job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')",
-                      tagSql,
-                      "q.scheduled_time"));
+          NativeQueries.create(
+              ctx.em(),
+              buildHydratedQueueSelectSql(
+                  SqlserverJobRowMapper.hydrationSelect(),
+                  "q.job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')",
+                  tagSql,
+                  "q.scheduled_time"));
       int parameter = 1;
       parameter = JobClaimSqlSupport.bindTagFilter(selectQuery, tagFilter, parameter);
       selectQuery.setParameter(parameter, limit);
@@ -194,14 +195,14 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
       // index. Without the cast, even an unboosted claim scans and U-locks every pending job of
       // the type until commit.
       Query selectQuery =
-          ctx.em()
-              .createNativeQuery(
-                  buildQueueSelectSql(
-                      CLAIM_SELECT_COLUMNS,
-                      "job_type = CAST(? AS VARCHAR(8000))",
-                      executionTargetSql,
-                      tagSql,
-                      "scheduled_time"));
+          NativeQueries.create(
+              ctx.em(),
+              buildQueueSelectSql(
+                  CLAIM_SELECT_COLUMNS,
+                  "job_type = CAST(? AS VARCHAR(8000))",
+                  executionTargetSql,
+                  tagSql,
+                  "scheduled_time"));
       int parameter = 1;
       selectQuery.setParameter(parameter++, jobType.name());
       parameter =
@@ -229,7 +230,7 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
   // due check and boost age use the database clock, like the unboosted claim's SYSUTCDATETIME().
   private Instant databaseNow() {
     return RowValues.instantOrNull(
-        ctx.em().createNativeQuery("SELECT SYSUTCDATETIME()").getSingleResult());
+        NativeQueries.create(ctx.em(), "SELECT SYSUTCDATETIME()").getSingleResult());
   }
 
   private List<JobEntity> claimBoostedHydrated(int limit, String nodeId, NodeTagFilter tags) {
@@ -252,7 +253,7 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
         WHERE q.job_id IN (%s)
         """
             .formatted(SqlserverJobRowMapper.hydrationSelect(), placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int p = 1;
     for (UUID id : ids) query.setParameter(p++, UuidByteArrayConverter.toBytes(id));
     @SuppressWarnings("unchecked")
@@ -331,7 +332,7 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
         WHERE q.job_id IN (%s) AND q.status = 'PENDING'
         """
             .formatted(placeholders);
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     Timestamp nowTs = Timestamp.from(now);
     int p = 1;
     query.setParameter(p++, nodeId);
