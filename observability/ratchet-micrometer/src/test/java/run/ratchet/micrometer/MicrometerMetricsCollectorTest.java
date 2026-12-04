@@ -441,6 +441,27 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void storeOperationKeepsKnownRetryOutcomesDistinct() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);
+
+    for (String outcome : new String[] {"updated", "miss", "transient_failure", "custom"}) {
+      collector.storeOperation("mysql", "increment_retry_attempt", outcome, 1_000L);
+    }
+
+    for (String outcome : new String[] {"updated", "miss", "transient_failure", "OTHER"}) {
+      assertEquals(
+          1L,
+          registry
+              .get("ratchet.store.operation")
+              .tags("store", "mysql", "operation", "increment_retry_attempt", "outcome", outcome)
+              .timer()
+              .count());
+    }
+    assertNull(registry.find("ratchet.store.operation").tag("outcome", "custom").timer());
+  }
+
+  @Test
   void stringTagsCollapseUnknownValuesByDefault() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

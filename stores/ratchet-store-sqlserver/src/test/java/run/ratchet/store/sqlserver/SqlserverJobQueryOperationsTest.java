@@ -142,7 +142,7 @@ class SqlserverJobQueryOperationsTest {
                 return List.of();
               }
               return switch (method.getName()) {
-                case "setParameter", "setFirstResult", "setMaxResults" -> proxy;
+                case "setHint", "setParameter", "setFirstResult", "setMaxResults" -> proxy;
                 default -> throw new UnsupportedOperationException(method.getName());
               };
             });

@@ -222,7 +222,7 @@ class InMemoryCoreContractsTest {
   @Test
   void cancelByTagLeavesRecurringRowsActive() {
     Instant due = Instant.parse("2020-01-01T09:00:00Z");
-    var recurring = pendingJob(JobExecutionType.RECURRING, due, JobPriority.HIGH);
+    var recurring = memory.seedRecurringMaster(due, JobPriority.HIGH);
     var single = pendingJob(JobExecutionType.SINGLE, due, JobPriority.NORMAL);
     memory.insertTags(recurring.getId(), List.of("run"));
     memory.insertTags(single.getId(), List.of("run"));

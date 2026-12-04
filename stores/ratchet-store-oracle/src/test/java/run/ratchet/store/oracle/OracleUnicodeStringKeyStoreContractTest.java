@@ -15,9 +15,17 @@
  */
 package run.ratchet.store.oracle;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
@@ -25,6 +33,40 @@ import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
 class OracleUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeyStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
+
+  @Test
+  void startupRejectsAnUnsupportedDatabaseCharacterSet() throws SQLException {
+    // Shadow the public dictionary synonym in the isolated fixture schema.
+    try (var c = fixture.openConnection();
+        var statement = c.createStatement()) {
+      statement.execute(
+          "CREATE TABLE nls_database_parameters AS SELECT 'NLS_CHARACTERSET' parameter, 'WE8MSWIN1252' value FROM dual");
+      try {
+        var failure =
+            assertThrows(SchemaMigrationException.class, () -> store().validateStoredKeys());
+        assertTrue(failure.getMessage().contains("require AL32UTF8"));
+        assertTrue(failure.getMessage().contains("WE8MSWIN1252"));
+      } finally {
+        statement.execute("DROP TABLE nls_database_parameters PURGE");
+      }
+    }
+  }
+
+  @Test
+  void bindsFullWidthUnicodeNodeIdsAndLockNames() {
+    String node = "界".repeat(64);
+    String other = "🚀".repeat(32);
+    String lock = "鎖".repeat(128);
+    var ttl = Duration.ofMinutes(1);
+    store().upsertHeartbeat(node, Instant.now());
+    store().upsertHeartbeat(other, Instant.now());
+    assertEquals(node, store().findNodeById(node).orElseThrow().getId());
+    assertEquals(other, store().findNodeById(other).orElseThrow().getId());
+    assertTrue(lockStore().tryLock(lock, ttl, node));
+    assertFalse(lockStore().tryLock(lock, ttl, other));
+    lockStore().unlock(lock, node);
+    assertTrue(lockStore().tryLock(lock, ttl, other));
+  }
 
   @Test
   void checksLegacyKeysBeforeStartup() {

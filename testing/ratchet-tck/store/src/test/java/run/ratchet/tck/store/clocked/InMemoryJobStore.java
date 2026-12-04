@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.Nullable;
@@ -148,6 +149,19 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized JobEntity create(JobEntity job) {
+    JobWriteSupport.requireOrdinaryJob(job);
+    return insertNewJob(job);
+  }
+
+  synchronized JobEntity seedRecurringMaster(Instant scheduledTime, JobPriority priority) {
+    var job = new JobEntity();
+    job.setJobType(JobExecutionType.RECURRING);
+    job.setScheduledTime(scheduledTime);
+    job.setPriority(priority);
+    return insertNewJob(job);
+  }
+
+  private JobEntity insertNewJob(JobEntity job) {
     JobWriteSupport.assignIdIfMissing(job);
     if (jobs.containsKey(job.getId()))
       throw new IllegalStateException("Duplicate job id " + job.getId());
@@ -299,7 +313,8 @@ public class InMemoryJobStore implements JobStore {
     if (expected.isTerminal()) throw new IllegalArgumentException("Expected status must be live");
     JobEntity job = jobs.get(id);
     if (job == null || job.getStatus() != expected) return false;
-    setStatus(job, newStatus, error);
+    setStatus(
+        job, newStatus, error == null && !newStatus.isTerminal() ? job.getLastError() : error);
     return true;
   }
 
@@ -1231,6 +1246,7 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized void bulkInsert(List<JobEntity> batch) {
+    batch.forEach(JobWriteSupport::requireOrdinaryJob);
     var ids = new LinkedHashSet<UUID>();
     var iks = new LinkedHashSet<String>();
     var bks = new LinkedHashSet<String>();
@@ -1266,7 +1282,7 @@ public class InMemoryJobStore implements JobStore {
     if (status == JobStatus.CANCELED) cancelJob(id);
     else if (status == JobStatus.FAILED) markJobFailedTerminal(id, error, 0, null);
     else if (status == JobStatus.SUCCEEDED) markJobSucceededMinimal(id, null, null, null, null);
-    else setStatus(job, status, error);
+    else setStatus(job, status, error == null ? job.getLastError() : error);
   }
 
   @Override

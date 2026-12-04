@@ -142,6 +142,7 @@ class OracleJobRowVersionTest {
                         new Class<?>[] {Query.class},
                         (query, queryMethod, parameters) -> {
                           return switch (queryMethod.getName()) {
+                            case "setHint" -> query;
                             case "setParameter" -> {
                               if (statement == 2 && Integer.valueOf(8).equals(parameters[0])) {
                                 assertEquals(3, parameters[1]);
