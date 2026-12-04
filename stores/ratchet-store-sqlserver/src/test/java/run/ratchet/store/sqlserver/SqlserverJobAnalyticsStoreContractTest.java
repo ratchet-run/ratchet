@@ -22,11 +22,16 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
+import run.ratchet.tck.store.AbstractSqlJobAnalyticsStoreContract;
 
-class SqlserverJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContract {
+class SqlserverJobAnalyticsStoreContractTest extends AbstractSqlJobAnalyticsStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void readyCountUsesInclusiveMicrosecondCutoffs() {
+    assertInclusiveReadyCutoffs();
+  }
 
   @Override
   public JobStore store() {

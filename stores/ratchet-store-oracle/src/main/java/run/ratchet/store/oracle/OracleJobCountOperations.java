@@ -96,21 +96,11 @@ final class OracleJobCountOperations {
   }
 
   long countStuckJobs(Instant stuckThreshold) {
-    return countRunningJobsPickedBefore(stuckThreshold);
+    return ctx.countRunningJobsPickedBefore(stuckThreshold);
   }
 
   long countLongRunningJobs(Instant threshold) {
-    return countRunningJobsPickedBefore(threshold);
-  }
-
-  private long countRunningJobsPickedBefore(Instant threshold) {
-    // language=Oracle
-    String sql =
-        """
-        SELECT COUNT(*) FROM scheduler_job_queue
-        WHERE status = 'RUNNING' AND picked_at < ?
-        """;
-    return ctx.countByNative(sql, OracleTimestamps.microTimestamp(threshold));
+    return ctx.countRunningJobsPickedBefore(threshold);
   }
 
   long countPendingBatchChildren() {

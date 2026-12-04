@@ -56,7 +56,7 @@ public enum ConformanceLevel {
           + " optional contracts apply only to stores advertising the matching capability: audit,"
           + " recurring scheduling, batch orchestration, workflow conditions, query, analytics,"
           + " signal delivery, per-job state, durable terminal events, and transactional"
-          + " completion.",
+          + " completion. SQL analytics cutoffs apply only to SQL adapters.",
       List.of(
           "AbstractJobRetryStoreContract",
           "AbstractJobPauseStoreContract",
@@ -70,6 +70,7 @@ public enum ConformanceLevel {
           "AbstractWorkflowConditionStoreContract",
           "AbstractJobQueryStoreContract",
           "AbstractJobAnalyticsStoreContract",
+          "AbstractSqlJobAnalyticsStoreContract",
           "AbstractSignalStoreContract",
           "AbstractJobStateStoreContract",
           "AbstractEventOutboxStoreContract",

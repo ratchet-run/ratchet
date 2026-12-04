@@ -17,6 +17,9 @@ package run.ratchet.store.context;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.FlushModeType;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.internal.NativeQueries;
 
@@ -67,6 +70,18 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
     } catch (RuntimeException e) {
       throw translateTransientStoreException("count by native SQL", e);
     }
+  }
+
+  /** Counts running jobs whose stored microsecond pickup time precedes the cutoff. */
+  public long countRunningJobsPickedBefore(Instant threshold) {
+    Instant floor = threshold == null ? null : threshold.truncatedTo(ChronoUnit.MICROS);
+    // For a fractional cutoff, the floored microsecond itself is strictly before the cutoff.
+    // An inclusive range avoids rounding up to a value outside the database timestamp range.
+    String sql =
+        floor == null || floor.equals(threshold)
+            ? "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = 'RUNNING' AND picked_at < ?"
+            : "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = 'RUNNING' AND picked_at <= ?";
+    return countByNative(sql, floor == null ? null : Timestamp.from(floor));
   }
 
   /**

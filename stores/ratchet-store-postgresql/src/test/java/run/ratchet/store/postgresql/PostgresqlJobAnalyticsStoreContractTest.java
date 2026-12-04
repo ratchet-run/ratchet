@@ -24,9 +24,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
+import run.ratchet.tck.store.AbstractSqlJobAnalyticsStoreContract;
 
-class PostgresqlJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContract {
+class PostgresqlJobAnalyticsStoreContractTest extends AbstractSqlJobAnalyticsStoreContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
 

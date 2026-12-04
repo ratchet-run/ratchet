@@ -17,9 +17,9 @@ package run.ratchet.store.oracle;
 
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
+import run.ratchet.tck.store.AbstractSqlJobAnalyticsStoreContract;
 
-class OracleJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContract {
+class OracleJobAnalyticsStoreContractTest extends AbstractSqlJobAnalyticsStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
 

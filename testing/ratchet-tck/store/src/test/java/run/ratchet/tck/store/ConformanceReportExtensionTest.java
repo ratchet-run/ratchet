@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -121,7 +122,43 @@ class ConformanceReportExtensionTest {
   @Test
   void bundledSqlReportKeepsInheritedCasesWithTheirDeclaringContract(@TempDir Path dir)
       throws Exception {
-    Path report = dir.resolve("report.md");
+    String result =
+        reportFor(
+            dir.resolve("report.md"),
+            AbstractBundledSqlSchemaContract.class,
+            AbstractSchemaConformanceContract.class.getDeclaredMethod("allRequiredTablesPresent"),
+            AbstractBundledSqlSchemaContract.class.getDeclaredMethod(
+                "schedulerKeyColumnsMatchKeyRules"));
+    assertTrue(result.contains("| `AbstractSchemaConformanceContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+    assertTrue(result.contains("| `AbstractBundledSqlSchemaContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+  }
+
+  @Test
+  void analyticsReportKeepsSqlCutoffsSeparateFromGeneralAnalytics(@TempDir Path dir)
+      throws Exception {
+    var general =
+        AbstractJobAnalyticsStoreContract.class.getDeclaredMethod(
+            "countJobsByStatuses_returnsGroupedStatusCounts");
+    var cutoff =
+        AbstractSqlJobAnalyticsStoreContract.class.getDeclaredMethod(
+            "pickupCountsUseStrictMicrosecondCutoffs");
+
+    String sql =
+        reportFor(
+            dir.resolve("sql.md"), AbstractSqlJobAnalyticsStoreContract.class, general, cutoff);
+    assertTrue(sql.contains("| `AbstractJobAnalyticsStoreContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+    assertTrue(sql.contains("| `AbstractSqlJobAnalyticsStoreContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+
+    String generalOnly =
+        reportFor(dir.resolve("general.md"), AbstractJobAnalyticsStoreContract.class, general);
+    assertTrue(
+        generalOnly.contains("| `AbstractJobAnalyticsStoreContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+    assertTrue(
+        generalOnly.contains("| `AbstractSqlJobAnalyticsStoreContract` | — | — | — | — | ⚪ N/A |"));
+  }
+
+  private static String reportFor(Path report, Class<?> fixture, Method... methods)
+      throws Exception {
     var extension =
         new ConformanceReportExtension() {
           @Override
@@ -130,22 +167,14 @@ class ConformanceReportExtensionTest {
           }
         };
     extension.testPlanExecutionStarted(null);
-    for (var method :
-        List.of(
-            AbstractSchemaConformanceContract.class.getDeclaredMethod("allRequiredTablesPresent"),
-            AbstractBundledSqlSchemaContract.class.getDeclaredMethod(
-                "schedulerKeyColumnsMatchKeyRules"))) {
+    for (Method method : methods) {
       var test = mock(TestIdentifier.class);
       when(test.isTest()).thenReturn(true);
-      when(test.getSource())
-          .thenReturn(
-              Optional.of(MethodSource.from(AbstractBundledSqlSchemaContract.class, method)));
+      when(test.getSource()).thenReturn(Optional.of(MethodSource.from(fixture, method)));
       extension.executionFinished(test, TestExecutionResult.successful());
     }
     extension.testPlanExecutionFinished(null);
-    String result = Files.readString(report);
-    assertTrue(result.contains("| `AbstractSchemaConformanceContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
-    assertTrue(result.contains("| `AbstractBundledSqlSchemaContract` | 1 | 1 | 0 | 0 | ✓ PASS |"));
+    return Files.readString(report);
   }
 
   @Test

@@ -23,9 +23,9 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAnalyticsStoreContract;
+import run.ratchet.tck.store.AbstractSqlJobAnalyticsStoreContract;
 
-class MysqlJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContract {
+class MysqlJobAnalyticsStoreContractTest extends AbstractSqlJobAnalyticsStoreContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
@@ -66,6 +66,11 @@ class MysqlJobAnalyticsStoreContractTest extends AbstractJobAnalyticsStoreContra
               () -> assertEquals(1.0 / 3.0, zeroPrecisionRate, 1e-12, "zero session precision"),
               () -> assertEquals(0.0, analyticsStore().getRetryRateStats(now.plusSeconds(60))));
         });
+  }
+
+  @Test
+  void readyCountUsesInclusiveMicrosecondCutoffs() {
+    assertInclusiveReadyCutoffs();
   }
 
   @Override
