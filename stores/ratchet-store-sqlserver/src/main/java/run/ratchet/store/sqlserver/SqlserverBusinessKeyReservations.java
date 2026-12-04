@@ -27,6 +27,7 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.StatusClassifier;
@@ -89,8 +90,7 @@ final class SqlserverBusinessKeyReservations {
           """;
       Number inserted =
           (Number)
-              ctx.em()
-                  .createNativeQuery(sql)
+              NativeQueries.create(ctx.em(), sql)
                   .setParameter(1, businessKey)
                   .setParameter(2, UuidByteArrayConverter.toBytes(ownerJobId))
                   .setParameter(3, ownerTable)
@@ -112,8 +112,7 @@ final class SqlserverBusinessKeyReservations {
             (business_key, owner_job_id, owner_table, reserved_at)
           VALUES (?, ?, ?, SYSUTCDATETIME())
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, businessKey)
           .setParameter(2, UuidByteArrayConverter.toBytes(ownerJobId))
           .setParameter(3, ownerTable)
@@ -135,8 +134,7 @@ final class SqlserverBusinessKeyReservations {
     try {
       // language=SQL Server
       String sql = "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id = ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(ownerJobId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -151,13 +149,13 @@ final class SqlserverBusinessKeyReservations {
           ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       Query query =
-          ctx.em()
-              .createNativeQuery(
-                  """
+          NativeQueries.create(
+              ctx.em(),
+              """
                   SELECT owner_job_id FROM scheduler_business_key_reservation
                   WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
                   """
-                      .formatted(placeholders));
+                  .formatted(placeholders));
       int parameter = 1;
       for (UUID id : chunk) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
@@ -193,7 +191,7 @@ final class SqlserverBusinessKeyReservations {
           WHERE r.owner_job_id IN (%s)
           """
               .formatted(placeholders);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID ownerJobId : ownerJobIds) {
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(ownerJobId));
@@ -233,8 +231,7 @@ final class SqlserverBusinessKeyReservations {
       String selectSql = "SELECT business_key, job_type FROM scheduler_job WHERE job_id = ?";
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(ownerJobId))
               .getResultList();
       if (rows.isEmpty()) {
@@ -258,8 +255,7 @@ final class SqlserverBusinessKeyReservations {
         SET held_until = ?, held_by_node = ?, held_claim_seq = ?
         WHERE owner_job_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(until))
         .setParameter(2, nodeId)
         .setParameter(3, claimSeq)
@@ -280,8 +276,7 @@ final class SqlserverBusinessKeyReservations {
                 WHERE owner_job_id = ? AND held_claim_seq = ? AND held_until IS NOT NULL
                 """;
             List<?> keys =
-                ctx.em()
-                    .createNativeQuery(selectSql)
+                NativeQueries.create(ctx.em(), selectSql)
                     .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
                     .setParameter(2, claimSeq)
                     .getResultList();
@@ -290,8 +285,7 @@ final class SqlserverBusinessKeyReservations {
             }
             String deleteSql =
                 DELETE_HOLD_BY_KEY + " AND r.owner_job_id = ? AND r.held_claim_seq = ?";
-            return ctx.em()
-                    .createNativeQuery(deleteSql)
+            return NativeQueries.create(ctx.em(), deleteSql)
                     .setParameter(1, keys.get(0))
                     .setParameter(2, UuidByteArrayConverter.toBytes(jobId))
                     .setParameter(3, claimSeq)
@@ -320,14 +314,14 @@ final class SqlserverBusinessKeyReservations {
                       + String.join(",", Collections.nCopies(chunk.size(), "?"))
                       + ")";
               Query select =
-                  ctx.em()
-                      .createNativeQuery(
-                          """
+                  NativeQueries.create(
+                      ctx.em(),
+                      """
                           SELECT business_key, owner_job_id, held_claim_seq
                           FROM scheduler_business_key_reservation
                           WHERE %s
                           """
-                              .formatted(predicate));
+                          .formatted(predicate));
               for (int i = 0; i < chunk.size(); i++) {
                 select.setParameter(i + 1, chunk.get(i));
               }
@@ -336,8 +330,8 @@ final class SqlserverBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 Query delete =
-                    ctx.em()
-                        .createNativeQuery(
+                    NativeQueries.create(
+                            ctx.em(),
                             DELETE_HOLD_BY_KEY
                                 + " AND r.owner_job_id = ? AND r.held_claim_seq = ? AND "
                                 + predicate)
@@ -386,8 +380,7 @@ final class SqlserverBusinessKeyReservations {
             for (int page = 0; page < EXPIRED_HOLD_PAGES && deleted < limit; page++) {
               int size = limit - deleted;
               List<?> keys =
-                  ctx.em()
-                      .createNativeQuery(selectSql)
+                  NativeQueries.create(ctx.em(), selectSql)
                       .setParameter(1, Timestamp.from(now))
                       .setParameter(2, skipped)
                       .setParameter(3, size)
@@ -401,8 +394,7 @@ final class SqlserverBusinessKeyReservations {
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
                 pageDeleted +=
-                    ctx.em()
-                        .createNativeQuery(deleteSql)
+                    NativeQueries.create(ctx.em(), deleteSql)
                         .setParameter(1, key)
                         .setParameter(
                             2, UuidByteArrayConverter.toBytes(locked.get(key).ownerJobId()))
@@ -447,7 +439,7 @@ final class SqlserverBusinessKeyReservations {
           WHERE r.business_key IN (%s) AND %s
           """
               .formatted(placeholders, predicate);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (Object key : chunk) {
         query.setParameter(parameter++, ((Object[]) key)[0]);

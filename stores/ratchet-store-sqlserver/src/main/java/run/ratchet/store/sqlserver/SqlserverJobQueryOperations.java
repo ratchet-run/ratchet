@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -35,8 +37,12 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.query.internal.SqlserverPropertyFilter;
+import run.ratchet.store.query.internal.SqlserverPropertyValue;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -53,7 +59,7 @@ import run.ratchet.store.util.RowValues;
  * same result set. See MySQL counterpart for column-mapping details; the SQL Server projection is
  * identical in structure.
  */
-final class SqlserverJobQueryOperations {
+final class SqlserverJobQueryOperations implements SqlOperations.Queries {
 
   /*
    * Keep this builder dialect-local. It mirrors the MySQL builder in shape, but the common-looking
@@ -135,6 +141,7 @@ final class SqlserverJobQueryOperations {
       NULL,
       NULL,
       0,
+      NULL,
       NULL\
       """;
 
@@ -149,9 +156,9 @@ final class SqlserverJobQueryOperations {
   private static final int POS_JOB_ID = 1;
   private static final int POS_PRIORITY = 3;
   private static final int POS_CREATED_AT = 21;
-  private static final int POS_TERMINAL_STATUS = 56;
-  private static final int POS_Q_SCHEDULED_TIME = 57;
-  private static final int POS_Q_UPDATED_AT = 58;
+  private static final int POS_TERMINAL_STATUS = SqlserverJobRowMapper.HYDRATION_COL_COUNT + 1;
+  private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
+  private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
 
   private final SqlserverStoreContext ctx;
   private final SqlserverTagOperations tags;
@@ -297,7 +304,8 @@ final class SqlserverJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
+  @Override
+  public List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
     try {
       List<Object> params = new ArrayList<>();
       String where = buildWhere(filter, params);
@@ -318,7 +326,7 @@ final class SqlserverJobQueryOperations {
               + eligibility
               + buildOrderBy(filter)
               + limitOffsetClause(Math.min(limit, MAX_RESULT_LIMIT), 0);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(SqlserverJobRowMapper::uuidOrNull).toList();
@@ -328,9 +336,9 @@ final class SqlserverJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
-    int safeLimit = Math.min(limit, MAX_RESULT_LIMIT);
+    int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
     // A valid cursor uses keyset pagination, so offset applies only without a usable cursor.
     int effectiveOffset = cursor != null ? 0 : offset;
@@ -351,7 +359,7 @@ final class SqlserverJobQueryOperations {
     }
 
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -375,7 +383,7 @@ final class SqlserverJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     boolean archive = useArchive(filter);
     List<Object> params = new ArrayList<>();
     String sql;
@@ -394,7 +402,7 @@ final class SqlserverJobQueryOperations {
       sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
     }
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {
@@ -652,17 +660,12 @@ final class SqlserverJobQueryOperations {
     if (propertyFilters == null || propertyFilters.isEmpty()) {
       return;
     }
-    // One EXISTS per key (AND across keys); IN over the allowed values, served by the
-    // (property_key, value) index on scheduler_job_properties.
     for (Map.Entry<String, Set<String>> entry : propertyFilters.entrySet()) {
       and(
           where,
-          "EXISTS (SELECT 1 FROM scheduler_job_properties p"
-              + " WHERE p.job_id = c.job_id AND p.property_key = ? AND p.value IN ("
-              + placeholders(entry.getValue().size())
-              + "))");
+          "c.job_id IN (" + SqlserverPropertyFilter.matchingJobIds(entry.getValue().size()) + ")");
+      params.addAll(entry.getValue().stream().map(SqlserverPropertyValue::parameter).toList());
       params.add(entry.getKey());
-      params.addAll(entry.getValue());
     }
   }
 

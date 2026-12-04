@@ -172,6 +172,7 @@ class OracleNodeLockOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
+                case "setHint" -> proxy;
                 case "setParameter" -> {
                   if (parameters != null) {
                     parameters.add(args[1]);
@@ -193,7 +194,7 @@ class OracleNodeLockOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
-                case "setParameter" -> proxy;
+                case "setHint", "setParameter" -> proxy;
                 case "getResultList" -> rows;
                 default -> throw new UnsupportedOperationException(method.getName());
               };

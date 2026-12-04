@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.postgresql;
 
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobCrudStoreContract;
@@ -22,6 +23,11 @@ import run.ratchet.tck.store.AbstractJobCrudStoreContract;
 class PostgresqlJobCrudStoreContractTest extends AbstractJobCrudStoreContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @Test
+  void createRollsBackOnTransientTimestampReadFailure() {
+    assertCreateRollsBackOnTransientTimestampReadFailure(fixture);
+  }
 
   @Override
   public JobStore store() {

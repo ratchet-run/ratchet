@@ -65,11 +65,18 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          cache: 'maven'
+
+      - name: Restore shared Maven repository
+        if: needs.changes.outputs.code != 'false'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          restore-keys: m2-shared-
 
       - name: Initialize CodeQL
         if: needs.changes.outputs.code != 'false'
-        uses: github/codeql-action/init@v4.39.4
+        uses: github/codeql-action/init@v4.39.5
         with:
           languages: java-kotlin
           queries: security-extended,security-and-quality
@@ -80,7 +87,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: needs.changes.outputs.code != 'false'
-        uses: github/codeql-action/analyze@v4.39.4
+        uses: github/codeql-action/analyze@v4.39.5
         with:
           category: "/language:java-kotlin"
           upload: failure-only

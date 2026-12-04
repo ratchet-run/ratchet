@@ -26,6 +26,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.util.RowValues;
@@ -74,8 +75,7 @@ final class OracleSignalOperations implements SignalStore {
               + limit
               + " ROWS ONLY";
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, OracleTimestamps.microTimestamp(now))
               .getResultList();
 
@@ -198,8 +198,7 @@ final class OracleSignalOperations implements SignalStore {
             + "WHERE "
             + selectorPredicate
             + " AND status = 'WAITING'";
-    return ctx.em()
-        .createNativeQuery(sql)
+    return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, payload)
         .setParameter(2, payloadType)
         .setParameter(3, outcome)
@@ -224,7 +223,7 @@ final class OracleSignalOperations implements SignalStore {
               + " FROM scheduler_job c LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id"
               + " WHERE q.signal_delivery_id = ?";
       List<Object[]> rows =
-          ctx.em().createNativeQuery(sql).setParameter(1, deliveryId).getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, deliveryId).getResultList();
       return OracleJobRowMapper.hydrateRows(rows);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs by signal delivery id", e);

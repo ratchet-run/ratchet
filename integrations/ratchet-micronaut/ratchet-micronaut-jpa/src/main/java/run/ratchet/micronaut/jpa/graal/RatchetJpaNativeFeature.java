@@ -28,12 +28,8 @@ import run.ratchet.store.schema.RatchetJpaModel;
 /** Presence-guarded SQL store, persistence model and Hibernate XML mapping metadata. */
 public final class RatchetJpaNativeFeature implements Feature {
   record Store(String vendor, String title) {
-    String interfaceName() {
-      return "run.ratchet.store." + vendor + "." + title + "JobStore";
-    }
-
-    String implementationName() {
-      return interfaceName() + "Impl";
+    String providerName() {
+      return "run.ratchet.store." + vendor + "." + title + "SqlDialectProvider";
     }
 
     String adapterName() {
@@ -70,11 +66,12 @@ public final class RatchetJpaNativeFeature implements Feature {
         access, getClass().getModule(), name -> name.equals("META-INF/orm.xml"));
     int stores = 0;
     for (Store store : STORES) {
-      Class<?> composite = access.findClassByName(store.interfaceName());
-      if (composite == null) continue;
+      if (NativeImageSupport.registerType(access, store.providerName()) == null) continue;
+      Class<?> composite = access.findClassByName("run.ratchet.store.sql.api.SqlJobStore");
       stores++;
       NativeImageSupport.registerType(access, store.adapterName());
-      Class<?> implementation = NativeImageSupport.registerType(access, store.implementationName());
+      Class<?> implementation =
+          NativeImageSupport.registerType(access, "run.ratchet.store.sql.api.SqlJobStoreImpl");
       if (implementation != null) registerInterfaces(implementation);
       registerInterfaces(composite);
       // RatchetTransactionalStoreProxy.createProxy passes {compositeType}, not its parents.
@@ -89,6 +86,10 @@ public final class RatchetJpaNativeFeature implements Feature {
       if (store.vendor().equals("oracle")) registerOracleLobs(access);
     }
     if (stores > 0) {
+      NativeImageSupport.registerResources(
+          access,
+          getClass().getModule(),
+          name -> name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"));
       // Every entry, not only the store JARs' own: ratchet.schema.migration-prefix may point at
       // a folder the application ships, as Quarkus and Spring Boot already allow.
       NativeImageSupport.registerResources(

@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import jakarta.transaction.TransactionSynchronizationRegistry;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
@@ -92,8 +93,10 @@ import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobSignalTimedOutEvent;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.SignalTimeoutException;
 import run.ratchet.api.internal.ExecutorProviderClosedException;
+import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.ri.core.internal.PostExecutionHandler.TerminalTimeoutTransition;
 import run.ratchet.ri.payload.JobPayloadFactory;
@@ -102,6 +105,7 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -733,7 +737,7 @@ class JobTimeoutHandlerTest {
           flushThread.set(Thread.currentThread());
           assertTrue(handler.isWatchdogCancelled(JOB_ID));
         });
-    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(jobWithMaxRetries(3)));
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(jobWithMaxRetries(3, 7L)));
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), eq(7L)))
         .thenReturn(true);
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0))
@@ -965,7 +969,7 @@ class JobTimeoutHandlerTest {
   @Test
   void cooperativeTimeoutUsesHardTimeoutRetryTransition() {
     handler = handlerWithGrace(3L);
-    JobEntity job = jobWithMaxRetries(3);
+    JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(7L)))
@@ -982,7 +986,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void missedChargeReturnsWriteMissedWithoutReRead() {
-    JobEntity job = jobWithMaxRetries(3);
+    JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
     JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
@@ -999,9 +1003,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void cooperativeTimeoutRejectedIncrementDoesNotScheduleOrPublish() {
-    JobEntity job = jobWithMaxRetries(3);
-    job.setClaimSeq(8L);
-    job.setPickedBy("node-2");
+    JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
     JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
@@ -1596,8 +1598,8 @@ class JobTimeoutHandlerTest {
   }
 
   private void assertCancelAfterFailedTimeoutWrite(boolean rescheduleReached) {
-    JobEntity first = jobWithMaxRetries(3);
-    JobEntity canceled = jobWithMaxRetries(3);
+    JobEntity first = jobWithMaxRetries(3, 7L);
+    JobEntity canceled = jobWithMaxRetries(3, 7L);
     canceled.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(first), Optional.of(canceled));
     if (rescheduleReached) {
@@ -1656,11 +1658,11 @@ class JobTimeoutHandlerTest {
 
   @Test
   void laterMissedRescheduleDoesNotAttributeAnotherClaimsCancel() {
-    JobEntity first = jobWithMaxRetries(3);
-    // The first try's reschedule committed before it threw, and a newer claim now runs the job.
-    JobEntity reclaimed = jobWithMaxRetries(3);
-    reclaimed.setAttempts(1);
-    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(first), Optional.of(reclaimed));
+    JobEntity first = jobWithMaxRetries(3, 7L);
+    // The second read still sees claim 7. Another claim takes over before the fenced write.
+    JobEntity retry = jobWithMaxRetries(3, 7L);
+    retry.setAttempts(1);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(first), Optional.of(retry));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(1), eq(7L)))
         .thenThrow(new IllegalStateException("committed then threw"))
@@ -1713,8 +1715,8 @@ class JobTimeoutHandlerTest {
   }
 
   private void assertRetriedHardTimeout(boolean claimEnded) {
-    JobEntity first = jobWithMaxRetries(3);
-    JobEntity retry = jobWithMaxRetries(3);
+    JobEntity first = jobWithMaxRetries(3, 7L);
+    JobEntity retry = jobWithMaxRetries(3, 7L);
     retry.setAttempts(1);
     if (claimEnded) retry.setStatus(JobStatus.PENDING);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(first), Optional.of(retry));
@@ -1950,30 +1952,243 @@ class JobTimeoutHandlerTest {
     verify(eventPublisher, never()).publish(any());
   }
 
+  private JobTimeoutHandler timeoutHandlerWithPolicy(RetryPolicy policy, Instant now) {
+    return new JobTimeoutHandler(
+        null,
+        jobCrudStore,
+        jobRetryStore,
+        jobBatchStatusStore,
+        lifecycleFacade,
+        80,
+        60L,
+        Clock.fixed(now, ZoneOffset.UTC),
+        eventPublisher,
+        null,
+        null,
+        JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE,
+        0L,
+        null,
+        null,
+        null,
+        120L,
+        false,
+        policy,
+        validationFacade::shouldNotRetry);
+  }
+
   @Test
-  void hardTimeoutRetryAddsJitterToTimeoutDelay() {
-    Instant now = Instant.parse("2026-05-09T12:00:00Z");
-    handler =
-        newHandler(
-            null,
-            null,
-            JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE,
-            Clock.fixed(now, ZoneOffset.UTC));
+  void policyCanDeclineAHardTimeout() {
+    RetryPolicy policy = mock(RetryPolicy.class);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
     JobEntity job = jobWithMaxRetries(3);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    when(lifecycleFacade.completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any()))
+        .thenReturn(true);
+    handler.processHardTimeout(JOB_ID, TIMEOUT_SEC, 0L, "node-1");
+    assertEquals(JobStatus.FAILED, job.getStatus());
+    assertEquals(1, job.getAttempts());
+    var order = inOrder(validationFacade, policy, lifecycleFacade);
+    order.verify(validationFacade).shouldNotRetry(any(TimeoutException.class));
+    order.verify(policy).shouldRetry(eq(1), any(TimeoutException.class));
+    order
+        .verify(lifecycleFacade)
+        .completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any());
+    verify(jobRetryStore, never()).incrementRetryAttempt(any(), anyLong(), any());
+    verify(jobRetryStore, never()).scheduleJobRetry(any(), any(), any(), anyInt(), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0L, 7L})
+  void staleTimeoutClaimDoesNotConsultTheRetryPolicy(long staleClaim) {
+    RetryPolicy policy = mock(RetryPolicy.class);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity job = jobWithMaxRetries(3, 8L);
+    job.setPickedBy("current-node");
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    JobAttemptControl attempt =
+        handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, staleClaim, "old-node");
+
+    hardTaskAfterHandlesCancel(attempt, true).run();
+
+    assertTrue(attempt.isSuperseded());
+    assertEquals(JobStatus.RUNNING, job.getStatus());
+    assertEquals(8L, job.getClaimSeq().longValue());
+    assertEquals("current-node", job.getPickedBy());
+    assertEquals(0, job.getAttempts());
+    Mockito.verifyNoInteractions(policy, validationFacade, jobRetryStore, eventPublisher);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"veto, false", "retry, false", "delay, true"})
+  void nonfatalPolicyErrorFinalizesTheWatchdogTimeout(String hook, boolean linkageFailure) {
+    Error policyFailure =
+        linkageFailure
+            ? new NoClassDefFoundError("policy dependency")
+            : new AssertionError("policy failed");
+    RetryPolicy policy = failingTimeoutPolicy(hook, policyFailure);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity job = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    when(lifecycleFacade.completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any()))
+        .thenReturn(true);
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    hardTaskAfterHandlesCancel(attempt, true).run();
+
+    assertEquals(JobStatus.FAILED, job.getStatus());
+    assertEquals(1, job.getAttempts());
+    assertEquals(7L, job.getClaimSeq().longValue());
+    assertEquals("Hard timeout exceeded (30s)", job.getLastError());
+    verifyPolicyEvaluation(hook, policy);
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any());
+    Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+    assertTerminalTimeoutEvents();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"veto, false", "delay, true"})
+  void fatalPolicyErrorEscapesTheWatchdogTimeoutWithoutCompleting(
+      String hook, boolean threadDeath) {
+    Error fatal = threadDeath ? new ThreadDeath() : new InternalError("test VM error");
+    RetryPolicy policy = failingTimeoutPolicy(hook, fatal);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity job = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    var failure =
+        assertThrows(
+            InvocationTargetException.class, () -> invokeHardTimeout(attempt, mock(Future.class)));
+    assertSame(fatal, failure.getCause());
+
+    assertEquals(JobStatus.RUNNING, job.getStatus());
+    assertEquals(0, job.getAttempts());
+    verifyPolicyEvaluation(hook, policy);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+    Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+  }
+
+  @Test
+  void storeErrorEscapesTheWatchdogTimeoutWithoutCompleting() {
+    Error storeFailure = new AssertionError("store failed");
+    RetryPolicy policy = mock(RetryPolicy.class);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    when(jobCrudStore.findById(JOB_ID)).thenThrow(storeFailure);
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    var failure =
+        assertThrows(
+            InvocationTargetException.class, () -> invokeHardTimeout(attempt, mock(Future.class)));
+    assertSame(storeFailure, failure.getCause());
+
+    Mockito.verifyNoInteractions(validationFacade, policy, jobRetryStore, eventPublisher);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"retry, false", "delay, false", "veto, true", "retry, true", "delay, true"})
+  void throwingRetryPolicyFinalizesTheTimeoutWithoutRerunningThePolicy(
+      String hook, boolean throwsError) {
+    Throwable policyFailure =
+        throwsError
+            ? new AssertionError("policy failed")
+            : new IllegalStateException("policy failed");
+    RetryPolicy policy = failingTimeoutPolicy(hook, policyFailure);
+    handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
+    JobEntity firstRead = jobWithMaxRetries(3, 7L);
+    JobEntity freshRead = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(firstRead), Optional.of(freshRead));
+    when(lifecycleFacade.completeTimeoutFailure(
+            any(JobEntity.class),
+            eq(JobStatus.RUNNING),
+            eq(false),
+            any(TimeoutException.class),
+            any()))
+        .thenThrow(new RatchetTransientStoreException("completion unavailable"))
+        .thenReturn(true);
+    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+
+    assertThrows(
+        RatchetTransientStoreException.class, () -> handler.processCooperativeTimeout(attempt));
+    handler.processCooperativeTimeout(attempt);
+
+    assertEquals(JobStatus.FAILED, freshRead.getStatus());
+    assertEquals(1, freshRead.getAttempts());
+    assertEquals("Hard timeout exceeded (30s)", freshRead.getLastError());
+    verifyPolicyEvaluation(hook, policy);
+    verify(lifecycleFacade, times(2))
+        .completeTimeoutFailure(
+            any(JobEntity.class),
+            eq(JobStatus.RUNNING),
+            eq(false),
+            any(TimeoutException.class),
+            any());
+    Mockito.verifyNoInteractions(jobRetryStore, eventPublisher);
+    assertTerminalTimeoutEvents();
+  }
+
+  private RetryPolicy failingTimeoutPolicy(String hook, Throwable failure) {
+    RetryPolicy policy = mock(RetryPolicy.class);
+    switch (hook) {
+      case "veto" ->
+          when(validationFacade.shouldNotRetry(any(TimeoutException.class))).thenThrow(failure);
+      case "retry" ->
+          when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenThrow(failure);
+      case "delay" -> {
+        when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+        when(policy.getDelay(1)).thenThrow(failure);
+      }
+      default -> throw new AssertionError("Unknown policy hook " + hook);
+    }
+    return policy;
+  }
+
+  private void verifyPolicyEvaluation(String hook, RetryPolicy policy) {
+    verify(validationFacade).shouldNotRetry(any(TimeoutException.class));
+    verify(policy, times(hook.equals("veto") ? 0 : 1))
+        .shouldRetry(eq(1), any(TimeoutException.class));
+    verify(policy, times(hook.equals("delay") ? 1 : 0)).getDelay(1);
+  }
+
+  private void assertTerminalTimeoutEvents() {
+    var events = terminalTimeoutTransition.eventsBeforeDlq();
+    assertEquals(2, events.size());
+    assertEquals(
+        1, assertInstanceOf(JobExecutionTimedOutEvent.class, events.get(0)).getRetryAttempt());
+    assertEquals(1, assertInstanceOf(JobFailedEvent.class, events.get(1)).getRetryAttempt());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1250, FIXED, 200, 1250", "0, FIXED, 200, 200", "0, NONE, 0, 0"})
+  void hardTimeoutUsesPolicyDelayThenJobBackoff(
+      long policyMillis, BackoffPolicy backoff, int baseMillis, long expectedMillis) {
+    Instant now = Instant.parse("2026-05-09T12:00:00Z");
+    RetryPolicy policy = policyMillis == 0 ? new DefaultRetryPolicy() : mock(RetryPolicy.class);
+    if (policyMillis != 0) {
+      when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+      when(policy.getDelay(1)).thenReturn(Duration.ofMillis(policyMillis));
+    }
+    handler = timeoutHandlerWithPolicy(policy, now);
+    JobEntity job = jobWithMaxRetries(3);
+    job.setBackoffPolicy(backoff);
+    job.setBackoffParamMs(baseMillis);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 0L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(0L)))
         .thenReturn(true);
-    ArgumentCaptor<Instant> retryTimeCaptor = ArgumentCaptor.forClass(Instant.class);
-
     handler.processHardTimeout(JOB_ID, TIMEOUT_SEC, 0L, "node-1");
-
     verify(jobRetryStore)
-        .scheduleJobRetry(eq(JOB_ID), anyString(), retryTimeCaptor.capture(), eq(1), eq(0L));
-    Instant baseRetryTime = now.plusSeconds(TIMEOUT_SEC);
-    Instant maxRetryTime = baseRetryTime.plusMillis((TIMEOUT_SEC * 1000L) / 4);
-    assertTrue(retryTimeCaptor.getValue().isAfter(baseRetryTime));
-    assertTrue(!retryTimeCaptor.getValue().isAfter(maxRetryTime));
+        .scheduleJobRetry(
+            eq(JOB_ID), anyString(), eq(now.plusMillis(expectedMillis)), eq(1), eq(0L));
   }
 
   @Test
@@ -2782,7 +2997,7 @@ class JobTimeoutHandlerTest {
   @Test
   void cooperativeTimeoutThatLosesToACancel_leavesTheCheckToTheWorker() {
     // The worker checks for the cancel itself once the cooperative transition returns.
-    JobEntity job = jobWithMaxRetries(3);
+    JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
     JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
@@ -2844,7 +3059,7 @@ class JobTimeoutHandlerTest {
 
   /** Makes the named fenced write of a hard timeout on a RUNNING job miss. */
   private void missTimeoutWrite(String write) {
-    JobEntity job = jobWithMaxRetries(write.equals("terminal") ? 0 : 3);
+    JobEntity job = jobWithMaxRetries(write.equals("terminal") ? 0 : 3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     switch (write) {
       case "increment" -> when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
@@ -2863,8 +3078,13 @@ class JobTimeoutHandlerTest {
   }
 
   private JobEntity jobWithMaxRetries(int maxRetries) {
+    return jobWithMaxRetries(maxRetries, 0L);
+  }
+
+  private JobEntity jobWithMaxRetries(int maxRetries, long claimSeq) {
     JobEntity job = new JobEntity();
     job.setId(JOB_ID);
+    job.setClaimSeq(claimSeq);
     job.setMaxRetries(maxRetries);
     job.setStatus(JobStatus.RUNNING);
     job.setJobType(JobExecutionType.SINGLE);
@@ -3024,12 +3244,12 @@ class JobTimeoutHandlerTest {
     claimed.setTimeoutSec(30);
     claimed.setClaimSeq(7L);
     claimed.setPickedBy("node-1");
-    JobEntity reclaimed = new JobEntity();
-    reclaimed.setId(JOB_ID);
-    reclaimed.setStatus(JobStatus.RUNNING);
-    reclaimed.setClaimSeq(8L);
-    reclaimed.setAttempts(0);
-    reclaimed.setMaxRetries(3);
+    JobEntity readSnapshot = new JobEntity();
+    readSnapshot.setId(JOB_ID);
+    readSnapshot.setStatus(JobStatus.RUNNING);
+    readSnapshot.setClaimSeq(7L);
+    readSnapshot.setAttempts(0);
+    readSnapshot.setMaxRetries(3);
     var scheduler = mock(ScheduledExecutorService.class);
     var future = mock(Future.class);
     var hard = ArgumentCaptor.forClass(Runnable.class);
@@ -3044,7 +3264,8 @@ class JobTimeoutHandlerTest {
             claimed.getPickedBy());
     handler.scheduleTimeoutMonitoring(attempt, future, scheduler, start);
     verify(scheduler, times(2)).schedule(hard.capture(), anyLong(), eq(TimeUnit.SECONDS));
-    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(reclaimed));
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(readSnapshot));
+    // A newer claim took over after the read. The write must still use the captured fence.
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
 
     hard.getAllValues().get(1).run();
@@ -3063,7 +3284,7 @@ class JobTimeoutHandlerTest {
     fresh.setId(JOB_ID);
     fresh.setJobType(JobExecutionType.SINGLE);
     fresh.setStatus(JobStatus.RUNNING);
-    fresh.setClaimSeq(8L);
+    fresh.setClaimSeq(7L);
     fresh.setMaxRetries(0);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(fresh));
     when(lifecycleFacade.completeTimeoutFailure(any(), any(), anyBoolean(), any(), any()))

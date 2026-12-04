@@ -57,7 +57,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.postgresql.PostgresqlJobStore;
 import run.ratchet.store.postgresql.PostgresqlJobStoreFactory;
 
 class RatchetJpaInfrastructureTest {
@@ -424,7 +423,7 @@ class RatchetJpaInfrastructureTest {
   void missingSelectedStoreArtifactNamesTheRequiredDependency() throws Exception {
     ClassLoader classLoader =
         new IsolatedSqlStoreVendorClassLoader(
-            new FilteredClassLoader(PostgresqlJobStore.class, PostgresqlJobStoreFactory.class));
+            new FilteredClassLoader(PostgresqlJobStoreFactory.class));
     Class<?> vendorType =
         Class.forName(
             "run.ratchet.spring.boot.autoconfigure.jpa.SqlStoreVendor", true, classLoader);

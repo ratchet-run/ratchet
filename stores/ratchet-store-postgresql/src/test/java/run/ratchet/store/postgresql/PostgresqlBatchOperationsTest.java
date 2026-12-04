@@ -84,6 +84,7 @@ class PostgresqlBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
+                        case "setHint" -> proxy;
                         case "setParameter" -> {
                           if (args[0].equals(2)) cursors.add(args[1]);
                           yield proxy;
@@ -105,7 +106,7 @@ class PostgresqlBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
-                        case "setParameter" -> proxy;
+                        case "setHint", "setParameter" -> proxy;
                         case "executeUpdate" -> 1;
                         default -> throw new UnsupportedOperationException(method.getName());
                       });
@@ -116,7 +117,7 @@ class PostgresqlBatchOperationsTest {
                   new Class<?>[] {Query.class},
                   (proxy, method, args) ->
                       switch (method.getName()) {
-                        case "setParameter" -> proxy;
+                        case "setHint", "setParameter" -> proxy;
                         case "getResultList" ->
                             List.of(operation.equals("pause") ? "PAUSED" : "PENDING");
                         default -> throw new UnsupportedOperationException(method.getName());
@@ -143,6 +144,7 @@ class PostgresqlBatchOperationsTest {
                                 Query.class.getClassLoader(),
                                 new Class<?>[] {Query.class},
                                 (p, m, a) -> {
+                                  if (m.getName().equals("setHint")) return p;
                                   if (m.getName().equals("setParameter")) {
                                     if (a[0].equals(1)) assertEquals(3, a[1]);
                                     return p;
@@ -178,7 +180,7 @@ class PostgresqlBatchOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) ->
                 switch (method.getName()) {
-                  case "setParameter" -> proxy;
+                  case "setHint", "setParameter" -> proxy;
                   case "getResultList" -> rows;
                   default -> throw new UnsupportedOperationException(method.getName());
                 });
@@ -254,7 +256,7 @@ class PostgresqlBatchOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" ->
                         new Object[] {BATCH_ID, 4, 1, 2, false, 7, null, null, null, null, null};
                     default -> throw new UnsupportedOperationException(method.getName());
@@ -294,7 +296,7 @@ class PostgresqlBatchOperationsTest {
                 new Class<?>[] {Query.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "setParameter" -> proxy;
+                    case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" -> throw new NoResultException("missing");
                     default -> throw new UnsupportedOperationException(method.getName());
                   };
