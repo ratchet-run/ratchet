@@ -80,20 +80,18 @@ class KeyRuleTest {
     assertThrows(IllegalArgumentException.class, () -> rule.normalize("\u3000"));
   }
 
-  @Test
-  void newSignalWaitsNodeIdsAndLocksRejectIsoControls() {
+  @ParameterizedTest
+  @EnumSource(
+      value = KeyRule.class,
+      names = {"NODE_ID", "LOCK_NAME", "SIGNAL_KEY", "EXECUTION_TARGET"})
+  void newUnicodeKeysRejectControlsWhileHistoricalLookupsRetainThem(KeyRule rule) {
     for (String key :
         new String[] {"\tPadded", "Inner\tTab", "Final\r", "Delete\u007f", "C1\u0085"}) {
-      assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalize(key));
-      assertEquals(key.strip(), KeyRule.SIGNAL_KEY.normalizeForLookup(key));
-      assertThrows(IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalize(key));
-      assertEquals(key.strip(), KeyRule.NODE_ID.normalizeForLookup(key));
-      assertThrows(IllegalArgumentException.class, () -> KeyRule.LOCK_NAME.normalize(key));
-      assertEquals(key.strip(), KeyRule.LOCK_NAME.normalizeForLookup(key));
-      assertEquals(key.strip(), KeyRule.EXECUTION_TARGET.normalize(key));
+      assertThrows(IllegalArgumentException.class, () -> rule.normalize(key));
+      assertEquals(key.strip(), rule.normalizeForLookup(key));
     }
-    assertEquals("Ready-É", KeyRule.SIGNAL_KEY.normalize("\u3000Ready-É\u3000"));
-    assertThrows(IllegalArgumentException.class, () -> KeyRule.SIGNAL_KEY.normalizeForLookup("  "));
+    assertEquals("Ready-É", rule.normalize("\u3000Ready-É\u3000"));
+    assertThrows(IllegalArgumentException.class, () -> rule.normalizeForLookup("  "));
   }
 
   @Test

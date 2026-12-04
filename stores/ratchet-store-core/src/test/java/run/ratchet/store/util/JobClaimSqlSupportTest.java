@@ -75,6 +75,17 @@ class JobClaimSqlSupportTest {
   }
 
   @Test
+  void claimFiltersKeepHistoricalTargetsDistinct() {
+    String legacy = "Ops\tQueue";
+    var allowed = ExecutionTargetFilter.matching(List.of(legacy), false);
+    var excluded = ExecutionTargetFilter.excluding(List.of(legacy), false);
+    assertTrue(allowed.matches(legacy));
+    assertFalse(allowed.matches("OpsQueue"));
+    assertFalse(excluded.matches(legacy));
+    assertTrue(excluded.matches("OpsQueue"));
+  }
+
+  @Test
   void buildExecutionTargetFilterSqlMatchesNothingShortCircuitsToContradiction() {
     assertEquals(
         "\n  AND 1 = 0",
