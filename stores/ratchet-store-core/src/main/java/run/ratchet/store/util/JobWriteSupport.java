@@ -18,9 +18,10 @@ package run.ratchet.store.util;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.id.UuidV7Factory;
 
-/** Shared save-path helpers used by SQL store write operations. */
+/** Shared helpers for store writes. */
 public final class JobWriteSupport {
 
   private static final String DEFAULT_CRON_EXPR = "";
@@ -65,6 +66,14 @@ public final class JobWriteSupport {
             + " stored="
             + stored
             + ". Use an explicit transition method.");
+  }
+
+  /** Rejects a recurring master passed to an ordinary job creation operation. */
+  public static void requireOrdinaryJob(JobEntity job) {
+    if (job.getJobType() == JobExecutionType.RECURRING) {
+      throw new IllegalArgumentException(
+          "Use RecurringJobStore.createRecurring to create a recurring master");
+    }
   }
 
   public static void assignIdIfMissing(JobEntity job) {

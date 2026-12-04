@@ -22,12 +22,22 @@ import static run.ratchet.consumer.chaos.UnitCrashChaosIT.assertPages;
 import static run.ratchet.consumer.chaos.UnitCrashChaosIT.assertSettled;
 
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class UnitStaleOwnerChaosIT {
+  private static final Duration ORPHAN_GRACE = Duration.ofSeconds(3);
+
   @Test
   void pausedOwnerUnitRollsBackAfterReclaim() throws Exception {
-    try (var cluster = new ChaosCluster()) {
+    // Schedule periodic recovery beyond this scenario's recovery window.
+    try (var cluster =
+        new ChaosCluster(
+            3,
+            Map.of(
+                "ratchet.node.orphan-grace-seconds", ORPHAN_GRACE.toSeconds(),
+                "ratchet.node.orphan-scan-interval-seconds", Duration.ofMinutes(5).toSeconds()))) {
       String job = cluster.submitUnits("unit-stale-owner", "unit-write", 0);
       var hit = cluster.gates.awaitHit("unit-write", job, a -> true, Duration.ofSeconds(30));
       assertThat(
@@ -36,9 +46,17 @@ class UnitStaleOwnerChaosIT {
           .isZero();
       int owner = cluster.index(hit.incarnation());
       cluster.stop(owner);
+      long recoveryDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+      long staleAt = cluster.clock.now() + TimeUnit.NANOSECONDS.toMicros(ORPHAN_GRACE.toNanos());
+      await()
+          .alias("database clock passes the stopped owner's heartbeat grace")
+          .pollInterval(Duration.ofMillis(50))
+          .atMost(Duration.ofNanos(recoveryDeadline - System.nanoTime()))
+          .until(() -> cluster.clock.now() > staleAt);
+      cluster.node((owner + 1) % cluster.nodes().size()).post("/recover-orphans");
       // The takeover records its attempt before its insert blocks on the frozen owner's key.
       await()
-          .atMost(Duration.ofSeconds(60))
+          .atMost(Duration.ofNanos(recoveryDeadline - System.nanoTime()))
           .until(
               () ->
                   cluster.ledger().attempts().stream()

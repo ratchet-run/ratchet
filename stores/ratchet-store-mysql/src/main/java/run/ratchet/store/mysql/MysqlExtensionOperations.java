@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
@@ -64,8 +65,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?)
         ON DUPLICATE KEY UPDATE value = VALUES(value)
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(2, key)
         .setParameter(3, value)
@@ -84,8 +84,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .setParameter(2, key)
             .getResultList();
@@ -110,8 +109,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .setParameter(2, escapeLike(prefix) + "%")
             .getResultList();
@@ -138,8 +136,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .getResultList();
@@ -179,8 +176,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?, ?, ?, 0, ?)
         """;
     try {
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .setParameter(2, namespace)
           .setParameter(3, stored)
@@ -221,8 +217,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -256,8 +251,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
           """;
       try {
         int updated =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, stored)
                 .setParameter(2, active)
                 .setParameter(3, JobEncryption.keyId(active))
@@ -282,8 +276,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     try {
       int inserted =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .setParameter(3, stored)
@@ -328,8 +321,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
           """;
       try {
         int inserted =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
                 .setParameter(2, namespace)
                 .setParameter(3, stored)
@@ -383,8 +375,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
                         WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -408,8 +399,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -430,8 +420,8 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
     // Lock queue, then job, then state: the queue-then-job order of cancel and completion. The
     // job lock comes before the state write to avoid FK deadlocks.
     // LOCK IN SHARE MODE, not FOR SHARE: MariaDB rejects FOR SHARE.
-    ctx.em()
-        .createNativeQuery("SELECT 1 FROM scheduler_job_queue WHERE job_id = ? LOCK IN SHARE MODE")
+    NativeQueries.create(
+            ctx.em(), "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? LOCK IN SHARE MODE")
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .getResultList();
     String sql =
@@ -443,8 +433,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));
@@ -460,8 +449,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));
@@ -476,8 +464,7 @@ final class MysqlExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));

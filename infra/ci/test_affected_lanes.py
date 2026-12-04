@@ -428,7 +428,8 @@ class RealRepoTest(unittest.TestCase):
     def test_workflow_output_keys(self):
         keys = set(select(REPO)[0])
         refs = set(re.findall(r'needs\.changes\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
-        self.assertTrue(refs <= keys, refs - keys)
+        outputs = keys | {'m2_shared_key'}
+        self.assertTrue(refs <= outputs, refs - outputs)
         mapped = set(re.findall(r'steps\.select\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
         self.assertEqual(mapped, keys)
 

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlOperations;
 
 final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
@@ -62,8 +63,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
              OR scheduler_lock.owner_node = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, name)
               .setParameter(2, nodeId)
               .setParameter(3, ttlMicros)
@@ -83,7 +83,10 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      ctx.em().createNativeQuery(sql).setParameter(1, name).setParameter(2, nodeId).executeUpdate();
+      NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, name)
+          .setParameter(2, nodeId)
+          .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("unlock", e);
     }
@@ -104,8 +107,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
           WHERE lock_name = ? AND owner_node = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, extensionMicros)
               .setParameter(2, name)
               .setParameter(3, nodeId)
@@ -128,8 +130,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
           VALUES (?, ?, ?)
           ON CONFLICT (node_id) DO UPDATE SET heartbeat_ts = EXCLUDED.heartbeat_ts
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, Timestamp.from(ts))
           .setParameter(3, Timestamp.from(ts))
@@ -154,8 +155,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=PostgreSQL
       String sql = "SELECT * FROM scheduler_node WHERE heartbeat_ts < ? LIMIT ?";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, Timestamp.from(cutoff))
           .setParameter(2, MAX_INACTIVE_NODES)
           .getResultList();
@@ -173,8 +173,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=PostgreSQL
       String sql = "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC LIMIT ?";
-      return ctx.em()
-          .createNativeQuery(sql, NodeEntity.class)
+      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
           .setParameter(1, limit)
           .getResultList();
     } catch (RuntimeException e) {
@@ -187,8 +186,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return ctx.em()
-          .createNativeQuery(sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, Timestamp.from(cutoff))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -213,7 +211,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
           """
               + placeholders
               + ")";
-      var heldQuery = ctx.em().createNativeQuery(heldSql);
+      var heldQuery = NativeQueries.create(ctx.em(), heldSql);
       int parameter = 1;
       for (String nodeId : remaining) {
         heldQuery.setParameter(parameter++, nodeId);
@@ -227,7 +225,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
       placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
       // language=PostgreSQL
       String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
-      var query = ctx.em().createNativeQuery(sql);
+      var query = NativeQueries.create(ctx.em(), sql);
       parameter = 1;
       for (String nodeId : remaining) {
         query.setParameter(parameter++, nodeId);
@@ -243,7 +241,7 @@ final class PostgresqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       // language=PostgreSQL
       String sql = "SELECT (EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint";
-      Object epochMillis = ctx.em().createNativeQuery(sql).getSingleResult();
+      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
       if (epochMillis instanceof Number n) {
         return Instant.ofEpochMilli(n.longValue());
       }

@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.sql.SqlOperations;
@@ -67,8 +68,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         WHEN NOT MATCHED THEN INSERT (job_id, property_key, value)
           VALUES (s.job_id, s.property_key, s.value);
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
         .setParameter(2, key)
         .setParameter(3, value)
@@ -87,8 +87,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .setParameter(2, key)
             .getResultList();
@@ -113,8 +112,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .setParameter(2, escapeLike(prefix) + "%")
             .getResultList();
@@ -141,8 +139,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
           """;
       @SuppressWarnings("unchecked")
       List<Object[]> rows =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .getResultList();
@@ -182,8 +179,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?, ?, ?, 0, ?)
         """;
     try {
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
           .setParameter(2, namespace)
           .setParameter(3, stored)
@@ -224,8 +220,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
           WHERE job_id = ? AND namespace = ? AND version = ?
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -259,8 +254,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
           """;
       try {
         int updated =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, stored)
                 .setParameter(2, active)
                 .setParameter(3, JobEncryption.keyId(active))
@@ -285,8 +279,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         """;
     try {
       int inserted =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
               .setParameter(2, namespace)
               .setParameter(3, stored)
@@ -333,8 +326,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
           """;
       try {
         int inserted =
-            ctx.em()
-                .createNativeQuery(sql)
+            NativeQueries.create(ctx.em(), sql)
                 .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
                 .setParameter(2, namespace)
                 .setParameter(3, stored)
@@ -388,8 +380,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
                         WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, stored)
               .setParameter(2, active)
               .setParameter(3, JobEncryption.keyId(active))
@@ -413,8 +404,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object[]> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     if (rows.isEmpty()) {
@@ -440,8 +430,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
         """;
     @SuppressWarnings("unchecked")
     List<Object> rows =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));

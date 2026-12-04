@@ -18,4 +18,11 @@
     <class>run.ratchet.store.entity.BatchEntity</class>
     <exclude-unlisted-classes>true</exclude-unlisted-classes>
   </persistence-unit>
+
+  <persistence-unit name="ratchet-mysql-native-clear" transaction-type="RESOURCE_LOCAL">
+    <mapping-file>META-INF/orm-mysql.xml</mapping-file>
+    <class>run.ratchet.store.entity.JobExecutionEntity</class>
+    <class>run.ratchet.tck.store.AbstractJpaNativeClearContract$ApplicationRecord</class>
+    <exclude-unlisted-classes>true</exclude-unlisted-classes>
+  </persistence-unit>
 </persistence>
