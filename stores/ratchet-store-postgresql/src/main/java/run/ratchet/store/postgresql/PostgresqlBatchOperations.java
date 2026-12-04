@@ -34,6 +34,7 @@ import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.util.BatchProgressRows;
 import run.ratchet.store.util.RowValues;
@@ -61,7 +62,7 @@ final class PostgresqlBatchOperations implements BatchStore {
           %s ORDER BY job_id LIMIT ?
           """
               .formatted(cursor);
-      var query = ctx.em().createNativeQuery(sql).setParameter(1, batchId);
+      var query = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId);
       int parameter = 2;
       if (afterJobId != null) query.setParameter(parameter++, afterJobId);
       query.setParameter(parameter, limit);
@@ -87,8 +88,8 @@ final class PostgresqlBatchOperations implements BatchStore {
       // Stored claims use microseconds. A fractional cutoff is strictly after its floor.
       Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MICROS);
       String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
-      return ctx.em()
-              .createNativeQuery(
+      return NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_batch SET fold_claimed_at = ?
                   WHERE batch_id = ? AND completion_processed = FALSE
@@ -136,8 +137,8 @@ final class PostgresqlBatchOperations implements BatchStore {
     if (!operation.equals("cancel")) {
       // Hold the parent lock through the entire sweep, including repeated repair calls.
       List<?> parents =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT status FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
                   """)
@@ -169,7 +170,7 @@ final class PostgresqlBatchOperations implements BatchStore {
           ORDER BY q.job_id LIMIT 500 FOR UPDATE OF q
           """
               .formatted(statuses, cursor == null ? "" : "AND q.job_id > ?");
-      var selection = ctx.em().createNativeQuery(selectSql).setParameter(1, batchId);
+      var selection = NativeQueries.create(ctx.em(), selectSql).setParameter(1, batchId);
       if (cursor != null) selection.setParameter(2, cursor);
       List<?> ids = selection.getResultList();
       if (ids.isEmpty()) {
@@ -201,7 +202,7 @@ final class PostgresqlBatchOperations implements BatchStore {
             """
                 .formatted(assignments, placeholders);
       }
-      var update = ctx.em().createNativeQuery(sql);
+      var update = NativeQueries.create(ctx.em(), sql);
       for (int i = 0; i < ids.size(); i++) {
         update.setParameter(i + 1, ids.get(i));
       }
@@ -212,7 +213,8 @@ final class PostgresqlBatchOperations implements BatchStore {
                 "scheduler_job_queue WHERE job_id",
                 "scheduler_business_key_reservation WHERE owner_job_id")) {
           var delete =
-              ctx.em().createNativeQuery("DELETE FROM " + target + " IN (" + placeholders + ")");
+              NativeQueries.create(
+                  ctx.em(), "DELETE FROM " + target + " IN (" + placeholders + ")");
           for (int i = 0; i < ids.size(); i++) {
             delete.setParameter(i + 1, ids.get(i));
           }
@@ -221,8 +223,8 @@ final class PostgresqlBatchOperations implements BatchStore {
       }
     }
     if (operation.equals("cancel") && total > 0) {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch SET failed_items = failed_items + ?
               WHERE batch_id = ?
@@ -237,8 +239,8 @@ final class PostgresqlBatchOperations implements BatchStore {
   @Override
   public void closeBatch(UUID batchId) {
     try {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch
               SET completion_processed = TRUE
@@ -275,8 +277,7 @@ final class PostgresqlBatchOperations implements BatchStore {
                   completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
         """;
     Object row =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, batch.getId())
             .setParameter(2, batch.getTotalItems())
             .setParameter(3, batch.getCompletedItems())
@@ -316,7 +317,7 @@ final class PostgresqlBatchOperations implements BatchStore {
         WHERE batch_id IN (%s)
         """
             .formatted(placeholders.substring(0, placeholders.length() - 1));
-    var query = ctx.em().createNativeQuery(sql);
+    var query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < batchIds.size(); i++) {
       query.setParameter(i + 1, batchIds.get(i));
     }
@@ -349,7 +350,8 @@ final class PostgresqlBatchOperations implements BatchStore {
             """,
             counter.columnName);
     try {
-      Object result = ctx.em().createNativeQuery(sql).setParameter(1, batchId).getSingleResult();
+      Object result =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).getSingleResult();
       return mapIncrementResult(batchId, result, this::parseProgressHook);
     } catch (NoResultException e) {
       throw new IllegalStateException("Batch not found: " + batchId, e);
@@ -405,7 +407,7 @@ final class PostgresqlBatchOperations implements BatchStore {
         WHERE batch_id = ? AND completion_processed = FALSE
           AND (completed_items + failed_items) >= total_items
         """;
-    int updated = ctx.em().createNativeQuery(sql).setParameter(1, batchId).executeUpdate();
+    int updated = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).executeUpdate();
     return updated > 0;
   }
 
@@ -420,7 +422,7 @@ final class PostgresqlBatchOperations implements BatchStore {
           AND (completed_items + failed_items) >= total_items
         LIMIT ?
         """;
-    List<?> results = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+    List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
     return results.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
   }
 
@@ -429,8 +431,7 @@ final class PostgresqlBatchOperations implements BatchStore {
     // language=PostgreSQL
     String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, totalItems)
             .setParameter(2, batchId)
             .executeUpdate();
@@ -457,7 +458,7 @@ final class PostgresqlBatchOperations implements BatchStore {
           completed_at = EXCLUDED.completed_at,
           version = scheduler_batch_metrics.version + 1
         """;
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     query.setParameter(1, metrics.getBatchId());
     query.setParameter(2, metrics.getTotalDurationMs());
     query.setParameter(3, metrics.getChildExecutionMs());
@@ -486,8 +487,7 @@ final class PostgresqlBatchOperations implements BatchStore {
             success_count = success_count + 1
         WHERE batch_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, durationMs)
         .setParameter(2, batchId)
         .executeUpdate();
@@ -509,15 +509,14 @@ final class PostgresqlBatchOperations implements BatchStore {
               ELSE NULL END
         WHERE batch_id = ? AND completed_at IS NULL
         """;
-    ctx.em().createNativeQuery(sql).setParameter(1, batchId).executeUpdate();
+    NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).executeUpdate();
   }
 
   @Override
   public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
     // language=PostgreSQL
     String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, childCount)
         .setParameter(2, batchId)
         .executeUpdate();

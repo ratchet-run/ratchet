@@ -34,6 +34,7 @@ import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.util.BatchProgressRows;
@@ -63,7 +64,8 @@ final class MysqlBatchOperations implements BatchStore {
           """
               .formatted(cursor);
       var query =
-          ctx.em().createNativeQuery(sql).setParameter(1, UuidByteArrayConverter.toBytes(batchId));
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, UuidByteArrayConverter.toBytes(batchId));
       int parameter = 2;
       if (afterJobId != null)
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(afterJobId));
@@ -90,8 +92,8 @@ final class MysqlBatchOperations implements BatchStore {
       // Stored claims use milliseconds. A fractional cutoff is strictly after its floor.
       Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MILLIS);
       String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
-      return ctx.em()
-              .createNativeQuery(
+      return NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_batch SET fold_claimed_at = ?
                   WHERE batch_id = ? AND completion_processed = 0
@@ -168,8 +170,8 @@ final class MysqlBatchOperations implements BatchStore {
     if (!operation.equals("cancel")) {
       // Hold the parent lock through the entire sweep, including repeated repair calls.
       List<?> parents =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT status FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE
                   """)
@@ -184,16 +186,15 @@ final class MysqlBatchOperations implements BatchStore {
     // job row sees every child. A cancel locks no parent, so only a miss takes a shared lock to
     // tell an old snapshot from a missing batch.
     boolean visible =
-        !ctx.em()
-            .createNativeQuery("SELECT 1 FROM scheduler_job WHERE job_id = ?")
+        !NativeQueries.create(ctx.em(), "SELECT 1 FROM scheduler_job WHERE job_id = ?")
             .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
             .getResultList()
             .isEmpty();
     if (!visible) {
       boolean exists =
           !operation.equals("cancel")
-              || !ctx.em()
-                  .createNativeQuery(
+              || !NativeQueries.create(
+                      ctx.em(),
                       "SELECT job_id FROM scheduler_job WHERE job_id = ? LOCK IN SHARE MODE")
                   .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
                   .getResultList()
@@ -222,8 +223,8 @@ final class MysqlBatchOperations implements BatchStore {
     // that only blocks, without a cycle, because claims also lock queue rows by primary key.
     while (true) {
       var discovery =
-          ctx.em()
-              .createNativeQuery(cursor == null ? CHILD_DISCOVERY_FIRST_SQL : CHILD_DISCOVERY_SQL)
+          NativeQueries.create(
+                  ctx.em(), cursor == null ? CHILD_DISCOVERY_FIRST_SQL : CHILD_DISCOVERY_SQL)
               .setParameter(1, UuidByteArrayConverter.toBytes(batchId));
       if (cursor != null) discovery.setParameter(2, cursor);
       List<?> discovered = discovery.getResultList();
@@ -235,7 +236,8 @@ final class MysqlBatchOperations implements BatchStore {
       }
       cursor = (byte[]) discovered.get(discovered.size() - 1);
       String candidates = String.join(", ", Collections.nCopies(discovered.size(), "?"));
-      var selection = ctx.em().createNativeQuery(CHILD_LOCK_SQL.formatted(candidates, statuses));
+      var selection =
+          NativeQueries.create(ctx.em(), CHILD_LOCK_SQL.formatted(candidates, statuses));
       for (int i = 0; i < discovered.size(); i++) {
         selection.setParameter(i + 1, discovered.get(i));
       }
@@ -265,7 +267,7 @@ final class MysqlBatchOperations implements BatchStore {
             """
                 .formatted(assignments, placeholders);
       }
-      var update = ctx.em().createNativeQuery(sql);
+      var update = NativeQueries.create(ctx.em(), sql);
       for (int i = 0; i < ids.size(); i++) {
         update.setParameter(i + 1, ids.get(i));
       }
@@ -276,7 +278,8 @@ final class MysqlBatchOperations implements BatchStore {
                 "scheduler_job_queue WHERE job_id",
                 "scheduler_business_key_reservation WHERE owner_job_id")) {
           var delete =
-              ctx.em().createNativeQuery("DELETE FROM " + target + " IN (" + placeholders + ")");
+              NativeQueries.create(
+                  ctx.em(), "DELETE FROM " + target + " IN (" + placeholders + ")");
           for (int i = 0; i < ids.size(); i++) {
             delete.setParameter(i + 1, ids.get(i));
           }
@@ -285,8 +288,8 @@ final class MysqlBatchOperations implements BatchStore {
       }
     }
     if (operation.equals("cancel") && total > 0) {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch SET failed_items = failed_items + ?
               WHERE batch_id = ?
@@ -301,8 +304,8 @@ final class MysqlBatchOperations implements BatchStore {
   @Override
   public void closeBatch(UUID batchId) {
     try {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch
               SET completion_processed = 1
@@ -337,8 +340,7 @@ final class MysqlBatchOperations implements BatchStore {
             generation = VALUES(generation),
             version = version + 1
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(batch.getId()))
           .setParameter(2, batch.getTotalItems())
           .setParameter(3, batch.getCompletedItems())
@@ -384,7 +386,7 @@ final class MysqlBatchOperations implements BatchStore {
         WHERE batch_id IN (%s)
         """
             .formatted(placeholders);
-    var query = ctx.em().createNativeQuery(sql);
+    var query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < batchIds.size(); i++) {
       query.setParameter(i + 1, UuidByteArrayConverter.toBytes(batchIds.get(i)));
     }
@@ -422,8 +424,7 @@ final class MysqlBatchOperations implements BatchStore {
           """;
       Object[] locked =
           (Object[])
-              ctx.em()
-                  .createNativeQuery(selectSql)
+              NativeQueries.create(ctx.em(), selectSql)
                   .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
                   .getSingleResult();
 
@@ -431,8 +432,7 @@ final class MysqlBatchOperations implements BatchStore {
       // language=MySQL
       String updateSql =
           "UPDATE scheduler_batch SET " + counter.columnName + " = ? WHERE batch_id = ?";
-      ctx.em()
-          .createNativeQuery(updateSql)
+      NativeQueries.create(ctx.em(), updateSql)
           .setParameter(1, newValue)
           .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
           .executeUpdate();
@@ -456,8 +456,7 @@ final class MysqlBatchOperations implements BatchStore {
             AND (completed_items + failed_items) >= total_items
           """;
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
               .executeUpdate();
       return updated > 0;
@@ -478,7 +477,7 @@ final class MysqlBatchOperations implements BatchStore {
           LIMIT ?
           """;
       @SuppressWarnings("unchecked")
-      List<?> results = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+      List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
       return results.stream().map(MysqlJobRowMapper::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find recoverable batch ids", e);
@@ -491,8 +490,7 @@ final class MysqlBatchOperations implements BatchStore {
       // language=MySQL
       String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
       int updated =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, totalItems)
               .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
               .executeUpdate();
@@ -531,8 +529,7 @@ final class MysqlBatchOperations implements BatchStore {
               success_count = success_count + 1
           WHERE batch_id = ?
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, durationMs)
           .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
           .executeUpdate();
@@ -554,8 +551,7 @@ final class MysqlBatchOperations implements BatchStore {
                 TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000 - child_execution_ms, 0)
           WHERE batch_id = ? AND completed_at IS NULL
           """;
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
           .executeUpdate();
     } catch (RuntimeException e) {
@@ -568,8 +564,7 @@ final class MysqlBatchOperations implements BatchStore {
     try {
       // language=MySQL
       String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-      ctx.em()
-          .createNativeQuery(sql)
+      NativeQueries.create(ctx.em(), sql)
           .setParameter(1, childCount)
           .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
           .executeUpdate();

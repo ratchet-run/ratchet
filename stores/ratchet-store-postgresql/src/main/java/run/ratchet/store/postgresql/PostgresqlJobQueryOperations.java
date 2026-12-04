@@ -37,8 +37,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -54,7 +56,7 @@ import run.ratchet.store.util.RowValues;
  * same result set. See MySQL counterpart for column-mapping details; the PostgreSQL projection is
  * identical in structure.
  */
-final class PostgresqlJobQueryOperations {
+final class PostgresqlJobQueryOperations implements SqlOperations.Queries {
 
   /*
    * Keep this builder dialect-local. It mirrors the MySQL builder in shape, but the common-looking
@@ -320,7 +322,7 @@ final class PostgresqlJobQueryOperations {
               + eligibility
               + buildOrderBy(filter)
               + limitOffsetClause(Math.min(limit, MAX_RESULT_LIMIT), 0);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
@@ -330,7 +332,7 @@ final class PostgresqlJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     boolean archive = useArchive(filter);
     int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     ParsedCursor cursor = parseCursor(filter);
@@ -353,7 +355,7 @@ final class PostgresqlJobQueryOperations {
     }
 
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -377,7 +379,7 @@ final class PostgresqlJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     boolean archive = useArchive(filter);
     List<Object> params = new ArrayList<>();
     String sql;
@@ -396,7 +398,7 @@ final class PostgresqlJobQueryOperations {
       sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
     }
     try {
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {

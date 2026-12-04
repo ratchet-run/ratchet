@@ -156,12 +156,26 @@ Job identifiers are time-ordered UUIDv7 values stored as `BINARY(16)` holding th
 
 Payloads and other JSON columns are `NVARCHAR(MAX)`: SQL Server JSON is text plus the `JSON_VALUE`/`OPENJSON` functions rather than a stored type. The indexed `target_class` and `method_name` columns are `PERSISTED` computed columns over `JSON_VALUE(...)` cast to a bounded `VARCHAR`, because SQL Server cannot index `NVARCHAR(MAX)` directly.
 
+### Unicode job property values (V024)
+
+Stop writers and apply V024 before starting the updated SQL Server store. It converts existing job
+property values to `NVARCHAR(1024)`, preserving the text still present in the database. Values
+already replaced with question marks or approximated by the old code page require a copy of the
+original data to restore. The property key keeps its existing encoding and collation.
+
+The lookup index uses the first 512 UTF-16 units of the value and the 255-byte property key, for
+a maximum declared key width of 1,279 bytes. The index includes the full value, so SQL Server can seek
+the prefix and compare the full value under the binary collation. Like other SQL Server
+equality comparisons, trailing spaces are ignored. Allow space and a maintenance window for the
+column conversion and index rebuild. V024 recreates dependent user statistics. If another
+index or schema-bound object uses the value column, review that dependency before migrating.
+
 ### Unicode keys and migration V018
 
 V018 converts caller keys, node identifiers and configured free text to bounded `NVARCHAR`.
 Business keys use `NVARCHAR(255)` in live, reservation, archive and outbox tables. Other
 converted columns keep their character limits. Enum and machine-format columns remain
-`VARCHAR`; `job_type` keeps its parameter casts for indexed claim queries. Indexed job
+`VARCHAR`; `job_type` keeps its parameter casts for indexed claim queries. At V018, indexed job
 properties also remain `VARCHAR`: an `NVARCHAR` `(property_key, value)` index would need
 2,558 bytes, exceeding SQL Server's 1,700-byte limit.
 

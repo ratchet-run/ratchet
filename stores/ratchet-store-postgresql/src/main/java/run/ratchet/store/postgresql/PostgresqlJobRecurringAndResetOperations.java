@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import run.ratchet.store.internal.NativeQueries;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
 // pause / resume / cancel / orphan-cleanup live on PostgresqlRecurringJobOperations against
@@ -46,8 +47,7 @@ final class PostgresqlJobRecurringAndResetOperations {
     return ctx.timedStoreOperation(
             "reset_running_job",
             () ->
-                ctx.em()
-                    .createNativeQuery(sql)
+                NativeQueries.create(ctx.em(), sql)
                     .setParameter(1, id)
                     .setParameter(2, nodeId)
                     .setParameter(3, expectedClaimSeq)
@@ -68,8 +68,8 @@ final class PostgresqlJobRecurringAndResetOperations {
     return ctx.timedStoreOperation(
         "reset_running_jobs",
         () -> {
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_job_execution
                   SET status = 'FAILED', ended_at = statement_timestamp(),
@@ -82,7 +82,7 @@ final class PostgresqlJobRecurringAndResetOperations {
               .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE)
               .setParameter(2, nodeId)
               .executeUpdate();
-          return ctx.em().createNativeQuery(sql).setParameter(1, nodeId).executeUpdate();
+          return NativeQueries.create(ctx.em(), sql).setParameter(1, nodeId).executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");
   }
@@ -120,7 +120,7 @@ final class PostgresqlJobRecurringAndResetOperations {
         """;
     @SuppressWarnings("unchecked")
     List<Object> lockedRows =
-        ctx.em().createNativeQuery(lockSql).setParameter(1, tag).getResultList();
+        NativeQueries.create(ctx.em(), lockSql).setParameter(1, tag).getResultList();
     if (lockedRows.isEmpty()) {
       return 0;
     }
@@ -164,7 +164,7 @@ final class PostgresqlJobRecurringAndResetOperations {
   }
 
   private Query bindIds(String sql, List<UUID> ids) {
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
       query.setParameter(parameter++, id);

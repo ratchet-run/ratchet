@@ -171,6 +171,7 @@
       <property name="outputToConsole">true</property>
       <property name="serverStartTimeout">90</property>
       <property name="appDeployTimeout">60</property>
+      <property name="appUndeployTimeout">60</property>
     </configuration>
   </container>
 
@@ -200,6 +201,7 @@
       <property name="outputToConsole">true</property>
       <property name="serverStartTimeout">90</property>
       <property name="appDeployTimeout">60</property>
+      <property name="appUndeployTimeout">60</property>
     </configuration>
   </container>
 

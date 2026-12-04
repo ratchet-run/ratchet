@@ -14,9 +14,21 @@
  * limitations under the License.
  */
 module run.ratchet.store.sql {
-  requires run.ratchet.store.core;
+  requires transitive run.ratchet.store.core;
+  requires jakarta.annotation;
+  requires jakarta.cdi;
+  requires jakarta.inject;
+  requires jakarta.transaction;
+  requires jakarta.persistence;
   requires java.sql;
   requires org.jboss.logging;
+
+  exports run.ratchet.store.sql.api;
+
+  // CDI implementations instantiate and proxy these beans from their own module.
+  opens run.ratchet.store.sql.api;
+
+  uses run.ratchet.store.sql.SqlDialectProvider;
 
   exports run.ratchet.store.sql to
       run.ratchet.store.mysql,

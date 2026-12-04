@@ -35,6 +35,12 @@
       <artifactId>ratchet-store-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The JPMS consumer supplies the CDI API normally provided by its container. -->
+    <dependency>
+      <groupId>jakarta.enterprise</groupId>
+      <artifactId>jakarta.enterprise.cdi-api</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>jakarta.persistence</groupId>
       <artifactId>jakarta.persistence-api</artifactId>

@@ -30,6 +30,8 @@ import java.lang.annotation.Annotation;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -40,6 +42,7 @@ import org.mockito.Mockito;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeIdentity;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RatchetOptionsFactory;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.JobArchivingService;
 import run.ratchet.ri.core.RecurringScheduler;
@@ -89,10 +92,34 @@ class DefaultRatchetLifecycleShutdownTest {
     verify(fixture.deadLetterService).stop();
     verify(fixture.jobArchivingService).stop();
     verify(fixture.logPurgeTimer).stop();
-    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
+    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
     InOrder checkpointOrder = inOrder(fixture.jobExecutionCoordinator, fixture.jobStateFlusher);
-    checkpointOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
+    checkpointOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
     checkpointOrder.verify(fixture.jobStateFlusher).stop();
+  }
+
+  @Test
+  void onShutdownUsesConfiguredDrainTimeout() {
+    Map<String, String> properties = Map.of("ratchet.lifecycle.shutdown-timeout", "PT12.5S");
+    RatchetOptions options =
+        RatchetOptionsFactory.fromEnvironment(
+            (name, environmentVariable) -> Optional.ofNullable(properties.get(name)));
+    LifecycleFixture fixture = new LifecycleFixture(options);
+
+    fixture.lifecycle.onShutdown();
+    fixture.lifecycle.onShutdown();
+
+    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofMillis(12500));
+  }
+
+  @Test
+  void onShutdownPreservesExplicitZeroDrainTimeout() {
+    LifecycleFixture fixture =
+        new LifecycleFixture(RatchetOptions.builder().shutdownTimeout(Duration.ZERO).build());
+
+    fixture.lifecycle.onShutdown();
+
+    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
   }
 
   @Test
@@ -108,7 +135,7 @@ class DefaultRatchetLifecycleShutdownTest {
     verify(fixture.deadLetterService).stop();
     verify(fixture.jobArchivingService).stop();
     verify(fixture.logPurgeTimer).stop();
-    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
+    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
     verify(fixture.clusterCoordinator).close();
   }
 
@@ -119,7 +146,7 @@ class DefaultRatchetLifecycleShutdownTest {
     fixture.lifecycle.onShutdown();
 
     InOrder inOrder = inOrder(fixture.jobExecutionCoordinator, fixture.clusterCoordinator);
-    inOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
+    inOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
     inOrder.verify(fixture.clusterCoordinator).close();
   }
 

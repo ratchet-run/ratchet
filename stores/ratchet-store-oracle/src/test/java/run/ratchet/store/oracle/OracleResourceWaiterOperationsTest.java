@@ -236,6 +236,7 @@ class OracleResourceWaiterOperationsTest {
                         new Class<?>[] {Query.class},
                         (query, operation, values) ->
                             switch (operation.getName()) {
+                              case "setHint" -> query;
                               case "setParameter" -> {
                                 binds.put((Integer) values[0], values[1]);
                                 yield query;

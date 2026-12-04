@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -33,6 +34,7 @@ import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.util.List;
@@ -52,7 +54,7 @@ import run.ratchet.architecture.ReactorStoreModules.StoreModule;
  *   <li>Observability providers stay out of the core (api/spi/ri/stores/coordinators/blocks).
  *   <li>The JPA API is confined to the store layer.
  *   <li>The serializable-lambda deserialization surface stays in {@code ratchet-api}.
- *   <li>Implementation modules never print to stdout/stderr or call {@code printStackTrace}.
+ *   <li>Implementation modules use logging for diagnostics. Stored-key CLIs print their result.
  *   <li>JPA entities are non-final and carry a non-private no-arg constructor.
  *   <li>Store implementations are mutually isolated.
  *   <li>{@code ratchet-api} does not import {@code jakarta.transaction}.
@@ -196,6 +198,22 @@ public class ModuleHygieneArchitectureTest {
               "JPA is a store-layer detail; the API, RI, and coordinators reach persistence only "
                   + "through the store SPI and must stay free of jakarta.persistence");
 
+  @ArchTest
+  static final ArchRule storeNativeQueriesUseSynchronizedSpaces =
+      noClasses()
+          .that()
+          .resideInAPackage(STORE_CORE)
+          .and()
+          .doNotHaveFullyQualifiedName("run.ratchet.store.internal.NativeQueries")
+          .should()
+          .callMethodWhere(
+              DescribedPredicate.describe(
+                  "call any EntityManager.createNativeQuery overload",
+                  call ->
+                      call.getTarget().getName().equals("createNativeQuery")
+                          && call.getTargetOwner().isAssignableTo(EntityManager.class)))
+          .because("NativeQueries declares Ratchet's synchronized query spaces");
+
   // --- 3. Serializable-lambda types stay in ratchet-api ---
 
   /**
@@ -223,7 +241,8 @@ public class ModuleHygieneArchitectureTest {
    * Implementation modules (RI, store, coordinator, blocks) must not write to {@code
    * System.out}/{@code System.err} or call any {@code Throwable.printStackTrace} overload.
    * Diagnostics go through JBoss Logging so EE deployments route them consistently; a stray
-   * stack-trace dump bypasses the configured logger.
+   * stack-trace dump bypasses the configured logger. The two stored-key CLI entry points print
+   * their success result to stdout even when the operator has no logging provider.
    */
   @ArchTest
   static final ArchRule noStdoutStderrOrPrintStackTrace =
@@ -231,7 +250,13 @@ public class ModuleHygieneArchitectureTest {
           .that()
           .resideInAnyPackage(RI, STORE_CORE, COORDINATOR, BLOCKS)
           .should()
-          .accessField(System.class, "out")
+          .accessFieldWhere(
+              DescribedPredicate.describe(
+                  "access System.out outside the stored-key CLI entry points",
+                  access ->
+                      access.getTargetOwner().isEquivalentTo(System.class)
+                          && access.getTarget().getName().equals("out")
+                          && !isStoredKeyCliOutput(access)))
           .orShould()
           .accessField(System.class, "err")
           .orShould()
@@ -243,6 +268,17 @@ public class ModuleHygieneArchitectureTest {
           .because(
               "diagnostics go through JBoss Logging so EE deployments route them consistently; a "
                   + "stdout/stderr write or printStackTrace dump bypasses the configured logger");
+
+  private static boolean isStoredKeyCliOutput(JavaFieldAccess access) {
+    var origin = access.getOrigin();
+    String owner = origin.getOwner().getName();
+    return access.getAccessType() == JavaFieldAccess.AccessType.GET
+        && (owner.equals("run.ratchet.store.migration.SqlStoredKeyCheck")
+            || owner.equals("run.ratchet.store.mongodb.MongoStoredKeyCheck"))
+        && origin.getName().equals("main")
+        && origin.getModifiers().containsAll(Set.of(JavaModifier.PUBLIC, JavaModifier.STATIC))
+        && origin.getDescriptor().equals("([Ljava/lang/String;)V");
+  }
 
   // --- 5. Entities are non-final with a non-private no-arg constructor ---
 
@@ -292,7 +328,7 @@ public class ModuleHygieneArchitectureTest {
               "run.ratchet.store.sqlserver..")
           .should()
           .dependOnClassesThat()
-          .resideInAPackage("run.ratchet.store.sql..");
+          .resideInAPackage("run.ratchet.store.sql");
 
   @ArchTest
   static final ArchRule sharedSqlIsIndependentOfStoreImplementations =

@@ -34,6 +34,7 @@ import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BatchProgressRows;
@@ -63,7 +64,8 @@ final class SqlserverBatchOperations implements BatchStore {
           """
               .formatted(cursor);
       var query =
-          ctx.em().createNativeQuery(sql).setParameter(1, UuidByteArrayConverter.toBytes(batchId));
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, UuidByteArrayConverter.toBytes(batchId));
       int parameter = 2;
       if (afterJobId != null)
         query.setParameter(parameter++, UuidByteArrayConverter.toBytes(afterJobId));
@@ -90,8 +92,8 @@ final class SqlserverBatchOperations implements BatchStore {
       // Stored claims use milliseconds. A fractional cutoff is strictly after its floor.
       Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MILLIS);
       String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
-      return ctx.em()
-              .createNativeQuery(
+      return NativeQueries.create(
+                  ctx.em(),
                   """
                   UPDATE scheduler_batch SET fold_claimed_at = ?
                   WHERE batch_id = ? AND completion_processed = 0
@@ -139,8 +141,8 @@ final class SqlserverBatchOperations implements BatchStore {
     if (!operation.equals("cancel")) {
       // Hold the parent lock through the entire sweep, including repeated repair calls.
       List<?> parents =
-          ctx.em()
-              .createNativeQuery(
+          NativeQueries.create(
+                  ctx.em(),
                   """
                   SELECT status FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK) WHERE job_id = ?
                   """)
@@ -183,8 +185,7 @@ final class SqlserverBatchOperations implements BatchStore {
           """
               .formatted(statuses, cursor == null ? "" : "AND c.job_id > ?");
       var selection =
-          ctx.em()
-              .createNativeQuery(selectSql)
+          NativeQueries.create(ctx.em(), selectSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(batchId));
 
       if (cursor != null) selection.setParameter(2, cursor);
@@ -222,7 +223,7 @@ final class SqlserverBatchOperations implements BatchStore {
             """
                 .formatted(assignments, placeholders);
       }
-      var update = ctx.em().createNativeQuery(sql);
+      var update = NativeQueries.create(ctx.em(), sql);
       for (int i = 0; i < ids.size(); i++) {
         update.setParameter(i + 1, ids.get(i));
       }
@@ -235,7 +236,7 @@ final class SqlserverBatchOperations implements BatchStore {
                 "r FROM scheduler_business_key_reservation r"
                     + " WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner)) WHERE r.owner_job_id")) {
           var delete =
-              ctx.em().createNativeQuery("DELETE " + target + " IN (" + placeholders + ")");
+              NativeQueries.create(ctx.em(), "DELETE " + target + " IN (" + placeholders + ")");
           for (int i = 0; i < ids.size(); i++) {
             delete.setParameter(i + 1, ids.get(i));
           }
@@ -244,8 +245,8 @@ final class SqlserverBatchOperations implements BatchStore {
       }
     }
     if (operation.equals("cancel") && total > 0) {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch SET failed_items = failed_items + ?
               WHERE batch_id = ?
@@ -260,8 +261,8 @@ final class SqlserverBatchOperations implements BatchStore {
   @Override
   public void closeBatch(UUID batchId) {
     try {
-      ctx.em()
-          .createNativeQuery(
+      NativeQueries.create(
+              ctx.em(),
               """
               UPDATE scheduler_batch
               SET completion_processed = 1
@@ -305,8 +306,7 @@ final class SqlserverBatchOperations implements BatchStore {
                inserted.progress_hook, inserted.reducer, inserted.fold_claimed_at, inserted.partition_set_id, inserted.generation;
         """;
     Object row =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(batch.getId()))
             .setParameter(2, batch.getTotalItems())
             .setParameter(3, batch.getCompletedItems())
@@ -350,7 +350,7 @@ final class SqlserverBatchOperations implements BatchStore {
         WHERE batch_id IN (%s)
         """
             .formatted(placeholders.substring(0, placeholders.length() - 1));
-    var query = ctx.em().createNativeQuery(sql);
+    var query = NativeQueries.create(ctx.em(), sql);
     for (int i = 0; i < batchIds.size(); i++) {
       query.setParameter(i + 1, UuidByteArrayConverter.toBytes(batchIds.get(i)));
     }
@@ -385,8 +385,7 @@ final class SqlserverBatchOperations implements BatchStore {
             counter.columnName);
     try {
       Object result =
-          ctx.em()
-              .createNativeQuery(sql)
+          NativeQueries.create(ctx.em(), sql)
               .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
               .getSingleResult();
       return mapIncrementResult(batchId, result, this::parseProgressHook);
@@ -445,8 +444,7 @@ final class SqlserverBatchOperations implements BatchStore {
           AND (completed_items + failed_items) >= total_items
         """;
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
             .executeUpdate();
     return updated > 0;
@@ -463,7 +461,7 @@ final class SqlserverBatchOperations implements BatchStore {
           AND (completed_items + failed_items) >= total_items
         ORDER BY (SELECT 1) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
         """;
-    List<?> results = ctx.em().createNativeQuery(sql).setParameter(1, limit).getResultList();
+    List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
     return results.stream().map(SqlserverJobRowMapper::uuidOrNull).toList();
   }
 
@@ -472,8 +470,7 @@ final class SqlserverBatchOperations implements BatchStore {
     // language=SQL Server
     String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
     int updated =
-        ctx.em()
-            .createNativeQuery(sql)
+        NativeQueries.create(ctx.em(), sql)
             .setParameter(1, totalItems)
             .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
             .executeUpdate();
@@ -507,7 +504,7 @@ final class SqlserverBatchOperations implements BatchStore {
                   src.child_count, src.success_count, src.failure_count, src.started_at,
                   src.completed_at);
         """;
-    Query query = ctx.em().createNativeQuery(sql);
+    Query query = NativeQueries.create(ctx.em(), sql);
     query.setParameter(1, UuidByteArrayConverter.toBytes(metrics.getBatchId()));
     query.setParameter(2, metrics.getTotalDurationMs());
     query.setParameter(3, metrics.getChildExecutionMs());
@@ -536,8 +533,7 @@ final class SqlserverBatchOperations implements BatchStore {
             success_count = success_count + 1
         WHERE batch_id = ?
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, durationMs)
         .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
         .executeUpdate();
@@ -559,8 +555,7 @@ final class SqlserverBatchOperations implements BatchStore {
               ELSE NULL END
         WHERE batch_id = ? AND completed_at IS NULL
         """;
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
         .executeUpdate();
   }
@@ -569,8 +564,7 @@ final class SqlserverBatchOperations implements BatchStore {
   public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
     // language=SQL Server
     String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-    ctx.em()
-        .createNativeQuery(sql)
+    NativeQueries.create(ctx.em(), sql)
         .setParameter(1, childCount)
         .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
         .executeUpdate();

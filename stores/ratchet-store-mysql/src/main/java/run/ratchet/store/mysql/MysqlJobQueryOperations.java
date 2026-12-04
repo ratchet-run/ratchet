@@ -38,9 +38,11 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -58,7 +60,7 @@ import run.ratchet.store.util.RowValues;
  * queue fields). Filters on fields absent from archives exclude the archive branch; see {@link
  * ArchiveSearch#includesArchive(JobFilter)}.
  */
-final class MysqlJobQueryOperations {
+final class MysqlJobQueryOperations implements SqlOperations.Queries {
 
   private static final Logger log = Logger.getLogger(MysqlJobQueryOperations.class);
 
@@ -158,6 +160,7 @@ final class MysqlJobQueryOperations {
   private static final int POS_TERMINAL_STATUS = MysqlJobRowMapper.HYDRATION_COL_COUNT + 1;
   private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
   private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
+  private static final int POS_ARCHIVED_ROW = POS_Q_UPDATED_AT + 1;
 
   private final MysqlStoreContext ctx;
   private final MysqlJobRowMapper mapper;
@@ -302,7 +305,7 @@ final class MysqlJobQueryOperations {
               + buildOrderBy(filter)
               + " LIMIT "
               + Math.min(limit, MAX_IN_CLAUSE);
-      Query query = ctx.em().createNativeQuery(sql);
+      Query query = NativeQueries.create(ctx.em(), sql);
       bindParams(query, params);
       List<Object> rows = query.getResultList();
       return rows.stream().map(MysqlJobRowMapper::uuidOrNull).toList();
@@ -312,11 +315,11 @@ final class MysqlJobQueryOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
     try {
       boolean archive = useArchive(filter);
       int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
-      int effectiveOffset = (filter != null && filter.cursor() != null) ? 0 : offset;
+      int effectiveOffset = searchOffset(filter, offset);
 
       List<Object> params = new ArrayList<>();
       String sql;
@@ -336,7 +339,7 @@ final class MysqlJobQueryOperations {
                 + effectiveOffset;
       }
 
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       List<Object[]> rows = q.getResultList();
       List<JobEntity> result = new ArrayList<>(rows.size());
@@ -351,9 +354,8 @@ final class MysqlJobQueryOperations {
             job.setScheduledTime(RowValues.instantOrNull(row[POS_Q_SCHEDULED_TIME - 1]));
             job.setUpdatedAt(RowValues.instantOrNull(row[POS_Q_UPDATED_AT - 1]));
           }
-          // Skip tag hydration for archive rows (null q.status marks terminal-only rows from
-          // archive)
-          if (!archive || row[MysqlJobRowMapper.IDX_Q_STATUS] != null) {
+          // Terminal jobs still in scheduler_job no longer have a queue row.
+          if (!archive || !RowValues.booleanOrFalse(row[POS_ARCHIVED_ROW - 1])) {
             jobsToHydrate.add(job);
           }
           result.add(job);
@@ -366,7 +368,7 @@ final class MysqlJobQueryOperations {
     }
   }
 
-  long countJobs(JobFilter filter) {
+  public long countJobs(JobFilter filter) {
     try {
       boolean archive = useArchive(filter);
       List<Object> params = new ArrayList<>();
@@ -385,7 +387,7 @@ final class MysqlJobQueryOperations {
         // language=MySQL
         sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
       }
-      Query q = ctx.em().createNativeQuery(sql);
+      Query q = NativeQueries.create(ctx.em(), sql);
       bindParams(q, params);
       return ((Number) q.getSingleResult()).longValue();
     } catch (RuntimeException e) {
@@ -476,13 +478,13 @@ final class MysqlJobQueryOperations {
         + MysqlJobRowMapper.HYDRATION_SELECT
         + ", COALESCE(q.status, c.terminal_status) AS sort_status, COALESCE(q.scheduled_time,"
         + " c.execution_start_time, c.created_at) AS sort_scheduled_time, COALESCE(q.updated_at,"
-        + " c.terminated_at, c.created_at) AS sort_updated_at "
+        + " c.terminated_at, c.created_at) AS sort_updated_at, 0 AS archived_row "
         + HYDRATION_FROM
         + liveWhere
         + " UNION ALL "
         + "SELECT "
         + ARCHIVE_PROJECTION
-        + ", a.final_status, a.original_scheduled_time, a.archived_at"
+        + ", a.final_status, a.original_scheduled_time, a.archived_at, 1"
         + " FROM scheduler_job_archive a"
         + archiveWhere
         + ") AS combined"
@@ -673,15 +675,27 @@ final class MysqlJobQueryOperations {
     params.addAll(filterTags);
   }
 
-  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
+  private static int searchOffset(JobFilter filter, int offset) {
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      return matchingCursor(filter) == null ? offset : 0;
+    } catch (IllegalArgumentException ignored) {
+      // The WHERE builder reports undecodable cursors and omits their seek predicate.
+      return offset;
+    }
+  }
+
+  private static JobQueryCursor matchingCursor(JobFilter filter) {
+    if (filter == null || filter.cursor() == null) {
+      return null;
+    }
+    JobQueryCursor cursor = JobQueryCursor.decode(filter.cursor());
+    return cursor.matchesFilterSort(filter) ? cursor : null;
+  }
+
+  private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
+    try {
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = sortColumn(c.sortField());
@@ -698,14 +712,9 @@ final class MysqlJobQueryOperations {
 
   private void appendArchiveCursorCondition(
       JobFilter filter, StringBuilder where, List<Object> params) {
-    if (filter == null || filter.cursor() == null) {
-      return;
-    }
     try {
-      JobQueryCursor c = JobQueryCursor.decode(filter.cursor());
-      if (!c.matchesFilterSort(filter)) {
-        // Cursor was minted for a different sort field/direction; seeking on it while ORDER BY
-        // uses the live sort would skip or repeat rows. Fall back to offset pagination instead.
+      JobQueryCursor c = matchingCursor(filter);
+      if (c == null) {
         return;
       }
       String sortCol = archiveSortColumn(c.sortField());

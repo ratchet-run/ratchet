@@ -16,6 +16,8 @@
 package run.ratchet.consumer.chaos;
 
 import java.time.Duration;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -41,6 +43,12 @@ public final class Gates {
 
   public Hit awaitHit(String point, String jobId, Predicate<String> incarnation, Duration timeout)
       throws InterruptedException {
+    return pollHit(point, jobId, incarnation, timeout)
+        .orElseThrow(() -> new AssertionError("No matching gate hit: " + point + " " + jobId));
+  }
+
+  Optional<Hit> pollHit(String point, String jobId, Predicate<String> incarnation, Duration timeout)
+      throws InterruptedException {
     long deadline = System.nanoTime() + timeout.toNanos();
     while (System.nanoTime() < deadline) {
       var hits =
@@ -58,10 +66,11 @@ public final class Gates {
                       rs.getLong("reached_us")),
               point,
               jobId);
-      for (Hit hit : hits) if (incarnation.test(hit.incarnation())) return hit;
-      Thread.sleep(50);
+      for (Hit hit : hits) if (incarnation.test(hit.incarnation())) return Optional.of(hit);
+      TimeUnit.NANOSECONDS.sleep(
+          Math.min(TimeUnit.MILLISECONDS.toNanos(50), deadline - System.nanoTime()));
     }
-    throw new AssertionError("No matching gate hit: " + point + " " + jobId);
+    return Optional.empty();
   }
 
   public void release(String hitId) {

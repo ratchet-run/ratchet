@@ -179,6 +179,13 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
+When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
+query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and
+to decide whether pending changes require a flush. If pending changes overlap a query
+space, Hibernate can flush other changes in the same persistence context as well.
+Checkpoint writes still flush before locking the claim, and operations that clear the
+persistence context retain their existing flush behavior.
+
 ### Database timezone
 
 For SQL stores, configure the JDBC connection so it agrees with the database server on UTC.
@@ -237,6 +244,12 @@ DDL, not a datasource.
 | `maxConcurrency("WORKFLOW_JOIN", int)` | `10` | Workflow join concurrency |
 | `virtualThreadLimit(String, int)` | unset | Backpressure limit for virtual-thread execution |
 | `rateLimitPerMinute(String, int)` | unset | Per-execution-type rate limit |
+
+### CDI shutdown
+
+During application shutdown, Ratchet stops polling and gives accepted jobs up to 30 seconds (`PT30S`) to finish. If jobs are still running when the drain ends, Ratchet releases their claims and requests cancellation.
+
+Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT` to an ISO-8601 duration such as `PT10S`. For a programmatic producer, use `RatchetOptions.builder().shutdownTimeout(Duration.ofSeconds(10))`. Use `PT0S` to skip the wait and proceed directly to shutdown cleanup. Spring Boot and Micronaut use their own `ratchet.shutdown-timeout` property.
 
 ### Node and store
 

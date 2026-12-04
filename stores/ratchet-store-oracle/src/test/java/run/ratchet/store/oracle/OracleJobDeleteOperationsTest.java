@@ -82,6 +82,9 @@ class OracleJobDeleteOperationsTest {
                 String statement = ((String) args[0]).replaceAll("\\s+", " ").trim();
                 return capturingQuery(statement, sql);
               }
+              if ("isJoinedToTransaction".equals(method.getName())) {
+                return false;
+              }
               if ("clear".equals(method.getName())) {
                 return null;
               }
@@ -97,6 +100,7 @@ class OracleJobDeleteOperationsTest {
             new Class<?>[] {Query.class},
             (proxy, method, args) -> {
               return switch (method.getName()) {
+                case "setHint" -> proxy;
                 case "setParameter" -> {
                   parameters.put((Integer) args[0], args[1]);
                   yield proxy;
