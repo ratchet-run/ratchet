@@ -493,7 +493,7 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void deliverSignalTranslatesTransientWriteFailure() {
-    MysqlSignalOperations signals = new MysqlSignalOperations(throwingContext("executeUpdate"));
+    var signals = MysqlSignalOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

@@ -141,7 +141,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     var nodeLocks = new OracleNodeLockOperations(ctx);
     var archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     var auxiliary = new OracleAuxiliaryOperations(ctx);
-    var signals = new OracleSignalOperations(ctx);
+    var signals = OracleSignalOperations.create(ctx);
     var recurringJobs = new OracleRecurringJobOperations(ctx, reservations, tags, insertChildren);
     var extensions = new OracleExtensionOperations(ctx);
     return new SqlOperations(

@@ -520,7 +520,7 @@ class SqlserverExceptionTranslationTest {
   @Test
   void signalOperationsTranslateDeadlock() {
     var signals =
-        new SqlserverSignalOperations(
+        SqlserverSignalOperations.create(
             new SqlserverStoreContext(entityManager(queryThrowingOnExecute())));
 
     assertThrows(
