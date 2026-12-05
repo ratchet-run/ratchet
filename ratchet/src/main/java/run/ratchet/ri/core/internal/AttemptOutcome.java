@@ -83,10 +83,6 @@ final class AttemptOutcome {
     retryTransitionPending = true;
   }
 
-  boolean retryPending() {
-    return retryTransitionPending;
-  }
-
   boolean canHandBackTimeout() {
     return retryMiss == null
         && !forcedWritePending

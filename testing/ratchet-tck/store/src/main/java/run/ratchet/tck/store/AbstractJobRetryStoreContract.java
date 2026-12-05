@@ -153,6 +153,30 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     assertReleaseUnchanged(child);
   }
 
+  @Test
+  void retryClaimRequiresAnExistingParentForAStoredBatchChild() {
+    batchStore();
+    JobEntity child = newPendingJob();
+    child.setStatus(JobStatus.RUNNING);
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(UUID.randomUUID());
+    child.setPickedBy("node-1");
+    child.setPickedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+    child = persist(child);
+    JobEntity stored = store().findById(child.getId()).orElseThrow();
+    ClaimRetry retry =
+        new ClaimRetry(
+            stored.getId(),
+            stored.getClaimSeq(),
+            stored.getAttempts(),
+            false,
+            "retry",
+            Instant.now());
+
+    assertEquals(ClaimRetryResult.parentClosed(null), store().retryClaim(retry));
+    assertReleaseUnchanged(stored);
+  }
+
   private JobEntity claimedChild(UUID parent) {
     JobEntity child = newPendingJob();
     child.setJobType(JobExecutionType.BATCH_CHILD);

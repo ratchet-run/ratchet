@@ -168,7 +168,6 @@ public class JobTask implements Callable<Void> {
   private volatile long terminalRetryMaxDelayMs = 30_000;
   private JobClaimDto claim;
   private volatile int claimAttempts;
-  private Integer expectedAttempts;
   private Long loadedClaimSeq;
   // After a hand-off, the drainer and the hard-timeout watchdog can both finish the execution, so
   // its terminal change and save run under this lock. A cancel the watchdog finds may upgrade a
@@ -363,7 +362,7 @@ public class JobTask implements Callable<Void> {
                     null,
                     List.of(),
                     expectedClaimSeq(),
-                    expectedAttempts,
+                    claimAttempts,
                     List.of(),
                     null,
                     null))
@@ -615,7 +614,7 @@ public class JobTask implements Callable<Void> {
               observabilityFacade.saveExecution(currentExecution);
             }
             if (lifecycleFacade.moveToDlqAndHandlePermanentFailure(
-                jobEntity, unbound, expectedAttempts)) {
+                jobEntity, unbound, claimAttempts)) {
               workerOutcome().recordWrite();
             } else {
               markAttemptSuperseded();
@@ -750,13 +749,11 @@ public class JobTask implements Callable<Void> {
     this.job = job;
     this.claim = null;
     this.claimAttempts = job.getAttempts();
-    this.expectedAttempts = claimAttempts;
   }
 
   public void initFromClaim(JobClaimDto claim) {
     this.claim = claim;
     this.claimAttempts = claim.attempts();
-    this.expectedAttempts = claimAttempts;
     this.job = null;
   }
 
@@ -853,7 +850,7 @@ public class JobTask implements Callable<Void> {
         jobId);
     JobEntity poisonedJob = poisonedJobSnapshot(jobId);
     try {
-      if (lifecycleFacade.moveToDlqAndHandlePermanentFailure(poisonedJob, ex, expectedAttempts)) {
+      if (lifecycleFacade.moveToDlqAndHandlePermanentFailure(poisonedJob, ex, claimAttempts)) {
         workerOutcome().recordWrite();
       } else {
         markAttemptSuperseded();
@@ -1003,17 +1000,10 @@ public class JobTask implements Callable<Void> {
         saveDeferredExecutionFailure(t);
         return;
       }
-      boolean countKnown = expectedAttempts != null || refreshAttemptsBeforeForcedFailure();
       boolean failed = false;
-      boolean retry = !countKnown;
-      if (countKnown) {
-        try {
-          failed = forceFailure(safeError);
-        } catch (Throwable lastResort) {
-          retry = true;
-        }
-      }
-      if (retry) {
+      try {
+        failed = forceFailure(safeError);
+      } catch (Throwable lastResort) {
         saveDeferredExecutionFailure(t);
         workerOutcome().deferFailure();
         log.warnf("Job %s forced FAILED write is retried until it lands", job.getId());
@@ -1043,7 +1033,7 @@ public class JobTask implements Callable<Void> {
     copy.setCallerPrincipal(job.getCallerPrincipal());
     return forcedFailureFinisher(
         copy,
-        expectedAttempts,
+        claimAttempts,
         attempt,
         lifecycleFacade,
         jobStore,
@@ -1055,7 +1045,7 @@ public class JobTask implements Callable<Void> {
 
   private static Runnable forcedFailureFinisher(
       JobEntity copy,
-      Integer expected,
+      int expected,
       Attempt control,
       PostExecutionHandler lifecycle,
       JobStore store,
@@ -1086,21 +1076,6 @@ public class JobTask implements Callable<Void> {
       if (state.missed) {
         finishMiss.run();
         return;
-      }
-      if (expected == null) {
-        Optional<JobEntity> latest = store.findByIdLatest(copy.getId());
-        if (latest.isEmpty()) {
-          try {
-            if (control != null) control.markSuperseded();
-          } catch (Throwable supersedeError) {
-            log.errorf(
-                supersedeError, "Job %s could not mark its attempt superseded", copy.getId());
-          }
-          log.infof("Job %s no longer exists; forced FAILED write dropped", copy.getId());
-          return;
-        }
-        JobEntity stored = latest.get();
-        copy.setAttempts(stored.getAttempts());
       }
       copy.setLastError(safeError);
       if (lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected)) {
@@ -1142,7 +1117,7 @@ public class JobTask implements Callable<Void> {
 
   private boolean forceFailure(String safeError) {
     job.setLastError(safeError);
-    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, expectedAttempts)) {
+    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
       workerOutcome().recordWrite();
       job.setStatus(JobStatus.FAILED);
       return true;
@@ -1156,19 +1131,6 @@ public class JobTask implements Callable<Void> {
       }
     }
     return false;
-  }
-
-  private boolean refreshAttemptsBeforeForcedFailure() {
-    try {
-      var stored = jobStore.findByIdLatest(job.getId());
-      if (stored.isEmpty()) return false;
-      job.setAttempts(stored.get().getAttempts());
-      return true;
-    } catch (Throwable readFailure) {
-      log.warnf(
-          readFailure, "Job %s could not refresh attempts before forced failure", job.getId());
-      return false;
-    }
   }
 
   private void invokeOnFailureAfterLastResort(Throwable t) {
@@ -1797,7 +1759,7 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  /** Hands transient charge, batch check and retry write failures to the outcome retry helper. */
+  /** Retains an accepted retry across transient parent, delay and store failures. */
   private void handleHeldFailure(Throwable ex, String sanitized) {
     flushStateQuietly();
 
@@ -2485,7 +2447,7 @@ public class JobTask implements Callable<Void> {
                           end,
                           Duration.between(start, end).toMillis(),
                           queueWaitMs(start),
-                          expectedAttempts);
+                          claimAttempts);
                   outcome.serializedResult = serialized;
                   outcome.end = end;
                   outcome.completion = completion;
@@ -2758,7 +2720,7 @@ public class JobTask implements Callable<Void> {
             endTime,
             executionMs,
             queueMs,
-            expectedAttempts,
+            claimAttempts,
             pending);
     if (finalizationState == AttemptCompletions.Outcome.INTERRUPTED) {
       workerInterrupted = true;
@@ -2772,7 +2734,7 @@ public class JobTask implements Callable<Void> {
               executionMs,
               queueMs,
               true,
-              expectedAttempts,
+              claimAttempts,
               pending);
     }
     if (finalizationState == AttemptCompletions.Outcome.STUCK && attempt != null) {
@@ -2797,7 +2759,7 @@ public class JobTask implements Callable<Void> {
                   endTime,
                   executionMs,
                   queueMs,
-                  expectedAttempts,
+                  claimAttempts,
                   pending);
           if (finalizationState == AttemptCompletions.Outcome.STUCK) {
             interrupted |= Thread.interrupted();
@@ -2897,7 +2859,7 @@ public class JobTask implements Callable<Void> {
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {
     job.setAttempts(attempt);
     job.setLastError(sanitized);
-    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, expectedAttempts)) {
+    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
       workerOutcome().recordWrite();
       job.setStatus(JobStatus.FAILED);
       callbackInvoker.invokeOnFailure(job, ex);
