@@ -65,6 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1096,6 +1097,142 @@ class JobTaskTest {
     verifyNoUnguardedCompletion();
     verify(retryPolicy).getDelay(3);
     Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  @ParameterizedTest(name = "ownCommit={0}, revoked={1}")
+  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+  void guardedFatalWriteRecoversOnlyItsOwnCommit(boolean ownCommit, boolean revoked)
+      throws Exception {
+    var scenario = retryTransitionScenario();
+    UUID closedParent = UUID.randomUUID();
+    when(jobStore.retryClaim(retryRequest(7L, 2)))
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+    recordOutcomeRetries();
+    var workflow = mock(WorkflowScheduler.class);
+    var deadLetters = mock(DeadLetterService.class);
+    if (ownCommit) {
+      when(deadLetters.prepareDlqEvent(any(JobEntity.class), isNull()))
+          .thenReturn(mock(JobDlqEvent.class));
+    }
+    var completions = new PostExecutionHandler(null, workflow, deadLetters, null, jobStore);
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(delegatesTo(completions));
+
+    AssertionError fatal = new AssertionError("guarded write lost its commit response");
+    List<JobCompletionPlan> plans = new ArrayList<>();
+    AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
+    AtomicReference<UUID> committedToken = new AtomicReference<>();
+    when(jobStore.commitCompletion(any(JobCompletionPlan.class)))
+        .thenAnswer(
+            invocation -> {
+              JobCompletionPlan plan = invocation.getArgument(0);
+              plans.add(plan);
+              if (storedStatus.compareAndSet(JobStatus.RUNNING, JobStatus.FAILED)) {
+                committedToken.set(ownCommit ? plan.commitToken() : UUID.randomUUID());
+                throw fatal;
+              }
+              return JobCompletionResult.notCommitted();
+            });
+    when(jobStore.wasCompletionCommitted(
+            eq(JOB_UUID), eq(JobStatus.FAILED), eq(7L), any(UUID.class)))
+        .thenAnswer(invocation -> committedToken.get().equals(invocation.getArgument(3)));
+
+    Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
+
+    Assertions.assertEquals(1, plans.size());
+    JobCompletionPlan initial = plans.get(0);
+    Assertions.assertNotNull(initial.commitToken());
+    Assertions.assertEquals(JobStatus.FAILED, storedStatus.get());
+    Assertions.assertNull(CallbackRecorder.failure);
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    Assertions.assertEquals(1, outcomePending.size());
+    if (revoked) scenario.attempt().revoke();
+
+    runOutcomeRetryOffWorker();
+
+    verify(jobStore).wasCompletionCommitted(JOB_UUID, JobStatus.FAILED, 7L, initial.commitToken());
+    for (JobCompletionPlan plan : plans) {
+      Assertions.assertEquals(closedParent, plan.batchId());
+      Assertions.assertEquals(JobStatus.RUNNING, plan.expectedStatus());
+      Assertions.assertEquals(JobStatus.FAILED, plan.terminalStatus());
+      Assertions.assertEquals(7L, plan.expectedClaimSeq());
+      Assertions.assertEquals(2, plan.expectedAttempts());
+      Assertions.assertEquals(3, plan.attempts());
+      Assertions.assertTrue(plan.guardBatchAssociation());
+    }
+    Assertions.assertEquals(ownCommit || revoked ? 1 : 2, plans.size());
+    if (ownCommit) {
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verify(validationFacade)
+          .validateSecurity(
+              argThat(
+                  payload ->
+                      payload != null
+                          && payload.target().equals(CallbackRecorder.class.getName())));
+      verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+      verify(deadLetters).recordPreparedDlqTransitionAfterCommit(any(), any());
+    } else {
+      Assertions.assertNull(CallbackRecorder.failure);
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+      verifyNoInteractions(deadLetters);
+    }
+    verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    verifyNoUnguardedCompletion();
+    Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  @ParameterizedTest(name = "stopping={0}")
+  @ValueSource(booleans = {false, true})
+  void refusedFatalGuardedWriteUsesLiveRecoveryOnly(boolean stopping) throws Exception {
+    retryTransitionScenario();
+    UUID closedParent = UUID.randomUUID();
+    when(jobStore.retryClaim(retryRequest(7L, 2)))
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+    when(outcomeScheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS)))
+        .thenThrow(new RejectedExecutionException("release executor refused recovery"));
+    when(outcomeScheduler.isShutdown()).thenReturn(stopping);
+    List<String> recoveryOrder = new ArrayList<>();
+    List<Long> sleeps = new ArrayList<>();
+    jobTask.setRetrySleeper(
+        millis -> {
+          sleeps.add(millis);
+          recoveryOrder.add("delay");
+        });
+    AssertionError fatal = new AssertionError("guarded write failed");
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(
+            invocation -> {
+              JobEntity child = invocation.getArgument(0);
+              Assertions.assertEquals(closedParent, child.getDependsOn());
+              Assertions.assertEquals(7L, child.getClaimSeq());
+              Assertions.assertEquals(3, child.getAttempts());
+              recoveryOrder.add("write");
+              if (recoveryOrder.size() == 1) throw fatal;
+              return true;
+            });
+
+    Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
+
+    verify(outcomeScheduler)
+        .schedule(
+            any(Runnable.class),
+            eq(AttemptWrites.FIRST_RETRY_DELAY.toNanos()),
+            eq(TimeUnit.NANOSECONDS));
+    verifyNoUnguardedCompletion();
+    verify(jobStore).retryClaim(retryRequest(7L, 2));
+    if (stopping) {
+      Assertions.assertEquals(List.of("write"), recoveryOrder);
+      Assertions.assertTrue(sleeps.isEmpty());
+      Assertions.assertNull(CallbackRecorder.failure);
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    } else {
+      Assertions.assertEquals(List.of("write", "delay", "write"), recoveryOrder);
+      Assertions.assertEquals(List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()), sleeps);
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+    }
   }
 
   @ParameterizedTest(name = "movedAgain={0}, linkageError={1}")
