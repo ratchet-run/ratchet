@@ -904,6 +904,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: chaos (Java 21, Boot 3.5.16, ${{ matrix.store }})
+    env:
+      CHAOS_BOOT_VERSION: '3.5.16'
     strategy:
       fail-fast: false
       matrix:
@@ -918,10 +920,8 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-chaos-repository
-          key: m2-chaos-${{ runner.os }}-${{ matrix.store }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            m2-chaos-${{ runner.os }}-${{ matrix.store }}-
-            m2-chaos-${{ runner.os }}-
+          key: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-${{ hashFiles('**/pom.xml', 'infra/ci/warm-chaos-cache.sh') }}
+          restore-keys: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-
       # Cache versions include the archived path. On a complete chaos miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
@@ -950,16 +950,19 @@ jobs:
         run: >-
           mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
           -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository"
-          -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version=3.5.16
+          -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version="$CHAOS_BOOT_VERSION"
           '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false
           -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
           -pl :sql-consumer -am verify
+      - name: Verify the SQL chaos cache offline before saving
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
+        run: bash infra/ci/warm-chaos-cache.sh
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
         run: rm -rf "$RUNNER_TEMP/ratchet-chaos-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/ratchet-chaos-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
