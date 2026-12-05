@@ -88,6 +88,11 @@ public interface ResourcePermitService {
   /** Call periodically, e.g. during node heartbeat. */
   int cleanupOrphanedPermits(List<String> staleNodeIds);
 
+  /** Cleans permits for nodes that are still inactive at the supplied cutoff. */
+  default int cleanupOrphanedPermits(List<String> staleNodeIds, Instant cutoff) {
+    return cleanupOrphanedPermits(staleNodeIds);
+  }
+
   /** Releases permits of missing nodes acquired strictly before the cutoff. */
   int cleanupPermitsOfMissingNodes(Instant acquiredBefore);
 }

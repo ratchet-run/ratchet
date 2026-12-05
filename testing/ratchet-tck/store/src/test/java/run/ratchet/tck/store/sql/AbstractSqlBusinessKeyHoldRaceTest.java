@@ -60,6 +60,8 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.spi.ResourcePermitStore;
+import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.tck.store.JpaContainerFixture;
 
 /** Exercises business key holds against queue and reservation writes in the bundled SQL stores. */
@@ -353,6 +355,52 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
   }
 
   @Test
+  void refreshedNodeKeepsItsPermitHoldAndMarkerAfterStaleSelection() {
+    var store = fixture().store();
+    var permits = store.capability(ResourcePermitStore.class).orElseThrow();
+    String node = "refreshed-node";
+    String resource = "refreshed-node-resource";
+    Instant cutoff = Instant.parse("2026-06-01T12:00:00Z");
+    String prefix = "refreshed-node-key-";
+    List<String> holds = createHolds(prefix, node, Instant.now().plusSeconds(3600), 1);
+    store.upsertHeartbeat(node, cutoff.minusSeconds(1));
+    permits.configureResource(resource, 1, 1000, null);
+    var job = fixture().newPendingJob();
+    job.setResourceName(resource);
+    store.create(job);
+    var claimed = store.claimNextBatch(1, node).get(0);
+    assertEquals(
+        AcquireResult.ACQUIRED,
+        permits.tryAcquirePermit(resource, claimed.getId(), claimed.getClaimSeq(), node));
+
+    List<String> candidates =
+        store.findInactiveNodesSince(cutoff).stream().map(NodeEntity::getId).toList();
+    assertEquals(List.of(node), candidates);
+    // Even a stale marker must not free a permit for its matching RUNNING claim.
+    assertEquals(0, permits.cleanupOrphanedPermits(candidates, cutoff));
+    assertEquals(1, store.resetRunningJobs(node));
+    store.upsertHeartbeat(node, cutoff);
+
+    assertEquals(0, permits.cleanupOrphanedPermits(candidates, cutoff));
+    assertEquals(0, store.releaseBusinessKeyHolds(candidates, cutoff));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, cutoff));
+    assertEquals(holds, remainingHoldKeys(prefix));
+    assertEquals(cutoff, store.findNodeById(node).orElseThrow().getLastHeartbeat());
+
+    Instant afterHeartbeat = cutoff.plusNanos(1);
+    assertEquals(1, permits.cleanupOrphanedPermits(candidates, afterHeartbeat));
+    Instant nextHeartbeat = cutoff.plusSeconds(1);
+    store.upsertHeartbeat(node, nextHeartbeat);
+    assertEquals(0, store.releaseBusinessKeyHolds(candidates, afterHeartbeat));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, afterHeartbeat));
+    assertEquals(holds, remainingHoldKeys(prefix));
+
+    assertEquals(1, store.releaseBusinessKeyHolds(candidates, nextHeartbeat.plusNanos(1)));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, nextHeartbeat));
+    assertEquals(1, store.deleteInactiveNodesByIds(candidates, nextHeartbeat.plusNanos(1)));
+  }
+
+  @Test
   void deadNodeKeepsItsRowUntilALaterScanReleasesItsLockedHold() throws Exception {
     // The scan keeps a dead node's row while a hold of that node is left, so the next scan
     // retries the release for a hold that the first one skipped as locked.
@@ -371,8 +419,8 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
                   .map(NodeEntity::getId)
                   .filter(node::equals)
                   .toList();
-          int released = store.releaseBusinessKeyHolds(stale);
-          int deleted = store.deleteInactiveNodesByIds(stale);
+          int released = store.releaseBusinessKeyHolds(stale, cutoff);
+          int deleted = store.deleteInactiveNodesByIds(stale, cutoff);
           return List.of(stale.size(), released, deleted);
         };
     ExecutorService executor = Executors.newSingleThreadExecutor();

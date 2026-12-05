@@ -195,6 +195,17 @@ final class MongoBusinessKeyReservations {
         deleted -> deleted ? "deleted" : "miss");
   }
 
+  int releaseBusinessKeyHolds(ClientSession session, List<String> nodeIds) {
+    return ctx.timedStoreOperation(
+        "release_business_key_holds",
+        () ->
+            (int)
+                ctx.businessKeyReservations()
+                    .deleteMany(session, and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL)))
+                    .getDeletedCount(),
+        count -> count > 0 ? "deleted" : "miss");
+  }
+
   int releaseBusinessKeyHolds(List<String> nodeIds) {
     if (nodeIds.isEmpty()) return 0;
     return ctx.timedStoreOperation(

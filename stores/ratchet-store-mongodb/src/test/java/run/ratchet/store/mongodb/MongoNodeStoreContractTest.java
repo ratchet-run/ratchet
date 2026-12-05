@@ -15,9 +15,17 @@
  */
 package run.ratchet.store.mongodb;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.ResourcePermitStore;
+import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.tck.store.AbstractNodeStoreContract;
 
 /** MongoDB contract test for {@code NodeStore} operations. */
@@ -28,6 +36,46 @@ class MongoNodeStoreContractTest extends AbstractNodeStoreContract {
   @AfterAll
   static void closeFixture() {
     fixture.close();
+  }
+
+  @Test
+  void periodicCleanupRechecksTheRefreshedHeartbeatAtMillisecondPrecision() {
+    var store = fixture.store();
+    var permits = store.capability(ResourcePermitStore.class).orElseThrow();
+    String node = "refreshed";
+    String key = "refreshed-hold";
+    String resource = "refreshed-resource";
+    Instant cutoff = Instant.parse("2026-06-01T12:00:00.123Z");
+    store.upsertHeartbeat(node, cutoff.minusSeconds(1));
+    var held = newPendingJob();
+    held.setBusinessKey(key);
+    store.create(held);
+    var heldClaim = store.claimNextBatch(1, node).get(0);
+    assertTrue(store.cancelRunningJob(heldClaim.getId(), Instant.now().plusSeconds(3600)));
+    permits.configureResource(resource, 1, 1000, null);
+    var job = newPendingJob();
+    job.setResourceName(resource);
+    store.create(job);
+    var claimed = store.claimNextBatch(1, node).get(0);
+    assertEquals(
+        AcquireResult.ACQUIRED,
+        permits.tryAcquirePermit(resource, claimed.getId(), claimed.getClaimSeq(), node));
+    assertEquals(1, store.resetRunningJobs(node));
+    List<String> candidates =
+        store.findInactiveNodesSince(cutoff).stream().map(n -> n.getId()).toList();
+    assertEquals(List.of(node), candidates);
+
+    store.upsertHeartbeat(node, cutoff);
+    assertEquals(0, permits.cleanupOrphanedPermits(candidates, cutoff));
+    assertEquals(0, store.releaseBusinessKeyHolds(candidates, cutoff));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, cutoff));
+    assertTrue(store.findBusinessKeyHolder(key).isPresent());
+
+    Instant afterHeartbeat = cutoff.plusNanos(1);
+    assertEquals(1, permits.cleanupOrphanedPermits(candidates, afterHeartbeat));
+    assertEquals(1, store.releaseBusinessKeyHolds(candidates, afterHeartbeat));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, cutoff));
+    assertEquals(1, store.deleteInactiveNodesByIds(candidates, afterHeartbeat));
   }
 
   @Override
