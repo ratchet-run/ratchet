@@ -41,6 +41,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.io.Serializable;
 import java.lang.reflect.Field;
@@ -160,6 +161,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimState;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStateStore;
@@ -8206,10 +8208,14 @@ class JobTaskTest {
   }
 
   private JobTask newJobTaskWithTimeoutHandler(JobTimeoutHandler timeoutHandler) {
+    return newJobTaskWithTimeoutHandler(timeoutHandler, jobStore);
+  }
+
+  private JobTask newJobTaskWithTimeoutHandler(JobTimeoutHandler timeoutHandler, JobStore store) {
     ResultPersistenceStrategy resultPersistenceStrategy =
         (jobId, result) -> SerializedJobResult.empty();
     return new JobTask(
-        jobStore,
+        store,
         resourcePermitService,
         lifecycleFacade,
         nodeIdProvider,
@@ -8228,7 +8234,7 @@ class JobTaskTest {
         checkpointRegistrar,
         jobStateFlusher,
         timeoutHandler,
-        new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
+        new HeldKeyReleases(2, store, () -> holdReleaseScheduler),
         new PermitReleases(
             2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
         writes,
@@ -9348,16 +9354,31 @@ class JobTaskTest {
     Assertions.assertNull(CallbackRecorder.context);
   }
 
-  @Test
-  void acknowledgedRetryCarriesFailedHistoryAndRecordsOneFailure() throws Exception {
-    // A retried failure counts one failure and fails the tracing scope after the retry write.
-    JobEntity job = cancelScenario(false);
+  @ParameterizedTest(name = "atomicAudit={0}")
+  @ValueSource(booleans = {true, false})
+  void acknowledgedRetryPersistsFailedHistoryAndRecordsOneFailure(boolean atomicAudit)
+      throws Exception {
+    JobStore retryStore =
+        atomicAudit
+            ? mock(JobStore.class, withSettings().extraInterfaces(JobAuditStore.class))
+            : jobStore;
+    JobTask task = atomicAudit ? newJobTaskWithTimeoutHandler(null, retryStore) : jobTask;
+    JobEntity job = createTestJob();
+    job.setClaimSeq(7L);
+    job.setAttempts(0);
+    initJobTaskWithDefaultStubs(task, job);
+    when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    if (atomicAudit) {
+      doAnswer(call -> retryStore.retryClaim(call.getArgument(1)))
+          .when(lifecycleFacade)
+          .retryClaim(eq(retryStore), any(ClaimRetry.class));
+    }
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
     when(observabilityFacade.startExecutionScope(job)).thenReturn(scope);
-    jobTask.attach(cancelAttempt());
+    task.attach(cancelAttempt());
     RuntimeException error = new IllegalStateException("retry me");
     failBody(() -> error);
-    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
+    when(retryStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(errorSanitizer.sanitize(error)).thenReturn("safe retry failure");
     when(retryPolicy.shouldRetry(1, error)).thenReturn(true);
     when(retryPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(5));
@@ -9367,7 +9388,17 @@ class JobTaskTest {
     when(observabilityFacade.startExecution(JOB_UUID, 1, "node-1")).thenReturn(execution);
     AtomicReference<ClaimRetry> writtenRetry = new AtomicReference<>();
     AtomicReference<ExecutionStatus> statusAtWrite = new AtomicReference<>();
-    when(jobStore.retryClaim(retryRequest(7L, 0)))
+    AtomicReference<ExecutionStatus> observerStatusAtSave = new AtomicReference<>();
+    if (!atomicAudit) {
+      when(observabilityFacade.saveExecution(execution))
+          .thenAnswer(
+              invocation -> {
+                observerStatusAtSave.set(
+                    invocation.getArgument(0, JobExecutionEntity.class).getStatus());
+                return execution;
+              });
+    }
+    when(retryStore.retryClaim(retryRequest(7L, 0)))
         .thenAnswer(
             invocation -> {
               writtenRetry.set(invocation.getArgument(0));
@@ -9375,15 +9406,27 @@ class JobTaskTest {
               return ClaimRetryResult.SCHEDULED;
             });
 
-    jobTask.call();
+    task.call();
 
     Assertions.assertEquals(ExecutionStatus.RUNNING, statusAtWrite.get());
     Assertions.assertEquals(ExecutionStatus.FAILED, execution.getStatus());
     var history = writtenRetry.get().failedExecution();
-    Assertions.assertNotNull(history);
-    Assertions.assertEquals(execution.getEndedAt(), history.endedAt());
-    execution.markCanceled();
-    var stored = history.toEntity();
+    InOrder order = inOrder(retryStore, observabilityFacade, scope);
+    order.verify(retryStore).retryClaim(retryRequest(7L, 0));
+    JobExecutionEntity stored;
+    if (atomicAudit) {
+      Assertions.assertNotNull(history);
+      Assertions.assertEquals(execution.getEndedAt(), history.endedAt());
+      execution.markCanceled();
+      stored = history.toEntity();
+      verify(observabilityFacade, never()).saveExecution(any());
+    } else {
+      Assertions.assertNull(history);
+      Assertions.assertEquals(ExecutionStatus.FAILED, observerStatusAtSave.get());
+      order.verify(observabilityFacade).saveExecution(execution);
+      verify(observabilityFacade, times(1)).saveExecution(any());
+      stored = execution;
+    }
     Assertions.assertEquals(ExecutionStatus.FAILED, stored.getStatus());
     Assertions.assertEquals(executionId, stored.getId());
     Assertions.assertEquals(JOB_UUID, stored.getJobId());
@@ -9392,10 +9435,6 @@ class JobTaskTest {
     Assertions.assertEquals(execution.getStartedAt(), stored.getStartedAt());
     Assertions.assertEquals(error.getClass().getName(), stored.getErrorClass());
     Assertions.assertEquals("safe retry failure", stored.getErrorMessage());
-    verify(observabilityFacade, never()).saveExecution(any());
-
-    InOrder order = inOrder(jobStore, observabilityFacade, scope);
-    order.verify(jobStore).retryClaim(retryRequest(7L, 0));
     order.verify(observabilityFacade).recordJobFailure(job, error, 1);
     order.verify(scope).failure(eq(error.getClass().getName()), any(), eq(1));
     verify(observabilityFacade, times(1)).recordJobFailure(any(), any(), anyInt());
