@@ -312,8 +312,7 @@ final class Attempt {
     return claimSeq;
   }
 
-  @Nullable
-  String nodeId() {
+  @Nullable String nodeId() {
     return nodeId;
   }
 
