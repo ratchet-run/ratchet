@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.dto.JobCompletionPlan.BatchCompletion;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.dto.OutboxEvent;
@@ -830,6 +832,89 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(0, batch.getCompletedItems());
     assertEquals(1, batch.getFailedItems());
+  }
+
+  @Test
+  void guardedCompletionRejectsAStaleBatchAssociationBeforeWriting() {
+    var parent = persist(newBatchParentJob());
+    var staleParent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), 1);
+    persistBatch(staleParent.getId(), 1);
+    var child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(parent.getId());
+    child = persist(child);
+    assertTrue(store().tryPickUpJob(child.getId(), "node-1"));
+    var claimed = store().findById(child.getId()).orElseThrow();
+    var dependent = newPendingJob();
+    dependent.setStatus(JobStatus.WAITING);
+    dependent.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    dependent.setDependsOn(claimed.getId());
+    dependent = persist(dependent);
+    var waiting = store().findById(dependent.getId()).orElseThrow();
+    Instant end = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    var transition =
+        new DependencyTransition(
+            waiting.getId(),
+            waiting.getStatus(),
+            waiting.getVersion(),
+            waiting.getScheduledTime(),
+            JobStatus.PENDING,
+            end,
+            waiting.getJobType());
+
+    for (UUID staleBatchId : new UUID[] {staleParent.getId(), null}) {
+      var plan = guardedBatchCompletion(claimed, staleBatchId, transition, end);
+      assertThrows(BatchAssociationChanged.class, () -> store().commitCompletion(plan));
+      var unchanged = store().findById(claimed.getId()).orElseThrow();
+      assertEquals(JobStatus.RUNNING, unchanged.getStatus());
+      assertEquals(claimed.getVersion(), unchanged.getVersion());
+      assertEquals(claimed.getAttempts(), unchanged.getAttempts());
+      assertEquals(claimed.getExecutionStartTime(), unchanged.getExecutionStartTime());
+      assertEquals(claimed.getExecutionEndTime(), unchanged.getExecutionEndTime());
+      assertEquals(claimed.getExecutionDurationMs(), unchanged.getExecutionDurationMs());
+      assertEquals(0, batchStore().findBatchById(parent.getId()).orElseThrow().getFailedItems());
+      assertEquals(
+          0, batchStore().findBatchById(staleParent.getId()).orElseThrow().getFailedItems());
+      var unreleased = store().findById(waiting.getId()).orElseThrow();
+      assertEquals(JobStatus.WAITING, unreleased.getStatus());
+      assertEquals(waiting.getVersion(), unreleased.getVersion());
+      assertEquals(waiting.getScheduledTime(), unreleased.getScheduledTime());
+    }
+
+    assertTrue(
+        store()
+            .commitCompletion(guardedBatchCompletion(claimed, parent.getId(), transition, end))
+            .committed());
+    assertEquals(JobStatus.FAILED, store().getJobStatus(claimed.getId()));
+    assertEquals(1, batchStore().findBatchById(parent.getId()).orElseThrow().getFailedItems());
+    assertEquals(0, batchStore().findBatchById(staleParent.getId()).orElseThrow().getFailedItems());
+    assertEquals(JobStatus.PENDING, store().getJobStatus(waiting.getId()));
+  }
+
+  private static JobCompletionPlan guardedBatchCompletion(
+      JobEntity claimed, UUID batchId, DependencyTransition transition, Instant end) {
+    return new JobCompletionPlan(
+            claimed.getId(),
+            JobStatus.RUNNING,
+            JobStatus.FAILED,
+            null,
+            null,
+            "failure",
+            claimed.getAttempts() + 1,
+            end.minusMillis(500),
+            end,
+            500L,
+            null,
+            batchId,
+            null,
+            List.of(transition),
+            claimed.getClaimSeq(),
+            claimed.getAttempts(),
+            List.of(),
+            null,
+            null)
+        .withBatchAssociationGuard();
   }
 
   @Test

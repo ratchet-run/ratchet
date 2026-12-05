@@ -270,7 +270,7 @@ class TransactionCarrierContractTest {
       PostExecutionHandler handler = context.getBean(PostExecutionHandler.class);
       JobRetryStore store = mock(JobRetryStore.class);
       ClaimRetry retry = new ClaimRetry(UUID.randomUUID(), 1L, 0, false, "retry", Instant.EPOCH);
-      ClaimRetryResult miss = ClaimRetryResult.parentClosed(JobStatus.CANCELED);
+      ClaimRetryResult miss = ClaimRetryResult.parentClosed(UUID.randomUUID(), JobStatus.CANCELED);
       var transactions = new ArrayList<TransactionStatus<?>>();
       when(store.retryClaim(retry))
           .thenAnswer(

@@ -35,9 +35,13 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /** Base contract tests for {@code JobRetryStore}. */
 public abstract class AbstractJobRetryStoreContract implements JobStoreContractFixture {
@@ -81,6 +85,83 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     assertEquals(JobStatus.PENDING, released.getStatus());
     assertEquals(2, released.getAttempts());
     assertEquals(claimed.getVersion() + 1, released.getVersion());
+  }
+
+  @Test
+  void retryClaimCommitsTheExistingFailedExecutionWithTheRelease() {
+    JobAuditStore audit = auditStore();
+    JobEntity claimed = newReleaseClaim();
+    var started = audit.saveExecution(JobExecutionEntity.start(claimed.getId(), 3, "node-1"));
+    FailedExecution failure = failedExecution(started);
+    Instant deadline = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+    ClaimRetry retry =
+        new ClaimRetry(
+            claimed.getId(), claimed.getClaimSeq(), 2, false, "retry", deadline, failure);
+
+    assertEquals(ClaimRetryResult.SCHEDULED, store().retryClaim(retry));
+    JobEntity released = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, released.getStatus());
+    assertEquals(3, released.getAttempts());
+    assertEquals(deadline, released.getScheduledTime());
+
+    var saved = audit.findLatestExecution(claimed.getId()).orElseThrow();
+    assertEquals(started.getId(), saved.getId());
+    assertEquals(failure.attempt(), saved.getAttempt());
+    assertEquals(failure.nodeId(), saved.getNodeId());
+    assertEquals(ExecutionStatus.FAILED, saved.getStatus());
+    assertEquals(failure.endedAt(), saved.getEndedAt());
+    assertEquals(500L, saved.getDurationMs());
+    assertEquals(failure.errorClass(), saved.getErrorClass());
+    assertEquals(failure.errorMessage(), saved.getErrorMessage());
+
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(retry));
+    assertReleaseUnchanged(released);
+    assertEquals(1, audit.countExecutionAttempts(claimed.getId()));
+  }
+
+  @Test
+  void retryClaimDoesNotWriteFailedExecutionAfterAMissOrCancellation() {
+    JobAuditStore audit = auditStore();
+    JobEntity claimed = newReleaseClaim();
+    var started = audit.saveExecution(JobExecutionEntity.start(claimed.getId(), 3, "node-1"));
+    FailedExecution failure = failedExecution(started);
+    Instant deadline = Instant.now().plusSeconds(300);
+    ClaimRetry stale =
+        new ClaimRetry(
+            claimed.getId(), claimed.getClaimSeq() - 1, 2, false, "retry", deadline, failure);
+    ClaimRetry current =
+        new ClaimRetry(
+            claimed.getId(), claimed.getClaimSeq(), 2, false, "retry", deadline, failure);
+
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(stale));
+    assertReleaseUnchanged(claimed);
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        audit.findLatestExecution(claimed.getId()).orElseThrow().getStatus());
+
+    assertTrue(store().cancelJob(claimed.getId()));
+    JobEntity canceled = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(ClaimRetryResult.CANCELED_UNDER_CLAIM, store().retryClaim(current));
+    assertReleaseUnchanged(canceled);
+    assertEquals(1, audit.countExecutionAttempts(claimed.getId()));
+    var saved = audit.findLatestExecution(claimed.getId()).orElseThrow();
+    assertEquals(started.getId(), saved.getId());
+    assertEquals(ExecutionStatus.RUNNING, saved.getStatus());
+    assertNull(saved.getEndedAt());
+    assertNull(saved.getErrorMessage());
+  }
+
+  private static FailedExecution failedExecution(JobExecutionEntity started) {
+    Instant start = started.getStartedAt().truncatedTo(ChronoUnit.MILLIS);
+    return new FailedExecution(
+        started.getId(),
+        started.getJobId(),
+        started.getAttempt(),
+        started.getNodeId(),
+        start,
+        start.plusMillis(500),
+        "example.TransientFailure",
+        "retry");
   }
 
   @Test
@@ -140,7 +221,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     JobEntity closed = store().findById(parent.getId()).orElseThrow();
     Instant deadline = Instant.now();
     assertEquals(
-        ClaimRetryResult.parentClosed(JobStatus.CANCELED),
+        ClaimRetryResult.parentClosed(parent.getId(), JobStatus.CANCELED),
         store()
             .retryClaim(
                 new ClaimRetry(child.getId(), child.getClaimSeq(), 0, false, null, deadline)));
@@ -173,7 +254,8 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
             "retry",
             Instant.now());
 
-    assertEquals(ClaimRetryResult.parentClosed(null), store().retryClaim(retry));
+    assertEquals(
+        ClaimRetryResult.parentClosed(stored.getDependsOn(), null), store().retryClaim(retry));
     assertReleaseUnchanged(stored);
   }
 
