@@ -100,7 +100,14 @@ final class RetryDrain {
   private final Map<Object, Entry> pending = new HashMap<>();
   private final PriorityQueue<Entry> queue = new PriorityQueue<>(DUE_ORDER);
   private final PriorityQueue<Entry> retained = new PriorityQueue<>(DUE_ORDER);
-  private boolean recoveryStarted;
+
+  private enum Recovery {
+    STANDALONE,
+    RUNNING,
+    STOPPED
+  }
+
+  private Recovery recovery = Recovery.STANDALONE;
   private final String kind;
   private final Supplier<ScheduledExecutorService> scheduler;
   private final Supplier<ScheduledExecutorService> timer;
@@ -307,7 +314,7 @@ final class RetryDrain {
       Entry entry = queue.remove();
       // A live refusal can transfer the initial guarded write to the periodic recovery owner.
       // A stopping executor can still strand earlier accepted writes while the runtime is live.
-      if (recoveryStarted
+      if (recovery == Recovery.RUNNING
           && (entry != initial || !stopping)
           && entry.retainWhenRefused.getAsBoolean()) {
         entry.retained = true;
@@ -315,7 +322,11 @@ final class RetryDrain {
         retainedCount++;
         continue;
       }
-      entry.refusedDuringShutdown = stopping;
+      entry.refusedDuringShutdown =
+          stopping
+              || (entry == initial
+                  && recovery == Recovery.STOPPED
+                  && entry.retainWhenRefused.getAsBoolean());
       pending.remove(entry.key, entry);
       dropped.add(entry);
       count++;
@@ -337,7 +348,8 @@ final class RetryDrain {
           && count == 1
           && initial != null
           && !initial.retained
-          && initial.refused != null) initial.refused.accept(stopping, failure);
+          && initial.refused != null)
+        initial.refused.accept(initial.refusedDuringShutdown, failure);
       else refusal.dropped(count, stopping, failure);
     }
     if (stopping && count > 0) stoppingLogged = true;
@@ -345,14 +357,14 @@ final class RetryDrain {
 
   void startRecovery() {
     synchronized (lock) {
-      recoveryStarted = true;
+      recovery = Recovery.RUNNING;
     }
   }
 
   void stopRecovery() {
     List<Entry> dropped = new ArrayList<>();
     synchronized (lock) {
-      recoveryStarted = false;
+      recovery = Recovery.STOPPED;
       while (!retained.isEmpty()) {
         Entry entry = retained.remove();
         pending.remove(entry.key, entry);
@@ -369,7 +381,7 @@ final class RetryDrain {
     Entry entry;
     synchronized (lock) {
       Entry next = retained.peek();
-      if (!recoveryStarted
+      if (recovery != Recovery.RUNNING
           || running >= parallelism
           || next == null
           || next.due - clock.getAsLong() > 0) return;
@@ -438,7 +450,7 @@ final class RetryDrain {
       List<Entry> dropped = new ArrayList<>();
       synchronized (lock) {
         if (next == null) pending.remove(entry.key, entry);
-        else if (entry.retained && !recoveryStarted) {
+        else if (entry.retained && recovery != Recovery.RUNNING) {
           entry.refusedDuringShutdown = true;
           if (pending.remove(entry.key, entry)) dropped.add(entry);
         } else if (pending.get(entry.key) == entry) enqueue(entry, next);
