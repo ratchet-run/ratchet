@@ -34,7 +34,7 @@ import run.ratchet.store.spi.JobRetryStore;
  * distinct entry per obligation. Claim releases share an entry for the same job and claim. The two
  * drains have independent backlogs, retry schedules and refusal handling.
  */
-final class AttemptWrites {
+class AttemptWrites {
   static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(5);
   private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(1);
   private static final Logger claimLog =
