@@ -27,6 +27,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 
@@ -87,7 +88,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     PostgresqlJobReadOperations reads = new PostgresqlJobReadOperations(ctx, tags);
     PostgresqlJobDeleteOperations deletes = new PostgresqlJobDeleteOperations(ctx, reservations);
     var jobs =
-        new PostgresqlJobCrudOperations(
+        new SqlJobCrudOperations(
             reads,
             new PostgresqlJobCountOperations(ctx),
             deletes,

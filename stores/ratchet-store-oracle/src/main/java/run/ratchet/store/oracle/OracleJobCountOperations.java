@@ -25,8 +25,9 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 
-final class OracleJobCountOperations {
+final class OracleJobCountOperations implements SqlJobCrudOperations.Counts {
 
   private final OracleStoreContext ctx;
 
@@ -34,11 +35,13 @@ final class OracleJobCountOperations {
     this.ctx = ctx;
   }
 
-  long countPendingJobs() {
+  @Override
+  public long countPendingJobs() {
     return countJobsByStatus(JobStatus.PENDING);
   }
 
-  long countJobsByStatus(JobStatus status) {
+  @Override
+  public long countJobsByStatus(JobStatus status) {
     if (OracleJobRowMapper.isLiveStatus(status)) {
       // language=Oracle
       String sql = "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = ?";
@@ -50,7 +53,8 @@ final class OracleJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatuses() {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatuses() {
     // language=Oracle
     String sql =
         """
@@ -69,7 +73,8 @@ final class OracleJobCountOperations {
     return counts;
   }
 
-  long countActiveJobs(JobExecutionType jobType) {
+  @Override
+  public long countActiveJobs(JobExecutionType jobType) {
     // language=Oracle
     String sql =
         """
@@ -79,13 +84,15 @@ final class OracleJobCountOperations {
     return ctx.countByNative(sql, jobType.name());
   }
 
-  long countActiveNodes() {
+  @Override
+  public long countActiveNodes() {
     // language=Oracle
     String sql = "SELECT COUNT(*) FROM scheduler_node";
     return ctx.countByNative(sql);
   }
 
-  long countReadyJobs(Instant now) {
+  @Override
+  public long countReadyJobs(Instant now) {
     // language=Oracle
     String sql =
         """
@@ -95,15 +102,18 @@ final class OracleJobCountOperations {
     return ctx.countByNative(sql, OracleTimestamps.microTimestamp(now));
   }
 
-  long countStuckJobs(Instant stuckThreshold) {
+  @Override
+  public long countStuckJobs(Instant stuckThreshold) {
     return ctx.countRunningJobsPickedBefore(stuckThreshold);
   }
 
-  long countLongRunningJobs(Instant threshold) {
+  @Override
+  public long countLongRunningJobs(Instant threshold) {
     return ctx.countRunningJobsPickedBefore(threshold);
   }
 
-  long countPendingBatchChildren() {
+  @Override
+  public long countPendingBatchChildren() {
     // language=Oracle
     String sql =
         """
@@ -113,7 +123,8 @@ final class OracleJobCountOperations {
     return ctx.countByNative(sql);
   }
 
-  long countPendingJobsByPriority(JobPriority priority) {
+  @Override
+  public long countPendingJobsByPriority(JobPriority priority) {
     // language=Oracle
     String sql =
         """
@@ -124,7 +135,8 @@ final class OracleJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobPriority, Long> countPendingJobsByPriorities() {
+  @Override
+  public Map<JobPriority, Long> countPendingJobsByPriorities() {
     // language=Oracle
     String sql =
         """
@@ -143,7 +155,8 @@ final class OracleJobCountOperations {
     return counts;
   }
 
-  long countPendingJobsByType(JobExecutionType jobType) {
+  @Override
+  public long countPendingJobsByType(JobExecutionType jobType) {
     // language=Oracle
     String sql =
         """
@@ -154,7 +167,8 @@ final class OracleJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobExecutionType, Long> countPendingJobsByTypes() {
+  @Override
+  public Map<JobExecutionType, Long> countPendingJobsByTypes() {
     // language=Oracle
     String sql =
         """
@@ -171,7 +185,8 @@ final class OracleJobCountOperations {
     return counts;
   }
 
-  long countJobsByStatusSince(JobStatus status, Instant since) {
+  @Override
+  public long countJobsByStatusSince(JobStatus status, Instant since) {
     if (OracleJobRowMapper.isLiveStatus(status)) {
       // language=Oracle
       String sql =
@@ -190,7 +205,8 @@ final class OracleJobCountOperations {
     return ctx.countByNative(sql, status.name(), OracleTimestamps.microTimestamp(since));
   }
 
-  long countJobsWithRetries() {
+  @Override
+  public long countJobsWithRetries() {
     // language=Oracle
     String sql =
         """
@@ -201,7 +217,8 @@ final class OracleJobCountOperations {
     return ctx.countByNative(sql);
   }
 
-  double getRetryRateStats(Instant since) {
+  @Override
+  public double getRetryRateStats(Instant since) {
     Timestamp sinceTs = OracleTimestamps.microTimestamp(since);
     // language=Oracle
     String sql =
@@ -219,7 +236,8 @@ final class OracleJobCountOperations {
     return ctx.doubleByNativeOrZero(sql, sinceTs, sinceTs, sinceTs, sinceTs);
   }
 
-  double getAverageProcessingTime(Instant since) {
+  @Override
+  public double getAverageProcessingTime(Instant since) {
     // language=Oracle
     String sql =
         """
@@ -230,7 +248,8 @@ final class OracleJobCountOperations {
     return ctx.doubleByNativeOrZero(sql, OracleTimestamps.microTimestamp(since));
   }
 
-  double getAverageBatchSize(Instant since) {
+  @Override
+  public double getAverageBatchSize(Instant since) {
     // language=Oracle
     String sql =
         """
@@ -242,7 +261,8 @@ final class OracleJobCountOperations {
     return ctx.doubleByNativeOrZero(sql, OracleTimestamps.microTimestamp(since));
   }
 
-  Optional<Instant> getOldestPendingJobTime() {
+  @Override
+  public Optional<Instant> getOldestPendingJobTime() {
     // language=Oracle
     String sql = "SELECT MIN(scheduled_time) FROM scheduler_job_queue WHERE status = 'PENDING'";
     List<?> results = NativeQueries.create(ctx.em(), sql).getResultList();
@@ -256,7 +276,8 @@ final class OracleJobCountOperations {
     return Optional.empty();
   }
 
-  long getQueueWaitTimePercentile(double percentile) {
+  @Override
+  public long getQueueWaitTimePercentile(double percentile) {
     if (Double.isNaN(percentile) || percentile < 0.0 || percentile > 1.0) {
       throw new IllegalArgumentException("percentile must be in [0.0, 1.0]: " + percentile);
     }

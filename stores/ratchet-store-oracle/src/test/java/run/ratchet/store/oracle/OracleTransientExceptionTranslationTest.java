@@ -45,6 +45,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 
 class OracleTransientExceptionTranslationTest {
 
@@ -391,7 +392,7 @@ class OracleTransientExceptionTranslationTest {
     OracleJobRowMapper mapper = new OracleJobRowMapper();
     OracleTagOperations tags = new OracleTagOperations(ctx);
     OracleJobReadOperations reads = new OracleJobReadOperations(ctx, mapper, tags);
-    OracleJobCrudOperations jobs = new OracleJobCrudOperations(reads, null, null, null, tags);
+    SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     OracleArchiveOperations archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     JobEntity job = new JobEntity();
     job.setId(JOB_ID);

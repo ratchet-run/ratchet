@@ -28,9 +28,10 @@ import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlOperations;
 
-final class PostgresqlTagOperations implements SqlOperations.Tags {
+final class PostgresqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
 
   private static final int MAX_TAG_HYDRATION_IDS = 250;
   private static final int INSERT_TAG_BATCH_SIZE = 250;
@@ -120,7 +121,8 @@ final class PostgresqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
     try {
       // language=PostgreSQL
       String sql =
@@ -152,7 +154,8 @@ final class PostgresqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
+  @Override
+  public Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
       // language=PostgreSQL
       String sql =
@@ -176,7 +179,8 @@ final class PostgresqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
+  @Override
+  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
     try {
       // language=PostgreSQL
       String sql =

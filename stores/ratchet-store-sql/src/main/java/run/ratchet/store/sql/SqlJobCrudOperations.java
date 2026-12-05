@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.sqlserver;
+package run.ratchet.store.sql;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -30,23 +30,139 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.OrphanRecovery;
-import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.JobWriteSupport;
 
-final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
+/** Routes job operations to the installed SQL dialect within the composite's transaction. */
+public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
-  private final SqlserverJobReadOperations reads;
-  private final SqlserverJobCountOperations counts;
-  private final SqlserverJobDeleteOperations deletes;
-  private final SqlserverJobWriteOperations writes;
-  private final SqlserverTagOperations tags;
+  public interface Reads {
+    Optional<JobEntity> findById(UUID id);
 
-  SqlserverJobCrudOperations(
-      SqlserverJobReadOperations reads,
-      SqlserverJobCountOperations counts,
-      SqlserverJobDeleteOperations deletes,
-      SqlserverJobWriteOperations writes,
-      SqlserverTagOperations tags) {
+    Optional<JobEntity> findByIdLatest(UUID id);
+
+    Optional<ClaimState> currentClaim(UUID jobId);
+
+    JobStatus getJobStatus(UUID id);
+
+    boolean wasCanceledUnderClaim(UUID id, long claimSeq);
+
+    List<JobEntity> findByIds(List<UUID> ids);
+
+    Optional<BusinessKeyHolder> findBusinessKeyHolder(String businessKey);
+
+    Optional<UUID> findOriginalJobIdByIdempotencyKey(String idempotencyKey);
+
+    Optional<JobEntity> findByIdempotencyKey(String idempotencyKey);
+
+    List<JobEntity> findDependants(UUID parentJobId, int limit, int offset);
+
+    Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids);
+
+    default Optional<JobEntity> findByIdForCompletion(UUID id) {
+      return findById(id);
+    }
+
+    default List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
+      return findByIds(ids);
+    }
+
+    default List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
+      return findDependants(parentJobId, limit, offset);
+    }
+  }
+
+  public interface Counts {
+    long countPendingJobs();
+
+    long countJobsByStatus(JobStatus status);
+
+    Map<JobStatus, Long> countJobsByStatuses();
+
+    long countActiveJobs(JobExecutionType jobType);
+
+    long countActiveNodes();
+
+    long countReadyJobs(Instant now);
+
+    long countStuckJobs(Instant stuckThreshold);
+
+    long countLongRunningJobs(Instant threshold);
+
+    long countPendingBatchChildren();
+
+    long countPendingJobsByPriority(JobPriority priority);
+
+    Map<JobPriority, Long> countPendingJobsByPriorities();
+
+    long countPendingJobsByType(JobExecutionType jobType);
+
+    Map<JobExecutionType, Long> countPendingJobsByTypes();
+
+    long countJobsByStatusSince(JobStatus status, Instant since);
+
+    long countJobsWithRetries();
+
+    double getRetryRateStats(Instant since);
+
+    double getAverageProcessingTime(Instant since);
+
+    double getAverageBatchSize(Instant since);
+
+    Optional<Instant> getOldestPendingJobTime();
+
+    long getQueueWaitTimePercentile(double percentile);
+  }
+
+  public interface Deletes {
+    void delete(UUID id);
+
+    int deleteJobsByIds(List<UUID> ids);
+
+    int deleteTerminalJobsByIds(List<UUID> ids);
+
+    int deleteDlqOlderThan(Instant cutoff);
+
+    Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId);
+
+    int closeStaleExecutions(Instant cutoff, int limit);
+
+    OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit);
+
+    OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit);
+
+    int releaseBusinessKeyHolds(List<String> nodeIds);
+
+    int deleteExpiredBusinessKeyHolds(Instant now, int limit);
+  }
+
+  public interface Writes {
+    JobEntity create(JobEntity job);
+
+    JobEntity save(JobEntity job);
+
+    void bulkInsert(List<JobEntity> jobs);
+
+    void saveInsert(JobEntity job, boolean idempotencyKeyReserved);
+
+    boolean tryReserveIdempotencyKey(JobEntity job, Timestamp now);
+  }
+
+  public interface TagCounts {
+    Map<JobStatus, Long> countJobsByStatusForTag(String tag);
+
+    Map<String, Long> countJobsByParamForTag(String tag, String paramKey);
+
+    Map<String, Long> countJobsByExecutionNodeForTag(String tag);
+  }
+
+  private final Reads reads;
+  private final Counts counts;
+  private final Deletes deletes;
+  private final Writes writes;
+  private final TagCounts tags;
+
+  public SqlJobCrudOperations(
+      Reads reads, Counts counts, Deletes deletes, Writes writes, TagCounts tags) {
     this.reads = reads;
     this.counts = counts;
     this.deletes = deletes;
@@ -60,13 +176,13 @@ final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
     return writes.create(job);
   }
 
-  void reservePartitionParentKey(JobEntity parent) {
+  public void reservePartitionParentKey(JobEntity parent) {
     if (!writes.tryReserveIdempotencyKey(parent, Timestamp.from(Instant.now()))) {
       throw new DuplicateIdempotencyKeyException(parent.getIdempotencyKey());
     }
   }
 
-  void createWithReservedIdempotencyKey(JobEntity parent) {
+  public void createWithReservedIdempotencyKey(JobEntity parent) {
     writes.saveInsert(parent, true);
   }
 
@@ -90,6 +206,7 @@ final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
     deletes.delete(id);
   }
 
+  @Override
   public Optional<ClaimState> currentClaim(UUID jobId) {
     return reads.currentClaim(jobId);
   }
@@ -240,6 +357,10 @@ final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
     return deletes.deleteJobsByIds(ids);
   }
 
+  public int deleteTerminalJobsByIds(List<UUID> ids) {
+    return deletes.deleteTerminalJobsByIds(ids);
+  }
+
   @Override
   public int deleteDlqOlderThan(Instant cutoff) {
     return deletes.deleteDlqOlderThan(cutoff);
@@ -297,19 +418,16 @@ final class SqlserverJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public Optional<JobEntity> findByIdForCompletion(UUID id) {
-    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
-    return findById(id);
+    return reads.findByIdForCompletion(id);
   }
 
   @Override
   public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
-    return findByIds(ids);
+    return reads.findByIdsForCompletion(ids);
   }
 
   @Override
   public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-    // READ COMMITTED (SQL Server uses RCSI) already reads current rows per statement.
-    return findDependants(parentJobId, limit, offset);
+    return reads.findDependantsForCompletion(parentJobId, limit, offset);
   }
 }

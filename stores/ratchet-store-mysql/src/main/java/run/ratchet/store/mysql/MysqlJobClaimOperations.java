@@ -41,6 +41,7 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 
@@ -52,9 +53,9 @@ final class MysqlJobClaimOperations implements JobClaimStore {
   private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
 
   private final MysqlStoreContext ctx;
-  private final MysqlJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
 
-  MysqlJobClaimOperations(MysqlStoreContext ctx, MysqlJobCrudOperations jobs) {
+  MysqlJobClaimOperations(MysqlStoreContext ctx, SqlJobCrudOperations jobs) {
     this.ctx = ctx;
     this.jobs = jobs;
   }

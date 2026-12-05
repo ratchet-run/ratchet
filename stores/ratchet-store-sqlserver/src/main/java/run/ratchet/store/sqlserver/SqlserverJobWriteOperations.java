@@ -37,12 +37,13 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverJobWriteOperations {
+final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
 
   // SQL Server caps a single statement at 2100 bound parameters. The widest insert here
   // (scheduler_job) binds 25 columns per row, so 80 rows * 25 = 2000 stays safely under the limit.
@@ -125,7 +126,8 @@ final class SqlserverJobWriteOperations {
     this.tags = tags;
   }
 
-  JobEntity save(JobEntity job) {
+  @Override
+  public JobEntity save(JobEntity job) {
     try {
       if (job.getId() == null) {
         saveInsert(job);
@@ -138,7 +140,8 @@ final class SqlserverJobWriteOperations {
     }
   }
 
-  void bulkInsert(List<JobEntity> jobs) {
+  @Override
+  public void bulkInsert(List<JobEntity> jobs) {
     try {
       if (jobs.isEmpty()) {
         return;
@@ -188,7 +191,8 @@ final class SqlserverJobWriteOperations {
         });
   }
 
-  JobEntity create(JobEntity job) {
+  @Override
+  public JobEntity create(JobEntity job) {
     assignIdIfMissing(job);
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     saveInsert(job, false, now);
@@ -211,7 +215,8 @@ final class SqlserverJobWriteOperations {
     saveInsert(job, false);
   }
 
-  void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
+  @Override
+  public void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
     assignIdIfMissing(job);
     saveInsert(job, idempotencyKeyReserved, Instant.now());
   }
@@ -284,7 +289,8 @@ final class SqlserverJobWriteOperations {
     }
   }
 
-  boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
+  @Override
+  public boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
     // NOCOUNT and XACT_ABORT are scoped to sp_executesql/sp_prepexec. A session with
     // XACT_ABORT ON retains it; a caught duplicate leaves the transaction usable.
     String sql =

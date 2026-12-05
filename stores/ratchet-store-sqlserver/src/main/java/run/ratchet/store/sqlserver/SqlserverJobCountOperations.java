@@ -26,9 +26,10 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverJobCountOperations {
+final class SqlserverJobCountOperations implements SqlJobCrudOperations.Counts {
 
   private final SqlserverStoreContext ctx;
 
@@ -36,11 +37,13 @@ final class SqlserverJobCountOperations {
     this.ctx = ctx;
   }
 
-  long countPendingJobs() {
+  @Override
+  public long countPendingJobs() {
     return countJobsByStatus(JobStatus.PENDING);
   }
 
-  long countJobsByStatus(JobStatus status) {
+  @Override
+  public long countJobsByStatus(JobStatus status) {
     if (SqlserverJobRowMapper.isLiveStatus(status)) {
       // language=SQL Server
       String sql = "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = ?";
@@ -52,7 +55,8 @@ final class SqlserverJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatuses() {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatuses() {
     // language=SQL Server
     String sql =
         """
@@ -71,7 +75,8 @@ final class SqlserverJobCountOperations {
     return counts;
   }
 
-  long countActiveJobs(JobExecutionType jobType) {
+  @Override
+  public long countActiveJobs(JobExecutionType jobType) {
     // language=SQL Server
     String sql =
         """
@@ -81,13 +86,15 @@ final class SqlserverJobCountOperations {
     return ctx.countByNative(sql, jobType.name());
   }
 
-  long countActiveNodes() {
+  @Override
+  public long countActiveNodes() {
     // language=SQL Server
     String sql = "SELECT COUNT(*) FROM scheduler_node";
     return ctx.countByNative(sql);
   }
 
-  long countReadyJobs(Instant now) {
+  @Override
+  public long countReadyJobs(Instant now) {
     // language=SQL Server
     String sql =
         """
@@ -97,15 +104,18 @@ final class SqlserverJobCountOperations {
     return ctx.countByNative(sql, Timestamp.from(SqlserverTimestamps.floorMicros(now)));
   }
 
-  long countStuckJobs(Instant stuckThreshold) {
+  @Override
+  public long countStuckJobs(Instant stuckThreshold) {
     return ctx.countRunningJobsPickedBefore(Objects.requireNonNull(stuckThreshold));
   }
 
-  long countLongRunningJobs(Instant threshold) {
+  @Override
+  public long countLongRunningJobs(Instant threshold) {
     return ctx.countRunningJobsPickedBefore(Objects.requireNonNull(threshold));
   }
 
-  long countPendingBatchChildren() {
+  @Override
+  public long countPendingBatchChildren() {
     // language=SQL Server
     String sql =
         """
@@ -115,7 +125,8 @@ final class SqlserverJobCountOperations {
     return ctx.countByNative(sql);
   }
 
-  long countPendingJobsByPriority(JobPriority priority) {
+  @Override
+  public long countPendingJobsByPriority(JobPriority priority) {
     // language=SQL Server
     String sql =
         """
@@ -126,7 +137,8 @@ final class SqlserverJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobPriority, Long> countPendingJobsByPriorities() {
+  @Override
+  public Map<JobPriority, Long> countPendingJobsByPriorities() {
     // language=SQL Server
     String sql =
         """
@@ -145,7 +157,8 @@ final class SqlserverJobCountOperations {
     return counts;
   }
 
-  long countPendingJobsByType(JobExecutionType jobType) {
+  @Override
+  public long countPendingJobsByType(JobExecutionType jobType) {
     // language=SQL Server
     String sql =
         """
@@ -156,7 +169,8 @@ final class SqlserverJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobExecutionType, Long> countPendingJobsByTypes() {
+  @Override
+  public Map<JobExecutionType, Long> countPendingJobsByTypes() {
     // language=SQL Server
     String sql =
         """
@@ -173,7 +187,8 @@ final class SqlserverJobCountOperations {
     return counts;
   }
 
-  long countJobsByStatusSince(JobStatus status, Instant since) {
+  @Override
+  public long countJobsByStatusSince(JobStatus status, Instant since) {
     if (SqlserverJobRowMapper.isLiveStatus(status)) {
       // language=SQL Server
       String sql = "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = ? AND updated_at >= ?";
@@ -185,7 +200,8 @@ final class SqlserverJobCountOperations {
     return ctx.countByNative(sql, status.name(), Timestamp.from(since));
   }
 
-  long countJobsWithRetries() {
+  @Override
+  public long countJobsWithRetries() {
     // language=SQL Server
     String sql =
         """
@@ -196,7 +212,8 @@ final class SqlserverJobCountOperations {
     return ctx.countByNative(sql);
   }
 
-  double getRetryRateStats(Instant since) {
+  @Override
+  public double getRetryRateStats(Instant since) {
     Timestamp sinceTs = Timestamp.from(since);
     // language=SQL Server
     String sql =
@@ -216,7 +233,8 @@ final class SqlserverJobCountOperations {
     return ctx.doubleByNativeOrZero(sql, sinceTs, sinceTs, sinceTs, sinceTs);
   }
 
-  double getAverageProcessingTime(Instant since) {
+  @Override
+  public double getAverageProcessingTime(Instant since) {
     // language=SQL Server
     String sql =
         """
@@ -227,7 +245,8 @@ final class SqlserverJobCountOperations {
     return ctx.doubleByNativeOrZero(sql, Timestamp.from(since));
   }
 
-  double getAverageBatchSize(Instant since) {
+  @Override
+  public double getAverageBatchSize(Instant since) {
     // language=SQL Server
     String sql =
         """
@@ -240,7 +259,8 @@ final class SqlserverJobCountOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Optional<Instant> getOldestPendingJobTime() {
+  @Override
+  public Optional<Instant> getOldestPendingJobTime() {
     // language=SQL Server
     String sql = "SELECT MIN(scheduled_time) FROM scheduler_job_queue WHERE status = 'PENDING'";
     List<Object> results = NativeQueries.create(ctx.em(), sql).getResultList();
@@ -250,7 +270,8 @@ final class SqlserverJobCountOperations {
     return Optional.ofNullable(RowValues.instantOrNull(results.get(0)));
   }
 
-  long getQueueWaitTimePercentile(double percentile) {
+  @Override
+  public long getQueueWaitTimePercentile(double percentile) {
     if (Double.isNaN(percentile) || percentile < 0.0 || percentile > 1.0) {
       throw new IllegalArgumentException("percentile must be in [0.0, 1.0], got: " + percentile);
     }

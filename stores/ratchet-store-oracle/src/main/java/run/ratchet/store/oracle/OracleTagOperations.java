@@ -30,10 +30,11 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
-final class OracleTagOperations implements SqlOperations.Tags {
+final class OracleTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
 
   private final OracleStoreContext ctx;
 
@@ -130,7 +131,8 @@ final class OracleTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
     try {
       // language=Oracle
       String sql =
@@ -162,7 +164,8 @@ final class OracleTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
+  @Override
+  public Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
       // Oracle requires a path literal. Escape its JSON property name and then its SQL quotes.
       String pathLiteral = "'" + toJsonFieldPath(paramKey).replace("'", "''") + "'";
@@ -205,7 +208,8 @@ final class OracleTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
+  @Override
+  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
     try {
       // language=Oracle
       String sql =

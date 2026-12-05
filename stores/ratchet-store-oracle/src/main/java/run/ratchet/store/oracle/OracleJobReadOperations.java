@@ -35,10 +35,11 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.StatusClassifier;
 
-final class OracleJobReadOperations {
+final class OracleJobReadOperations implements SqlJobCrudOperations.Reads {
 
   private static final int FIND_BY_IDS_CHUNK_SIZE = 500;
 
@@ -61,7 +62,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Optional<JobEntity> findById(UUID id) {
+  @Override
+  public Optional<JobEntity> findById(UUID id) {
     try {
       // language=Oracle
       String sql =
@@ -85,12 +87,14 @@ final class OracleJobReadOperations {
     }
   }
 
-  Optional<JobEntity> findByIdLatest(UUID id) {
+  @Override
+  public Optional<JobEntity> findByIdLatest(UUID id) {
     return findById(id);
   }
 
   @SuppressWarnings("unchecked")
-  Optional<ClaimState> currentClaim(UUID jobId) {
+  @Override
+  public Optional<ClaimState> currentClaim(UUID jobId) {
     try {
       // language=Oracle
       String sql =
@@ -115,7 +119,8 @@ final class OracleJobReadOperations {
     }
   }
 
-  boolean wasCanceledUnderClaim(UUID id, long claimSeq) {
+  @Override
+  public boolean wasCanceledUnderClaim(UUID id, long claimSeq) {
     if (claimSeq <= 0) return false;
     try {
       return !NativeQueries.create(
@@ -134,7 +139,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  JobStatus getJobStatus(UUID id) {
+  @Override
+  public JobStatus getJobStatus(UUID id) {
     try {
       // language=Oracle
       String sql =
@@ -167,7 +173,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids) {
+  @Override
+  public Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids) {
     List<UUID> uniqueIds = List.copyOf(new LinkedHashSet<>(ids));
     if (uniqueIds.size() > JobCrudStore.STATUS_READ_LIMIT) {
       throw new IllegalArgumentException("Too many job ids");
@@ -205,7 +212,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> findByIds(List<UUID> ids) {
+  @Override
+  public List<JobEntity> findByIds(List<UUID> ids) {
     try {
       if (ids.isEmpty()) {
         return List.of();
@@ -251,7 +259,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Optional<BusinessKeyHolder> findBusinessKeyHolder(String businessKey) {
+  @Override
+  public Optional<BusinessKeyHolder> findBusinessKeyHolder(String businessKey) {
     try {
       // language=Oracle
       String sql =
@@ -306,12 +315,14 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  Optional<UUID> findOriginalJobIdByIdempotencyKey(String idempotencyKey) {
+  @Override
+  public Optional<UUID> findOriginalJobIdByIdempotencyKey(String idempotencyKey) {
     return SqlIdempotencyKeys.find(ctx, idempotencyKey);
   }
 
   @SuppressWarnings("unchecked")
-  Optional<JobEntity> findByIdempotencyKey(String idempotencyKey) {
+  @Override
+  public Optional<JobEntity> findByIdempotencyKey(String idempotencyKey) {
     try {
       // language=Oracle
       String sql =
@@ -334,7 +345,8 @@ final class OracleJobReadOperations {
   }
 
   @SuppressWarnings("unchecked")
-  List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
+  @Override
+  public List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
     try {
       // language=Oracle
       String sql =

@@ -34,10 +34,11 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverJobDeleteOperations {
+final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
@@ -48,7 +49,8 @@ final class SqlserverJobDeleteOperations {
     this.reservations = reservations;
   }
 
-  void delete(UUID id) {
+  @Override
+  public void delete(UUID id) {
     try {
       lockDeleteRows(List.of(id));
       if (!reservations.heldOwners(List.of(id)).isEmpty()) {
@@ -91,7 +93,8 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  int deleteJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteJobsByIds(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }
@@ -118,7 +121,8 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  int deleteTerminalJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteTerminalJobsByIds(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }
@@ -138,7 +142,8 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  int deleteDlqOlderThan(Instant cutoff) {
+  @Override
+  public int deleteDlqOlderThan(Instant cutoff) {
     try {
       // language=SQL Server
       String deleteSql =
@@ -166,7 +171,8 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
+  @Override
+  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
     String sql =
         """
         SELECT j.job_type, j.depends_on, q.claim_seq, q.picked_by, q.attempts, j.max_retries,
@@ -198,7 +204,8 @@ final class SqlserverJobDeleteOperations {
     return Optional.of(snapshot);
   }
 
-  int closeStaleExecutions(Instant cutoff, int limit) {
+  @Override
+  public int closeStaleExecutions(Instant cutoff, int limit) {
     if (limit <= 0) {
       return 0;
     }
@@ -233,7 +240,8 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -257,7 +265,8 @@ final class SqlserverJobDeleteOperations {
         cutoffTimestamp);
   }
 
-  OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -446,11 +455,13 @@ final class SqlserverJobDeleteOperations {
     }
   }
 
-  int releaseBusinessKeyHolds(List<String> nodeIds) {
+  @Override
+  public int releaseBusinessKeyHolds(List<String> nodeIds) {
     return reservations.releaseBusinessKeyHolds(nodeIds);
   }
 
-  int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
+  @Override
+  public int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
     return reservations.deleteExpiredBusinessKeyHolds(now, limit);
   }
 }
