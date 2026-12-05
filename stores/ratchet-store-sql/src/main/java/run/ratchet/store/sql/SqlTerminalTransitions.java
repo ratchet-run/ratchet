@@ -1,0 +1,332 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.store.sql;
+
+import jakarta.persistence.Query;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.function.IntSupplier;
+import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
+import run.ratchet.store.context.AbstractSqlStoreContext;
+import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.util.ClaimFence;
+import run.ratchet.store.util.RowValues;
+import run.ratchet.store.util.StatusClassifier;
+
+/** Status selection, live queue mutations and retry fences shared by the native terminal stores. */
+public final class SqlTerminalTransitions {
+  public interface NativeTransitions extends SqlJobLifecycleOperations.Terminal {
+    void deleteHotRowAndReservationAfterSuccess(UUID id);
+
+    void deleteReservationByOwner(UUID id);
+
+    void holdReservation(UUID id, Instant heldUntil, String owner, long claimSeq);
+
+    void incrementFailedBatch(UUID batchId);
+
+    boolean lockExpectedQueueStatus(UUID id, JobStatus expected);
+
+    boolean markJobFailedTerminalFromStatus(
+        UUID id, String error, Integer attempts, JobStatus expected, @Nullable Long claimSeq);
+
+    boolean retryIntoPausedBatch(UUID id);
+
+    default int retryWrite(String operation, IntSupplier write) {
+      return write.getAsInt();
+    }
+  }
+
+  private final AbstractSqlStoreContext ctx;
+  private final SqlDialectCodec codec;
+  private final NativeTransitions nativeTransitions;
+  private final String liveStatus;
+  private final String reschedule;
+  private final SqlAttemptIncrement increment;
+
+  public SqlTerminalTransitions(
+      AbstractSqlStoreContext ctx,
+      SqlDialectCodec codec,
+      NativeTransitions nativeTransitions,
+      String liveStatus,
+      String reschedule,
+      SqlAttemptIncrement increment) {
+    this.ctx = ctx;
+    this.codec = codec;
+    this.nativeTransitions = nativeTransitions;
+    this.liveStatus = liveStatus;
+    this.reschedule = reschedule;
+    this.increment = increment;
+  }
+
+  public int incrementRetryAttempt(
+      UUID id, @Nullable Long expectedClaimSeq, @Nullable Integer expectedAttempts) {
+    return increment.execute(ctx, codec.uuid(id), expectedClaimSeq, expectedAttempts);
+  }
+
+  public int updateJobStatus(UUID id, JobStatus status, String errorMessage) {
+    if (StatusClassifier.isLiveStatus(status)) {
+      return writeLiveStatus(id, status, null, errorMessage);
+    }
+    if (status == JobStatus.CANCELED) {
+      return nativeTransitions.cancelJob(id) ? 1 : 0;
+    }
+    if (status == JobStatus.FAILED) {
+      return nativeTransitions.markJobFailedTerminal(id, errorMessage, 0, null) ? 1 : 0;
+    }
+    if (status == JobStatus.SUCCEEDED) {
+      return nativeTransitions.markJobSucceededMinimal(id, null, null, null, null) ? 1 : 0;
+    }
+    throw new IllegalArgumentException("Unsupported status target: " + status);
+  }
+
+  public boolean compareAndSwapStatus(
+      UUID id, JobStatus expected, JobStatus newStatus, String error) {
+    if (!StatusClassifier.isLiveStatus(expected)) {
+      throw new IllegalArgumentException(
+          "compareAndSwapStatus expected must be a live status; got " + expected);
+    }
+    if (StatusClassifier.isLiveStatus(newStatus)) {
+      return writeLiveStatus(id, newStatus, expected, error) > 0;
+    }
+    if (newStatus == JobStatus.CANCELED) {
+      return nativeTransitions.lockExpectedQueueStatus(id, expected)
+          && nativeTransitions.cancelJob(id);
+    }
+    if (newStatus == JobStatus.FAILED) {
+      if (expected != JobStatus.RUNNING && expected != JobStatus.WAITING) {
+        return false;
+      }
+      return nativeTransitions.markJobFailedTerminalFromStatus(id, error, null, expected, null);
+    }
+    throw new IllegalArgumentException("Unsupported CAS target newStatus: " + newStatus);
+  }
+
+  private int writeLiveStatus(
+      UUID id, JobStatus status, @Nullable JobStatus expected, @Nullable String error) {
+    String sql =
+        liveStatus.formatted(
+            error == null ? "" : "last_error = ?, ", expected == null ? "" : " AND status = ?");
+    Query update = NativeQueries.create(ctx.em(), sql).setParameter(1, status.name());
+    int jobIdParameter = 2;
+    if (error != null) {
+      update.setParameter(2, error);
+      jobIdParameter++;
+    }
+    update.setParameter(jobIdParameter, codec.uuid(id));
+    if (expected != null) {
+      update.setParameter(jobIdParameter + 1, expected.name());
+    }
+    return update.executeUpdate();
+  }
+
+  public boolean scheduleJobRetry(
+      UUID id, String error, Instant time, int attempts, @Nullable Long claim) {
+    String sql =
+        retryStatement(
+            id,
+            ", attempts = ?",
+            "status IN ('RUNNING', 'WAITING')",
+            claim == null ? "" : " AND claim_seq = ?");
+    return retryWrite(
+        "schedule_retry",
+        "schedule job retry",
+        () -> {
+          Query query =
+              ClaimFence.bind(
+                  NativeQueries.create(ctx.em(), sql).setParameter(3, attempts), claim, 5);
+          return executeReschedule(query, id, 4, error, time);
+        });
+  }
+
+  public boolean retryWaitingAfterSignalTimeout(
+      UUID id, String error, Instant time, int expectedAttempts, int expectedVersion) {
+    String sql =
+        retryStatement(
+            id, ", attempts = ?", "status = 'WAITING' AND attempts = ? AND version = ?", "");
+    return retryWrite(
+        "schedule_retry",
+        "schedule job retry",
+        () -> {
+          Query query =
+              NativeQueries.create(ctx.em(), sql)
+                  .setParameter(3, expectedAttempts + 1)
+                  .setParameter(5, expectedAttempts)
+                  .setParameter(6, expectedVersion);
+          return executeReschedule(query, id, 4, error, time);
+        });
+  }
+
+  public boolean releaseClaim(
+      UUID id, @Nullable String reason, Instant time, int expectedAttempts, long claim) {
+    String sql =
+        retryStatement(id, "", "status = 'RUNNING'", " AND claim_seq = ? AND attempts = ?");
+    return retryWrite(
+        "release_claim",
+        "release claim",
+        () -> {
+          Query query =
+              NativeQueries.create(ctx.em(), sql)
+                  .setParameter(4, claim)
+                  .setParameter(5, expectedAttempts);
+          return executeReschedule(query, id, 3, reason, time);
+        });
+  }
+
+  private String retryStatement(
+      UUID id, String attemptsAssignment, String statusFence, String claimFence) {
+    boolean paused = nativeTransitions.retryIntoPausedBatch(id);
+    return reschedule.formatted(
+        paused ? "PAUSED" : "PENDING",
+        paused ? "'PENDING'" : "NULL",
+        attemptsAssignment,
+        statusFence,
+        claimFence);
+  }
+
+  private boolean retryWrite(String metric, String operation, IntSupplier write) {
+    return ctx.timedStoreOperation(
+            metric,
+            () -> nativeTransitions.retryWrite(operation, write),
+            updated -> updated > 0 ? "updated" : "miss")
+        > 0;
+  }
+
+  private int executeReschedule(
+      Query query, UUID id, int idParameter, @Nullable String error, Instant time) {
+    return query
+        .setParameter(1, error)
+        .setParameter(2, Timestamp.from(time))
+        .setParameter(idParameter, codec.uuid(id))
+        .executeUpdate();
+  }
+
+  public boolean fail(
+      String updateColdSql,
+      UUID id,
+      String terminalError,
+      Integer totalAttempts,
+      JobStatus expectedStatus,
+      @Nullable Long expectedClaimSeq) {
+    if (!nativeTransitions.lockExpectedQueueStatus(id, expectedStatus)) return false;
+    var query =
+        ClaimFence.bind(
+                NativeQueries.create(ctx.em(), updateColdSql),
+                expectedClaimSeq,
+                totalAttempts == null ? 4 : 5)
+            .setParameter(1, terminalError);
+    int parameter = 2;
+    if (totalAttempts != null) {
+      query.setParameter(parameter++, totalAttempts);
+    }
+    int coldUpdated =
+        query
+            .setParameter(parameter++, codec.uuid(id))
+            .setParameter(parameter, expectedStatus.name())
+            .executeUpdate();
+    if (coldUpdated == 0) {
+      return false;
+    }
+    String deleteHotSql =
+        "DELETE FROM scheduler_job_queue WHERE job_id = ? AND status = ?"
+            + (expectedClaimSeq == null ? "" : " AND claim_seq = ?");
+    int hotDeleted =
+        ClaimFence.bind(NativeQueries.create(ctx.em(), deleteHotSql), expectedClaimSeq, 3)
+            .setParameter(1, codec.uuid(id))
+            .setParameter(2, expectedStatus.name())
+            .executeUpdate();
+    if (hotDeleted == 0) {
+      throw new IllegalStateException(
+          "terminal failure updated cold row but did not remove hot row for job " + id);
+    }
+    nativeTransitions.deleteReservationByOwner(id);
+    return true;
+  }
+
+  public boolean succeed(
+      String sql,
+      UUID id,
+      String resultJson,
+      String resultType,
+      Instant start,
+      Instant end,
+      Long durationMs,
+      Long queueWaitMs) {
+    if (!nativeTransitions.lockExpectedQueueStatus(id, JobStatus.RUNNING)) return false;
+    return finishSuccess(
+        id,
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, resultJson)
+            .setParameter(2, resultType)
+            .setParameter(3, start != null ? Timestamp.from(start) : null)
+            .setParameter(4, end != null ? Timestamp.from(end) : null)
+            .setParameter(5, durationMs)
+            .setParameter(6, queueWaitMs)
+            .setParameter(7, codec.uuid(id))
+            .executeUpdate());
+  }
+
+  public boolean succeedMinimal(
+      String sql, UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs) {
+    if (!nativeTransitions.lockExpectedQueueStatus(id, JobStatus.RUNNING)) return false;
+    return finishSuccess(
+        id,
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, start != null ? Timestamp.from(start) : null)
+            .setParameter(2, end != null ? Timestamp.from(end) : null)
+            .setParameter(3, durationMs)
+            .setParameter(4, queueWaitMs)
+            .setParameter(5, codec.uuid(id))
+            .executeUpdate());
+  }
+
+  private boolean finishSuccess(UUID id, int coldUpdated) {
+    if (coldUpdated == 0) return false;
+    nativeTransitions.deleteHotRowAndReservationAfterSuccess(id);
+    return true;
+  }
+
+  public boolean finishCancel(
+      String deleteHotSql, UUID id, @Nullable Instant keyHeldUntil, Object[] claim) {
+    int hotDeleted =
+        NativeQueries.create(ctx.em(), deleteHotSql)
+            .setParameter(1, codec.uuid(id))
+            .executeUpdate();
+    if (hotDeleted == 0) {
+      throw new IllegalStateException(
+          "cancel updated cold row but did not remove hot row for job " + id);
+    }
+
+    var batchRows =
+        NativeQueries.create(
+                ctx.em(),
+                "SELECT depends_on FROM scheduler_job WHERE job_id = ? AND job_type ="
+                    + " 'BATCH_CHILD'")
+            .setParameter(1, codec.uuid(id))
+            .getResultList();
+    if (!batchRows.isEmpty() && batchRows.get(0) != null) {
+      nativeTransitions.incrementFailedBatch(RowValues.uuidOrNull(batchRows.get(0)));
+    }
+    if (keyHeldUntil == null) {
+      nativeTransitions.deleteReservationByOwner(id);
+    } else {
+      nativeTransitions.holdReservation(
+          id, keyHeldUntil, (String) claim[0], ((Number) claim[1]).longValue());
+    }
+    return true;
+  }
+}
