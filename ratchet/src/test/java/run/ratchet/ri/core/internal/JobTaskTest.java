@@ -1383,17 +1383,24 @@ class JobTaskTest {
     }
   }
 
-  @ParameterizedTest(name = "runtime={0}, stopping={1}")
-  @CsvSource({"true,false", "false,false", "true,true", "false,true"})
-  void initiallyRefusedGuardedFailureKeepsOneRecoveryOwner(boolean runtime, boolean stopping)
-      throws Exception {
+  @ParameterizedTest(name = "runtime={0}, executor stopped={1}, recovery stopped={2}")
+  @CsvSource({
+    "true,false,false",
+    "false,false,false",
+    "true,true,false",
+    "false,true,false",
+    "true,false,true"
+  })
+  void initiallyRefusedGuardedFailureKeepsOneRecoveryOwner(
+      boolean runtime, boolean executorStopped, boolean recoveryStopped) throws Exception {
+    boolean stopping = executorStopped || recoveryStopped;
     retryTransitionScenario();
     UUID parent = UUID.randomUUID();
     when(jobStore.retryClaim(retryRequest(7L, 2)))
         .thenReturn(ClaimRetryResult.parentClosed(parent, JobStatus.FAILED));
     when(outcomeScheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS)))
         .thenThrow(new RejectedExecutionException("initial timer refused"));
-    when(outcomeScheduler.isShutdown()).thenReturn(stopping);
+    when(outcomeScheduler.isShutdown()).thenReturn(executorStopped);
     var writesAttempted = new AtomicInteger();
     when(lifecycleFacade.completeFailure(
             any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
@@ -1409,6 +1416,7 @@ class JobTaskTest {
     List<Long> sleeps = new ArrayList<>();
     jobTask.setRetrySleeper(sleeps::add);
     if (runtime) writes.startGuardedRecovery();
+    if (recoveryStopped) writes.stopGuardedRecovery();
     try {
       jobTask.call();
       Assertions.assertEquals(runtime || stopping ? 2 : 3, writesAttempted.get());
