@@ -178,7 +178,7 @@ public class JobTask implements Callable<Void> {
   private final ReentrantLock executionFinishLock = new ReentrantLock();
   private JobExecutionEntity currentExecution;
   // Once the worker chooses a closed-parent terminal, only this retry can finish that claim.
-  private WorkerRetry closedParentRetry;
+  private volatile WorkerRetry closedParentRetry;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
@@ -1836,7 +1836,6 @@ public class JobTask implements Callable<Void> {
         warnRejectedOwnerWrite();
       }
       case PARENT_CLOSED -> {
-        closedParentRetry = retry;
         retry.useClosedParent(result);
         job.setJobType(JobExecutionType.BATCH_CHILD);
         job.setDependsOn(result.parentId());
@@ -1901,7 +1900,6 @@ public class JobTask implements Callable<Void> {
     private Instant scheduledTime;
     private FailedExecution history;
     private Runnable terminal;
-    private boolean sawClosedParent;
     private volatile boolean confirmedFailure;
 
     WorkerRetry(Throwable failure, String error, int attemptNumber) {
@@ -2012,7 +2010,7 @@ public class JobTask implements Callable<Void> {
     }
 
     private void useClosedParent(ClaimRetryResult result) {
-      sawClosedParent = true;
+      closedParentRetry = this;
       snapshot.setJobType(JobExecutionType.BATCH_CHILD);
       snapshot.setDependsOn(result.parentId());
       logClosedRetryParent(snapshot, result.parentStatus());
@@ -2070,7 +2068,7 @@ public class JobTask implements Callable<Void> {
       } catch (Throwable writeFailure) {
         // A changed association invalidates the old closure. A failed read or retry write
         // cannot establish whether this new parent permits another attempt.
-        if (sawClosedParent) throw writeFailure;
+        if (closedParentRetry == this) throw writeFailure;
         if (writeFailure instanceof RuntimeException runtime
             && AttemptCompletions.isTransientStoreFailure(runtime)) throw runtime;
         log.errorf(
