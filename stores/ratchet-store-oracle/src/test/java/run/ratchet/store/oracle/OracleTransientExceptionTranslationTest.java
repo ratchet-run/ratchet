@@ -45,6 +45,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 
 class OracleTransientExceptionTranslationTest {
@@ -509,8 +510,8 @@ class OracleTransientExceptionTranslationTest {
 
   @Test
   void countByNativeTranslatesTransientReadFailure() {
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(throwingContext("getSingleResult"));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(new OracleCountScalars(throwingContext("getSingleResult")));
 
     assertThrows(RatchetTransientStoreException.class, counts::countActiveNodes);
   }

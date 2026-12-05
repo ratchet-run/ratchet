@@ -30,6 +30,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
@@ -132,7 +133,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var jobs =
         new SqlJobCrudOperations(
             reads,
-            new SqlserverJobCountOperations(ctx),
+            new SqlJobCountOperations(new SqlserverCountScalars(ctx)),
             deletes,
             new SqlserverJobWriteOperations(ctx, reservations, tags),
             tags);
