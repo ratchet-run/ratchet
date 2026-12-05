@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -106,6 +107,37 @@ public class PostExecutionHandler {
 
   private static final ThreadLocal<CompletionContext> COMPLETION_CONTEXT = new ThreadLocal<>();
 
+  /**
+   * Carries the exact guarded failure write across an error from its transaction or interceptor.
+   */
+  static final class GuardedFailureProof {
+    private static final ThreadLocal<GuardedFailureProof> ACTIVE = new ThreadLocal<>();
+    private JobEntity target;
+    private BooleanSupplier confirmation;
+
+    boolean capture(JobEntity target, BooleanSupplier guardedCall) {
+      GuardedFailureProof previous = ACTIVE.get();
+      this.target = target;
+      ACTIVE.set(this);
+      try {
+        return guardedCall.getAsBoolean();
+      } finally {
+        this.target = null;
+        if (previous == null) ACTIVE.remove();
+        else ACTIVE.set(previous);
+      }
+    }
+
+    private static @Nullable GuardedFailureProof forTarget(JobEntity target) {
+      GuardedFailureProof proof = ACTIVE.get();
+      return proof != null && proof.target == target && proof.confirmation == null ? proof : null;
+    }
+
+    boolean confirm() {
+      return confirmation != null && confirmation.getAsBoolean();
+    }
+  }
+
   private static final class CompletionContext {
     private final boolean deferSteps;
     private final List<Runnable> steps = new ArrayList<>();
@@ -113,11 +145,20 @@ public class PostExecutionHandler {
     private UUID jobId;
     private JobCompletionPlan pendingWrite;
     private Runnable pendingNotifications;
+    private int nextStep;
+    private int nextBatch;
     private boolean durable;
     private boolean result;
 
     private CompletionContext(boolean deferSteps) {
       this.deferSteps = deferSteps;
+    }
+
+    private void registerPendingNotifications() {
+      if (pendingNotifications == null) return;
+      Runnable notifications = pendingNotifications;
+      pendingNotifications = null;
+      notifications.run();
     }
   }
 
@@ -373,7 +414,8 @@ public class PostExecutionHandler {
     return inCompletionTransaction(
         () ->
             completeFailureBody(
-                source, expectedStatus, cancelChain, expectedAttempts, guardBatchAssociation));
+                source, expectedStatus, cancelChain, expectedAttempts, guardBatchAssociation),
+        guardBatchAssociation ? GuardedFailureProof.forTarget(source) : null);
   }
 
   private boolean completeFailureBody(
@@ -607,8 +649,19 @@ public class PostExecutionHandler {
    * Caller-owned SQL completion does not use this boundary.
    */
   private boolean inCompletionTransaction(Supplier<Boolean> work) {
+    return inCompletionTransaction(work, null);
+  }
+
+  private boolean inCompletionTransaction(
+      Supplier<Boolean> work, @Nullable GuardedFailureProof proof) {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     CompletionContext context = new CompletionContext(true);
+    if (proof != null) {
+      proof.confirmation =
+          () ->
+              context.pendingWrite != null
+                  && (context.durable ? finishConfirmed(context) : confirmLater(context));
+    }
     COMPLETION_CONTEXT.set(context);
     Supplier<Boolean> recordedWork =
         () -> {
@@ -622,7 +675,8 @@ public class PostExecutionHandler {
               : recordedWork.get();
     } catch (RuntimeException failure) {
       if (!context.durable && !resolveCommit(context, failure)) throw failure;
-      if (context.pendingNotifications != null) context.pendingNotifications.run();
+      context.durable = true;
+      context.registerPendingNotifications();
       context.result = true;
       Logger.getLogger(PostExecutionHandler.class)
           .warnf(
@@ -637,7 +691,8 @@ public class PostExecutionHandler {
   }
 
   private boolean runDeferredSteps(CompletionContext context) {
-    for (Runnable step : context.steps) {
+    while (context.nextStep < context.steps.size()) {
+      Runnable step = context.steps.get(context.nextStep++);
       try {
         step.run();
       } catch (RuntimeException failure) {
@@ -648,8 +703,8 @@ public class PostExecutionHandler {
                 context.jobId);
       }
     }
-    for (BatchProgress progress : context.batchFollowups) {
-      runBatchFollowup(progress, context.jobId);
+    while (context.nextBatch < context.batchFollowups.size()) {
+      runBatchFollowup(context.batchFollowups.get(context.nextBatch++), context.jobId);
     }
     return context.result;
   }
@@ -703,10 +758,15 @@ public class PostExecutionHandler {
       throw new RatchetTransientStoreException(
           "Cannot confirm terminal write for " + plan.jobId(), unavailable);
     }
+    context.durable = true;
+    return finishConfirmed(context);
+  }
+
+  private boolean finishConfirmed(CompletionContext context) {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     COMPLETION_CONTEXT.set(context);
     try {
-      if (context.pendingNotifications != null) context.pendingNotifications.run();
+      context.registerPendingNotifications();
       context.result = true;
     } finally {
       if (previous == null) COMPLETION_CONTEXT.remove();

@@ -1102,6 +1102,7 @@ public class JobTask implements Callable<Void> {
           }
         };
     return () -> {
+      if (state.finished) return;
       if (state.missed) {
         finishMiss.run();
         return;
@@ -1112,6 +1113,7 @@ public class JobTask implements Callable<Void> {
               ? guardedWrite.test(copy)
               : lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected);
       if (committed) {
+        state.finished = true;
         if (afterCommitted != null) {
           try {
             afterCommitted.run();
@@ -1145,6 +1147,7 @@ public class JobTask implements Callable<Void> {
   }
 
   private static final class ForcedFailureState {
+    private boolean finished;
     private boolean missed;
   }
 
@@ -1912,6 +1915,8 @@ public class JobTask implements Callable<Void> {
     // Only the originating worker transfers a fatal guarded write to the drain.
     private @Nullable Error guardedWriteError;
     private boolean fatalRecoveryOffered;
+    private PostExecutionHandler.GuardedFailureProof pendingProof;
+    private boolean guardedCommitConfirmed;
 
     WorkerRetry(Throwable failure, String error, int attemptNumber) {
       this.failure = failure;
@@ -2028,9 +2033,15 @@ public class JobTask implements Callable<Void> {
     }
 
     private boolean completeGuardedFailure(JobEntity target) {
+      if (guardedCommitConfirmed) return true;
+      var proof = new PostExecutionHandler.GuardedFailureProof();
       try {
-        return lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true);
+        return proof.capture(
+            target,
+            () ->
+                lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true));
       } catch (Error fatal) {
+        pendingProof = proof;
         if (Thread.currentThread() == worker && !fatalRecoveryOffered) guardedWriteError = fatal;
         throw fatal;
       }
@@ -2049,7 +2060,7 @@ public class JobTask implements Callable<Void> {
       // an Error from that entry must not create a chain of replacement reservations.
       fatalRecoveryOffered = true;
       guardedWriteError = null;
-      if (writes == null || (attempt != null && attempt.isRevoked())) return;
+      if (writes == null) return;
       try {
         captureTimestamp();
         prepareHistory();
@@ -2118,7 +2129,12 @@ public class JobTask implements Callable<Void> {
     }
 
     void finishDeferred() {
-      if (attempt != null && attempt.isRevoked()) {
+      if (pendingProof != null) {
+        // A revoked worker can still owe notifications for its own earlier durable commit.
+        guardedCommitConfirmed = pendingProof.confirm();
+        pendingProof = null;
+      }
+      if (!guardedCommitConfirmed && attempt != null && attempt.isRevoked()) {
         log.infof("Job %s failure transition dropped after attempt revocation", snapshot.getId());
         return;
       }
