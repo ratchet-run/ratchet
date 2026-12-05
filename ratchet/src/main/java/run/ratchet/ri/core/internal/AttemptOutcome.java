@@ -23,7 +23,6 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
@@ -39,9 +38,7 @@ import run.ratchet.ri.core.internal.AttemptCompletions.Outcome;
 import run.ratchet.ri.core.internal.AttemptCompletions.Success;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
-import run.ratchet.store.spi.JobStore;
 
 /** Decisions and completion evidence for one claim, including writes that outlive its worker. */
 final class AttemptOutcome {
@@ -52,6 +49,15 @@ final class AttemptOutcome {
   private volatile boolean outcomeWritten;
   private volatile boolean forcedWritePending;
   private volatile boolean retryTransitionPending;
+  private volatile Miss retryMiss;
+
+  void recordRetryMiss(Miss miss) {
+    retryMiss = miss;
+  }
+
+  @Nullable Miss retryMiss() {
+    return retryMiss;
+  }
 
   void recordCancel() {
     cancelHandled = true;
@@ -82,7 +88,11 @@ final class AttemptOutcome {
   }
 
   boolean canHandBackTimeout() {
-    return !forcedWritePending && !retryTransitionPending && !outcomeWritten && !cancelHandled;
+    return retryMiss == null
+        && !forcedWritePending
+        && !retryTransitionPending
+        && !outcomeWritten
+        && !cancelHandled;
   }
 
   // The worker retains the write's identity and its deferred notifications through full and minimal
@@ -217,11 +227,7 @@ final class AttemptOutcome {
     CANCELED,
     SUPERSEDED,
     /** Recheck cancellation after the timeout transaction ends. */
-    WRITE_MISSED,
-    /** A previous try already charged this RUNNING claim. */
-    ALREADY_CHARGED,
-    /** The claim is still RUNNING with the original attempt count. */
-    CHARGE_NOT_VISIBLE
+    WRITE_MISSED
   }
 
   /**
@@ -286,18 +292,6 @@ final class AttemptOutcome {
     }
     timeoutLog.warnf(
         "Rejected owner write for job %s, stale claimSeq %s, node %s", jobId, claimSeq, nodeId);
-  }
-
-  static Miss classifyChargeMiss(JobStore store, UUID jobId, long claimSeq, int baseline) {
-    Optional<ClaimState> current = store.currentClaim(jobId);
-    if (current.isPresent()
-        && current.get().status() == JobStatus.RUNNING
-        && current.get().claimSeq() == claimSeq) {
-      int count = current.get().attempts();
-      if (count == baseline + 1) return Miss.ALREADY_CHARGED;
-      if (count == baseline) return Miss.CHARGE_NOT_VISIBLE;
-    }
-    return classifyMiss(store, jobId, claimSeq);
   }
 
   // Accessed by the sole owner of the timeout transition, including its deferred writes.

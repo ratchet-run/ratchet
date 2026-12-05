@@ -1327,12 +1327,38 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
+  public synchronized ClaimRetryResult retryClaim(ClaimRetry retry) {
+    JobEntity job = jobs.get(retry.jobId());
+    if (job == null
+        || job.getStatus() != JobStatus.RUNNING
+        || !Objects.equals(job.getClaimSeq(), retry.claimSeq())
+        || job.getAttempts() != retry.expectedAttempts()) {
+      return wasCanceledUnderClaim(retry.jobId(), retry.claimSeq())
+          ? ClaimRetryResult.CANCELED_UNDER_CLAIM
+          : ClaimRetryResult.SUPERSEDED;
+    }
+    if (job.getJobType() == JobExecutionType.BATCH_CHILD && job.getDependsOn() != null) {
+      JobStatus parent = getJobStatus(job.getDependsOn());
+      if (parent != JobStatus.PENDING && parent != JobStatus.PAUSED)
+        return ClaimRetryResult.parentClosed(parent);
+    }
+    reschedule(job, retry.error(), retry.scheduledTime(), retry.attemptsToStore());
+    if (!retry.alreadyCharged()) touch(job);
+    return ClaimRetryResult.SCHEDULED;
+  }
+
+  @Override
   public synchronized boolean scheduleJobRetry(
       UUID id, String error, Instant time, int attempts, Long claim) {
     JobEntity job = jobs.get(id);
     if (job == null
         || (job.getStatus() != JobStatus.RUNNING && job.getStatus() != JobStatus.WAITING)
         || (claim != null && !claim.equals(job.getClaimSeq()))) return false;
+    reschedule(job, error, time, attempts);
+    return true;
+  }
+
+  private void reschedule(JobEntity job, String error, Instant time, int attempts) {
     JobEntity parent = jobs.get(job.getDependsOn());
     boolean paused =
         job.getJobType() == JobExecutionType.BATCH_CHILD
@@ -1344,7 +1370,6 @@ public class InMemoryJobStore implements JobStore {
     job.setScheduledTime(time);
     job.setAttempts(attempts);
     setStatus(job, paused ? JobStatus.PAUSED : JobStatus.PENDING, error);
-    return true;
   }
 
   @Override

@@ -46,6 +46,9 @@ import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.JobTerminalStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
@@ -236,6 +239,20 @@ public class PostExecutionHandler {
     this.completionTransaction = completionTransaction;
     this.durableEvents = durableEvents;
     this.completionSleeper = completionSleeper;
+  }
+
+  /** Finishes a worker retry before the worker publishes its outcome. */
+  @Transactional(TxType.NOT_SUPPORTED)
+  public ClaimRetryResult retryClaim(JobRetryStore store, ClaimRetry retry) {
+    return completionTransaction == null
+        ? store.retryClaim(retry)
+        : completionTransaction.complete(() -> store.retryClaim(retry));
+  }
+
+  /** Joins the timeout transaction that evaluated the retry policy. */
+  @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
+  public ClaimRetryResult retryClaimInCurrentTransaction(JobRetryStore store, ClaimRetry retry) {
+    return store.retryClaim(retry);
   }
 
   @Transactional(value = TxType.NOT_SUPPORTED)

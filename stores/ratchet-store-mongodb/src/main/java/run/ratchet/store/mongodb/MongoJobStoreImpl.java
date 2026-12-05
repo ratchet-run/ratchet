@@ -487,6 +487,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return lifecycle.retryClaim(retry);
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,

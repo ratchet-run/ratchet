@@ -67,26 +67,26 @@ final class PostgresqlJobTerminalOperations
           """);
   private static final String LIVE_STATUS =
       """
-        UPDATE scheduler_job_queue
-        SET status = ?, %supdated_at = statement_timestamp(), version = version + 1
-        WHERE job_id = ?%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = ?, %supdated_at = statement_timestamp(), version = version + 1
+      WHERE job_id = ?%s
+      """;
   private static final String RESCHEDULE =
       """
-        UPDATE scheduler_job_queue
-        SET status = '%s', paused_from_status = %s,
-            last_error = ?, scheduled_time = ?%s,
-            picked_by = NULL, picked_at = NULL, updated_at = statement_timestamp(), version = version + 1
-        WHERE job_id = ? AND %s%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = '%s', paused_from_status = %s,
+          last_error = ?, scheduled_time = ?%s,
+          picked_by = NULL, picked_at = NULL, updated_at = statement_timestamp(), version = version + %d
+      WHERE job_id = ? AND %s%s
+      """;
   private static final SqlAttemptIncrement INCREMENT =
       SqlAttemptIncrement.postgresqlReturning(
           """
-        UPDATE scheduler_job_queue
-        SET attempts = attempts + 1, updated_at = statement_timestamp(), version = version + 1
-        WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
-        RETURNING attempts
-        """);
+          UPDATE scheduler_job_queue
+          SET attempts = attempts + 1, updated_at = statement_timestamp(), version = version + 1
+          WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
+          RETURNING attempts
+          """);
 
   private final PostgresqlStoreContext ctx;
   private final PostgresqlBusinessKeyReservations reservations;
@@ -179,6 +179,11 @@ final class PostgresqlJobTerminalOperations
       }
     }
     return succeeded;
+  }
+
+  @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return transitions.retryClaim(retry);
   }
 
   @Override

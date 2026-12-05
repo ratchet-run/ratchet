@@ -129,6 +129,11 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
   }
 
   @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return terminals.retryClaim(retry);
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,

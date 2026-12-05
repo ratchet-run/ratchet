@@ -412,6 +412,80 @@ final class MongoJobLifecycleOperations
   }
 
   @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return ctx.timedStoreOperation(
+        "retry_claim",
+        () -> {
+          try (ClientSession session = ctx.startSession()) {
+            return session.withTransaction(() -> retryClaim(session, retry), TRANSACTION_OPTIONS);
+          }
+        },
+        result -> result == ClaimRetryResult.SCHEDULED ? "updated" : "miss");
+  }
+
+  private ClaimRetryResult retryClaim(ClientSession session, ClaimRetry retry) {
+    Bson fence =
+        and(
+            eq(ID, retry.jobId()),
+            eq(STATUS, "RUNNING"),
+            eq(CLAIM_SEQ, retry.claimSeq()),
+            MongoStoreContext.matchesCounter(ATTEMPTS, retry.expectedAttempts()));
+    Document child =
+        ctx.jobs()
+            .find(session, fence)
+            .projection(new Document(JOB_TYPE, 1).append(DEPENDS_ON, 1))
+            .first();
+    if (child == null) {
+      if (retry.claimSeq() > 0
+          && ctx.jobs()
+                  .find(
+                      session,
+                      and(
+                          eq(ID, retry.jobId()),
+                          eq(STATUS, "CANCELED"),
+                          eq(CANCELED_CLAIM_SEQ, retry.claimSeq())))
+                  .projection(new Document(ID, 1))
+                  .first()
+              != null) {
+        return ClaimRetryResult.CANCELED_UNDER_CLAIM;
+      }
+      return ClaimRetryResult.SUPERSEDED;
+    }
+    boolean paused = false;
+    UUID parentId = child.get(DEPENDS_ON, UUID.class);
+    if ("BATCH_CHILD".equals(child.getString(JOB_TYPE)) && parentId != null) {
+      Document parent =
+          ctx.jobs()
+              .findOneAndUpdate(
+                  session,
+                  and(eq(ID, parentId), in(STATUS, "PENDING", "PAUSED")),
+                  inc(VERSION, 1),
+                  new FindOneAndUpdateOptions()
+                      .projection(new Document(STATUS, 1))
+                      .returnDocument(ReturnDocument.AFTER));
+      if (parent == null) {
+        Document closed =
+            ctx.jobs().find(session, eq(ID, parentId)).projection(new Document(STATUS, 1)).first();
+        return ClaimRetryResult.parentClosed(
+            closed == null ? null : JobStatus.valueOf(closed.getString(STATUS)));
+      }
+      paused = "PAUSED".equals(parent.getString(STATUS));
+    }
+    if (!rescheduleInSession(
+        session,
+        fence,
+        paused,
+        retry.error(),
+        retry.scheduledTime(),
+        retry.attemptsToStore(),
+        retry.alreadyCharged() ? 1 : 2)) {
+      // Nothing may commit the parent version fence without releasing the matching child.
+      throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
+    }
+    return ClaimRetryResult.SCHEDULED;
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,
@@ -486,25 +560,37 @@ final class MongoJobLifecycleOperations
                                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
                     paused = parent != null && "PAUSED".equals(parent.getString(STATUS));
                   }
-                  List<Bson> updates = new ArrayList<>();
-                  updates.add(set(STATUS, paused ? "PAUSED" : "PENDING"));
-                  updates.add(set(PAUSED_FROM_STATUS, paused ? "PENDING" : null));
-                  updates.add(set(SCHEDULED_TIME, DocumentMapper.toDate(newScheduledTime)));
-                  if (attempts != null) {
-                    updates.add(set(ATTEMPTS, attempts));
-                  }
-                  updates.add(set(LAST_ERROR, error));
-                  updates.add(set(PICKED_BY, null));
-                  updates.add(set(PICKED_AT, null));
-                  updates.add(unset(TERMINATED_AT));
-                  updates.add(set(UPDATED_AT, DocumentMapper.toDate(Instant.now())));
-                  updates.add(inc(VERSION, 1));
-                  UpdateResult result = ctx.jobs().updateOne(session, filter, combine(updates));
-                  return result.getModifiedCount() > 0;
+                  return rescheduleInSession(
+                      session, filter, paused, error, newScheduledTime, attempts, 1);
                 },
                 TRANSACTION_OPTIONS);
           }
         });
+  }
+
+  private boolean rescheduleInSession(
+      ClientSession session,
+      Bson filter,
+      boolean paused,
+      @Nullable String error,
+      Instant newScheduledTime,
+      @Nullable Integer attempts,
+      int versionIncrement) {
+    List<Bson> updates = new ArrayList<>();
+    updates.add(set(STATUS, paused ? "PAUSED" : "PENDING"));
+    updates.add(set(PAUSED_FROM_STATUS, paused ? "PENDING" : null));
+    updates.add(set(SCHEDULED_TIME, DocumentMapper.toDate(newScheduledTime)));
+    if (attempts != null) {
+      updates.add(set(ATTEMPTS, attempts));
+    }
+    updates.add(set(LAST_ERROR, error));
+    updates.add(set(PICKED_BY, null));
+    updates.add(set(PICKED_AT, null));
+    updates.add(unset(TERMINATED_AT));
+    updates.add(set(UPDATED_AT, DocumentMapper.toDate(Instant.now())));
+    updates.add(inc(VERSION, versionIncrement));
+    UpdateResult result = ctx.jobs().updateOne(session, filter, combine(updates));
+    return result.getModifiedCount() > 0;
   }
 
   @Override

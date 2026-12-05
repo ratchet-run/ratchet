@@ -38,18 +38,18 @@ final class OracleJobTerminalOperations
   private static final SqlFailedJobReset.Statements RESET =
       new SqlFailedJobReset.Statements(
           """
-        SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
-               execution_target, claim_seq, depends_on
-        FROM scheduler_job
-        WHERE job_id = ?
-        FOR UPDATE
-        """,
+          SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
+                 execution_target, claim_seq, depends_on
+          FROM scheduler_job
+          WHERE job_id = ?
+          FOR UPDATE
+          """,
           """
-        INSERT INTO scheduler_job_queue
-          (job_id, status, job_type, priority, scheduled_time, business_key,
-           timeout_sec, max_retries, attempts, version, updated_at, execution_target, claim_seq)
-        VALUES (?, 'PENDING', ?, ?, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), ?, ?, ?, 0, 0, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), ?, ?)
-        """,
+          INSERT INTO scheduler_job_queue
+            (job_id, status, job_type, priority, scheduled_time, business_key,
+             timeout_sec, max_retries, attempts, version, updated_at, execution_target, claim_seq)
+          VALUES (?, 'PENDING', ?, ?, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), ?, ?, ?, 0, 0, CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), ?, ?)
+          """,
           """
           INSERT INTO scheduler_job_queue
             (job_id, status, job_type, priority, scheduled_time, business_key,
@@ -71,25 +71,25 @@ final class OracleJobTerminalOperations
           """);
   private static final String LIVE_STATUS =
       """
-        UPDATE scheduler_job_queue
-        SET status = ?, %supdated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
-        WHERE job_id = ?%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = ?, %supdated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
+      WHERE job_id = ?%s
+      """;
   private static final String RESCHEDULE =
       """
-        UPDATE scheduler_job_queue
-        SET status = '%s', paused_from_status = %s,
-            last_error = ?, scheduled_time = ?%s,
-            picked_by = NULL, picked_at = NULL, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
-        WHERE job_id = ? AND %s%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = '%s', paused_from_status = %s,
+          last_error = ?, scheduled_time = ?%s,
+          picked_by = NULL, picked_at = NULL, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + %d
+      WHERE job_id = ? AND %s%s
+      """;
   private static final SqlAttemptIncrement INCREMENT =
       SqlAttemptIncrement.updateThenRead(
           """
-        UPDATE scheduler_job_queue
-        SET attempts = attempts + 1, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
-        WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
-        """,
+          UPDATE scheduler_job_queue
+          SET attempts = attempts + 1, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), version = version + 1
+          WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
+          """,
           (ctx, id) ->
               NativeQueries.create(
                       ctx.em(), "SELECT attempts FROM scheduler_job_queue WHERE job_id = ?")
@@ -204,6 +204,11 @@ final class OracleJobTerminalOperations
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("mark job succeeded and update batch", e);
     }
+  }
+
+  @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return transitions.retryClaim(retry);
   }
 
   @Override

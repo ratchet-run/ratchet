@@ -58,6 +58,9 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 import run.ratchet.store.spi.SignalStore;
 
 /**
@@ -469,7 +472,7 @@ public class JobTimeoutHandler {
     Duration observedElapsedTime = elapsedTime.isNegative() ? Duration.ZERO : elapsedTime;
     TimeoutException timeoutEx = hardTimeoutException(timeoutSec);
     // The interrupted worker cannot also run onFailure: it defers to the watchdog marker, gets
-    // incrementRetryAttempt == -1, or loses completeFailure's CAS in transitionToDlq.
+    // loses the retry claim fence, or loses completeFailure's CAS in transitionToDlq.
     AtomicReference<Miss> miss = new AtomicReference<>();
     try {
       runTimeoutTransition(
@@ -490,6 +493,9 @@ public class JobTimeoutHandler {
                 miss,
                 prepared);
           });
+      if (attempt != null && (miss.get() == Miss.CANCELED || miss.get() == Miss.SUPERSEDED)) {
+        attempt.outcome().recordRetryMiss(miss.get());
+      }
     } finally {
       // The cooperative worker checks for the cancel itself once this returns.
       if (!workerContextBound) AttemptOutcome.finishTimeoutMiss(jobCrudStore, attempt, miss.get());
@@ -578,22 +584,18 @@ public class JobTimeoutHandler {
             shouldNotRetry,
             () -> lockParentForHardTimeout(job),
             clock);
-    boolean retryAllowed = retryTime != null;
-    // An attempt baseline prevents re-runs from repeating a committed retry increment. Terminal
-    // attempts are part of commitCompletion, including for stores without ambient JTA.
-    if (!incrementAlreadyApplied && retryAllowed) {
-      newAttempts = jobRetryStore.incrementRetryAttempt(jobId, expectedClaimSeq, readAttempts);
-      if (newAttempts < 0) {
-        AttemptOutcome.warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
-        miss.set(Miss.WRITE_MISSED);
-        return Optional.empty();
-      }
-    }
-    if (retryAllowed && newAttempts <= job.getMaxRetries()) {
-      boolean rescheduled =
-          jobRetryStore.scheduleJobRetry(
-              jobId, sanitizedError, retryTime, newAttempts, expectedClaimSeq);
-      if (rescheduled) {
+    if (retryTime != null) {
+      ClaimRetryResult result =
+          lifecycleFacade.retryClaimInCurrentTransaction(
+              jobRetryStore,
+              new ClaimRetry(
+                  jobId,
+                  expectedClaimSeq,
+                  readAttempts,
+                  incrementAlreadyApplied,
+                  sanitizedError,
+                  retryTime));
+      if (result.disposition() == RetryDisposition.SCHEDULED) {
         publishHardTimeoutRetryEvents(
             job, sanitizedError, newAttempts, retryTime, timeoutSec, observedElapsedTime);
         log.warnf(
@@ -601,12 +603,19 @@ public class JobTimeoutHandler {
             jobId, newAttempts, job.getMaxRetries(), retryTime);
         return Optional.empty();
       }
-      // scheduleJobRetry returned false — a competing path finalized the job between the
-      // increment and the reschedule. Do NOT escalate to DLQ; the job already has a terminal
-      // state set by the competing path.
-      AttemptOutcome.warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
-      miss.set(Miss.WRITE_MISSED);
-      return Optional.empty();
+      if (result.disposition() != RetryDisposition.PARENT_CLOSED) {
+        AttemptOutcome.warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
+        miss.set(
+            result.disposition() == RetryDisposition.CANCELED_UNDER_CLAIM
+                ? Miss.CANCELED
+                : Miss.SUPERSEDED);
+        return Optional.empty();
+      }
+      log.infof(
+          "Job %s not retried: batch %s is closed (parent %s)",
+          jobId,
+          job.getDependsOn(),
+          new BatchRetryGuard.ParentState(true, result.parentStatus()).description());
     }
 
     // A terminal timeout charges the attempt in the completion write.
@@ -672,7 +681,7 @@ public class JobTimeoutHandler {
       return RetryParentLock.LOCKED;
     }
     // A same-status CAS holds the parent's queue lock in the completion transaction, before
-    // incrementRetryAttempt locks the child. Re-read after a miss to handle pause/resume races.
+    // changing the child. Re-read after a miss to handle pause/resume races.
     UUID parentId = job.getDependsOn();
     for (int attempt = 0; attempt < 3; attempt++) {
       JobStatus status = jobCrudStore.getJobStatus(parentId);

@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
@@ -27,6 +28,62 @@ import run.ratchet.store.entity.JobEntity;
 /** Retry and backoff-scheduling operations for jobs. */
 @Incubating
 public interface JobRetryStore {
+
+  /** A retry of a single RUNNING claim. Only a previously charged claim retains its count. */
+  record ClaimRetry(
+      UUID jobId,
+      long claimSeq,
+      int expectedAttempts,
+      boolean alreadyCharged,
+      @Nullable String error,
+      Instant scheduledTime) {
+    public ClaimRetry {
+      Objects.requireNonNull(jobId);
+      Objects.requireNonNull(scheduledTime);
+      if (expectedAttempts < 0
+          || (alreadyCharged && expectedAttempts == 0)
+          || (!alreadyCharged && expectedAttempts == Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("Invalid attempt count for a claim retry");
+      }
+    }
+
+    public int attemptsToStore() {
+      return alreadyCharged ? expectedAttempts : expectedAttempts + 1;
+    }
+  }
+
+  enum RetryDisposition {
+    SCHEDULED,
+    CANCELED_UNDER_CLAIM,
+    SUPERSEDED,
+    PARENT_CLOSED
+  }
+
+  /** Parent status is present only when a closed parent still exists. */
+  record ClaimRetryResult(RetryDisposition disposition, @Nullable JobStatus parentStatus) {
+    public static final ClaimRetryResult SCHEDULED =
+        new ClaimRetryResult(RetryDisposition.SCHEDULED, null);
+    public static final ClaimRetryResult CANCELED_UNDER_CLAIM =
+        new ClaimRetryResult(RetryDisposition.CANCELED_UNDER_CLAIM, null);
+    public static final ClaimRetryResult SUPERSEDED =
+        new ClaimRetryResult(RetryDisposition.SUPERSEDED, null);
+
+    public static ClaimRetryResult parentClosed(@Nullable JobStatus status) {
+      return new ClaimRetryResult(RetryDisposition.PARENT_CLOSED, status);
+    }
+  }
+
+  /**
+   * Charges and releases a RUNNING job owned by this exact claim with the expected attempt count.
+   * Use one backing-store transaction. Obtain the batch parent from the stored child and serialize
+   * with the parent before mutating the child. A PENDING parent releases to PENDING, a PAUSED
+   * parent to PAUSED with paused-from PENDING; a missing or closed parent leaves the child intact.
+   * The queue version advances twice for a new charge and once for an already charged attempt.
+   * Determine a missed fence in the same transaction, distinguishing a durable cancel under this
+   * claim from all other misses. A closed-parent result requires the child to still match its
+   * fence.
+   */
+  ClaimRetryResult retryClaim(ClaimRetry retry);
 
   /**
    * Increments the retry attempt count for a RUNNING or WAITING job.
