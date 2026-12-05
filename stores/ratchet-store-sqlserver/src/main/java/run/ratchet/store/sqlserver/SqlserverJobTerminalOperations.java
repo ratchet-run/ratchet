@@ -38,6 +38,24 @@ import run.ratchet.store.util.ClaimFence;
  */
 final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.Terminal {
 
+  // Compare at the precision of the persisted timestamps before flooring the elapsed milliseconds.
+  private static final String RUNNING_TERMINAL_TIMING =
+      """
+      terminated_at = clock.ended_at,
+      execution_start_time =
+          CASE WHEN q.status = 'RUNNING' THEN timing.started_at ELSE c.execution_start_time END,
+      execution_end_time =
+          CASE WHEN q.status = 'RUNNING' THEN clock.ended_at ELSE c.execution_end_time END,
+      execution_duration_ms =
+          CASE WHEN q.status = 'RUNNING'
+               THEN CASE WHEN elapsed.milliseconds < 0 THEN 0 ELSE elapsed.milliseconds END
+               ELSE c.execution_duration_ms END
+      FROM scheduler_job c JOIN scheduler_job_queue q ON q.job_id = c.job_id
+      CROSS APPLY (VALUES (CAST(SYSUTCDATETIME() AS DATETIME2(6)))) clock(ended_at)
+      CROSS APPLY (VALUES (COALESCE(c.execution_start_time, q.picked_at, clock.ended_at))) timing(started_at)
+      CROSS APPLY (VALUES (DATEDIFF_BIG(MICROSECOND, timing.started_at, clock.ended_at) / 1000)) elapsed(milliseconds)
+      """;
+
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
   private final SqlserverBatchOperations batches;
@@ -428,32 +446,12 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
           UPDATE c
           SET row_version = row_version + 1, terminal_status = 'CANCELED',
               canceled_claim_seq = CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END,
-              terminated_at = SYSUTCDATETIME(),
-              execution_start_time =
-                  CASE WHEN q.status = 'RUNNING'
-                       THEN COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME())
-                       ELSE c.execution_start_time END,
-              execution_end_time =
-                  CASE WHEN q.status = 'RUNNING'
-                       THEN SYSUTCDATETIME()
-                       ELSE c.execution_end_time END,
-              execution_duration_ms =
-                  CASE WHEN q.status = 'RUNNING'
-                       THEN CASE WHEN DATEDIFF_BIG(
-                                   MILLISECOND,
-                                   COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME()),
-                                   SYSUTCDATETIME()) < 0
-                            THEN 0
-                            ELSE DATEDIFF_BIG(
-                                   MILLISECOND,
-                                   COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME()),
-                                   SYSUTCDATETIME()) END
-                       ELSE c.execution_duration_ms END
-          FROM scheduler_job c JOIN scheduler_job_queue q ON q.job_id = c.job_id
+              %s
           WHERE c.job_id = ?
             AND c.terminal_status IS NULL
             AND q.status IN ('PENDING','RUNNING','PAUSED','WAITING')
-          """;
+          """
+              .formatted(RUNNING_TERMINAL_TIMING);
       int coldUpdated =
           NativeQueries.create(ctx.em(), updateColdSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
@@ -800,32 +798,11 @@ final class SqlserverJobTerminalOperations implements SqlJobLifecycleOperations.
             claim_seq = q.claim_seq,
             terminal_error = ?,
             total_attempts = %s,
-            terminated_at = SYSUTCDATETIME(),
-            execution_start_time =
-                CASE WHEN q.status = 'RUNNING'
-                     THEN COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME())
-                     ELSE c.execution_start_time END,
-            execution_end_time =
-                CASE WHEN q.status = 'RUNNING'
-                     THEN SYSUTCDATETIME()
-                     ELSE c.execution_end_time END,
-            execution_duration_ms =
-                CASE WHEN q.status = 'RUNNING'
-                     THEN CASE WHEN DATEDIFF_BIG(
-                                 MILLISECOND,
-                                 COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME()),
-                                 SYSUTCDATETIME()) < 0
-                          THEN 0
-                          ELSE DATEDIFF_BIG(
-                                 MILLISECOND,
-                                 COALESCE(c.execution_start_time, q.picked_at, SYSUTCDATETIME()),
-                                 SYSUTCDATETIME()) END
-                     ELSE c.execution_duration_ms END
-        FROM scheduler_job c JOIN scheduler_job_queue q ON q.job_id = c.job_id
+            %s
         WHERE c.job_id = ?
           AND c.terminal_status IS NULL AND q.status = ?
         """
-                .formatted(attemptsExpression)
+                .formatted(attemptsExpression, RUNNING_TERMINAL_TIMING)
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     var query =
         ClaimFence.bind(
