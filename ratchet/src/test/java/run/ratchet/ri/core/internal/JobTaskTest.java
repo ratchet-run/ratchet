@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -1168,6 +1169,12 @@ class JobTaskTest {
     runOutcomeRetryOffWorker();
     Assertions.assertEquals(Collections.nCopies(4, token), proofReads);
     Assertions.assertEquals(ownCommit ? 1 : 2, plans.size());
+    InOrder completionOrder = inOrder(jobStore);
+    completionOrder.verify(jobStore).commitCompletion(same(plans.get(0)));
+    completionOrder
+        .verify(jobStore, times(4))
+        .wasCompletionCommitted(JOB_UUID, JobStatus.FAILED, 7L, token);
+    if (!ownCommit) completionOrder.verify(jobStore).commitCompletion(same(plans.get(1)));
     for (var plan : plans) {
       Assertions.assertEquals(parent, plan.batchId());
       Assertions.assertTrue(plan.guardBatchAssociation());
