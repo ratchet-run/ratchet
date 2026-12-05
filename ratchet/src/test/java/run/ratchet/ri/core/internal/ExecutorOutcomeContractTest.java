@@ -123,6 +123,7 @@ public class ExecutorOutcomeContractTest {
   private final AtomicReference<Runnable> queued = new AtomicReference<>();
   private final List<Object> events = new ArrayList<>();
   private final ResilienceStrategy resilience = mock(ResilienceStrategy.class);
+  private final MetricsCollector metrics = mock(MetricsCollector.class);
   private final RetryPolicy retries = mock(RetryPolicy.class);
   private final ScriptedPermits permits = new ScriptedPermits();
   private DefaultJobExecutorService service;
@@ -162,7 +163,6 @@ public class ExecutorOutcomeContractTest {
             })
         .when(workers)
         .execute(any());
-    var metrics = mock(MetricsCollector.class);
     var audit = mock(JobAuditStore.class);
     when(audit.saveExecution(any())).thenAnswer(i -> store.saveExecution(i.getArgument(0)));
     var observer = new ExecutionObserver(metrics, null, publisher, audit, provider, null);
@@ -457,6 +457,56 @@ public class ExecutorOutcomeContractTest {
           JobStartedEvent.class,
           JobCompletedEvent.class);
     }
+  }
+
+  @Test
+  void lateConfirmationOfMinimalSuccessKeepsTheMinimalOutcome() {
+    submit(2, () -> {});
+    var minimalToken = new AtomicReference<UUID>();
+    doAnswer(
+            call -> {
+              JobCompletionPlan plan = call.getArgument(0);
+              if (plan.resultJson() != null) {
+                throw new RatchetTransientStoreException("full result write unavailable");
+              }
+              minimalToken.set(plan.commitToken());
+              call.callRealMethod();
+              throw new RatchetTransientStoreException("minimal commit reply lost");
+            })
+        .when(store)
+        .commitCompletion(any());
+    var minimalReads = new AtomicInteger();
+    doAnswer(
+            call -> {
+              UUID token = call.getArgument(3);
+              if (token.equals(minimalToken.get()) && minimalReads.incrementAndGet() <= 3) {
+                throw new RatchetTransientStoreException("confirmation unavailable");
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .wasCompletionCommitted(eq(id), eq(JobStatus.SUCCEEDED), eq(claim.claimSeq()), any());
+
+    runWorker();
+
+    assertNotNull(minimalToken.get());
+    verify(store, times(4))
+        .wasCompletionCommitted(id, JobStatus.SUCCEEDED, claim.claimSeq(), minimalToken.get());
+    verify(store, times(5)).commitCompletion(argThat(plan -> plan.resultJson() != null));
+    verify(store).commitCompletion(argThat(plan -> plan.resultJson() == null));
+    var row = store.findById(id).orElseThrow();
+    assertNull(row.getJobResult());
+    assertNull(row.getResultType());
+    verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+    verify(metrics).successFinalizationMinimal(id, row.getPublicJobType());
+    assertEquals(1, callbacks.get());
+    assertOutcome(
+        JobStatus.SUCCEEDED,
+        0,
+        JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+        null,
+        JobStartedEvent.class,
+        JobCompletedEvent.class);
   }
 
   @Test
