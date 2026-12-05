@@ -1579,8 +1579,8 @@ public class JobTask implements Callable<Void> {
   }
 
   /**
-   * The job row is already CANCELED and no later step rewrites this execution, so a failed save is
-   * retried once and then logged.
+   * The job is already CANCELED. Retry its history once inline and retain a transient failure for
+   * the history drain.
    */
   private void saveCanceledExecution() {
     try {
@@ -1590,6 +1590,11 @@ public class JobTask implements Callable<Void> {
       try {
         observabilityFacade.saveExecution(currentExecution);
       } catch (RuntimeException retryFailure) {
+        if (writes != null && AttemptCompletions.isTransientStoreFailure(retryFailure)) {
+          writes.retryHistory(
+              job.getId(), currentExecution, observabilityFacade, executionFinishLock);
+          return;
+        }
         log.errorf(
             retryFailure,
             "Job %s could not save its canceled execution; its history keeps the earlier status",
