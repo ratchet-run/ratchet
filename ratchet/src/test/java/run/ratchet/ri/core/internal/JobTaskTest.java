@@ -67,6 +67,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -124,9 +125,13 @@ import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
+import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.JBossLoggingJobLogger;
+import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.RetryBufferDrainer;
+import run.ratchet.ri.core.RetryBufferManager;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
@@ -138,6 +143,7 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.EncryptionContext;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.ErrorSanitizer;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.JobLogger;
 import run.ratchet.spi.KeyProvider;
@@ -206,9 +212,13 @@ class JobTaskTest {
   }
 
   private void runOutcomeRetryOffWorker() throws Exception {
+    runOffWorker(this::runOutcomeRetry);
+  }
+
+  private static void runOffWorker(Runnable action) throws Exception {
     ExecutorService executor = Executors.newSingleThreadExecutor();
     try {
-      executor.submit(this::runOutcomeRetry).get(5, TimeUnit.SECONDS);
+      executor.submit(action).get(5, TimeUnit.SECONDS);
     } finally {
       executor.shutdownNow();
     }
@@ -1363,6 +1373,120 @@ class JobTaskTest {
       Assertions.assertEquals(List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()), sleeps);
       Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
       verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+    }
+  }
+
+  @Test
+  void acceptedGuardedFailureSurvivesLateSchedulerRefusal() throws Exception {
+    var timer = mock(ScheduledExecutorService.class);
+    var provider = mock(ExecutorProvider.class);
+    when(provider.getScheduledExecutor()).thenReturn(timer);
+    var periodic = ArgumentCaptor.forClass(Runnable.class);
+    doReturn(mock(ScheduledFuture.class))
+        .when(timer)
+        .scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
+    writes = new AttemptWrites(2, jobStore, () -> outcomeScheduler, () -> timer, outcomeClock::get);
+    var pools = mock(PoolRegistry.class);
+    when(pools.availableCapacitiesByPool(any(JobExecutionType.class))).thenReturn(Map.of());
+    var drainer =
+        new RetryBufferDrainer(
+            provider,
+            mock(RetryBufferManager.class),
+            mock(JobSubmissionService.class),
+            pools,
+            mock(DrainController.class),
+            RatchetOptions.defaults(),
+            null);
+    writes.startGuardedRecovery();
+    drainer.startWithGuardedOutcomeRecovery(writes::recoverGuardedOutcome);
+    try {
+      verify(timer)
+          .scheduleAtFixedRate(periodic.capture(), anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
+      retryTransitionScenario();
+      UUID closedParent = UUID.randomUUID();
+      when(jobStore.retryClaim(retryRequest(7L, 2)))
+          .thenThrow(new RatchetTransientStoreException("worker retry write unavailable"))
+          .thenThrow(new RatchetTransientStoreException("inline retry write unavailable"))
+          .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+      recordOutcomeRetries();
+      var deadLetters = mock(DeadLetterService.class);
+      when(deadLetters.prepareDlqEvent(any(JobEntity.class), isNull()))
+          .thenReturn(mock(JobDlqEvent.class));
+      var completions =
+          new PostExecutionHandler(
+              null, mock(WorkflowScheduler.class), deadLetters, null, jobStore);
+      when(lifecycleFacade.completeFailure(
+              any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+          .thenAnswer(delegatesTo(completions));
+      AtomicReference<JobCompletionPlan> committed = new AtomicReference<>();
+      when(jobStore.commitCompletion(any(JobCompletionPlan.class)))
+          .thenAnswer(
+              call -> {
+                committed.set(call.getArgument(0));
+                throw new AssertionError("guarded write lost its commit response");
+              });
+      when(jobStore.wasCompletionCommitted(
+              eq(JOB_UUID), eq(JobStatus.FAILED), eq(7L), any(UUID.class)))
+          .thenAnswer(call -> committed.get().commitToken().equals(call.getArgument(3)));
+
+      jobTask.call();
+
+      Assertions.assertNull(committed.get());
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertEquals(List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()), outcomeDelays);
+      for (ScheduledExecutorService refusing : List.of(outcomeScheduler, timer)) {
+        doThrow(new RejectedExecutionException("late scheduler refusal"))
+            .when(refusing)
+            .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      }
+      runOutcomeRetryOffWorker();
+
+      JobCompletionPlan initial = committed.get();
+      Assertions.assertNotNull(initial);
+      Assertions.assertNotNull(initial.commitToken());
+      Assertions.assertEquals(closedParent, initial.batchId());
+      Assertions.assertEquals(JobStatus.RUNNING, initial.expectedStatus());
+      Assertions.assertEquals(JobStatus.FAILED, initial.terminalStatus());
+      Assertions.assertTrue(initial.guardBatchAssociation());
+      Assertions.assertEquals(7L, initial.expectedClaimSeq());
+      Assertions.assertEquals(2, initial.expectedAttempts());
+      Assertions.assertEquals(3, initial.attempts());
+      Assertions.assertTrue(outcomePending.isEmpty());
+      long firstDelay = AttemptWrites.FIRST_RETRY_DELAY.toNanos();
+      verify(outcomeScheduler)
+          .schedule(any(Runnable.class), eq(2 * firstDelay), eq(TimeUnit.NANOSECONDS));
+      verify(timer).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+
+      long proofDue = 3 * firstDelay;
+      outcomeClock.set(proofDue - 1);
+      runOffWorker(periodic.getValue());
+      verify(jobStore, never()).wasCompletionCommitted(any(), any(), anyLong(), any());
+      Assertions.assertNull(CallbackRecorder.failure);
+      verifyNoInteractions(deadLetters);
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+
+      outcomeClock.set(proofDue);
+      runOffWorker(periodic.getValue());
+      outcomeClock.set(proofDue + firstDelay);
+      runOffWorker(periodic.getValue());
+
+      verify(jobStore)
+          .wasCompletionCommitted(JOB_UUID, JobStatus.FAILED, 7L, initial.commitToken());
+      verify(jobStore).commitCompletion(any(JobCompletionPlan.class));
+      verify(jobStore, times(3)).retryClaim(retryRequest(7L, 2));
+      verify(deadLetters).recordPreparedDlqTransitionAfterCommit(any(), any());
+      verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+      verify(validationFacade)
+          .validateSecurity(
+              argThat(
+                  payload ->
+                      payload != null
+                          && payload.target().equals(CallbackRecorder.class.getName())));
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verifyNoUnguardedCompletion();
+    } finally {
+      drainer.shutdown();
+      writes.stopGuardedRecovery();
     }
   }
 
