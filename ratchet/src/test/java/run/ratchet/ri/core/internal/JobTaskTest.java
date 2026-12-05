@@ -1001,6 +1001,7 @@ class JobTaskTest {
   void transientCancellationSaveAfterRetryDoesNotWriteFailedHistory() throws Exception {
     var scenario = retryTransitionScenario();
     CancelRace race = cancelRace();
+    recordOutcomeRetries();
     List<ExecutionStatus> attempted = new ArrayList<>();
     List<ExecutionStatus> saved = new ArrayList<>();
     when(observabilityFacade.saveExecution(scenario.execution()))
@@ -1008,7 +1009,8 @@ class JobTaskTest {
             invocation -> {
               JobExecutionEntity execution = invocation.getArgument(0);
               attempted.add(execution.getStatus());
-              if (attempted.size() == 1)
+              // The two direct saves and the history retry's inline attempt all fail.
+              if (attempted.size() <= 3)
                 throw new RatchetTransientStoreException("canceled history save");
               saved.add(execution.getStatus());
               return execution;
@@ -1023,12 +1025,19 @@ class JobTaskTest {
 
     jobTask.call();
 
-    Assertions.assertEquals(List.of(ExecutionStatus.CANCELED, ExecutionStatus.CANCELED), attempted);
+    Assertions.assertEquals(Collections.nCopies(3, ExecutionStatus.CANCELED), attempted);
+    Assertions.assertTrue(saved.isEmpty());
+    Assertions.assertEquals(1, outcomePending.size());
+    scenario.attempt().revoke();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(Collections.nCopies(4, ExecutionStatus.CANCELED), attempted);
     Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), saved);
     Assertions.assertEquals(ExecutionStatus.CANCELED, scenario.execution().getStatus());
+    verify(observabilityFacade, times(4)).saveExecution(any(JobExecutionEntity.class));
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2));
     verify(observabilityFacade).recordJobCancellation(scenario.job());
-    verifyNoInteractions(outcomeScheduler);
+    Assertions.assertTrue(outcomePending.isEmpty());
     assertNoForcedFailure();
   }
 
