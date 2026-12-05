@@ -1342,6 +1342,7 @@ public class InMemoryJobStore implements JobStore {
       if (parent != JobStatus.PENDING && parent != JobStatus.PAUSED)
         return ClaimRetryResult.parentClosed(parent);
     }
+    if (retry.failedExecution() != null) saveExecution(retry.failedExecution().toEntity());
     reschedule(job, retry.error(), retry.scheduledTime(), retry.attemptsToStore());
     if (!retry.alreadyCharged()) touch(job);
     return ClaimRetryResult.SCHEDULED;

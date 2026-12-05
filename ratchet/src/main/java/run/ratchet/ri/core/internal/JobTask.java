@@ -86,6 +86,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
@@ -1796,7 +1797,7 @@ public class JobTask implements Callable<Void> {
       if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
       retry.captureTimestamp();
       workerOutcome().deferRetry();
-      saveDeferredExecutionFailure(ex.getClass().getName(), sanitized);
+      retry.saveDeferredHistory();
       writes.retryOutcome("failure transition for job " + job.getId(), retry::finishDeferred);
       if (retry.confirmedFailure)
         currentScope.failure(ex.getClass().getName(), sanitized, failedAttempt);
@@ -1863,7 +1864,9 @@ public class JobTask implements Callable<Void> {
         claim != null ? claim.businessKey() : snapshot.getBusinessKey();
     private Instant timestamp;
     private long backoff;
-    private ClaimRetry request;
+    private Instant scheduledTime;
+    private FailedExecution history;
+    private boolean historySaved;
     private Runnable terminal;
     private volatile boolean confirmedFailure;
 
@@ -1880,7 +1883,7 @@ public class JobTask implements Callable<Void> {
     }
 
     ClaimRetryResult write() {
-      if (request == null) {
+      if (scheduledTime == null) {
         // Preserve the policy's ordering: an already closed batch never asks for a delay.
         BatchRetryGuard.ParentState parent = BatchRetryGuard.check(jobStore, snapshot);
         if (parent.closed()) {
@@ -1894,15 +1897,62 @@ public class JobTask implements Callable<Void> {
                 snapshot.getBackoffParamMs(),
                 attemptNumber);
         captureTimestamp();
-        request =
-            new ClaimRetry(
-                snapshot.getId(), claimSeq, baseline, false, error, timestamp.plusMillis(backoff));
+        scheduledTime = timestamp.plusMillis(backoff);
       }
+      prepareHistory();
+      ClaimRetry request =
+          new ClaimRetry(
+              snapshot.getId(),
+              claimSeq,
+              baseline,
+              false,
+              error,
+              scheduledTime,
+              historySaved ? null : history);
       ClaimRetryResult result = lifecycleFacade.retryClaim(jobStore, request);
-      if (result.disposition() != RetryDisposition.CANCELED_UNDER_CLAIM) {
+      if (result.disposition() == RetryDisposition.SCHEDULED && history != null) {
+        executionFinishLock.lock();
+        try {
+          if (currentExecution.getStatus() == ExecutionStatus.RUNNING)
+            currentExecution.markFailed(
+                history.errorClass(), history.errorMessage(), history.endedAt());
+        } finally {
+          executionFinishLock.unlock();
+        }
+      } else if (result.disposition() != RetryDisposition.CANCELED_UNDER_CLAIM) {
         saveDeferredExecutionFailure(failure.getClass().getName(), error);
       }
       return result;
+    }
+
+    private void prepareHistory() {
+      executionFinishLock.lock();
+      try {
+        if (history == null
+            && currentExecution != null
+            && currentExecution.getId() != null
+            && currentExecution.getStatus() == ExecutionStatus.RUNNING) {
+          history =
+              new FailedExecution(
+                  currentExecution.getId(),
+                  currentExecution.getJobId(),
+                  currentExecution.getAttempt(),
+                  currentExecution.getNodeId(),
+                  currentExecution.getStartedAt(),
+                  Instant.now(),
+                  failure.getClass().getName(),
+                  error);
+        }
+      } finally {
+        executionFinishLock.unlock();
+      }
+    }
+
+    void saveDeferredHistory() {
+      prepareHistory();
+      historySaved =
+          saveDeferredExecutionFailure(
+              failure.getClass().getName(), error, history == null ? null : history.endedAt());
     }
 
     private void captureTimestamp() {
@@ -1913,7 +1963,7 @@ public class JobTask implements Callable<Void> {
       workerOutcome().recordWrite();
       target.setStatus(JobStatus.PENDING);
       target.setAttempts(attemptNumber);
-      target.setScheduledTime(request.scheduledTime());
+      target.setScheduledTime(scheduledTime);
       target.setLastError(error);
     }
 
@@ -1928,7 +1978,7 @@ public class JobTask implements Callable<Void> {
           timestamp,
           error,
           attemptNumber,
-          request.scheduledTime());
+          scheduledTime);
     }
 
     void finishDeferred() {
@@ -1987,8 +2037,7 @@ public class JobTask implements Callable<Void> {
           }
           try {
             long remaining =
-                Math.max(
-                    0, Duration.between(effective().instant(), request.scheduledTime()).toMillis());
+                Math.max(0, Duration.between(effective().instant(), scheduledTime).toMillis());
             observabilityFacade.scheduleDelayedJobReadyCallback(remaining);
           } catch (Throwable notificationFailure) {
             log.warnf(
@@ -2001,7 +2050,7 @@ public class JobTask implements Callable<Void> {
             log.infof(
                 "Job %s retrying at %s (attempt %s/%s) due to: %s: %s",
                 snapshot.getId(),
-                request.scheduledTime(),
+                scheduledTime,
                 attemptNumber,
                 snapshot.getMaxRetries(),
                 failure.getClass().getName(),
@@ -2047,20 +2096,28 @@ public class JobTask implements Callable<Void> {
   }
 
   private void saveDeferredExecutionFailure(String errorClass, String errorMessage) {
+    saveDeferredExecutionFailure(errorClass, errorMessage, null);
+  }
+
+  private boolean saveDeferredExecutionFailure(
+      String errorClass, String errorMessage, @Nullable Instant endedAt) {
     executionFinishLock.lock();
     try {
       if (currentExecution == null || currentExecution.getStatus() != ExecutionStatus.RUNNING) {
-        return;
+        return false;
       }
-      currentExecution.markFailed(errorClass, errorMessage);
+      currentExecution.markFailed(
+          errorClass, errorMessage, endedAt == null ? Instant.now() : endedAt);
       try {
         observabilityFacade.saveExecution(currentExecution);
+        return true;
       } catch (RuntimeException failure) {
         log.warnf(failure, "Job %s could not save deferred execution failure", job.getId());
         if (AttemptCompletions.isTransientStoreFailure(failure) && writes != null) {
           writes.retryHistory(
               job.getId(), currentExecution, observabilityFacade, executionFinishLock);
         }
+        return false;
       }
     } finally {
       executionFinishLock.unlock();

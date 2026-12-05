@@ -24,10 +24,40 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
 
 /** Retry and backoff-scheduling operations for jobs. */
 @Incubating
 public interface JobRetryStore {
+
+  /** The existing execution whose failure commits with the release of its retry claim. */
+  record FailedExecution(
+      UUID id,
+      UUID jobId,
+      int attempt,
+      String nodeId,
+      Instant startedAt,
+      Instant endedAt,
+      String errorClass,
+      String errorMessage) {
+    public FailedExecution {
+      Objects.requireNonNull(id);
+      Objects.requireNonNull(jobId);
+      Objects.requireNonNull(startedAt);
+      Objects.requireNonNull(endedAt);
+    }
+
+    public JobExecutionEntity toEntity() {
+      JobExecutionEntity execution = new JobExecutionEntity();
+      execution.setId(id);
+      execution.setJobId(jobId);
+      execution.setAttempt(attempt);
+      execution.setNodeId(nodeId);
+      execution.setStartedAt(startedAt);
+      execution.markFailed(errorClass, errorMessage, endedAt);
+      return execution;
+    }
+  }
 
   /** A retry of a single RUNNING claim. Only a previously charged claim retains its count. */
   record ClaimRetry(
@@ -36,10 +66,23 @@ public interface JobRetryStore {
       int expectedAttempts,
       boolean alreadyCharged,
       @Nullable String error,
-      Instant scheduledTime) {
+      Instant scheduledTime,
+      @Nullable FailedExecution failedExecution) {
+    public ClaimRetry(
+        UUID jobId,
+        long claimSeq,
+        int expectedAttempts,
+        boolean alreadyCharged,
+        @Nullable String error,
+        Instant scheduledTime) {
+      this(jobId, claimSeq, expectedAttempts, alreadyCharged, error, scheduledTime, null);
+    }
+
     public ClaimRetry {
       Objects.requireNonNull(jobId);
       Objects.requireNonNull(scheduledTime);
+      if (failedExecution != null && !jobId.equals(failedExecution.jobId()))
+        throw new IllegalArgumentException("Execution history belongs to another job");
       if (expectedAttempts < 0
           || (alreadyCharged && expectedAttempts == 0)
           || (!alreadyCharged && expectedAttempts == Integer.MAX_VALUE)) {
@@ -81,7 +124,8 @@ public interface JobRetryStore {
    * The queue version advances twice for a new charge and once for an already charged attempt.
    * Determine a missed fence in the same transaction, distinguishing a durable cancel under this
    * claim from all other misses. A closed-parent result requires the child to still match its
-   * fence.
+   * fence. If a failed execution is supplied, an audit-capable store must save it in the scheduling
+   * transaction. A missed retry never writes history.
    */
   ClaimRetryResult retryClaim(ClaimRetry retry);
 

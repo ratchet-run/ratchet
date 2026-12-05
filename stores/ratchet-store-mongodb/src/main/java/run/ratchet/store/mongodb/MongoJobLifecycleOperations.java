@@ -61,6 +61,7 @@ import com.mongodb.TransactionOptions;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
+import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
 import java.time.Instant;
@@ -481,6 +482,15 @@ final class MongoJobLifecycleOperations
         retry.alreadyCharged() ? 1 : 2)) {
       // Nothing may commit the parent version fence without releasing the matching child.
       throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
+    }
+    if (retry.failedExecution() != null) {
+      var history = retry.failedExecution();
+      ctx.executions()
+          .replaceOne(
+              session,
+              eq(ID, history.id()),
+              DocumentMapper.toDocument(history.toEntity()),
+              new ReplaceOptions().upsert(true));
     }
     return ClaimRetryResult.SCHEDULED;
   }
