@@ -1794,6 +1794,7 @@ public class JobTask implements Callable<Void> {
       result = retry.write();
     } catch (RuntimeException failure) {
       if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
+      retry.captureTimestamp();
       workerOutcome().deferRetry();
       saveDeferredExecutionFailure(ex.getClass().getName(), sanitized);
       writes.retryOutcome("failure transition for job " + job.getId(), retry::finishDeferred);
@@ -1892,7 +1893,7 @@ public class JobTask implements Callable<Void> {
                 snapshot.getBackoffPolicy(),
                 snapshot.getBackoffParamMs(),
                 attemptNumber);
-        timestamp = effective().instant();
+        captureTimestamp();
         request =
             new ClaimRetry(
                 snapshot.getId(), claimSeq, baseline, false, error, timestamp.plusMillis(backoff));
@@ -1902,6 +1903,10 @@ public class JobTask implements Callable<Void> {
         saveDeferredExecutionFailure(failure.getClass().getName(), error);
       }
       return result;
+    }
+
+    private void captureTimestamp() {
+      if (timestamp == null) timestamp = effective().instant();
     }
 
     void markScheduled(JobEntity target) {
@@ -1954,6 +1959,8 @@ public class JobTask implements Callable<Void> {
           if (attempt != null) {
             attempt.finishCancelFoundByTimeout();
             attempt.markSuperseded();
+          } else {
+            handleCanceledDuringExecution(cancelStart());
           }
         }
         case SUPERSEDED -> {
