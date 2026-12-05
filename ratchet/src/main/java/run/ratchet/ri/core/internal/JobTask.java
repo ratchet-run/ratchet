@@ -182,6 +182,8 @@ public class JobTask implements Callable<Void> {
   private JobExecutionEntity currentExecution;
   // Once the worker chooses a closed-parent terminal, only this retry can finish that claim.
   private volatile WorkerRetry closedParentRetry;
+  // The failure-handling backstop must propagate VM termination from the delay policy.
+  private volatile @Nullable Error fatalRetryDelay;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
@@ -983,6 +985,7 @@ public class JobTask implements Callable<Void> {
 
   /** Runs onFailure once the forced FAILED transition commits if failure handling itself fails. */
   private void handleFailureSafely(Throwable t) {
+    if (t instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
     if (closedParentRetry != null) {
       closedParentRetry.reportUnresolved(t);
       return;
@@ -990,6 +993,7 @@ public class JobTask implements Callable<Void> {
     try {
       handleFailure(t);
     } catch (Throwable failureHandlingError) {
+      if (failureHandlingError instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
       if (closedParentRetry != null) {
         closedParentRetry.reportUnresolved(failureHandlingError);
         return;
@@ -1934,7 +1938,10 @@ public class JobTask implements Callable<Void> {
                   snapshot.getBackoffPolicy(),
                   snapshot.getBackoffParamMs(),
                   attemptNumber);
-        } catch (RuntimeException invalid) {
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+          fatalRetryDelay = fatal;
+          throw fatal;
+        } catch (RuntimeException | Error invalid) {
           throw delayFailure(invalid);
         }
         captureTimestamp();
@@ -2057,10 +2064,11 @@ public class JobTask implements Callable<Void> {
       }
     }
 
-    private RuntimeException delayFailure(RuntimeException invalid) {
-      if (closedParentRetry != this || AttemptCompletions.isTransientStoreFailure(invalid))
-        return invalid;
-      return new InvalidGuardedDelay(invalid);
+    private RuntimeException delayFailure(Throwable invalid) {
+      if (closedParentRetry == this && !AttemptCompletions.isTransientStoreFailure(invalid))
+        return new InvalidGuardedDelay(invalid);
+      if (invalid instanceof RuntimeException runtime) return runtime;
+      return new IllegalStateException("Retry delay policy failed", invalid);
     }
 
     private void useClosedParent(ClaimRetryResult result) {
@@ -2128,6 +2136,7 @@ public class JobTask implements Callable<Void> {
         runTerminal();
         return;
       } catch (Throwable writeFailure) {
+        if (writeFailure instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
         // A changed association invalidates the old closure. A failed read or retry write
         // cannot establish whether this new parent permits another attempt.
         if (closedParentRetry == this) throw writeFailure;
@@ -2261,7 +2270,7 @@ public class JobTask implements Callable<Void> {
   private static final class InvalidGuardedDelay extends RuntimeException {
     @Serial private static final long serialVersionUID = 1L;
 
-    InvalidGuardedDelay(RuntimeException cause) {
+    InvalidGuardedDelay(Throwable cause) {
       super(cause);
     }
   }
