@@ -37,7 +37,9 @@ import run.ratchet.store.spi.BatchStore;
 @ApplicationScoped
 public class AttemptCompletions {
 
-  private static final Logger log = Logger.getLogger(AttemptCompletions.class);
+  // Operators can filter success-finalization messages by this category.
+  static final Logger SUCCESS_LOG =
+      Logger.getLogger("run.ratchet.ri.core.internal.JobSuccessFinalizer");
   private static final long[] BACKOFF_MS = {25L, 50L, 100L, 200L, 400L};
   private static final long JITTER_MAX_MS = 25L;
 
@@ -216,7 +218,7 @@ public class AttemptCompletions {
       sleeper.sleep(delay);
       return true;
     } catch (InterruptedException e) {
-      log.warnf("Job %s finalization retry interrupted", job.getId());
+      SUCCESS_LOG.warnf("Job %s finalization retry interrupted", job.getId());
       return false;
     }
   }

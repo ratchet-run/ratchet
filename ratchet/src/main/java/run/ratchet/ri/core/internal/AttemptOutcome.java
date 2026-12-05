@@ -15,6 +15,8 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static run.ratchet.ri.core.internal.AttemptCompletions.SUCCESS_LOG;
+
 import java.io.Serial;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,7 +46,7 @@ import run.ratchet.store.spi.JobStore;
 /** Decisions and completion evidence for one claim, including writes that outlive its worker. */
 final class AttemptOutcome {
   private static final int MAX_ATTEMPTS = 5;
-  private static final Logger log = Logger.getLogger(AttemptOutcome.class);
+  private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
 
   private volatile boolean cancelHandled;
   private volatile boolean outcomeWritten;
@@ -127,13 +129,13 @@ final class AttemptOutcome {
         if (!AttemptCompletions.isTransientStoreFailure(e)) throw e;
         writes.observer.recordSuccessFinalizationRetry(job);
         if (attempt == MAX_ATTEMPTS) {
-          log.warnf(
+          SUCCESS_LOG.warnf(
               "Job %s exhausted success finalization retries after transient store conflicts: %s",
               job.getId(), e.getMessage());
           break;
         }
 
-        log.warnf(
+        SUCCESS_LOG.warnf(
             "Job %s transient success finalization failure on attempt %s/%s: %s",
             job.getId(), attempt, MAX_ATTEMPTS, e.getMessage());
         if (!writes.sleepBeforeRetry(job, attempt)) {
@@ -151,7 +153,7 @@ final class AttemptOutcome {
       Outcome outcome = write(Outcome.COMPLETED_MINIMAL, () -> writes.writeMinimal(success));
       if (outcome == Outcome.COMPLETED_MINIMAL) {
         writes.observer.recordSuccessFinalizationMinimal(job);
-        log.warnf(
+        SUCCESS_LOG.warnf(
             "Job %s persisted minimal success after transient store finalization conflicts",
             job.getId());
       }
@@ -160,7 +162,7 @@ final class AttemptOutcome {
       if (!AttemptCompletions.isTransientStoreFailure(e)) throw e;
       if (reportStuck) {
         writes.observer.recordSuccessFinalizationStuck(job);
-        log.errorf(
+        SUCCESS_LOG.errorf(
             e,
             "Job %s succeeded but success finalization is stuck after transient store conflicts",
             job.getId());
@@ -282,7 +284,7 @@ final class AttemptOutcome {
     if (attempt != null) {
       attempt.markSuperseded();
     }
-    log.warnf(
+    timeoutLog.warnf(
         "Rejected owner write for job %s, stale claimSeq %s, node %s", jobId, claimSeq, nodeId);
   }
 
@@ -352,7 +354,8 @@ final class AttemptOutcome {
     private void decline(UUID jobId, Throwable failure) {
       if (failure instanceof VirtualMachineError fatal) throw fatal;
       if (failure instanceof ThreadDeath terminated) throw terminated;
-      log.warnf(failure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
+      timeoutLog.warnf(
+          failure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
       allowed = false;
     }
   }
