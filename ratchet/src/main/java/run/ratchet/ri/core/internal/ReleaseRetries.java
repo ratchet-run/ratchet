@@ -156,7 +156,21 @@ final class ReleaseRetries {
         throw failure;
       }
     }
-    drain.schedule(
+    schedule(release, entry, retry);
+    return false;
+  }
+
+  /** Starts with a delayed try when the caller has already attempted the write. */
+  boolean defer(Release release) {
+    RetryDrain.Entry entry = drain.reserve(release.key(), () -> {});
+    if (entry == null) return true;
+    Retry retry = new Retry();
+    retry.delayMillis = policy.firstDelay().toMillis();
+    return schedule(release, entry, retry);
+  }
+
+  private boolean schedule(Release release, RetryDrain.Entry entry, Retry retry) {
+    return drain.schedule(
         entry,
         nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(retry.delayMillis),
         () -> retry(release, retry),
@@ -182,7 +196,6 @@ final class ReleaseRetries {
           retry.warned = true;
           retry.warnedAtNanos = nanoTime.getAsLong();
         });
-    return false;
   }
 
   static boolean isStopping(RuntimeException failure, ScheduledExecutorService executor) {

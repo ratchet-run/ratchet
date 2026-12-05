@@ -16,10 +16,12 @@
 package run.ratchet.ri.core.internal;
 
 import jakarta.inject.Inject;
+import java.io.Serial;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -32,6 +34,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
@@ -1053,7 +1056,7 @@ public class JobTask implements Callable<Void> {
         callbackInvoker,
         safeError,
         failure,
-        false,
+        null,
         null,
         null);
   }
@@ -1067,7 +1070,7 @@ public class JobTask implements Callable<Void> {
       LifecycleCallbackInvoker callbacks,
       String safeError,
       Throwable failure,
-      boolean guardBatchAssociation,
+      @Nullable Predicate<JobEntity> guardedWrite,
       @Nullable Runnable retryMiss,
       @Nullable Runnable afterCommitted) {
     ForcedFailureState state = new ForcedFailureState();
@@ -1100,8 +1103,8 @@ public class JobTask implements Callable<Void> {
       }
       copy.setLastError(safeError);
       boolean committed =
-          guardBatchAssociation
-              ? lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected, true)
+          guardedWrite != null
+              ? guardedWrite.test(copy)
               : lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected);
       if (committed) {
         if (afterCommitted != null) {
@@ -1901,6 +1904,9 @@ public class JobTask implements Callable<Void> {
     private FailedExecution history;
     private Runnable terminal;
     private volatile boolean confirmedFailure;
+    // Only the originating worker transfers a fatal guarded write to the drain.
+    private @Nullable Error guardedWriteError;
+    private boolean fatalRecoveryOffered;
 
     WorkerRetry(Throwable failure, String error, int attemptNumber) {
       this.failure = failure;
@@ -1921,14 +1927,22 @@ public class JobTask implements Callable<Void> {
         if (parent.closed()) {
           return ClaimRetryResult.parentClosed(snapshot.getDependsOn(), parent.status());
         }
-        backoff =
-            AttemptRetryRule.delayMillis(
-                retryPolicy,
-                snapshot.getBackoffPolicy(),
-                snapshot.getBackoffParamMs(),
-                attemptNumber);
+        try {
+          backoff =
+              AttemptRetryRule.delayMillis(
+                  retryPolicy,
+                  snapshot.getBackoffPolicy(),
+                  snapshot.getBackoffParamMs(),
+                  attemptNumber);
+        } catch (RuntimeException invalid) {
+          throw delayFailure(invalid);
+        }
         captureTimestamp();
-        scheduledTime = timestamp.plusMillis(backoff);
+        try {
+          scheduledTime = timestamp.plusMillis(backoff);
+        } catch (DateTimeException | ArithmeticException invalid) {
+          throw delayFailure(invalid);
+        }
       }
       prepareHistory();
       ClaimRetry request =
@@ -2004,9 +2018,49 @@ public class JobTask implements Callable<Void> {
         currentScope.failure(failure.getClass().getName(), error, attemptNumber);
     }
 
+    private boolean completeGuardedFailure(JobEntity target) {
+      try {
+        return lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true);
+      } catch (Error fatal) {
+        if (Thread.currentThread() == worker && !fatalRecoveryOffered) guardedWriteError = fatal;
+        throw fatal;
+      }
+    }
+
     private void reportUnresolved(Throwable failure) {
-      if (failure instanceof Error fatal) throw fatal;
+      if (failure instanceof Error fatal) {
+        if (guardedWriteError == fatal && !fatalRecoveryOffered) handOffFatalWrite(fatal);
+        throw fatal;
+      }
       log.errorf(failure, "Job %s could not finish its guarded retry transition", snapshot.getId());
+    }
+
+    private void handOffFatalWrite(Error fatal) {
+      // The original inline reservation has unwound. A new delayed entry owns the guarded write;
+      // an Error from that entry must not create a chain of replacement reservations.
+      fatalRecoveryOffered = true;
+      guardedWriteError = null;
+      if (writes == null || (attempt != null && attempt.isRevoked())) return;
+      try {
+        captureTimestamp();
+        prepareHistory();
+      } catch (Throwable preparationFailure) {
+        if (preparationFailure != fatal) fatal.addSuppressed(preparationFailure);
+      }
+      try {
+        if (terminal == null) prepareTerminal(true);
+        workerOutcome().deferRetry();
+        writes.deferOutcome(
+            "guarded failure transition for job " + snapshot.getId(), this::finishDeferred);
+      } catch (Throwable handoffFailure) {
+        if (handoffFailure != fatal) fatal.addSuppressed(handoffFailure);
+      }
+    }
+
+    private RuntimeException delayFailure(RuntimeException invalid) {
+      if (closedParentRetry != this || AttemptCompletions.isTransientStoreFailure(invalid))
+        return invalid;
+      return new InvalidGuardedDelay(invalid);
     }
 
     private void useClosedParent(ClaimRetryResult result) {
@@ -2065,6 +2119,14 @@ public class JobTask implements Callable<Void> {
       ClaimRetryResult result;
       try {
         result = write();
+      } catch (InvalidGuardedDelay invalid) {
+        log.errorf(
+            invalid.getCause(),
+            "Job %s retry delay failed, forcing FAILED status under its batch guard",
+            snapshot.getId());
+        prepareTerminal(true);
+        runTerminal();
+        return;
       } catch (Throwable writeFailure) {
         // A changed association invalidates the old closure. A failed read or retry write
         // cannot establish whether this new parent permits another attempt.
@@ -2171,7 +2233,7 @@ public class JobTask implements Callable<Void> {
               callbackInvoker,
               error,
               failure,
-              guardBatchAssociation,
+              guardBatchAssociation ? this::completeGuardedFailure : null,
               () -> {
                 if (AttemptOutcome.classifyMiss(jobStore, snapshot.getId(), claimSeq)
                     == Miss.CANCELED) {
@@ -2192,6 +2254,15 @@ public class JobTask implements Callable<Void> {
         log.warnf(
             notificationFailure, "Job %s retry landed but failure metric failed", snapshot.getId());
       }
+    }
+  }
+
+  /** A local delay failure after a guarded completion reported a changed batch association. */
+  private static final class InvalidGuardedDelay extends RuntimeException {
+    @Serial private static final long serialVersionUID = 1L;
+
+    InvalidGuardedDelay(RuntimeException cause) {
+      super(cause);
     }
   }
 
@@ -3038,7 +3109,7 @@ public class JobTask implements Callable<Void> {
     boolean committed =
         retry == null
             ? lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)
-            : lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts, true);
+            : retry.completeGuardedFailure(job);
     if (committed) {
       workerOutcome().recordWrite();
       job.setStatus(JobStatus.FAILED);
