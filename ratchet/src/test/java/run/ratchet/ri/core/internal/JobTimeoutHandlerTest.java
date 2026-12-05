@@ -374,9 +374,14 @@ class JobTimeoutHandlerTest {
     when(jobCrudStore.getJobStatus(parentId)).thenReturn(JobStatus.PENDING);
     when(jobRetryStore.retryClaim(retryRequest(0L, 0)))
         .thenReturn(ClaimRetryResult.parentClosed(JobStatus.CANCELED));
+    List<Integer> attemptsAtFailureWrite = new ArrayList<>();
     when(lifecycleFacade.completeTimeoutFailure(
             eq(job), eq(JobStatus.RUNNING), eq(false), any(), any()))
-        .thenReturn(true);
+        .thenAnswer(
+            invocation -> {
+              attemptsAtFailureWrite.add(invocation.getArgument(0, JobEntity.class).getAttempts());
+              return true;
+            });
 
     handler.processHardTimeout(JOB_ID, TIMEOUT_SEC, 0L, "node-1");
 
@@ -384,6 +389,7 @@ class JobTimeoutHandlerTest {
     Mockito.verifyNoInteractions(jobBatchStatusStore);
     verify(lifecycleFacade)
         .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any());
+    assertEquals(List.of(1), attemptsAtFailureWrite);
     assertEquals(JobStatus.FAILED, job.getStatus());
     assertEquals(1, job.getAttempts());
     assertSame(job, terminalTimeoutTransition.job());
@@ -972,6 +978,13 @@ class JobTimeoutHandlerTest {
 
   @Test
   void cooperativeTimeoutSupersededRetryDoesNotPublish() {
+    handler =
+        newHandler(
+            null,
+            null,
+            JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE,
+            Clock.systemUTC(),
+            eventPublisher);
     JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.retryClaim(retryRequest(7L, 0))).thenReturn(ClaimRetryResult.SUPERSEDED);

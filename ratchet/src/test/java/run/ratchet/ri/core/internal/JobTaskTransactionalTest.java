@@ -128,6 +128,7 @@ class JobTaskTransactionalTest {
   private final TransactionalCompletion completion = new TransactionalCompletion(List.of());
   private final AtomicReference<CircuitBreakerExceptionFilter> callFilter = new AtomicReference<>();
   private final AtomicReference<Throwable> supplierFailure = new AtomicReference<>();
+  private final List<Integer> attemptsAtFailureWrite = new CopyOnWriteArrayList<>();
   private JobEntity job;
   private JobExecutionEntity execution;
   private Attempt attempt;
@@ -213,6 +214,12 @@ class JobTaskTransactionalTest {
     when(lifecycle.completeSuccessInCurrentTransaction(
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenReturn(completion);
+    when(lifecycle.completeFailure(eq(job), eq(JobStatus.RUNNING), eq(false), eq(0)))
+        .thenAnswer(
+            invocation -> {
+              attemptsAtFailureWrite.add(invocation.getArgument(0, JobEntity.class).getAttempts());
+              return false;
+            });
     when(registrar.registerAfterCommit(any()))
         .thenAnswer(inv -> carrier.register(inv.getArgument(0)));
     BODY.set(() -> 42);
@@ -1562,6 +1569,7 @@ class JobTaskTransactionalTest {
 
   private void verifyChargedFailure() {
     verify(lifecycle).completeFailure(job, JobStatus.RUNNING, false, 0);
+    assertEquals(List.of(1), attemptsAtFailureWrite);
     assertEquals(1, job.getAttempts());
   }
 

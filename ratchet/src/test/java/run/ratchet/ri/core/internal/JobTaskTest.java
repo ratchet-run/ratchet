@@ -8470,13 +8470,20 @@ class JobTaskTest {
               status.set(JobStatus.CANCELED);
               return ClaimRetryResult.CANCELED_UNDER_CLAIM;
             });
-    jobTask.call();
-    verify(jobStore).retryClaim(retryRequest(7L, 0));
+    List<ExecutionStatus> savedStatuses = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              savedStatuses.add(invocation.getArgument(0, JobExecutionEntity.class).getStatus());
+              return null;
+            })
+        .when(observabilityFacade)
+        .saveExecution(any(JobExecutionEntity.class));
 
-    ArgumentCaptor<JobExecutionEntity> execution =
-        ArgumentCaptor.forClass(JobExecutionEntity.class);
-    verify(observabilityFacade).saveExecution(execution.capture());
-    Assertions.assertEquals(ExecutionStatus.CANCELED, execution.getValue().getStatus());
+    jobTask.call();
+
+    verify(jobStore).retryClaim(retryRequest(7L, 0));
+    verify(observabilityFacade).saveExecution(any());
+    Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), savedStatuses);
     verify(observabilityFacade).recordJobCancellation(job);
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
     verify(scope, never()).failure(any(), any(), anyInt());

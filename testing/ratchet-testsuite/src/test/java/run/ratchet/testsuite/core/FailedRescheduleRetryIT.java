@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.JobStatus;
 import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -102,6 +103,9 @@ class FailedRescheduleRetryIT extends BaseRatchetIT {
         StoreCallGate.returnedOn(
             job.id(), "retryClaim", fault.thread(), ClaimRetryResult.SCHEDULED));
     assertFalse(StoreCallGate.returnedOn(job.id(), "retryClaim", fault.thread(), null));
+    var parkedJob = store.findById(job.id()).orElseThrow();
+    assertEquals(JobStatus.RUNNING, parkedJob.getStatus());
+    assertEquals(0, parkedJob.getAttempts());
     retry.release();
     retry.awaitReturned(Duration.ofSeconds(15));
     assertTrue(
