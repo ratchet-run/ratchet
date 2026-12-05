@@ -113,7 +113,8 @@ public class PostExecutionHandler {
   static final class GuardedFailureProof {
     private static final ThreadLocal<GuardedFailureProof> ACTIVE = new ThreadLocal<>();
     private JobEntity target;
-    private BooleanSupplier confirmation;
+    private PostExecutionHandler handler;
+    private CompletionContext context;
 
     boolean capture(JobEntity target, BooleanSupplier guardedCall) {
       GuardedFailureProof previous = ACTIVE.get();
@@ -130,11 +131,25 @@ public class PostExecutionHandler {
 
     private static @Nullable GuardedFailureProof forTarget(JobEntity target) {
       GuardedFailureProof proof = ACTIVE.get();
-      return proof != null && proof.target == target && proof.confirmation == null ? proof : null;
+      return proof != null && proof.target == target && proof.context == null ? proof : null;
+    }
+
+    boolean hasCandidate() {
+      return context != null && context.pendingWrite != null;
     }
 
     boolean confirm() {
-      return confirmation != null && confirmation.getAsBoolean();
+      if (!hasCandidate()) return false;
+      try {
+        return context.durable ? handler.finishConfirmed(context) : handler.confirmLater(context);
+      } catch (VirtualMachineError | ThreadDeath fatal) {
+        throw fatal;
+      } catch (Error failure) {
+        if (!context.durable) throw failure;
+        // The guarded write is known to have landed. Resume after the failed post-commit step.
+        throw new RatchetTransientStoreException(
+            "Post-commit failure while finishing guarded completion for " + context.jobId, failure);
+      }
     }
   }
 
@@ -657,10 +672,8 @@ public class PostExecutionHandler {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     CompletionContext context = new CompletionContext(true);
     if (proof != null) {
-      proof.confirmation =
-          () ->
-              context.pendingWrite != null
-                  && (context.durable ? finishConfirmed(context) : confirmLater(context));
+      proof.handler = this;
+      proof.context = context;
     }
     COMPLETION_CONTEXT.set(context);
     Supplier<Boolean> recordedWork =

@@ -50,6 +50,7 @@ import run.ratchet.api.exception.CircuitBreakerOpenException;
 import run.ratchet.api.exception.JobTimeoutException;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.SignalOutcomeHydrationException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.api.internal.ContinuationBindings;
@@ -2042,6 +2043,14 @@ public class JobTask implements Callable<Void> {
                 lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true));
       } catch (Error fatal) {
         pendingProof = proof;
+        if (Thread.currentThread() != worker
+            && proof.hasCandidate()
+            && !(fatal instanceof VirtualMachineError)
+            && !(fatal instanceof ThreadDeath)) {
+          // The release executor already owns this write. Retain its reservation for confirmation.
+          throw new RatchetTransientStoreException(
+              "Guarded failure acknowledgement is unknown for " + snapshot.getId(), fatal);
+        }
         if (Thread.currentThread() == worker && !fatalRecoveryOffered) guardedWriteError = fatal;
         throw fatal;
       }
