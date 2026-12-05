@@ -35,6 +35,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
@@ -154,6 +155,92 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             store().wasCompletionCommitted(claim.getId(), status, claim.getClaimSeq(), token));
       }
     }
+  }
+
+  @Test
+  void guardedFailureReceiptsSurviveSingleAndBulkResetAndLaterCompletions() {
+    JobEntity original = attributionClaim();
+    UUID id = original.getId();
+    UUID firstToken = UUID.randomUUID();
+    assertFalse(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, original.getClaimSeq(), firstToken));
+    assertTrue(store().commitCompletion(guardedClaimFailure(original, firstToken)).committed());
+    assertTrue(store().resetFailedToPending(id));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(id));
+    assertTrue(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, original.getClaimSeq(), firstToken));
+
+    assertTrue(store().tryPickUpJob(id, "retry-after-single-reset"));
+    JobEntity second = store().findById(id).orElseThrow();
+    assertTrue(second.getClaimSeq() > original.getClaimSeq());
+    UUID secondToken = UUID.randomUUID();
+    assertTrue(store().commitCompletion(guardedClaimFailure(second, secondToken)).committed());
+    assertEquals(1, store().resetFailedToPending(JobFilter.builder().build(), 1));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(id));
+    assertTrue(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, second.getClaimSeq(), secondToken));
+
+    assertTrue(store().tryPickUpJob(id, "retry-after-bulk-reset"));
+    JobEntity latest = store().findById(id).orElseThrow();
+    assertTrue(latest.getClaimSeq() > second.getClaimSeq());
+    UUID latestToken = UUID.randomUUID();
+    assertTrue(
+        store()
+            .commitCompletion(claimCompletion(latest, JobStatus.SUCCEEDED, latestToken))
+            .committed());
+    assertTrue(
+        store().wasCompletionCommitted(id, JobStatus.SUCCEEDED, latest.getClaimSeq(), latestToken));
+    assertTrue(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, original.getClaimSeq(), firstToken));
+    assertTrue(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, second.getClaimSeq(), secondToken));
+    assertFalse(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, second.getClaimSeq(), firstToken));
+    assertFalse(
+        store()
+            .wasCompletionCommitted(id, JobStatus.SUCCEEDED, original.getClaimSeq(), firstToken));
+    assertFalse(
+        store()
+            .wasCompletionCommitted(
+                UUID.randomUUID(), JobStatus.FAILED, original.getClaimSeq(), firstToken));
+    assertFalse(
+        store()
+            .wasCompletionCommitted(
+                id, JobStatus.FAILED, original.getClaimSeq(), UUID.randomUUID()));
+
+    store().delete(id);
+    assertFalse(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, original.getClaimSeq(), firstToken));
+    assertFalse(
+        store().wasCompletionCommitted(id, JobStatus.FAILED, second.getClaimSeq(), secondToken));
+  }
+
+  private static JobCompletionPlan guardedClaimFailure(JobEntity claim, UUID token) {
+    return claimCompletion(claim, JobStatus.FAILED, token).withBatchAssociationGuard();
+  }
+
+  private static JobCompletionPlan claimCompletion(JobEntity claim, JobStatus status, UUID token) {
+    Instant now = Instant.now();
+    return new JobCompletionPlan(
+        claim.getId(),
+        JobStatus.RUNNING,
+        status,
+        null,
+        null,
+        status == JobStatus.FAILED ? "failure" : null,
+        claim.getAttempts(),
+        now,
+        now,
+        0L,
+        0L,
+        null,
+        null,
+        List.of(),
+        claim.getClaimSeq(),
+        claim.getAttempts(),
+        List.of(),
+        token,
+        null);
   }
 
   @Test

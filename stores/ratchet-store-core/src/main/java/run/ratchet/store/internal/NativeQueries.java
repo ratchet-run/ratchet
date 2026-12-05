@@ -72,6 +72,7 @@ public final class NativeQueries {
           "scheduler_idempotency_key",
           "scheduler_job",
           "scheduler_job_archive",
+          "scheduler_job_completion_receipt",
           "scheduler_job_execution",
           "scheduler_job_extension_state",
           "scheduler_job_log",

@@ -385,6 +385,18 @@ CREATE TABLE IF NOT EXISTS scheduler_batch_metrics
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_unicode_ci;
 
+-- Proof of an owned guarded failure, retained with the live scheduler job.
+CREATE TABLE IF NOT EXISTS scheduler_job_completion_receipt
+(
+    job_id BINARY(16) NOT NULL,
+    completion_token BINARY(16) NOT NULL,
+    claim_seq BIGINT NOT NULL,
+    terminal_status VARCHAR(16) NOT NULL,
+    CONSTRAINT pk_job_completion_receipt PRIMARY KEY (job_id, completion_token),
+    CONSTRAINT fk_completion_receipt_job FOREIGN KEY (job_id)
+        REFERENCES scheduler_job (job_id) ON DELETE CASCADE
+) ENGINE = InnoDB;
+
 -- 8. Execution history
 CREATE TABLE IF NOT EXISTS scheduler_job_execution
 (

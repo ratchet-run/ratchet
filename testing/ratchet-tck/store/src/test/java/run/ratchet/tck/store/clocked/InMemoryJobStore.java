@@ -110,6 +110,7 @@ public class InMemoryJobStore implements JobStore {
 
   private final Map<UUID, StoredPayloads> payloads = new HashMap<>();
   private final Map<UUID, UUID> completionTokens = new HashMap<>();
+  private final Map<UUID, Map<UUID, Long>> guardedFailureReceipts = new HashMap<>();
   private final Map<UUID, BusinessKeyHold> holds = new HashMap<>();
   private final Map<UUID, Long> canceledClaims = new HashMap<>();
   private final Map<UUID, JobEntity> jobs = new HashMap<>();
@@ -134,6 +135,7 @@ public class InMemoryJobStore implements JobStore {
   public synchronized void reset() {
     payloads.clear();
     completionTokens.clear();
+    guardedFailureReceipts.clear();
     jobs.clear();
     canceledClaims.clear();
     holds.clear();
@@ -538,6 +540,14 @@ public class InMemoryJobStore implements JobStore {
     job.setQueueWaitMs(plan.queueWaitMs());
     touch(job);
     if (plan.commitToken() != null) completionTokens.put(job.getId(), plan.commitToken());
+    if (plan.guardBatchAssociation()
+        && plan.terminalStatus() == JobStatus.FAILED
+        && plan.commitToken() != null
+        && plan.expectedClaimSeq() != null) {
+      guardedFailureReceipts
+          .computeIfAbsent(job.getId(), key -> new HashMap<>())
+          .put(plan.commitToken(), plan.expectedClaimSeq());
+    }
     for (var change : plan.dependencies()) {
       JobEntity dependent = jobs.get(change.jobId());
       transitionStatus(dependent, change.status());
@@ -563,6 +573,11 @@ public class InMemoryJobStore implements JobStore {
   @Override
   public synchronized boolean wasCompletionCommitted(
       UUID id, JobStatus status, long claim, UUID token) {
+    if (token != null
+        && status == JobStatus.FAILED
+        && Objects.equals(guardedFailureReceipts.getOrDefault(id, Map.of()).get(token), claim)) {
+      return true;
+    }
     JobEntity row = jobs.get(id);
     return row != null
         && token != null
@@ -1219,6 +1234,7 @@ public class InMemoryJobStore implements JobStore {
     if (holds.containsKey(id)) throw new IllegalStateException("Business key is held for " + id);
     payloads.remove(id);
     completionTokens.remove(id);
+    guardedFailureReceipts.remove(id);
     jobs.remove(id);
     logs.removeIf(log -> id.equals(log.getJobId()));
     executions.remove(id);

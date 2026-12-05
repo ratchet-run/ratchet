@@ -185,6 +185,21 @@ public final class SqlJobCompletion {
           .setParameter(1, dialect.uuid(plan.commitToken()))
           .setParameter(2, dialect.uuid(plan.jobId()))
           .executeUpdate();
+      if (plan.guardBatchAssociation()
+          && plan.terminalStatus() == JobStatus.FAILED
+          && plan.expectedClaimSeq() != null) {
+        NativeQueries.create(
+                em,
+                """
+                INSERT INTO scheduler_job_completion_receipt
+                  (job_id, completion_token, claim_seq, terminal_status) VALUES (?, ?, ?, ?)
+                """)
+            .setParameter(1, dialect.uuid(plan.jobId()))
+            .setParameter(2, dialect.uuid(plan.commitToken()))
+            .setParameter(3, plan.expectedClaimSeq())
+            .setParameter(4, plan.terminalStatus().name())
+            .executeUpdate();
+      }
     }
     for (var dependency : plan.dependencies()) {
       if (dependency.status() == JobStatus.CANCELED) {
@@ -315,22 +330,40 @@ public final class SqlJobCompletion {
       long claimSeq,
       UUID commitToken,
       SqlDialectCodec dialect) {
-    if (!NativeQueries.create(em, dialect.lockSql("scheduler_job_queue", "job_id", "job_id"))
-        .setParameter(1, dialect.uuid(jobId))
-        .getResultList()
-        .isEmpty()) return false;
-    List<?> rows =
-        NativeQueries.create(
-                em,
-                dialect.lockSql(
-                    "scheduler_job", "job_id", "terminal_status, claim_seq, completion_token"))
+    boolean queued =
+        !NativeQueries.create(em, dialect.lockSql("scheduler_job_queue", "job_id", "job_id"))
             .setParameter(1, dialect.uuid(jobId))
-            .getResultList();
-    if (rows.isEmpty()) return false;
-    Object[] row = (Object[]) rows.get(0);
-    return status.name().equals(row[0])
-        && ((Number) row[1]).longValue() == claimSeq
-        && commitToken.equals(RowValues.uuidOrNull(row[2]));
+            .getResultList()
+            .isEmpty();
+    if (!queued) {
+      List<?> rows =
+          NativeQueries.create(
+                  em,
+                  dialect.lockSql(
+                      "scheduler_job", "job_id", "terminal_status, claim_seq, completion_token"))
+              .setParameter(1, dialect.uuid(jobId))
+              .getResultList();
+      if (!rows.isEmpty()) {
+        Object[] row = (Object[]) rows.get(0);
+        if (status.name().equals(row[0])
+            && ((Number) row[1]).longValue() == claimSeq
+            && commitToken.equals(RowValues.uuidOrNull(row[2]))) return true;
+      }
+    }
+    if (status != JobStatus.FAILED) return false;
+    // The queue/cold row locks above settle the original write before the receipt is read.
+    return !NativeQueries.create(
+            em,
+            dialect.lockSqlWhere(
+                "scheduler_job_completion_receipt",
+                "job_id = ? AND completion_token = ? AND claim_seq = ? AND terminal_status = ?",
+                "job_id"))
+        .setParameter(1, dialect.uuid(jobId))
+        .setParameter(2, dialect.uuid(commitToken))
+        .setParameter(3, claimSeq)
+        .setParameter(4, status.name())
+        .getResultList()
+        .isEmpty();
   }
 
   private static RatchetTransientStoreException stale(String message, UUID id) {
