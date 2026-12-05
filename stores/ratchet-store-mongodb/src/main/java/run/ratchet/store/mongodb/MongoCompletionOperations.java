@@ -110,6 +110,18 @@ final class MongoCompletionOperations {
                     inc(VERSION, 1)))
             .getMatchedCount();
     if (changed == 0) return JobCompletionResult.notCommitted();
+    if (plan.guardBatchAssociation()
+        && plan.terminalStatus() == JobStatus.FAILED
+        && plan.expectedClaimSeq() != null
+        && plan.commitToken() != null) {
+      ctx.completionReceipts()
+          .insertOne(
+              session,
+              new Document(JOB_ID, plan.jobId())
+                  .append(COMPLETION_TOKEN, plan.commitToken())
+                  .append(CLAIM_SEQ, plan.expectedClaimSeq())
+                  .append(TERMINAL_STATUS, plan.terminalStatus().name()));
+    }
     reservations.releaseByOwner(session, plan.jobId());
 
     if (plan.completedBatch() != null) {

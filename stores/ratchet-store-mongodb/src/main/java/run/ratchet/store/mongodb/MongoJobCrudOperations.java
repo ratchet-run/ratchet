@@ -313,6 +313,7 @@ final class MongoJobCrudOperations {
             }
             reservations.releaseByOwner(session, id);
             ctx.jobs().deleteOne(session, eq(ID, id));
+            ctx.deleteCompletionReceipts(session, List.of(id));
             return true;
           },
           TRANSACTION_OPTIONS);
@@ -806,6 +807,7 @@ final class MongoJobCrudOperations {
             if (deletable.isEmpty()) return 0;
             reservations.releaseByOwners(session, deletable);
             DeleteResult result = ctx.jobs().deleteMany(session, in(ID, deletable));
+            ctx.deleteCompletionReceipts(session, deletable);
             return (int) result.getDeletedCount();
           },
           TRANSACTION_OPTIONS);
@@ -832,6 +834,7 @@ final class MongoJobCrudOperations {
             }
             reservations.releaseByOwners(session, ids);
             DeleteResult result = ctx.jobs().deleteMany(session, filter);
+            ctx.deleteCompletionReceipts(session, ids);
             return (int) result.getDeletedCount();
           },
           TRANSACTION_OPTIONS);

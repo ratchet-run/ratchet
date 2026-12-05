@@ -20,10 +20,14 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.Updates.inc;
+import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_PROOF_FENCE;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TERMINAL_STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 
 import com.mongodb.ReadConcern;
@@ -61,6 +65,7 @@ import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.RatchetConfigurationException;
@@ -411,31 +416,66 @@ class MongoJobStoreImpl implements MongoJobStore {
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     var claim = and(eq(ID, jobId), eq(CLAIM_SEQ, claimSeq));
     var committed = and(eq(STATUS, status.name()), eq(COMPLETION_TOKEN, commitToken));
-    if (ctx.jobs()
+    var majorityJobs =
+        ctx.jobs()
+            .withReadPreference(ReadPreference.primary())
+            .withReadConcern(ReadConcern.MAJORITY);
+    if (majorityJobs.find(and(claim, committed)).projection(include(ID)).first() != null)
+      return true;
+
+    try (ClientSession session = ctx.startSession()) {
+      if (status == JobStatus.FAILED && hasFailureReceipt(session, jobId, claimSeq, commitToken)) {
+        return true;
+      }
+
+      // A real write to the same document waits for or fences an in-flight completion.
+      var jobs = ctx.jobs().withWriteConcern(WriteConcern.MAJORITY);
+      var settled =
+          jobs.findOneAndUpdate(
+              session,
+              and(claim, or(eq(STATUS, JobStatus.RUNNING.name()), committed)),
+              inc(VERSION, 1),
+              new FindOneAndUpdateOptions()
+                  .returnDocument(ReturnDocument.BEFORE)
+                  .projection(include(STATUS, COMPLETION_TOKEN)));
+      if (settled != null
+          && status.name().equals(settled.getString(STATUS))
+          && commitToken.equals(settled.get(COMPLETION_TOKEN))) return true;
+      if (status != JobStatus.FAILED) return false;
+
+      // The job may have been reset or claimed again. Fence its current document without changing
+      // this newer claim's version or scheduling fields. The following majority read in this
+      // session must see any receipt that committed before the fence.
+      boolean noLiveJob =
+          settled == null
+              && jobs.updateOne(
+                          session, eq(ID, jobId), set(COMPLETION_PROOF_FENCE, UUID.randomUUID()))
+                      .getMatchedCount()
+                  == 0;
+      if (hasFailureReceipt(session, jobId, claimSeq, commitToken)) return true;
+      if (noLiveJob
+          && majorityJobs.find(session, eq(ID, jobId)).projection(include(ID)).first() != null) {
+        throw new RatchetTransientStoreException(
+            "Deletion is not yet majority-visible for job " + jobId);
+      }
+      return false;
+    }
+  }
+
+  private boolean hasFailureReceipt(ClientSession session, UUID jobId, long claimSeq, UUID token) {
+    return ctx.completionReceipts()
             .withReadPreference(ReadPreference.primary())
             .withReadConcern(ReadConcern.MAJORITY)
-            .find(and(claim, committed))
+            .find(
+                session,
+                and(
+                    eq(JOB_ID, jobId),
+                    eq(COMPLETION_TOKEN, token),
+                    eq(CLAIM_SEQ, claimSeq),
+                    eq(TERMINAL_STATUS, JobStatus.FAILED.name())))
             .projection(include(ID))
             .first()
-        != null) {
-      return true;
-    }
-
-    // An absent majority read can race the original commit. A real write to the same document
-    // waits for or fences the competing transaction. Majority acknowledgment also covers any
-    // original completion already applied before this write on the primary.
-    var settled =
-        ctx.jobs()
-            .withWriteConcern(WriteConcern.MAJORITY)
-            .findOneAndUpdate(
-                and(claim, or(eq(STATUS, JobStatus.RUNNING.name()), committed)),
-                inc(VERSION, 1),
-                new FindOneAndUpdateOptions()
-                    .returnDocument(ReturnDocument.BEFORE)
-                    .projection(include(STATUS, COMPLETION_TOKEN)));
-    return settled != null
-        && status.name().equals(settled.getString(STATUS))
-        && commitToken.equals(settled.get(COMPLETION_TOKEN));
+        != null;
   }
 
   @Override

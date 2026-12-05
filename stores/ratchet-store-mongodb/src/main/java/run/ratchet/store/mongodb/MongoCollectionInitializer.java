@@ -231,6 +231,10 @@ class MongoCollectionInitializer {
     existingCollections = create ? Set.of() : database.listCollectionNames().into(new HashSet<>());
     log.debug("Initializing MongoDB collections and indexes");
     createJobIndexes();
+    createRequiredIndex(
+        database.getCollection("scheduler_job_completion_receipt"),
+        Indexes.ascending(JOB_ID, COMPLETION_TOKEN),
+        new IndexOptions().name("uq_job_completion_receipt").unique(true));
     createBusinessKeyReservationIndexes();
     createRecurringJobIndexes();
     if (creating) {
