@@ -36,6 +36,8 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 
 /** Base contract tests for {@code JobRetryStore}. */
 public abstract class AbstractJobRetryStoreContract implements JobStoreContractFixture {
@@ -44,6 +46,120 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
   @AfterEach
   void cleanupRetryFixture() {
     cleanupStore();
+  }
+
+  @Test
+  void retryClaimChargesAndReleasesTheClaimOnlyOnce() {
+    JobEntity claimed = newReleaseClaim();
+    Instant deadline = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+    ClaimRetry retry =
+        new ClaimRetry(claimed.getId(), claimed.getClaimSeq(), 2, false, "retry", deadline);
+
+    assertEquals(ClaimRetryResult.SCHEDULED, store().retryClaim(retry));
+    JobEntity released = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, released.getStatus());
+    assertEquals(3, released.getAttempts());
+    assertEquals(claimed.getVersion() + 2, released.getVersion());
+    assertEquals(deadline, released.getScheduledTime());
+    assertEquals("retry", released.getLastError());
+    assertNull(released.getPickedBy());
+    assertNull(released.getPickedAt());
+    assertEquals(claimed.getClaimSeq(), released.getClaimSeq());
+
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(retry));
+    assertReleaseUnchanged(released);
+  }
+
+  @Test
+  void retryClaimReleasesAnAlreadyChargedClaimWithoutChargingAgain() {
+    JobEntity claimed = newReleaseClaim();
+    ClaimRetry retry =
+        new ClaimRetry(claimed.getId(), claimed.getClaimSeq(), 2, true, "timeout", Instant.now());
+
+    assertEquals(ClaimRetryResult.SCHEDULED, store().retryClaim(retry));
+    JobEntity released = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, released.getStatus());
+    assertEquals(2, released.getAttempts());
+    assertEquals(claimed.getVersion() + 1, released.getVersion());
+  }
+
+  @Test
+  void retryClaimFencesTheOwnerAndClassifiesItsCancellation() {
+    JobEntity claimed = newReleaseClaim();
+    Instant deadline = Instant.now().plusSeconds(300);
+    ClaimRetry current =
+        new ClaimRetry(claimed.getId(), claimed.getClaimSeq(), 2, false, "retry", deadline);
+    ClaimRetry stale =
+        new ClaimRetry(claimed.getId(), claimed.getClaimSeq() - 1, 2, false, "retry", deadline);
+    ClaimRetry wrongCount =
+        new ClaimRetry(claimed.getId(), claimed.getClaimSeq(), 1, false, "retry", deadline);
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(stale));
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(wrongCount));
+    assertReleaseUnchanged(claimed);
+    assertTrue(store().cancelJob(claimed.getId()));
+    JobEntity canceled = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(ClaimRetryResult.CANCELED_UNDER_CLAIM, store().retryClaim(current));
+    assertEquals(ClaimRetryResult.SUPERSEDED, store().retryClaim(stale));
+    assertReleaseUnchanged(canceled);
+    assertEquals(
+        ClaimRetryResult.SUPERSEDED,
+        store().retryClaim(new ClaimRetry(UUID.randomUUID(), 1, 0, false, null, deadline)));
+  }
+
+  @Test
+  void retryClaimRoutesTheChildUsingItsStoredParent() {
+    batchStore();
+    JobEntity parent = persist(newBatchParentJob());
+    JobEntity child = claimedChild(parent.getId());
+    ClaimRetry retry =
+        new ClaimRetry(child.getId(), child.getClaimSeq(), 0, false, "retry", Instant.now());
+
+    JobEntity initialParent = store().findById(parent.getId()).orElseThrow();
+    assertEquals(
+        ClaimRetryResult.SUPERSEDED,
+        store()
+            .retryClaim(
+                new ClaimRetry(child.getId(), child.getClaimSeq(), 1, false, null, Instant.now())));
+    assertEquals(
+        initialParent.getVersion(), store().findById(parent.getId()).orElseThrow().getVersion());
+    assertReleaseUnchanged(child);
+    assertTrue(store().transitionToPaused(parent.getId(), JobStatus.PENDING));
+    assertEquals(ClaimRetryResult.SCHEDULED, store().retryClaim(retry));
+    JobEntity released = store().findById(child.getId()).orElseThrow();
+    assertEquals(JobStatus.PAUSED, released.getStatus());
+    assertEquals(JobStatus.PENDING, released.getPausedFromStatus());
+    assertEquals(1, released.getAttempts());
+  }
+
+  @Test
+  void retryClaimLeavesClosedParentsAndChildrenUnchanged() {
+    batchStore();
+    JobEntity parent = persist(newBatchParentJob());
+    JobEntity child = claimedChild(parent.getId());
+    assertTrue(store().cancelJob(parent.getId()));
+    JobEntity closed = store().findById(parent.getId()).orElseThrow();
+    Instant deadline = Instant.now();
+    assertEquals(
+        ClaimRetryResult.parentClosed(JobStatus.CANCELED),
+        store()
+            .retryClaim(
+                new ClaimRetry(child.getId(), child.getClaimSeq(), 0, false, null, deadline)));
+    assertEquals(
+        ClaimRetryResult.SUPERSEDED,
+        store()
+            .retryClaim(
+                new ClaimRetry(child.getId(), child.getClaimSeq() + 1, 0, false, null, deadline)));
+    assertReleaseUnchanged(closed);
+    assertReleaseUnchanged(child);
+  }
+
+  private JobEntity claimedChild(UUID parent) {
+    JobEntity child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(parent);
+    child = persist(child);
+    assertTrue(store().tryPickUpJob(child.getId(), "node-1"));
+    return store().findById(child.getId()).orElseThrow();
   }
 
   @Test
@@ -254,6 +370,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
 
   private void assertReleaseUnchanged(JobEntity before) {
     JobEntity after = store().findById(before.getId()).orElseThrow();
+    assertEquals(before.getVersion(), after.getVersion());
     assertEquals(before.getStatus(), after.getStatus());
     assertEquals(before.getAttempts(), after.getAttempts());
     assertEquals(before.getScheduledTime(), after.getScheduledTime());

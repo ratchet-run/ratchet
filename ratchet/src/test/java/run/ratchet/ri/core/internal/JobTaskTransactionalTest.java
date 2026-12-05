@@ -149,7 +149,6 @@ class JobTaskTransactionalTest {
   @BeforeEach
   @SuppressWarnings("unchecked")
   void setUp() throws Exception {
-    lenient().when(store.incrementRetryAttempt(any(), any(), any())).thenReturn(1);
     job = new JobEntity();
     job.setId(UUID.randomUUID());
     job.setJobType(JobExecutionType.SINGLE);
@@ -260,7 +259,7 @@ class JobTaskTransactionalTest {
         .completeSuccessInCurrentTransaction(
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), eq(2));
     assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   @Test
@@ -291,7 +290,7 @@ class JobTaskTransactionalTest {
     assertTrue(attempt.isSuperseded());
     assertEquals(JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, execution.getErrorMessage());
     verify(lifecycle, never()).runFollowups(any());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   @Test
@@ -376,7 +375,7 @@ class JobTaskTransactionalTest {
     assertTrue(supplierFailure.get() instanceof InterruptedException);
     verify(timeoutHandler).isWatchdogCancelled(job.getId());
     assertEquals(TimeoutException.class.getName(), execution.getErrorClass());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     verifyNoInteractions(finalizer);
   }
@@ -507,12 +506,6 @@ class JobTaskTransactionalTest {
   void interruptedOrdinaryFailureClearsFailureWritesAndRestoresInterrupt() {
     job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
     List<Boolean> flags = new ArrayList<>();
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0))
-        .thenAnswer(
-            inv -> {
-              flags.add(Thread.currentThread().isInterrupted());
-              return 1;
-            });
     when(lifecycle.completeFailure(eq(job), any(), anyBoolean(), nullable(Integer.class)))
         .thenAnswer(
             inv -> {
@@ -535,8 +528,8 @@ class JobTaskTransactionalTest {
     task.call();
 
     assertTrue(Thread.currentThread().isInterrupted());
-    assertTrue(flags.size() >= 3);
-    assertFalse(flags.contains(true));
+    assertEquals(List.of(false, false), flags);
+    assertEquals(1, job.getAttempts());
     verify(lifecycle).completeFailure(eq(job), any(), anyBoolean(), nullable(Integer.class));
   }
 
@@ -764,7 +757,7 @@ class JobTaskTransactionalTest {
     assertEquals(
         TimeoutException.class.getName() + ": Hard timeout exceeded (30s)",
         execution.getErrorMessage());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(timeoutHandler, never()).processCooperativeTimeout(any());
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     verify(lifecycle, never())
@@ -858,7 +851,7 @@ class JobTaskTransactionalTest {
     task.call();
 
     verify(permits, times(1)).release("res", job.getId(), 7L);
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
   }
 
   private static final ThreadLocal<Runnable> CALLBACK = new ThreadLocal<>();
@@ -882,7 +875,7 @@ class JobTaskTransactionalTest {
     assertTrue(waitedMs >= 25 && waitedMs <= 50, "one transaction backoff: " + waitedMs);
     assertEquals(2, bodies.get());
     verify(carrier, times(2)).run(any());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle).runFollowups(completion);
   }
 
@@ -924,11 +917,10 @@ class JobTaskTransactionalTest {
     when(lifecycle.completeSuccessInCurrentTransaction(
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenThrow(new IllegalStateException(original));
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     task.call();
     assertEquals(5, bodies.get());
     verify(carrier, times(5)).run(any());
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
     verify(lifecycle, never()).runFollowups(any());
     assertEquals(
         CircuitBreakerExceptionFilter.Outcome.RECORDED,
@@ -969,7 +961,7 @@ class JobTaskTransactionalTest {
     task.call();
     assertSame(original, observed.get());
     verify(carrier).run(any());
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
   }
 
   @Test
@@ -984,7 +976,7 @@ class JobTaskTransactionalTest {
     assertEquals(
         CircuitBreakerExceptionFilter.Outcome.IGNORED,
         callFilter.get().classify(supplierFailure.get()));
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
   }
 
   @Test
@@ -995,7 +987,7 @@ class JobTaskTransactionalTest {
     task.call();
     assertEquals(IllegalArgumentException.class, supplierFailure.get().getClass());
     verify(carrier).run(any());
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
   }
 
   @Test
@@ -1046,7 +1038,7 @@ class JobTaskTransactionalTest {
     }
     verify(lifecycle, never()).runFollowups(any());
     verifyNoInteractions(finalizer);
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   @Test
@@ -1065,7 +1057,7 @@ class JobTaskTransactionalTest {
     verify(observer).recordJobCancellation(job);
     verify(observer, never()).recordJobFailure(any(), any(), anyInt());
     verify(store, times(1)).releaseBusinessKeyHold(job.getId(), 7L);
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     verify(lifecycle, never())
         .completeSuccessInCurrentTransaction(
@@ -1092,7 +1084,7 @@ class JobTaskTransactionalTest {
     verify(observer).recordJobCancellation(job);
     verify(store, times(1)).releaseBusinessKeyHold(job.getId(), 7L);
     verify(lifecycle, never()).runFollowups(any());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verifyNoInteractions(finalizer);
   }
 
@@ -1132,7 +1124,7 @@ class JobTaskTransactionalTest {
     assertEquals(
         CircuitBreakerExceptionFilter.Outcome.IGNORED,
         callFilter.get().classify(supplierFailure.get()));
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     if (status == JobStatus.CANCELED) {
       assertEquals(ExecutionStatus.CANCELED, execution.getStatus());
       verify(observer).recordJobCancellation(job);
@@ -1169,7 +1161,7 @@ class JobTaskTransactionalTest {
         verify(lifecycle).runFollowups(completion);
         assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
       }
-      case ROLLED_BACK -> verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+      case ROLLED_BACK -> verifyChargedFailure();
       case CANCELED -> assertEquals(ExecutionStatus.CANCELED, execution.getStatus());
       case SUPERSEDED -> assertTrue(attempt.isSuperseded());
     }
@@ -1218,7 +1210,7 @@ class JobTaskTransactionalTest {
         verify(lifecycle).runFollowups(completion);
         assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
       }
-      case ROLLED_BACK -> verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+      case ROLLED_BACK -> verifyChargedFailure();
       case CANCELED -> assertEquals(ExecutionStatus.CANCELED, execution.getStatus());
       case SUPERSEDED -> assertTrue(attempt.isSuperseded());
     }
@@ -1322,7 +1314,7 @@ class JobTaskTransactionalTest {
     assertEquals(null, workerFailure.get());
     assertTrue(interruptedAfterReturn.get());
     assertEquals(1, bodies.get());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle, never()).runFollowups(any());
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     assertEquals(ExecutionStatus.RUNNING, execution.getStatus());
@@ -1377,7 +1369,7 @@ class JobTaskTransactionalTest {
         .thenThrow(new IllegalArgumentException("invalid outcome read"));
     task.call();
     verify(transactions).terminalOutcome(job.getId(), 7L);
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle, never()).runFollowups(any());
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     assertEquals(ExecutionStatus.RUNNING, execution.getStatus());
@@ -1447,7 +1439,7 @@ class JobTaskTransactionalTest {
     when(store.capability(TransactionalCompletionStore.class)).thenReturn(Optional.empty());
     task.call();
     verifyNoInteractions(carrier, finalizer);
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle)
         .completeFailure(eq(job), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
   }
@@ -1465,7 +1457,7 @@ class JobTaskTransactionalTest {
     task.call();
     assertTrue(Thread.currentThread().isInterrupted());
     verify(carrier).run(any());
-    verify(store).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
   }
 
   @Test
@@ -1475,7 +1467,6 @@ class JobTaskTransactionalTest {
           throw new IllegalStateException("body");
         });
     stubStrategyFallback();
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     task.call();
     assertFallbackDidNotSucceed("body");
   }
@@ -1488,7 +1479,6 @@ class JobTaskTransactionalTest {
           return 42;
         });
     stubStrategyFallback();
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     task.call();
     verify(lifecycle, never())
         .completeSuccessInCurrentTransaction(
@@ -1501,7 +1491,6 @@ class JobTaskTransactionalTest {
     carrier.rollBackSilently();
     BODY.set(() -> 42);
     stubStrategyFallback();
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     task.call();
     assertFallbackDidNotSucceed("rolled back without an error");
   }
@@ -1510,7 +1499,6 @@ class JobTaskTransactionalTest {
   void strategyFallbackWithoutRunningTheTransactionFailsAttempt() throws Exception {
     doReturn(42).when(resilience).execute(anyString(), any(), any());
     stubSuccessFinalizer();
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     task.call();
     verify(carrier, never()).run(any());
     assertFallbackDidNotSucceed("without a committed transaction");
@@ -1541,7 +1529,7 @@ class JobTaskTransactionalTest {
         .completeSuccessInCurrentTransaction(
             any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
     assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   private void stubStrategyFallback() throws Exception {
@@ -1572,11 +1560,16 @@ class JobTaskTransactionalTest {
         .thenReturn(AttemptCompletions.Outcome.COMPLETED_FULL);
   }
 
+  private void verifyChargedFailure() {
+    verify(lifecycle).completeFailure(job, JobStatus.RUNNING, false, 0);
+    assertEquals(1, job.getAttempts());
+  }
+
   private void assertFallbackDidNotSucceed(String phrase) {
     assertEquals(ExecutionStatus.FAILED, execution.getStatus());
     assertEquals(IllegalStateException.class.getName(), execution.getErrorClass());
     assertTrue(execution.getErrorMessage().contains(phrase), execution.getErrorMessage());
-    verify(store, times(1)).incrementRetryAttempt(job.getId(), 7L, 0);
+    verifyChargedFailure();
     verify(observer, never()).recordJobSuccess(any(), anyLong());
     verify(observer, times(1))
         .recordJobFailure(eq(job), any(IllegalStateException.class), anyInt());
@@ -1603,8 +1596,7 @@ class JobTaskTransactionalTest {
     when(resilience.getRetryDelay(anyString())).thenReturn(Duration.ZERO);
     task.call();
     verify(store).releaseClaim(eq(job.getId()), anyString(), eq(NOW), eq(0), eq(7L));
-    verify(store, never()).scheduleJobRetry(any(), any(), any(), anyInt(), any());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   @Test
@@ -1711,7 +1703,6 @@ class JobTaskTransactionalTest {
 
   private void assertRejectedTransaction(String phrase, boolean markRollback, boolean completed)
       throws Exception {
-    when(store.incrementRetryAttempt(job.getId(), 7L, 0)).thenReturn(1);
     AtomicInteger bodies = new AtomicInteger();
     AtomicInteger successCallbacks = new AtomicInteger();
     job.setOnSuccessPayload(payload("afterCommit", "()V"));
@@ -1735,7 +1726,7 @@ class JobTaskTransactionalTest {
       verify(observer, never()).recordJobSuccess(any(), anyLong());
       verify(observer, times(1))
           .recordJobFailure(eq(job), any(IllegalStateException.class), anyInt());
-      verify(store, times(1)).incrementRetryAttempt(job.getId(), 7L, 0);
+      verifyChargedFailure();
       assertEquals(ExecutionStatus.FAILED, execution.getStatus());
       assertEquals(IllegalStateException.class.getName(), execution.getErrorClass());
       assertTrue(execution.getErrorMessage().contains(phrase), execution.getErrorMessage());
@@ -1765,7 +1756,7 @@ class JobTaskTransactionalTest {
     assertEquals(ExecutionStatus.CANCELED, execution.getStatus());
     verify(observer).recordJobCancellation(job);
     verify(observer, never()).recordJobFailure(any(), any(), anyInt());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     verify(lifecycle, never())
         .completeSuccessInCurrentTransaction(
             any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
@@ -1788,7 +1779,7 @@ class JobTaskTransactionalTest {
     verify(transactions, times(1)).terminalOutcome(job.getId(), 7L);
     verify(lifecycle, times(1)).runFollowups(completion);
     assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
   }
 
   @ParameterizedTest
@@ -1828,7 +1819,7 @@ class JobTaskTransactionalTest {
     assertEquals(
         CircuitBreakerExceptionFilter.Outcome.IGNORED,
         callFilter.get().classify(supplierFailure.get()));
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(lifecycle, never()).retryClaim(any(), any());
     if (status == JobStatus.CANCELED) {
       assertEquals(ExecutionStatus.CANCELED, execution.getStatus());
       verify(observer).recordJobCancellation(job);

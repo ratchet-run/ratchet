@@ -38,6 +38,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.testsuite.app.CheckpointJob;
 import run.ratchet.testsuite.app.CheckpointTransactions;
 import run.ratchet.testsuite.util.BaseRatchetIT;
@@ -108,9 +109,8 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
 
   @Test
   void failedHardTimeoutTransitionIsRetriedWithoutAnotherCharge() {
-    StoreCallGate.Fault fault = StoreCallGate.failNext("scheduleJobRetry", JobTimeoutHandler.class);
-    StoreCallGate.Pause retry =
-        StoreCallGate.pauseNext("scheduleJobRetry", JobTimeoutHandler.class);
+    StoreCallGate.Fault fault = StoreCallGate.failNext("retryClaim", JobTimeoutHandler.class);
+    StoreCallGate.Pause retry = StoreCallGate.pauseNext("retryClaim", JobTimeoutHandler.class);
     JobHandle job =
         scheduler
             .enqueue(CheckpointJob::hardTimeout)
@@ -118,7 +118,7 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
             .withMaxRetries(1)
             .withBackoff(BackoffPolicy.FIXED, Duration.ofMillis(100))
             .submit();
-    StoreCallGate.Watch retries = StoreCallGate.watch("scheduleJobRetry", job.id());
+    StoreCallGate.Watch retries = StoreCallGate.watch("retryClaim", job.id());
 
     fault.awaitFired(Duration.ofSeconds(30));
     assertEquals(job.id(), fault.jobId());
@@ -127,19 +127,21 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
     retry.awaitParked(Duration.ofSeconds(30));
     assertEquals(job.id(), retry.jobId());
     assertEquals(1, retries.count(), "The first retry write must have thrown");
-    assertTrue(StoreCallGate.calledOn(job.id(), "scheduleJobRetry", fault.thread()));
-    assertFalse(StoreCallGate.returnedOn(job.id(), "scheduleJobRetry", fault.thread(), true));
-    assertFalse(StoreCallGate.returnedOn(job.id(), "scheduleJobRetry", fault.thread(), null));
+    assertTrue(StoreCallGate.calledOn(job.id(), "retryClaim", fault.thread()));
+    assertFalse(
+        StoreCallGate.returnedOn(
+            job.id(), "retryClaim", fault.thread(), ClaimRetryResult.SCHEDULED));
+    assertFalse(StoreCallGate.returnedOn(job.id(), "retryClaim", fault.thread(), null));
     retry.release();
     retry.awaitReturned(Duration.ofSeconds(15));
-    assertTrue(StoreCallGate.returnedOn(job.id(), "scheduleJobRetry", retry.thread(), true));
+    assertTrue(
+        StoreCallGate.returnedOn(
+            job.id(), "retryClaim", retry.thread(), ClaimRetryResult.SCHEDULED));
     JobAssertions.assertJobCompleted(store, job, Duration.ofSeconds(45));
-    // AbstractJobRetryStoreContract.scheduleJobRetryRejectsStaleSave stores 1 after one retry.
     // Attempts count retry charges, so the initial run plus its retry must still store only 1.
     assertEquals(1, store.findById(job.id()).orElseThrow().getAttempts());
-    assertEquals(2, retries.count(), "One retry write threw and the second returned true");
-    assertEquals(
-        2, StoreCallGate.calls(job.id()).stream().filter("scheduleJobRetry"::equals).count());
+    assertEquals(2, retries.count(), "One retry write threw and the second scheduled the retry");
+    assertEquals(2, StoreCallGate.calls(job.id()).stream().filter("retryClaim"::equals).count());
 
     await()
         .atMost(Duration.ofSeconds(15))

@@ -128,6 +128,20 @@ public abstract class StoreCallGateDecorator implements JobStore {
   }
 
   @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    StoreCallGate.Pause fired = StoreCallGate.enter("retryClaim", retry.jobId());
+    boolean completed = false;
+    ClaimRetryResult result = null;
+    try {
+      result = delegate.retryClaim(retry);
+      completed = true;
+      return result;
+    } finally {
+      StoreCallGate.exit("retryClaim", retry.jobId(), fired, completed, result);
+    }
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,

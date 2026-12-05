@@ -617,7 +617,7 @@ class ClaimReschedulesTest {
     captureTasks();
     assertTrue(handOff(8, () -> {}));
     drainAt(1);
-    verify(store, never()).scheduleJobRetry(eq(JOB), any(), any(), anyInt(), eq(7L));
+    verify(store, never()).retryClaim(any());
     verify(store, never()).releaseClaim(eq(JOB), any(), any(), anyInt(), eq(7L));
   }
 
