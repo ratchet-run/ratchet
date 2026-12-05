@@ -1099,6 +1099,83 @@ class JobTaskTest {
     Assertions.assertTrue(outcomePending.isEmpty());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void guardedUnknownCommitChecksItsOriginalTokenBeforeAnotherWrite(boolean ownCommit)
+      throws Exception {
+    retryTransitionScenario();
+    UUID parent = UUID.randomUUID();
+    when(jobStore.retryClaim(retryRequest(7L, 2)))
+        .thenThrow(new RatchetTransientStoreException("worker retry unavailable"))
+        .thenThrow(new RatchetTransientStoreException("inline retry unavailable"))
+        .thenReturn(ClaimRetryResult.parentClosed(parent, JobStatus.FAILED));
+    recordOutcomeRetries();
+    var deadLetters = mock(DeadLetterService.class);
+    if (ownCommit)
+      when(deadLetters.prepareDlqEvent(any(JobEntity.class), isNull()))
+          .thenReturn(mock(JobDlqEvent.class));
+    var completions =
+        new PostExecutionHandler(null, mock(WorkflowScheduler.class), deadLetters, null, jobStore);
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(delegatesTo(completions));
+
+    List<JobCompletionPlan> plans = new ArrayList<>();
+    AtomicReference<UUID> winningToken = new AtomicReference<>();
+    when(jobStore.commitCompletion(any(JobCompletionPlan.class)))
+        .thenAnswer(
+            call -> {
+              JobCompletionPlan plan = call.getArgument(0);
+              plans.add(plan);
+              if (plans.size() == 1) {
+                winningToken.set(ownCommit ? plan.commitToken() : UUID.randomUUID());
+                throw new RatchetTransientStoreException("terminal acknowledgement unavailable");
+              }
+              return JobCompletionResult.notCommitted();
+            });
+    List<UUID> proofReads = new ArrayList<>();
+    when(jobStore.wasCompletionCommitted(
+            eq(JOB_UUID), eq(JobStatus.FAILED), eq(7L), any(UUID.class)))
+        .thenAnswer(
+            call -> {
+              UUID token = call.getArgument(3);
+              proofReads.add(token);
+              if (proofReads.size() <= 3)
+                throw new RatchetTransientStoreException("proof read unavailable");
+              return winningToken.get().equals(token);
+            });
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+    Assertions.assertEquals(1, plans.size());
+    UUID token = plans.get(0).commitToken();
+    Assertions.assertNotNull(token);
+    Assertions.assertEquals(Collections.nCopies(3, token), proofReads);
+    Assertions.assertEquals(1, outcomePending.size());
+    Assertions.assertNull(CallbackRecorder.failure);
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+
+    runOutcomeRetryOffWorker();
+    Assertions.assertEquals(Collections.nCopies(4, token), proofReads);
+    Assertions.assertEquals(ownCommit ? 1 : 2, plans.size());
+    for (var plan : plans) {
+      Assertions.assertEquals(parent, plan.batchId());
+      Assertions.assertTrue(plan.guardBatchAssociation());
+      Assertions.assertEquals(7L, plan.expectedClaimSeq());
+    }
+    if (ownCommit) {
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+      verify(deadLetters).recordPreparedDlqTransitionAfterCommit(any(), any());
+    } else {
+      Assertions.assertNull(CallbackRecorder.failure);
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+      verifyNoInteractions(deadLetters);
+    }
+    verifyNoUnguardedCompletion();
+    Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
   @ParameterizedTest(
       name = "ownCommit={0}, revoked={1}, firstReadUnavailable={2}, offWorkerWrite={3}")
   @CsvSource({
