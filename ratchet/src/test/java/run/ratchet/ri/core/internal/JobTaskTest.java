@@ -87,6 +87,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -712,10 +713,15 @@ class JobTaskTest {
     assertNoForcedFailure();
   }
 
-  @Test
-  void nonTransientWorkerDelayFailureStillForcesFailed() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void nonTransientWorkerDelayFailureStillForcesFailed(boolean linkageError) throws Exception {
     retryTransitionScenario();
-    when(retryPolicy.getDelay(3)).thenThrow(new IllegalStateException("worker delay"));
+    Throwable delayFailure =
+        linkageError
+            ? new NoClassDefFoundError("worker delay policy")
+            : new IllegalStateException("worker delay");
+    when(retryPolicy.getDelay(3)).thenThrow(delayFailure);
     when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
         .thenReturn(true);
 
@@ -733,6 +739,42 @@ class JobTaskTest {
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
     Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
     verifyNoInteractions(outcomeScheduler);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void virtualMachineErrorFromRetryDelayDoesNotForceFailure(boolean deferred) throws Exception {
+    var scenario = retryTransitionScenario();
+    InternalError fatal = new InternalError("retry delay policy");
+    if (deferred) {
+      recordOutcomeRetries();
+      when(retryPolicy.getDelay(3))
+          .thenThrow(new RatchetTransientStoreException("worker delay lookup"))
+          .thenThrow(new RatchetTransientStoreException("inline delay lookup"))
+          .thenThrow(fatal);
+
+      jobTask.call();
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertSame(
+          fatal, Assertions.assertThrows(InternalError.class, this::runOutcomeRetry));
+      verify(retryPolicy, times(3)).getDelay(3);
+    } else {
+      when(retryPolicy.getDelay(3)).thenThrow(fatal);
+
+      Assertions.assertSame(fatal, Assertions.assertThrows(InternalError.class, jobTask::call));
+      verify(retryPolicy).getDelay(3);
+      verifyNoInteractions(outcomeScheduler);
+    }
+
+    verify(retryPolicy).shouldRetry(3, RETRY_BODY_FAILURE);
+    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    verify(observabilityFacade, never()).saveExecution(scenario.execution());
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(observabilityFacade, never()).publishEvent(any(JobFailedEvent.class));
+    verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    Assertions.assertEquals(JobStatus.RUNNING, scenario.job().getStatus());
+    Assertions.assertTrue(outcomePending.isEmpty());
+    assertNoForcedFailure();
   }
 
   @Test
@@ -1025,6 +1067,7 @@ class JobTaskTest {
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2, due));
     verifyNoUnguardedCompletion();
     Assertions.assertEquals(1, outcomePending.size());
+    Assertions.assertEquals(List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()), outcomeDelays);
     if (reparented) storedParent.set(openParent);
     runOutcomeRetryOffWorker();
 
@@ -1053,10 +1096,10 @@ class JobTaskTest {
     Assertions.assertTrue(outcomePending.isEmpty());
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void permanentDelayFailureAfterReparentUsesTheNewParentGuard(boolean movedAgain)
-      throws Exception {
+  @ParameterizedTest(name = "movedAgain={0}, linkageError={1}")
+  @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+  void permanentDelayFailureAfterReparentUsesTheNewParentGuard(
+      boolean movedAgain, boolean linkageError) throws Exception {
     var scenario = retryTransitionScenario();
     UUID closedParent = UUID.randomUUID();
     UUID openParent = UUID.randomUUID();
@@ -1065,9 +1108,11 @@ class JobTaskTest {
     scenario.job().setDependsOn(closedParent);
     when(jobStore.getJobStatus(closedParent)).thenReturn(JobStatus.PENDING, JobStatus.FAILED);
     when(jobStore.getJobStatus(openParent)).thenReturn(JobStatus.PENDING);
-    when(retryPolicy.getDelay(3))
-        .thenThrow(new IllegalStateException("delay policy failed"))
-        .thenReturn(Duration.ofSeconds(10));
+    Throwable delayFailure =
+        linkageError
+            ? new NoClassDefFoundError("delay policy")
+            : new IllegalStateException("delay policy failed");
+    when(retryPolicy.getDelay(3)).thenThrow(delayFailure).thenReturn(Duration.ofSeconds(10));
 
     AtomicReference<UUID> storedParent = new AtomicReference<>(closedParent);
     AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
