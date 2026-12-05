@@ -261,7 +261,7 @@ public class ExecutorClassLoaderTest {
         assertSame(fixture.foreign, jobs.retrySchedulingLoader.get());
         verify(jobs.store)
             .retryClaim(
-                org.mockito.ArgumentMatchers.argThat(
+                argThat(
                     retry ->
                         retry.jobId().equals(jobs.job.getId())
                             && retry.claimSeq() == 1L
