@@ -2041,6 +2041,9 @@ public class JobTask implements Callable<Void> {
             target,
             () ->
                 lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true));
+      } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
+        if (proof.hasCandidate()) pendingProof = proof;
+        throw unknown;
       } catch (Error fatal) {
         pendingProof = proof;
         if (Thread.currentThread() != worker
