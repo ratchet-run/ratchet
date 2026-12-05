@@ -61,6 +61,7 @@ final class RetryDrain {
     BiConsumer<Long, RuntimeException> retrying;
     long due;
     long sequence;
+    boolean refusedDuringShutdown;
 
     Entry(Object key, Runnable dropped) {
       this.key = key;
@@ -288,6 +289,7 @@ final class RetryDrain {
     int count = queue.size();
     while (!queue.isEmpty()) {
       Entry entry = queue.remove();
+      entry.refusedDuringShutdown = stopping;
       pending.remove(entry.key, entry);
       dropped.add(entry);
     }

@@ -160,13 +160,20 @@ final class ReleaseRetries {
     return false;
   }
 
+  enum Deferral {
+    ACCEPTED,
+    LIVE_REFUSED,
+    STOPPING
+  }
+
   /** Starts with a delayed try when the caller has already attempted the write. */
-  boolean defer(Release release) {
+  Deferral defer(Release release) {
     RetryDrain.Entry entry = drain.reserve(release.key(), () -> {});
-    if (entry == null) return true;
+    if (entry == null) return Deferral.ACCEPTED;
     Retry retry = new Retry();
     retry.delayMillis = policy.firstDelay().toMillis();
-    return schedule(release, entry, retry);
+    if (schedule(release, entry, retry)) return Deferral.ACCEPTED;
+    return entry.refusedDuringShutdown ? Deferral.STOPPING : Deferral.LIVE_REFUSED;
   }
 
   private boolean schedule(Release release, RetryDrain.Entry entry, Retry retry) {

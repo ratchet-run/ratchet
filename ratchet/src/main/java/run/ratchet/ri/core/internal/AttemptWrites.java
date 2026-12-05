@@ -131,7 +131,7 @@ class AttemptWrites {
     return outcomes.release(outcomeWrite(what, write));
   }
 
-  boolean deferOutcome(String what, Runnable write) {
+  ReleaseRetries.Deferral deferGuardedOutcome(String what, Runnable write) {
     return outcomes.defer(outcomeWrite(what, write));
   }
 
