@@ -52,6 +52,7 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 
 class MysqlTransientExceptionTranslationTest {
@@ -521,8 +522,8 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void countByNativeTranslatesTransientReadFailure() {
-    MysqlJobCountOperations counts =
-        new MysqlJobCountOperations(throwingContext("getSingleResult"));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(new MysqlCountScalars(throwingContext("getSingleResult")));
 
     assertThrows(RatchetTransientStoreException.class, counts::countActiveNodes);
   }

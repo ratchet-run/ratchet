@@ -25,13 +25,15 @@ import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
+import run.ratchet.store.sql.SqlJobCountOperations;
 
 class PostgresqlJobCountOperationsTest {
 
   @Test
   void queueWaitPercentileRejectsOutOfRangeValueBeforeQuerying() {
-    PostgresqlJobCountOperations operations =
-        new PostgresqlJobCountOperations(new PostgresqlStoreContext(entityManagerThatMustNotRun()));
+    SqlJobCountOperations operations =
+        new SqlJobCountOperations(
+            new PostgresqlCountScalars(new PostgresqlStoreContext(entityManagerThatMustNotRun())));
 
     IllegalArgumentException thrown =
         assertThrows(
@@ -43,9 +45,10 @@ class PostgresqlJobCountOperationsTest {
   @Test
   void countPendingJobsByPriorityBindsStablePersistedCode() {
     AtomicReference<Object> parameter = new AtomicReference<>();
-    PostgresqlJobCountOperations operations =
-        new PostgresqlJobCountOperations(
-            new PostgresqlStoreContext(entityManagerCapturingParameter(parameter)));
+    SqlJobCountOperations operations =
+        new SqlJobCountOperations(
+            new PostgresqlCountScalars(
+                new PostgresqlStoreContext(entityManagerCapturingParameter(parameter))));
 
     assertEquals(0L, operations.countPendingJobsByPriority(JobPriority.HIGH));
     assertEquals(JobPriority.HIGH.persistedCode(), parameter.get());

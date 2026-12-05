@@ -26,13 +26,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
+import run.ratchet.store.sql.SqlJobCountOperations;
 
 class OracleJobCountOperationsTest {
 
   @Test
   void doubleStatsReturnZeroWhenNativeAggregateReturnsNull() {
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(new OracleStoreContext(entityManagerReturningNull(), null));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(
+            new OracleCountScalars(new OracleStoreContext(entityManagerReturningNull(), null)));
     Instant since = Instant.parse("2026-01-01T00:00:00Z");
 
     assertEquals(0.0, counts.getRetryRateStats(since));
@@ -43,9 +45,10 @@ class OracleJobCountOperationsTest {
   @Test
   void countActiveNodesUsesNativeSchedulerNodeCount() {
     AtomicReference<String> sql = new AtomicReference<>();
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(
-            new OracleStoreContext(entityManagerReturningCount(sql, 3L), null));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(
+            new OracleCountScalars(
+                new OracleStoreContext(entityManagerReturningCount(sql, 3L), null)));
 
     assertEquals(3L, counts.countActiveNodes());
     assertEquals("SELECT COUNT(*) FROM scheduler_node", sql.get());
@@ -54,9 +57,10 @@ class OracleJobCountOperationsTest {
   @Test
   void countPendingJobsByPriorityBindsStablePersistedCode() {
     AtomicReference<Object> parameter = new AtomicReference<>();
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(
-            new OracleStoreContext(entityManagerCapturingParameter(parameter), null));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(
+            new OracleCountScalars(
+                new OracleStoreContext(entityManagerCapturingParameter(parameter), null)));
 
     assertEquals(0L, counts.countPendingJobsByPriority(JobPriority.HIGH));
     assertEquals(JobPriority.HIGH.persistedCode(), parameter.get());
@@ -65,9 +69,10 @@ class OracleJobCountOperationsTest {
   @Test
   void queueWaitPercentileUsesWindowPercentileQuery() {
     AtomicReference<Object> percentile = new AtomicReference<>();
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(
-            new OracleStoreContext(entityManagerForPercentile(percentile), null));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(
+            new OracleCountScalars(
+                new OracleStoreContext(entityManagerForPercentile(percentile), null)));
 
     assertEquals(900L, counts.getQueueWaitTimePercentile(1.0));
     assertEquals(1.0, percentile.get());
@@ -75,8 +80,9 @@ class OracleJobCountOperationsTest {
 
   @Test
   void queueWaitPercentileRejectsOutsideRange() {
-    OracleJobCountOperations counts =
-        new OracleJobCountOperations(new OracleStoreContext(entityManagerReturningNull(), null));
+    SqlJobCountOperations counts =
+        new SqlJobCountOperations(
+            new OracleCountScalars(new OracleStoreContext(entityManagerReturningNull(), null)));
 
     assertThrows(IllegalArgumentException.class, () -> counts.getQueueWaitTimePercentile(-0.01));
     assertThrows(IllegalArgumentException.class, () -> counts.getQueueWaitTimePercentile(1.01));
