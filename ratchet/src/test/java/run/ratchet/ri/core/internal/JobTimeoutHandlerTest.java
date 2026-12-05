@@ -299,7 +299,7 @@ class JobTimeoutHandlerTest {
 
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade)
-        .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any());
+        .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any(), eq(true));
   }
 
   @Test
@@ -367,19 +367,23 @@ class JobTimeoutHandlerTest {
   @Test
   void hardTimeoutFinalizesWhenAtomicRetryFindsAClosedParent() {
     UUID parentId = UUID.randomUUID();
+    UUID closedParent = UUID.randomUUID();
     JobEntity job = jobWithMaxRetries(3);
     job.setJobType(JobExecutionType.BATCH_CHILD);
     job.setDependsOn(parentId);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobCrudStore.getJobStatus(parentId)).thenReturn(JobStatus.PENDING);
     when(jobRetryStore.retryClaim(retryRequest(0L, 0)))
-        .thenReturn(ClaimRetryResult.parentClosed(JobStatus.CANCELED));
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.CANCELED));
     List<Integer> attemptsAtFailureWrite = new ArrayList<>();
+    List<UUID> parentsAtFailureWrite = new ArrayList<>();
     when(lifecycleFacade.completeTimeoutFailure(
-            eq(job), eq(JobStatus.RUNNING), eq(false), any(), any()))
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(), any(), eq(true)))
         .thenAnswer(
             invocation -> {
-              attemptsAtFailureWrite.add(invocation.getArgument(0, JobEntity.class).getAttempts());
+              JobEntity child = invocation.getArgument(0);
+              attemptsAtFailureWrite.add(child.getAttempts());
+              parentsAtFailureWrite.add(child.getDependsOn());
               return true;
             });
 
@@ -388,8 +392,9 @@ class JobTimeoutHandlerTest {
     verify(jobRetryStore).retryClaim(retryRequest(0L, 0));
     Mockito.verifyNoInteractions(jobBatchStatusStore);
     verify(lifecycleFacade)
-        .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any());
+        .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any(), eq(true));
     assertEquals(List.of(1), attemptsAtFailureWrite);
+    assertEquals(List.of(closedParent), parentsAtFailureWrite);
     assertEquals(JobStatus.FAILED, job.getStatus());
     assertEquals(1, job.getAttempts());
     assertSame(job, terminalTimeoutTransition.job());

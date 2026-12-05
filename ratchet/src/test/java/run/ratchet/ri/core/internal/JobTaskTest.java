@@ -565,6 +565,8 @@ class JobTaskTest {
   private void assertNoForcedFailure() {
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class), anyBoolean());
     Assertions.assertNull(CallbackRecorder.failure);
     verify(validationFacade, never())
         .validateSecurity(
@@ -852,6 +854,7 @@ class JobTaskTest {
   void deferredRescheduleStopsWhenBatchParentCloses() throws Exception {
     var scenario = retryTransitionScenario();
     UUID parent = UUID.randomUUID();
+    UUID closedParent = UUID.randomUUID();
     scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
     scenario.job().setDependsOn(parent);
     when(jobStore.getJobStatus(parent)).thenReturn(JobStatus.PENDING);
@@ -860,16 +863,23 @@ class JobTaskTest {
     jobTask.call();
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2));
     when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenReturn(ClaimRetryResult.parentClosed(JobStatus.FAILED));
-    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
-        .thenReturn(true);
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+    AtomicReference<UUID> parentAtFailureWrite = new AtomicReference<>();
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(
+            invocation -> {
+              parentAtFailureWrite.set(invocation.getArgument(0, JobEntity.class).getDependsOn());
+              return true;
+            });
     runOutcomeRetryOffWorker();
 
     verify(jobStore, times(3)).retryClaim(retryRequest(7L, 2));
     var completion = inOrder(lifecycleFacade, observabilityFacade);
     completion
         .verify(lifecycleFacade)
-        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2));
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
+    Assertions.assertEquals(closedParent, parentAtFailureWrite.get());
     completion.verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
     verify(retryPolicy).shouldRetry(3, RETRY_BODY_FAILURE);
     verify(retryPolicy).getDelay(3);
@@ -1199,7 +1209,7 @@ class JobTaskTest {
 
   @Test
   void unmonitoredDeferredRetrySavesOnlyTheConfirmedCancel() throws Exception {
-    JobEntity job = cancelScenario(false);
+    JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
     recordSaves(race, status -> {});
     retryAfterAnOrdinaryFailure();
@@ -1215,15 +1225,18 @@ class JobTaskTest {
     Assertions.assertEquals(1, outcomePending.size());
     Assertions.assertTrue(race.saved().isEmpty());
     race.cancel();
+    Assertions.assertTrue(race.held().get());
     runOutcomeRetryOffWorker();
 
     Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), race.saved());
+    Assertions.assertFalse(race.held().get());
     verify(observabilityFacade).saveExecution(any(JobExecutionEntity.class));
     verify(observabilityFacade).recordJobCancellation(job);
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
     verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
     verify(jobStore, times(3)).retryClaim(retryRequest(7L, 0));
     verify(jobStore, never()).wasCanceledUnderClaim(JOB_UUID, 7L);
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
     Assertions.assertTrue(outcomePending.isEmpty());
     assertNoForcedFailure();
   }
@@ -1248,9 +1261,13 @@ class JobTaskTest {
   @Test
   void forcedFailureMissRetriesTransientCancelLookupWithoutAnotherWrite() throws Exception {
     var scenario = retryTransitionScenario();
+    UUID parent = UUID.randomUUID();
+    scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
+    scenario.job().setDependsOn(parent);
+    when(jobStore.getJobStatus(parent)).thenReturn(JobStatus.PENDING);
     CancelRace race = cancelRace();
     deferReschedule();
-    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
+    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
         .thenAnswer(
             invocation -> {
               race.cancel();
@@ -1262,13 +1279,15 @@ class JobTaskTest {
 
     jobTask.call();
     when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenReturn(ClaimRetryResult.parentClosed(JobStatus.CANCELED));
+        .thenReturn(ClaimRetryResult.parentClosed(parent, JobStatus.CANCELED));
     runOutcomeRetryOffWorker();
     Assertions.assertEquals(1, outcomePending.size());
-    verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2));
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
     runOutcomeRetryOffWorker();
 
-    verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2));
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
     verify(jobStore, times(2)).wasCanceledUnderClaim(JOB_UUID, 7L);
     verify(observabilityFacade).recordJobCancellation(scenario.job());
     verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
@@ -1282,9 +1301,13 @@ class JobTaskTest {
   @Test
   void forcedFailureMissRetriesNonTransientCancelLookupWithoutAnotherWrite() throws Exception {
     var scenario = retryTransitionScenario();
+    UUID parent = UUID.randomUUID();
+    scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
+    scenario.job().setDependsOn(parent);
+    when(jobStore.getJobStatus(parent)).thenReturn(JobStatus.PENDING);
     CancelRace race = cancelRace();
     deferReschedule();
-    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
+    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
         .thenAnswer(
             invocation -> {
               race.cancel();
@@ -1296,13 +1319,15 @@ class JobTaskTest {
 
     jobTask.call();
     when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenReturn(ClaimRetryResult.parentClosed(JobStatus.CANCELED));
+        .thenReturn(ClaimRetryResult.parentClosed(parent, JobStatus.CANCELED));
     runOutcomeRetryOffWorker();
     Assertions.assertEquals(1, outcomePending.size());
-    verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2));
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
     runOutcomeRetryOffWorker();
 
-    verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2));
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
     verify(jobStore, times(2)).wasCanceledUnderClaim(JOB_UUID, 7L);
     verify(observabilityFacade).recordJobCancellation(scenario.job());
     verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
@@ -4355,7 +4380,11 @@ class JobTaskTest {
       when(jobStore.retryClaim(retryRequest(0L, 0))).thenReturn(ClaimRetryResult.SCHEDULED);
     } else {
       when(lifecycleFacade.completeFailure(
-              any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class)))
+              any(JobEntity.class),
+              eq(JobStatus.RUNNING),
+              eq(false),
+              nullable(Integer.class),
+              eq(true)))
           .thenReturn(true);
     }
 
@@ -4367,7 +4396,8 @@ class JobTaskTest {
     } else {
       verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
       verify(lifecycleFacade)
-          .completeFailure(eq(job), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
+          .completeFailure(
+              eq(job), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class), eq(true));
     }
   }
 
