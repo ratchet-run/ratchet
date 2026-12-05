@@ -23,6 +23,7 @@ import static run.ratchet.tck.store.sql.SqlRaceFailures.isLockFailure;
 import static run.ratchet.tck.store.sql.SqlRaceFailures.rootMessage;
 
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -35,9 +36,11 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.tck.store.JpaContainerFixture;
 
-/** Two-writer races for the bundled SQL stores' no-charge claim release. */
+/** Two-writer races for claim release and retry in the bundled SQL stores. */
 public abstract class AbstractSqlClaimReleaseRaceTest {
   protected abstract JpaContainerFixture fixture();
 
@@ -105,6 +108,66 @@ public abstract class AbstractSqlClaimReleaseRaceTest {
       assertTrue(store.transitionFromPaused(parent.getId(), JobStatus.PENDING));
       assertEquals(1, batches.resumeBatchChildren(parent.getId()));
       assertEquals(JobStatus.PENDING, store.getJobStatus(claim.getId()));
+    }
+  }
+
+  @Test
+  void retryUsesTheNewBatchParentAfterAnOverlappingSave() throws Exception {
+    var store = fixture().store();
+    var original = store.create(fixture().newBatchParentJob());
+    var paused = store.create(fixture().newBatchParentJob());
+    assertTrue(store.transitionToPaused(paused.getId(), JobStatus.PENDING));
+    JobEntity child = claimNewJob(original);
+    var moved = new AtomicBoolean();
+    var restarts = new AtomicInteger();
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      fixture()
+          .observeTransientFailures(
+              (method, error) -> {
+                if (method.equals("retryClaim")) restarts.incrementAndGet();
+              });
+      fixture()
+          .observeNativeQueries(
+              (sql, event) -> {
+                if (event.completed()
+                    && event.operation().equals("getResultList")
+                    && sql.equalsIgnoreCase(
+                        "SELECT job_type, depends_on FROM scheduler_job WHERE job_id = ?")
+                    && moved.compareAndSet(false, true)) {
+                  CompletableFuture.runAsync(
+                          () -> {
+                            JobEntity latest = store.findById(child.getId()).orElseThrow();
+                            latest.setDependsOn(paused.getId());
+                            store.save(latest);
+                          },
+                          executor)
+                      .orTimeout(15, TimeUnit.SECONDS)
+                      .join();
+                }
+              });
+      ClaimRetry retry =
+          new ClaimRetry(
+              child.getId(),
+              child.getClaimSeq(),
+              child.getAttempts(),
+              false,
+              "retry",
+              Instant.now());
+      assertEquals(ClaimRetryResult.SCHEDULED, store.retryClaim(retry));
+      assertTrue(moved.get());
+      assertEquals(1, restarts.get());
+      JobEntity released = store.findById(child.getId()).orElseThrow();
+      assertEquals(paused.getId(), released.getDependsOn());
+      assertEquals(JobStatus.PAUSED, released.getStatus());
+      assertEquals(JobStatus.PENDING, released.getPausedFromStatus());
+      assertEquals(child.getAttempts() + 1, released.getAttempts());
+      assertEquals(child.getVersion() + 2, released.getVersion());
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+      fixture().observeTransientFailures((method, error) -> {});
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
     }
   }
 

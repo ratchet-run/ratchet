@@ -235,14 +235,17 @@ their existing `JobSignalTimedOutEvent` terminal-only contract and publish the g
 `JobRetryingEvent` when they are rescheduled.
 
 ```java
-// What happens internally:
-long backoff = retryPolicy.getDelay(attempt).isZero()
+int attempt = claim.attempts() + 1;
+Duration delay = retryPolicy.getDelay(attempt);
+long backoff = delay.isZero()
     ? BackoffPolicyHandler.computeDelay(
         job.getBackoffPolicy(), job.getBackoffParamMs(), attempt)
-    : retryPolicy.getDelay(attempt).toMillis();
+    : delay.toMillis();
 
 Instant newScheduledTime = Instant.now().plusMillis(backoff);
-jobStore.scheduleJobRetry(job.getId(), errorMessage, newScheduledTime, attempt);
+var retry = new JobRetryStore.ClaimRetry(
+    job.getId(), claim.claimSeq(), claim.attempts(), false, errorMessage, newScheduledTime);
+var outcome = jobStore.retryClaim(retry);
 ```
 
 ## Combining with @DoNotRetry

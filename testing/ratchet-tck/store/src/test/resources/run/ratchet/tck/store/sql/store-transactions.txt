@@ -172,6 +172,7 @@ resetRunningJob(UUID,String,long) REQUIRED
 resetRunningJobs(String) REQUIRED
 resumeBatchChildren(UUID) REQUIRED
 resumeRecurring(UUID) REQUIRED
+retryClaim(ClaimRetry) REQUIRED
 retryWaitingAfterSignalTimeout(UUID,String,Instant,int,int) REQUIRED
 save(JobEntity) REQUIRED
 saveBatch(BatchEntity) REQUIRED

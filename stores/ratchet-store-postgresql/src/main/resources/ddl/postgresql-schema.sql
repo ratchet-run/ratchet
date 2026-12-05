@@ -362,6 +362,18 @@ CREATE TABLE IF NOT EXISTS scheduler_batch_metrics
     CONSTRAINT fk_batch_metrics_job FOREIGN KEY (batch_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
 );
 
+-- Proof of an owned guarded failure, retained with the live scheduler job.
+CREATE TABLE IF NOT EXISTS scheduler_job_completion_receipt
+(
+    job_id UUID NOT NULL,
+    completion_token UUID NOT NULL,
+    claim_seq BIGINT NOT NULL,
+    terminal_status TEXT NOT NULL,
+    CONSTRAINT pk_job_completion_receipt PRIMARY KEY (job_id, completion_token),
+    CONSTRAINT fk_completion_receipt_job FOREIGN KEY (job_id)
+        REFERENCES scheduler_job (job_id) ON DELETE CASCADE
+);
+
 -- 8. scheduler_job_execution
 CREATE TABLE IF NOT EXISTS scheduler_job_execution
 (

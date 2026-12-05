@@ -31,6 +31,9 @@ import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobTerminalStore;
 
 /**
@@ -62,6 +65,18 @@ public class MicronautPostExecutionHandler extends PostExecutionHandler {
         afterCommitRegistrar,
         completionTransaction,
         durableEvents);
+  }
+
+  @Override
+  @Transactional(TxType.NOT_SUPPORTED)
+  public ClaimRetryResult retryClaim(JobRetryStore store, ClaimRetry retry) {
+    return super.retryClaim(store, retry);
+  }
+
+  @Override
+  @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
+  public ClaimRetryResult retryClaimInCurrentTransaction(JobRetryStore store, ClaimRetry retry) {
+    return super.retryClaimInCurrentTransaction(store, retry);
   }
 
   @Override

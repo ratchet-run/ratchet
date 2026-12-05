@@ -20,13 +20,116 @@ import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
 
 /** Retry and backoff-scheduling operations for jobs. */
 @Incubating
 public interface JobRetryStore {
+
+  /** The existing execution whose failure commits with the release of its retry claim. */
+  record FailedExecution(
+      UUID id,
+      UUID jobId,
+      int attempt,
+      String nodeId,
+      Instant startedAt,
+      Instant endedAt,
+      String errorClass,
+      String errorMessage) {
+    public FailedExecution {
+      Objects.requireNonNull(id);
+      Objects.requireNonNull(jobId);
+      Objects.requireNonNull(startedAt);
+      Objects.requireNonNull(endedAt);
+    }
+
+    public JobExecutionEntity toEntity() {
+      JobExecutionEntity execution = new JobExecutionEntity();
+      execution.setId(id);
+      execution.setJobId(jobId);
+      execution.setAttempt(attempt);
+      execution.setNodeId(nodeId);
+      execution.setStartedAt(startedAt);
+      execution.markFailed(errorClass, errorMessage, endedAt);
+      return execution;
+    }
+  }
+
+  /** A retry of a single RUNNING claim. Only a previously charged claim retains its count. */
+  record ClaimRetry(
+      UUID jobId,
+      long claimSeq,
+      int expectedAttempts,
+      boolean alreadyCharged,
+      @Nullable String error,
+      Instant scheduledTime,
+      @Nullable FailedExecution failedExecution) {
+    public ClaimRetry(
+        UUID jobId,
+        long claimSeq,
+        int expectedAttempts,
+        boolean alreadyCharged,
+        @Nullable String error,
+        Instant scheduledTime) {
+      this(jobId, claimSeq, expectedAttempts, alreadyCharged, error, scheduledTime, null);
+    }
+
+    public ClaimRetry {
+      Objects.requireNonNull(jobId);
+      Objects.requireNonNull(scheduledTime);
+      if (failedExecution != null && !jobId.equals(failedExecution.jobId()))
+        throw new IllegalArgumentException("Execution history belongs to another job");
+      if (expectedAttempts < 0
+          || (alreadyCharged && expectedAttempts == 0)
+          || (!alreadyCharged && expectedAttempts == Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("Invalid attempt count for a claim retry");
+      }
+    }
+
+    public int attemptsToStore() {
+      return alreadyCharged ? expectedAttempts : expectedAttempts + 1;
+    }
+  }
+
+  enum RetryDisposition {
+    SCHEDULED,
+    CANCELED_UNDER_CLAIM,
+    SUPERSEDED,
+    PARENT_CLOSED
+  }
+
+  /** Parent status is present only when a closed parent still exists. */
+  record ClaimRetryResult(
+      RetryDisposition disposition, @Nullable UUID parentId, @Nullable JobStatus parentStatus) {
+    public static final ClaimRetryResult SCHEDULED =
+        new ClaimRetryResult(RetryDisposition.SCHEDULED, null, null);
+    public static final ClaimRetryResult CANCELED_UNDER_CLAIM =
+        new ClaimRetryResult(RetryDisposition.CANCELED_UNDER_CLAIM, null, null);
+    public static final ClaimRetryResult SUPERSEDED =
+        new ClaimRetryResult(RetryDisposition.SUPERSEDED, null, null);
+
+    public static ClaimRetryResult parentClosed(UUID parentId, @Nullable JobStatus status) {
+      return new ClaimRetryResult(
+          RetryDisposition.PARENT_CLOSED, Objects.requireNonNull(parentId), status);
+    }
+  }
+
+  /**
+   * Charges and releases a RUNNING job owned by this exact claim with the expected attempt count.
+   * Use one backing-store transaction. Obtain the batch parent from the stored child and serialize
+   * with the parent before mutating the child. A PENDING parent releases to PENDING, a PAUSED
+   * parent to PAUSED with paused-from PENDING; a missing or closed parent leaves the child intact.
+   * The queue version advances twice for a new charge and once for an already charged attempt.
+   * Determine a missed fence in the same transaction, distinguishing a durable cancel under this
+   * claim from all other misses. A closed-parent result requires the child to still match its
+   * fence. If a failed execution is supplied, an audit-capable store must save it in the scheduling
+   * transaction. A missed retry never writes history.
+   */
+  ClaimRetryResult retryClaim(ClaimRetry retry);
 
   /**
    * Increments the retry attempt count for a RUNNING or WAITING job.

@@ -18,12 +18,17 @@ package run.ratchet.store.sql;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.util.ClaimFence;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
@@ -134,6 +139,107 @@ public final class SqlTerminalTransitions {
     return update.executeUpdate();
   }
 
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return ctx.timedStoreOperation(
+        "schedule_retry",
+        () -> retryOwnedClaim(retry),
+        result -> result == ClaimRetryResult.SCHEDULED ? "updated" : "miss");
+  }
+
+  private ClaimRetryResult retryOwnedClaim(ClaimRetry retry) {
+    try {
+      Object childId = codec.uuid(retry.jobId());
+      // Discover the parent without locking the child first.
+      UUID parentId = retryParent(childId, false);
+      JobStatus parent = null;
+      if (parentId != null) {
+        Object storedParentId = codec.uuid(parentId);
+        parent = lockedStatus("scheduler_job_queue", "status", storedParentId);
+        if (parent == null)
+          parent = lockedStatus("scheduler_job", "terminal_status", storedParentId);
+      }
+      if (!ownsRetryClaim(childId, retry)) return missedRetry(childId, retry.claimSeq());
+      // Save and cancel lock the queue row before the cold row. The locking read sees the
+      // latest association even at repeatable read. A changed parent requires a new transaction.
+      if (!Objects.equals(parentId, retryParent(childId, true))) {
+        throw new RatchetTransientStoreException(
+            "Batch parent changed while rescheduling " + retry.jobId());
+      }
+      if (parentId != null && parent != JobStatus.PENDING && parent != JobStatus.PAUSED) {
+        return ClaimRetryResult.parentClosed(parentId, parent);
+      }
+      boolean paused = parent == JobStatus.PAUSED;
+      String sql =
+          reschedule.formatted(
+              paused ? "PAUSED" : "PENDING",
+              paused ? "'PENDING'" : "NULL",
+              ", attempts = ?",
+              retry.alreadyCharged() ? 1 : 2,
+              "status = 'RUNNING' AND claim_seq = ? AND attempts = ?",
+              "");
+      Query query =
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(3, retry.attemptsToStore())
+              .setParameter(5, retry.claimSeq())
+              .setParameter(6, retry.expectedAttempts());
+      return executeReschedule(query, retry.jobId(), 4, retry.error(), retry.scheduledTime()) == 1
+          ? ClaimRetryResult.SCHEDULED
+          : missedRetry(childId, retry.claimSeq());
+    } catch (RuntimeException failure) {
+      throw ctx.translateTransientStoreException("retry claimed job", failure);
+    }
+  }
+
+  private @Nullable UUID retryParent(Object childId, boolean lock) {
+    String sql =
+        lock
+            ? codec.lockSql("scheduler_job", "job_id", "job_type, depends_on")
+            : "SELECT job_type, depends_on FROM scheduler_job WHERE job_id = ?";
+    List<?> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, childId).getResultList();
+    if (rows.isEmpty()) return null;
+    Object[] row = (Object[]) rows.get(0);
+    return "BATCH_CHILD".equals(row[0]) ? RowValues.uuidOrNull(row[1]) : null;
+  }
+
+  private @Nullable JobStatus lockedStatus(String table, String column, Object id) {
+    List<?> rows =
+        NativeQueries.create(ctx.em(), codec.lockSql(table, "job_id", column))
+            .setParameter(1, id)
+            .getResultList();
+    return rows.isEmpty() || rows.get(0) == null ? null : JobStatus.valueOf((String) rows.get(0));
+  }
+
+  private boolean ownsRetryClaim(Object childId, ClaimRetry retry) {
+    List<?> rows =
+        NativeQueries.create(
+                ctx.em(),
+                codec.lockSql("scheduler_job_queue", "job_id", "status, claim_seq, attempts"))
+            .setParameter(1, childId)
+            .getResultList();
+    if (rows.isEmpty()) return false;
+    Object[] row = (Object[]) rows.get(0);
+    return "RUNNING".equals(row[0])
+        && ((Number) row[1]).longValue() == retry.claimSeq()
+        && ((Number) row[2]).intValue() == retry.expectedAttempts();
+  }
+
+  private ClaimRetryResult missedRetry(Object childId, long claimSeq) {
+    if (claimSeq <= 0) return ClaimRetryResult.SUPERSEDED;
+    List<?> rows =
+        NativeQueries.create(
+                ctx.em(),
+                codec.lockSql("scheduler_job", "job_id", "terminal_status, canceled_claim_seq"))
+            .setParameter(1, childId)
+            .getResultList();
+    if (!rows.isEmpty()) {
+      Object[] row = (Object[]) rows.get(0);
+      if ("CANCELED".equals(row[0])
+          && row[1] instanceof Number sequence
+          && sequence.longValue() == claimSeq) return ClaimRetryResult.CANCELED_UNDER_CLAIM;
+    }
+    return ClaimRetryResult.SUPERSEDED;
+  }
+
   public boolean scheduleJobRetry(
       UUID id, String error, Instant time, int attempts, @Nullable Long claim) {
     String sql =
@@ -194,6 +300,7 @@ public final class SqlTerminalTransitions {
         paused ? "PAUSED" : "PENDING",
         paused ? "'PENDING'" : "NULL",
         attemptsAssignment,
+        1,
         statusFence,
         claimFence);
   }

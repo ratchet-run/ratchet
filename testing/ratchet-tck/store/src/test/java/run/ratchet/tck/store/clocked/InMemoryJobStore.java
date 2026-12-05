@@ -110,6 +110,7 @@ public class InMemoryJobStore implements JobStore {
 
   private final Map<UUID, StoredPayloads> payloads = new HashMap<>();
   private final Map<UUID, UUID> completionTokens = new HashMap<>();
+  private final Map<UUID, Map<UUID, Long>> guardedFailureReceipts = new HashMap<>();
   private final Map<UUID, BusinessKeyHold> holds = new HashMap<>();
   private final Map<UUID, Long> canceledClaims = new HashMap<>();
   private final Map<UUID, JobEntity> jobs = new HashMap<>();
@@ -134,6 +135,7 @@ public class InMemoryJobStore implements JobStore {
   public synchronized void reset() {
     payloads.clear();
     completionTokens.clear();
+    guardedFailureReceipts.clear();
     jobs.clear();
     canceledClaims.clear();
     holds.clear();
@@ -503,6 +505,9 @@ public class InMemoryJobStore implements JobStore {
             && !Objects.equals(job.getClaimSeq(), plan.expectedClaimSeq()))) {
       return JobCompletionResult.notCommitted();
     }
+    if (plan.guardBatchAssociation())
+      plan.checkBatchAssociation(
+          job.getJobType() == JobExecutionType.BATCH_CHILD ? job.getDependsOn() : null);
     // Clocked contracts exercise ordinary jobs and signals; batch state is deliberately
     // unsupported.
     if (plan.batchId() != null || plan.completedBatch() != null || !plan.outboxEvents().isEmpty()) {
@@ -535,6 +540,14 @@ public class InMemoryJobStore implements JobStore {
     job.setQueueWaitMs(plan.queueWaitMs());
     touch(job);
     if (plan.commitToken() != null) completionTokens.put(job.getId(), plan.commitToken());
+    if (plan.guardBatchAssociation()
+        && plan.terminalStatus() == JobStatus.FAILED
+        && plan.commitToken() != null
+        && plan.expectedClaimSeq() != null) {
+      guardedFailureReceipts
+          .computeIfAbsent(job.getId(), key -> new HashMap<>())
+          .put(plan.commitToken(), plan.expectedClaimSeq());
+    }
     for (var change : plan.dependencies()) {
       JobEntity dependent = jobs.get(change.jobId());
       transitionStatus(dependent, change.status());
@@ -560,6 +573,11 @@ public class InMemoryJobStore implements JobStore {
   @Override
   public synchronized boolean wasCompletionCommitted(
       UUID id, JobStatus status, long claim, UUID token) {
+    if (token != null
+        && status == JobStatus.FAILED
+        && Objects.equals(guardedFailureReceipts.getOrDefault(id, Map.of()).get(token), claim)) {
+      return true;
+    }
     JobEntity row = jobs.get(id);
     return row != null
         && token != null
@@ -1216,6 +1234,7 @@ public class InMemoryJobStore implements JobStore {
     if (holds.containsKey(id)) throw new IllegalStateException("Business key is held for " + id);
     payloads.remove(id);
     completionTokens.remove(id);
+    guardedFailureReceipts.remove(id);
     jobs.remove(id);
     logs.removeIf(log -> id.equals(log.getJobId()));
     executions.remove(id);
@@ -1327,12 +1346,39 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
+  public synchronized ClaimRetryResult retryClaim(ClaimRetry retry) {
+    JobEntity job = jobs.get(retry.jobId());
+    if (job == null
+        || job.getStatus() != JobStatus.RUNNING
+        || !Objects.equals(job.getClaimSeq(), retry.claimSeq())
+        || job.getAttempts() != retry.expectedAttempts()) {
+      return wasCanceledUnderClaim(retry.jobId(), retry.claimSeq())
+          ? ClaimRetryResult.CANCELED_UNDER_CLAIM
+          : ClaimRetryResult.SUPERSEDED;
+    }
+    if (job.getJobType() == JobExecutionType.BATCH_CHILD && job.getDependsOn() != null) {
+      JobStatus parent = getJobStatus(job.getDependsOn());
+      if (parent != JobStatus.PENDING && parent != JobStatus.PAUSED)
+        return ClaimRetryResult.parentClosed(job.getDependsOn(), parent);
+    }
+    if (retry.failedExecution() != null) saveExecution(retry.failedExecution().toEntity());
+    reschedule(job, retry.error(), retry.scheduledTime(), retry.attemptsToStore());
+    if (!retry.alreadyCharged()) touch(job);
+    return ClaimRetryResult.SCHEDULED;
+  }
+
+  @Override
   public synchronized boolean scheduleJobRetry(
       UUID id, String error, Instant time, int attempts, Long claim) {
     JobEntity job = jobs.get(id);
     if (job == null
         || (job.getStatus() != JobStatus.RUNNING && job.getStatus() != JobStatus.WAITING)
         || (claim != null && !claim.equals(job.getClaimSeq()))) return false;
+    reschedule(job, error, time, attempts);
+    return true;
+  }
+
+  private void reschedule(JobEntity job, String error, Instant time, int attempts) {
     JobEntity parent = jobs.get(job.getDependsOn());
     boolean paused =
         job.getJobType() == JobExecutionType.BATCH_CHILD
@@ -1344,7 +1390,6 @@ public class InMemoryJobStore implements JobStore {
     job.setScheduledTime(time);
     job.setAttempts(attempts);
     setStatus(job, paused ? JobStatus.PAUSED : JobStatus.PENDING, error);
-    return true;
   }
 
   @Override

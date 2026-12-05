@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import run.ratchet.api.JobStatus;
@@ -70,9 +71,17 @@ final class MongoCompletionOperations {
           and(filter, MongoStoreContext.matchesCounter(VERSION, plan.expectedWaitingVersion()));
     Instant now = Instant.now();
     Document current =
-        plan.terminalStatus() == JobStatus.CANCELED && plan.expectedStatus() == JobStatus.RUNNING
+        (plan.terminalStatus() == JobStatus.CANCELED && plan.expectedStatus() == JobStatus.RUNNING)
+                || plan.guardBatchAssociation()
             ? ctx.jobs().find(session, filter).first()
             : null;
+    if (plan.guardBatchAssociation()) {
+      if (current == null) return JobCompletionResult.notCommitted();
+      plan.checkBatchAssociation(
+          "BATCH_CHILD".equals(current.getString(JOB_TYPE))
+              ? current.get(DEPENDS_ON, UUID.class)
+              : null);
+    }
     Long cancelClaim =
         plan.terminalStatus() == JobStatus.CANCELED
                 && plan.expectedStatus() == JobStatus.RUNNING
@@ -101,6 +110,18 @@ final class MongoCompletionOperations {
                     inc(VERSION, 1)))
             .getMatchedCount();
     if (changed == 0) return JobCompletionResult.notCommitted();
+    if (plan.guardBatchAssociation()
+        && plan.terminalStatus() == JobStatus.FAILED
+        && plan.expectedClaimSeq() != null
+        && plan.commitToken() != null) {
+      ctx.completionReceipts()
+          .insertOne(
+              session,
+              new Document(JOB_ID, plan.jobId())
+                  .append(COMPLETION_TOKEN, plan.commitToken())
+                  .append(CLAIM_SEQ, plan.expectedClaimSeq())
+                  .append(TERMINAL_STATUS, plan.terminalStatus().name()));
+    }
     reservations.releaseByOwner(session, plan.jobId());
 
     if (plan.completedBatch() != null) {

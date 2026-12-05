@@ -128,13 +128,36 @@ class AttemptWrites {
 
   /** A separate reservation lets the same claim owe both a history write and a transition. */
   boolean retryOutcome(String what, Runnable write) {
-    return outcomes.release(
-        new ReleaseRetries.Release(
-            new Object(),
-            what,
-            "orphan recovery once this node stops heartbeating",
-            Logger.Level.WARN,
-            write));
+    return outcomes.release(outcomeWrite(what, write));
+  }
+
+  ReleaseRetries.Result retryOutcome(String what, Runnable write, BooleanSupplier guarded) {
+    return outcomes.release(outcomeWrite(what, write), guarded);
+  }
+
+  ReleaseRetries.Result deferGuardedOutcome(String what, Runnable write) {
+    return outcomes.deferGuarded(outcomeWrite(what, write));
+  }
+
+  void startGuardedRecovery() {
+    outcomes.startGuardedRecovery();
+  }
+
+  void stopGuardedRecovery() {
+    outcomes.stopGuardedRecovery();
+  }
+
+  void recoverGuardedOutcome() {
+    outcomes.recoverGuardedOutcome();
+  }
+
+  private ReleaseRetries.Release outcomeWrite(String what, Runnable write) {
+    return new ReleaseRetries.Release(
+        new Object(),
+        what,
+        "orphan recovery once this node stops heartbeating",
+        Logger.Level.WARN,
+        write);
   }
 
   void retryHistory(

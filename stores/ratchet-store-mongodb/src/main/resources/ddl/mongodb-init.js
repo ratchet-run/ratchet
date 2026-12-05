@@ -176,6 +176,9 @@ db.scheduler_resource_permit.createIndex({ resource_name: 1 }, { name: "idx_perm
 db.scheduler_resource_permit.createIndex({ job_id: 1 }, { name: "idx_permit_job_id" });
 db.scheduler_resource_permit.createIndex({ node_id: 1 }, { name: "idx_permit_node_id" });
 
+db.scheduler_job_completion_receipt.createIndex(
+    {job_id: 1, completion_token: 1}, {name: "uq_job_completion_receipt", unique: true});
+
 // Durable terminal event recovery, ordered by creation time and event id.
 db.scheduler_event_outbox.createIndex(
     {created_at: 1, _id: 1}, {name: "idx_event_outbox_created"});

@@ -145,6 +145,7 @@ final class MongoArchiveOperations implements ArchiveStore {
                   "Archive raced a status change on job " + job.getId() + "; rolling back");
             }
             reservations.releaseByOwners(session, List.of(job.getId()));
+            ctx.deleteCompletionReceipts(session, List.of(job.getId()));
             deleteExtensionData(session, List.of(job.getId()));
             return Boolean.TRUE;
           },
@@ -192,6 +193,7 @@ final class MongoArchiveOperations implements ArchiveStore {
                         + "; rolling back");
               }
               reservations.releaseByOwners(session, ids);
+              ctx.deleteCompletionReceipts(session, ids);
               deleteExtensionData(session, ids);
             }
             return archived;

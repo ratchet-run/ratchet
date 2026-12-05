@@ -384,6 +384,18 @@ public class DefaultJobExecutorService implements JobExecutorService {
     this.argResolver = argResolver;
   }
 
+  public void startGuardedOutcomeRecovery() {
+    writes.startGuardedRecovery();
+  }
+
+  public void stopGuardedOutcomeRecovery() {
+    writes.stopGuardedRecovery();
+  }
+
+  public void recoverGuardedOutcome() {
+    writes.recoverGuardedOutcome();
+  }
+
   private static void cancelTimeoutHandles(
       AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef) {
     JobTimeoutHandler.TimeoutHandles handles = handlesRef.getAndSet(null);

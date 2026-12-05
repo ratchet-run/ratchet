@@ -53,6 +53,7 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 
 public class ExecutorClassLoaderTest {
@@ -258,7 +259,14 @@ public class ExecutorClassLoaderTest {
         assertEquals(2, INVOCATIONS.get());
         assertSame(fixture.application, observed.get());
         assertSame(fixture.foreign, jobs.retrySchedulingLoader.get());
-        verify(jobs.store).scheduleJobRetry(eq(jobs.job.getId()), any(), any(), eq(1), eq(1L));
+        verify(jobs.store)
+            .retryClaim(
+                argThat(
+                    retry ->
+                        retry.jobId().equals(jobs.job.getId())
+                            && retry.claimSeq() == 1L
+                            && retry.expectedAttempts() == 0
+                            && retry.attemptsToStore() == 1));
       } finally {
         FAIL_WITH_LOADER.set(null);
         scheduler.stop();
@@ -455,8 +463,10 @@ public class ExecutorClassLoaderTest {
               })
           .when(observer)
           .scheduleDelayedJobReadyCallback(anyLong());
-      when(store.incrementRetryAttempt(any(), any(), any())).thenReturn(1);
-      when(store.scheduleJobRetry(any(), any(), any(), anyInt(), any())).thenReturn(true);
+      var lifecycle = mock(PostExecutionHandler.class);
+      when(lifecycle.retryClaim(eq(store), any()))
+          .thenAnswer(inv -> store.retryClaim(inv.getArgument(1)));
+      when(store.retryClaim(any())).thenReturn(ClaimRetryResult.SCHEDULED);
       RetryPolicy retry = mock(RetryPolicy.class);
       when(retry.shouldRetry(anyInt(), any())).thenReturn(true);
       when(retry.getDelay(anyInt())).thenReturn(Duration.ofMillis(1));
@@ -474,7 +484,7 @@ public class ExecutorClassLoaderTest {
               provider,
               store,
               null,
-              mock(PostExecutionHandler.class),
+              lifecycle,
               node,
               observer,
               mock(PreExecutionValidator.class),

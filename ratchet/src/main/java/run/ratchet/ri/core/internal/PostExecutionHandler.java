@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -46,6 +47,9 @@ import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.JobTerminalStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
@@ -103,6 +107,52 @@ public class PostExecutionHandler {
 
   private static final ThreadLocal<CompletionContext> COMPLETION_CONTEXT = new ThreadLocal<>();
 
+  /**
+   * Carries the exact guarded failure write across an error from its transaction or interceptor.
+   */
+  static final class GuardedFailureProof {
+    private static final ThreadLocal<GuardedFailureProof> ACTIVE = new ThreadLocal<>();
+    private JobEntity target;
+    private PostExecutionHandler handler;
+    private CompletionContext context;
+
+    boolean capture(JobEntity target, BooleanSupplier guardedCall) {
+      GuardedFailureProof previous = ACTIVE.get();
+      this.target = target;
+      ACTIVE.set(this);
+      try {
+        return guardedCall.getAsBoolean();
+      } finally {
+        this.target = null;
+        if (previous == null) ACTIVE.remove();
+        else ACTIVE.set(previous);
+      }
+    }
+
+    private static @Nullable GuardedFailureProof forTarget(JobEntity target) {
+      GuardedFailureProof proof = ACTIVE.get();
+      return proof != null && proof.target == target && proof.context == null ? proof : null;
+    }
+
+    boolean hasCandidate() {
+      return context != null && context.pendingWrite != null;
+    }
+
+    boolean confirm() {
+      if (!hasCandidate()) return false;
+      try {
+        return context.durable ? handler.finishConfirmed(context) : handler.confirmLater(context);
+      } catch (VirtualMachineError | ThreadDeath fatal) {
+        throw fatal;
+      } catch (Error failure) {
+        if (!context.durable) throw failure;
+        // The guarded write is known to have landed. Resume after the failed post-commit step.
+        throw new RatchetTransientStoreException(
+            "Post-commit failure while finishing guarded completion for " + context.jobId, failure);
+      }
+    }
+  }
+
   private static final class CompletionContext {
     private final boolean deferSteps;
     private final List<Runnable> steps = new ArrayList<>();
@@ -110,11 +160,20 @@ public class PostExecutionHandler {
     private UUID jobId;
     private JobCompletionPlan pendingWrite;
     private Runnable pendingNotifications;
+    private int nextStep;
+    private int nextBatch;
     private boolean durable;
     private boolean result;
 
     private CompletionContext(boolean deferSteps) {
       this.deferSteps = deferSteps;
+    }
+
+    private void registerPendingNotifications() {
+      if (pendingNotifications == null) return;
+      Runnable notifications = pendingNotifications;
+      pendingNotifications = null;
+      notifications.run();
     }
   }
 
@@ -238,6 +297,20 @@ public class PostExecutionHandler {
     this.completionSleeper = completionSleeper;
   }
 
+  /** Finishes a worker retry before the worker publishes its outcome. */
+  @Transactional(TxType.NOT_SUPPORTED)
+  public ClaimRetryResult retryClaim(JobRetryStore store, ClaimRetry retry) {
+    return completionTransaction == null
+        ? store.retryClaim(retry)
+        : completionTransaction.complete(() -> store.retryClaim(retry));
+  }
+
+  /** Joins the timeout transaction that evaluated the retry policy. */
+  @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
+  public ClaimRetryResult retryClaimInCurrentTransaction(JobRetryStore store, ClaimRetry retry) {
+    return store.retryClaim(retry);
+  }
+
   @Transactional(value = TxType.NOT_SUPPORTED)
   public boolean completeSuccess(
       JobEntity source,
@@ -290,7 +363,8 @@ public class PostExecutionHandler {
           null,
           List.of(),
           CompletionReads.transactional(store),
-          expectedAttempts)) {
+          expectedAttempts,
+          false)) {
         throw new CompletionRejectedException();
       }
       return new TransactionalCompletion(context.batchFollowups);
@@ -342,15 +416,29 @@ public class PostExecutionHandler {
       JobStatus expectedStatus,
       boolean cancelChain,
       @Nullable Integer expectedAttempts) {
+    return completeFailure(source, expectedStatus, cancelChain, expectedAttempts, false);
+  }
+
+  @Transactional(value = TxType.NOT_SUPPORTED)
+  public boolean completeFailure(
+      JobEntity source,
+      JobStatus expectedStatus,
+      boolean cancelChain,
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     return inCompletionTransaction(
-        () -> completeFailureBody(source, expectedStatus, cancelChain, expectedAttempts));
+        () ->
+            completeFailureBody(
+                source, expectedStatus, cancelChain, expectedAttempts, guardBatchAssociation),
+        guardBatchAssociation ? GuardedFailureProof.forTarget(source) : null);
   }
 
   private boolean completeFailureBody(
       JobEntity source,
       JobStatus expectedStatus,
       boolean cancelChain,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     JobEntity completed = completionSnapshot(source, JobStatus.FAILED);
     String error = completed.getLastError() != null ? completed.getLastError() : "Job failed";
     completed.setLastError(error);
@@ -369,7 +457,9 @@ public class PostExecutionHandler {
                 completed.getPickedBy(),
                 error,
                 completed.getAttempts())),
-        expectedAttempts);
+        null,
+        expectedAttempts,
+        guardBatchAssociation);
   }
 
   /**
@@ -383,13 +473,27 @@ public class PostExecutionHandler {
       boolean cancelChain,
       Throwable cause,
       List<AbstractJobSchedulerEvent> eventsBeforeDlq) {
+    return completeTimeoutFailure(
+        source, expectedStatus, cancelChain, cause, eventsBeforeDlq, false);
+  }
+
+  @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
+  public boolean completeTimeoutFailure(
+      JobEntity source,
+      JobStatus expectedStatus,
+      boolean cancelChain,
+      Throwable cause,
+      List<AbstractJobSchedulerEvent> eventsBeforeDlq,
+      boolean guardBatchAssociation) {
     return complete(
         completionSnapshot(source, JobStatus.FAILED),
         expectedStatus,
         cancelChain,
         cause,
         eventsBeforeDlq,
-        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null);
+        null,
+        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null,
+        guardBatchAssociation);
   }
 
   private boolean complete(
@@ -400,7 +504,14 @@ public class PostExecutionHandler {
       List<AbstractJobSchedulerEvent> failureEvents,
       @Nullable Integer expectedAttempts) {
     return complete(
-        completed, expectedStatus, cancelChain, cause, failureEvents, null, expectedAttempts);
+        completed,
+        expectedStatus,
+        cancelChain,
+        cause,
+        failureEvents,
+        null,
+        expectedAttempts,
+        false);
   }
 
   private boolean complete(
@@ -410,7 +521,8 @@ public class PostExecutionHandler {
       Throwable cause,
       List<AbstractJobSchedulerEvent> failureEvents,
       CompletionReads reads,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     WorkflowCompletionPlan workflow =
         completed.getJobType() == JobExecutionType.BATCH_CHILD
             ? WorkflowCompletionPlan.empty()
@@ -443,6 +555,7 @@ public class PostExecutionHandler {
     }
     JobCompletionPlan plan =
         completionPlan(completed, expectedStatus, null, workflow, expectedAttempts);
+    if (guardBatchAssociation) plan = plan.withBatchAssociationGuard();
     if (durableEnabled) plan = durable.withEvents(plan, events);
     List<AbstractJobSchedulerEvent> outboxPublication = durableEnabled ? events : null;
     PreparedDlqEvents plannedDlq = preparedDlq;
@@ -551,8 +664,17 @@ public class PostExecutionHandler {
    * Caller-owned SQL completion does not use this boundary.
    */
   private boolean inCompletionTransaction(Supplier<Boolean> work) {
+    return inCompletionTransaction(work, null);
+  }
+
+  private boolean inCompletionTransaction(
+      Supplier<Boolean> work, @Nullable GuardedFailureProof proof) {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     CompletionContext context = new CompletionContext(true);
+    if (proof != null) {
+      proof.handler = this;
+      proof.context = context;
+    }
     COMPLETION_CONTEXT.set(context);
     Supplier<Boolean> recordedWork =
         () -> {
@@ -566,7 +688,8 @@ public class PostExecutionHandler {
               : recordedWork.get();
     } catch (RuntimeException failure) {
       if (!context.durable && !resolveCommit(context, failure)) throw failure;
-      if (context.pendingNotifications != null) context.pendingNotifications.run();
+      context.durable = true;
+      context.registerPendingNotifications();
       context.result = true;
       Logger.getLogger(PostExecutionHandler.class)
           .warnf(
@@ -581,7 +704,8 @@ public class PostExecutionHandler {
   }
 
   private boolean runDeferredSteps(CompletionContext context) {
-    for (Runnable step : context.steps) {
+    while (context.nextStep < context.steps.size()) {
+      Runnable step = context.steps.get(context.nextStep++);
       try {
         step.run();
       } catch (RuntimeException failure) {
@@ -592,8 +716,8 @@ public class PostExecutionHandler {
                 context.jobId);
       }
     }
-    for (BatchProgress progress : context.batchFollowups) {
-      runBatchFollowup(progress, context.jobId);
+    while (context.nextBatch < context.batchFollowups.size()) {
+      runBatchFollowup(context.batchFollowups.get(context.nextBatch++), context.jobId);
     }
     return context.result;
   }
@@ -647,10 +771,15 @@ public class PostExecutionHandler {
       throw new RatchetTransientStoreException(
           "Cannot confirm terminal write for " + plan.jobId(), unavailable);
     }
+    context.durable = true;
+    return finishConfirmed(context);
+  }
+
+  private boolean finishConfirmed(CompletionContext context) {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     COMPLETION_CONTEXT.set(context);
     try {
-      if (context.pendingNotifications != null) context.pendingNotifications.run();
+      context.registerPendingNotifications();
       context.result = true;
     } finally {
       if (previous == null) COMPLETION_CONTEXT.remove();
@@ -744,7 +873,7 @@ public class PostExecutionHandler {
         () -> {
           requireFailureRoutingMetadata(job);
           job.setLastError(deadLetterService.sanitizeForCompletion(ex));
-          if (!completeFailureBody(job, JobStatus.RUNNING, false, expectedAttempts)) {
+          if (!completeFailureBody(job, JobStatus.RUNNING, false, expectedAttempts, false)) {
             return false;
           }
           job.setStatus(JobStatus.FAILED);

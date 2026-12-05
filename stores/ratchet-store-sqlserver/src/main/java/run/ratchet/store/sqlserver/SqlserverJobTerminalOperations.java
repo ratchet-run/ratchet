@@ -86,26 +86,26 @@ final class SqlserverJobTerminalOperations
           """);
   private static final String LIVE_STATUS =
       """
-        UPDATE scheduler_job_queue
-        SET status = ?, %supdated_at = SYSUTCDATETIME(), version = version + 1
-        WHERE job_id = ?%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = ?, %supdated_at = SYSUTCDATETIME(), version = version + 1
+      WHERE job_id = ?%s
+      """;
   private static final String RESCHEDULE =
       """
-        UPDATE scheduler_job_queue
-        SET status = '%s', paused_from_status = %s,
-            last_error = ?, scheduled_time = ?%s,
-            picked_by = NULL, picked_at = NULL, updated_at = SYSUTCDATETIME(), version = version + 1
-        WHERE job_id = ? AND %s%s
-        """;
+      UPDATE scheduler_job_queue
+      SET status = '%s', paused_from_status = %s,
+          last_error = ?, scheduled_time = ?%s,
+          picked_by = NULL, picked_at = NULL, updated_at = SYSUTCDATETIME(), version = version + %d
+      WHERE job_id = ? AND %s%s
+      """;
   private static final SqlAttemptIncrement INCREMENT =
       SqlAttemptIncrement.returning(
           """
-        UPDATE scheduler_job_queue
-        SET attempts = attempts + 1, updated_at = SYSUTCDATETIME(), version = version + 1
-        OUTPUT inserted.attempts
-        WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
-        """);
+          UPDATE scheduler_job_queue
+          SET attempts = attempts + 1, updated_at = SYSUTCDATETIME(), version = version + 1
+          OUTPUT inserted.attempts
+          WHERE job_id = ? AND status IN ('RUNNING', 'WAITING')%s%s
+          """);
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
@@ -198,6 +198,11 @@ final class SqlserverJobTerminalOperations
       }
     }
     return succeeded;
+  }
+
+  @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return transitions.retryClaim(retry);
   }
 
   @Override

@@ -22,6 +22,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.RetryBufferManager.BufferedClaim;
 import run.ratchet.ri.core.internal.ExecutionTargetClaimPlanner;
@@ -86,6 +87,14 @@ public class RetryBufferDrainer {
   }
 
   public void start() {
+    startPeriodic(null);
+  }
+
+  public void startWithGuardedOutcomeRecovery(Runnable recoverGuardedOutcome) {
+    startPeriodic(recoverGuardedOutcome);
+  }
+
+  private void startPeriodic(@Nullable Runnable recoverGuardedOutcome) {
     synchronized (lifecycleLock) {
       if (!started.compareAndSet(false, true)) {
         return;
@@ -95,7 +104,10 @@ public class RetryBufferDrainer {
           executorProvider
               .getScheduledExecutor()
               .scheduleAtFixedRate(
-                  this::tick, drainIntervalMs, drainIntervalMs, TimeUnit.MILLISECONDS);
+                  () -> tick(recoverGuardedOutcome),
+                  drainIntervalMs,
+                  drainIntervalMs,
+                  TimeUnit.MILLISECONDS);
     }
   }
 
@@ -111,8 +123,17 @@ public class RetryBufferDrainer {
     }
   }
 
-  private void tick() {
+  private void tick(@Nullable Runnable recoverGuardedOutcome) {
     retryRejectedFlushSafely();
+    if (started.get() && recoverGuardedOutcome != null) {
+      try {
+        recoverGuardedOutcome.run();
+      } catch (VirtualMachineError | ThreadDeath fatal) {
+        throw fatal;
+      } catch (RuntimeException | Error failure) {
+        log.warn("Guarded outcome recovery failed", failure);
+      }
+    }
     drainRetryBuffersSafely();
   }
 

@@ -100,6 +100,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.WorkflowConditionStore;
@@ -402,7 +403,7 @@ public class ExecutorOutcomeContractTest {
         canRetry
             ? new Class<?>[] {JobStartedEvent.class, JobRetryingEvent.class}
             : new Class<?>[] {JobStartedEvent.class, JobFailedEvent.class, JobDlqEvent.class});
-    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+    verify(store, times(canRetry ? 1 : 0)).retryClaim(firstClaimRetry());
   }
 
   @ParameterizedTest
@@ -519,7 +520,7 @@ public class ExecutorOutcomeContractTest {
     assertEquals(0, row.getAttempts());
     assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
     assertTrue(events.isEmpty());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(store, never()).retryClaim(any());
   }
 
   @Test
@@ -578,7 +579,7 @@ public class ExecutorOutcomeContractTest {
             })
         .doCallRealMethod()
         .when(store)
-        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+        .retryClaim(firstClaimRetry());
     runWorker();
     scheduler.advance(Duration.ofSeconds(15));
     assertOutcome(
@@ -589,7 +590,7 @@ public class ExecutorOutcomeContractTest {
         writeLanded
             ? new Class<?>[] {JobStartedEvent.class}
             : new Class<?>[] {JobStartedEvent.class, JobRetryingEvent.class});
-    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+    verify(store, times(2)).retryClaim(firstClaimRetry());
   }
 
   @ParameterizedTest
@@ -660,16 +661,16 @@ public class ExecutorOutcomeContractTest {
               return i.callRealMethod();
             })
         .when(store)
-        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+        .retryClaim(firstClaimRetry());
     runWorker();
     assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
-    assertEquals(1, store.currentClaim(id).orElseThrow().attempts());
+    assertEquals(0, store.currentClaim(id).orElseThrow().attempts());
     if (cancelWins) assertTrue(store.cancelJob(id));
     unavailable.set(false);
     scheduler.advance(Duration.ofSeconds(10));
     assertOutcome(
         cancelWins ? JobStatus.CANCELED : JobStatus.PENDING,
-        1,
+        cancelWins ? 0 : 1,
         cancelWins
             ? JobExecutionEntity.ExecutionStatus.CANCELED
             : JobExecutionEntity.ExecutionStatus.FAILED,
@@ -683,7 +684,7 @@ public class ExecutorOutcomeContractTest {
             : new Class<?>[] {
               JobStartedEvent.class, JobExecutionTimedOutEvent.class, JobRetryingEvent.class
             });
-    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+    verify(store, atLeastOnce()).retryClaim(firstClaimRetry());
   }
 
   @Test
@@ -702,10 +703,10 @@ public class ExecutorOutcomeContractTest {
               return i.callRealMethod();
             })
         .when(store)
-        .scheduleJobRetry(eq(id), anyString(), any(), eq(1), eq(claim.claimSeq()));
+        .retryClaim(firstClaimRetry());
     runWorker();
     assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
-    assertEquals(1, store.currentClaim(id).orElseThrow().attempts());
+    assertEquals(0, store.currentClaim(id).orElseThrow().attempts());
     int writesBeforeDrain = writeCalls.get();
     scheduler.advance(AttemptWrites.FIRST_RETRY_DELAY);
     assertEquals(writesBeforeDrain + 1, writeCalls.get());
@@ -720,7 +721,7 @@ public class ExecutorOutcomeContractTest {
         "java.lang.IllegalStateException: fixture failure",
         JobStartedEvent.class,
         JobRetryingEvent.class);
-    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+    verify(store, times(writesBeforeDrain + 2)).retryClaim(firstClaimRetry());
   }
 
   @Test
@@ -949,7 +950,7 @@ public class ExecutorOutcomeContractTest {
     assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
     assertTrue(events.isEmpty());
     assertEquals(0, callbacks.get());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(store, never()).retryClaim(any());
     return row;
   }
 
@@ -974,7 +975,7 @@ public class ExecutorOutcomeContractTest {
     assertEquals(0, store.findById(id).orElseThrow().getAttempts());
     assertTrue(events.isEmpty());
     assertTrue(store.findExecutionsByJobId(id, 1, 0).isEmpty());
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(store, never()).retryClaim(any());
   }
 
   @Test
@@ -988,7 +989,7 @@ public class ExecutorOutcomeContractTest {
               return i.callRealMethod();
             })
         .when(store)
-        .incrementRetryAttempt(id, claim.claimSeq(), 0);
+        .retryClaim(firstClaimRetry());
     doAnswer(
             i -> {
               if (waiting.get()) {
@@ -1032,7 +1033,7 @@ public class ExecutorOutcomeContractTest {
         JobFailedEvent.class,
         JobDlqEvent.class);
     verify(retries).shouldRetry(eq(1), any(TimeoutException.class));
-    verify(store, never()).incrementRetryAttempt(any(), any(), any());
+    verify(store, never()).retryClaim(any());
     verify(store)
         .commitCompletion(
             argThat(
@@ -1055,7 +1056,7 @@ public class ExecutorOutcomeContractTest {
               return i.callRealMethod();
             })
         .when(store)
-        .incrementRetryAttempt(id, claim.claimSeq(), 0);
+        .retryClaim(firstClaimRetry());
     runWorker();
     assertOutcome(
         JobStatus.PENDING,
@@ -1064,7 +1065,16 @@ public class ExecutorOutcomeContractTest {
         "java.lang.IllegalStateException: fixture failure",
         JobStartedEvent.class,
         JobRetryingEvent.class);
-    verify(store, times(1)).incrementRetryAttempt(id, claim.claimSeq(), 0);
+    verify(store, times(1)).retryClaim(firstClaimRetry());
+  }
+
+  private ClaimRetry firstClaimRetry() {
+    return argThat(
+        retry ->
+            retry.jobId().equals(id)
+                && retry.claimSeq() == claim.claimSeq()
+                && retry.expectedAttempts() == 0
+                && retry.attemptsToStore() == 1);
   }
 
   private record PermitKey(String resource, UUID jobId, long claimSeq) {}

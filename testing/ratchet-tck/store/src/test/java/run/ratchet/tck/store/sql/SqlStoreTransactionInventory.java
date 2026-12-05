@@ -28,14 +28,17 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 
 /** Reviewed inventory shared by the bundled stores' wrapper characterization tests. */
 public final class SqlStoreTransactionInventory {
@@ -64,6 +67,9 @@ public final class SqlStoreTransactionInventory {
 
     /** Primitive and reference placeholders used only when an observer intercepts the call. */
     public Object[] arguments() {
+      if (method.getName().equals("retryClaim")) {
+        return new Object[] {new ClaimRetry(UUID.randomUUID(), 1, 0, false, null, Instant.EPOCH)};
+      }
       return Arrays.stream(method.getParameterTypes())
           .map(
               t ->

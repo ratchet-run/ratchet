@@ -46,6 +46,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.testsuite.app.CancellableJob;
 import run.ratchet.testsuite.app.SimpleJob;
@@ -187,18 +188,14 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
 
     assertCancelFinished(key, job);
     assertFalse(
-        StoreCallGate.called(job.id(), "incrementRetryAttempt"),
-        "The watchdog must not write a retry for a job it read as CANCELED");
-    assertFalse(
-        StoreCallGate.called(job.id(), "scheduleJobRetry"),
+        StoreCallGate.called(job.id(), "retryClaim"),
         "The watchdog must not reschedule a job it read as CANCELED");
   }
 
   @Test
   void cancelThatMakesTheWatchdogsRetryWriteMiss_endsCanceledAndFreesTheKey() {
     String key = "timeout-write-cancel-" + UUID.randomUUID();
-    StoreCallGate.Pause write =
-        StoreCallGate.pauseNext("incrementRetryAttempt", JobTimeoutHandler.class);
+    StoreCallGate.Pause write = StoreCallGate.pauseNext("retryClaim", JobTimeoutHandler.class);
     JobHandle job = submitTimingOut(key);
     StoreCallGate.Watch release = StoreCallGate.watch("releaseBusinessKeyHold", job.id());
 
@@ -211,10 +208,11 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     assertEquals(
         attempts,
         store.findById(job.id()).orElseThrow().getAttempts(),
-        "The store must reject the watchdog's retry increment on a CANCELED row");
-    assertFalse(
-        StoreCallGate.called(job.id(), "scheduleJobRetry"),
-        "The rejected retry increment must not be followed by a reschedule");
+        "The store must reject the watchdog's retry on a CANCELED row");
+    assertTrue(
+        StoreCallGate.returnedOn(
+            job.id(), "retryClaim", write.thread(), ClaimRetryResult.CANCELED_UNDER_CLAIM));
+    assertEquals(1, StoreCallGate.calls(job.id()).stream().filter("retryClaim"::equals).count());
   }
 
   @Test
@@ -292,10 +290,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
 
   private void assertNoRetryWritesAndUnchangedAttempts(JobHandle job, int attempts) {
     assertFalse(
-        StoreCallGate.called(job.id(), "incrementRetryAttempt"),
-        "The watchdog must not write a retry for a job it read as CANCELED");
-    assertFalse(
-        StoreCallGate.called(job.id(), "scheduleJobRetry"),
+        StoreCallGate.called(job.id(), "retryClaim"),
         "The watchdog must not reschedule a job it read as CANCELED");
     assertEquals(
         attempts,

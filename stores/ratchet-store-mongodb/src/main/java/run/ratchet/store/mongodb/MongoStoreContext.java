@@ -18,12 +18,14 @@ package run.ratchet.store.mongodb;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_START_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_BY;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
@@ -180,6 +182,14 @@ final class MongoStoreContext extends AbstractStoreContext {
 
   MongoCollection<Document> eventOutbox() {
     return database.getCollection("scheduler_event_outbox");
+  }
+
+  MongoCollection<Document> completionReceipts() {
+    return database.getCollection("scheduler_job_completion_receipt");
+  }
+
+  void deleteCompletionReceipts(ClientSession session, List<UUID> jobIds) {
+    if (!jobIds.isEmpty()) completionReceipts().deleteMany(session, in(JOB_ID, jobIds));
   }
 
   MongoCollection<Document> jobs() {

@@ -69,14 +69,17 @@ public enum SqlDialectCodec {
   }
 
   String lockSql(String table, String id, String columns) {
+    return lockSqlWhere(table, id + " = ?", columns);
+  }
+
+  String lockSqlWhere(String table, String predicate, String columns) {
     return "SELECT "
         + columns
         + " FROM "
         + table
         + (this == SQLSERVER ? " WITH (UPDLOCK, ROWLOCK)" : "")
         + " WHERE "
-        + id
-        + " = ?"
+        + predicate
         + (this == SQLSERVER ? "" : " FOR UPDATE");
   }
 }

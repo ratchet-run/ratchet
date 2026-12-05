@@ -39,7 +39,7 @@ class RatchetSchemaCatalogTest {
             .orElseThrow();
     assertEquals(LogicalType.INT64, canceledClaim.type());
     assertTrue(canceledClaim.nullable());
-    assertEquals(27, RatchetSchemaCatalog.CURRENT_VERSION);
+    assertEquals(28, RatchetSchemaCatalog.CURRENT_VERSION);
   }
 
   @Test
@@ -188,9 +188,9 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        27,
+        28,
         RatchetSchemaCatalog.CURRENT_VERSION,
-        "catalog version should include exact principal and extension comparisons");
+        "catalog version should include guarded completion receipts");
   }
 
   @Test

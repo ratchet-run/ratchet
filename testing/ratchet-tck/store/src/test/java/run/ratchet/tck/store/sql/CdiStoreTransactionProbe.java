@@ -143,12 +143,15 @@ public final class CdiStoreTransactionProbe {
           }
         });
     assertNull(registry.getTransactionKey());
-    for (String read :
-        List.of("findResourcesWithWaiters(String,int)", "getPermitRetryDelay(String)")) {
-      capture(pins.get(read), null);
-      assertEquals(TxType.REQUIRED, observedType, read);
-      assertNotNull(observedTransaction, read);
-      assertNull(registry.getTransactionKey(), read);
+    for (String signature :
+        List.of(
+            "findResourcesWithWaiters(String,int)",
+            "getPermitRetryDelay(String)",
+            "retryClaim(ClaimRetry)")) {
+      capture(pins.get(signature), null);
+      assertEquals(TxType.REQUIRED, observedType, signature);
+      assertNotNull(observedTransaction, signature);
+      assertNull(registry.getTransactionKey(), signature);
     }
     var permits = store.capability(ResourcePermitStore.class).orElseThrow();
     assertNotNull(permits.findResourcesWithWaiters(null, 1));

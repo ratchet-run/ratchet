@@ -54,7 +54,7 @@ public final class RatchetSchemaCatalog {
    * Revision of this catalog's conformance contract. It is independent of the bundled SQL migration
    * ledger versions.
    */
-  public static final int CURRENT_VERSION = 27;
+  public static final int CURRENT_VERSION = 28;
 
   public static final SchemaSpec CURRENT =
       new SchemaSpec(
@@ -75,6 +75,7 @@ public final class RatchetSchemaCatalog {
               schedulerPartition(),
               schedulerBatchMetrics(),
               schedulerJobExecution(),
+              schedulerJobCompletionReceipt(),
               schedulerJobLog(),
               schedulerJobArchive(),
               schedulerWorkflowCondition(),
@@ -404,6 +405,23 @@ public final class RatchetSchemaCatalog {
         .index(Index.of("idx_job_execution_job", "job_id"))
         .index(Index.of("idx_job_execution_node", "node_id", "started_at"))
         .index(Index.of("idx_job_execution_status", "status", "started_at"))
+        .build();
+  }
+
+  private static Table schedulerJobCompletionReceipt() {
+    return Table.builder("scheduler_job_completion_receipt")
+        .column(required("job_id", UUID))
+        .column(required("completion_token", UUID))
+        .column(required("claim_seq", INT64))
+        .column(required("terminal_status", TEXT))
+        .primaryKey("job_id", "completion_token")
+        .foreignKey(
+            new ForeignKey(
+                "fk_completion_receipt_job",
+                "job_id",
+                "scheduler_job",
+                "job_id",
+                OnDeleteAction.CASCADE))
         .build();
   }
 

@@ -15,12 +15,14 @@
  */
 package run.ratchet.store.dto;
 
+import java.io.Serial;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionType;
 
 /**
@@ -49,7 +51,96 @@ public record JobCompletionPlan(
     @Nullable Integer expectedAttempts,
     List<OutboxEvent> outboxEvents,
     @Nullable UUID commitToken,
-    @Nullable Integer expectedWaitingVersion) {
+    @Nullable Integer expectedWaitingVersion,
+    boolean guardBatchAssociation) {
+
+  public JobCompletionPlan(
+      UUID jobId,
+      JobStatus expectedStatus,
+      JobStatus terminalStatus,
+      String resultJson,
+      String resultType,
+      String errorMessage,
+      int attempts,
+      Instant start,
+      Instant end,
+      Long durationMs,
+      Long queueWaitMs,
+      UUID batchId,
+      BatchCompletion completedBatch,
+      List<DependencyTransition> dependencies,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Integer expectedAttempts,
+      List<OutboxEvent> outboxEvents,
+      @Nullable UUID commitToken,
+      @Nullable Integer expectedWaitingVersion) {
+    this(
+        jobId,
+        expectedStatus,
+        terminalStatus,
+        resultJson,
+        resultType,
+        errorMessage,
+        attempts,
+        start,
+        end,
+        durationMs,
+        queueWaitMs,
+        batchId,
+        completedBatch,
+        dependencies,
+        expectedClaimSeq,
+        expectedAttempts,
+        outboxEvents,
+        commitToken,
+        expectedWaitingVersion,
+        false);
+  }
+
+  /** Requires the child's current batch association to match the terminal plan. */
+  public JobCompletionPlan withBatchAssociationGuard() {
+    return new JobCompletionPlan(
+        jobId,
+        expectedStatus,
+        terminalStatus,
+        resultJson,
+        resultType,
+        errorMessage,
+        attempts,
+        start,
+        end,
+        durationMs,
+        queueWaitMs,
+        batchId,
+        completedBatch,
+        dependencies,
+        expectedClaimSeq,
+        expectedAttempts,
+        outboxEvents,
+        commitToken,
+        expectedWaitingVersion,
+        true);
+  }
+
+  public void checkBatchAssociation(@Nullable UUID actualBatchId) {
+    if (guardBatchAssociation && !Objects.equals(batchId, actualBatchId))
+      throw new BatchAssociationChanged(jobId, actualBatchId);
+  }
+
+  /** The terminal transaction found a new parent before applying any part of its plan. */
+  public static final class BatchAssociationChanged extends RatchetTransientStoreException {
+    @Serial private static final long serialVersionUID = 1L;
+    private final UUID actualBatchId;
+
+    public BatchAssociationChanged(UUID jobId, @Nullable UUID actualBatchId) {
+      super("Batch association changed while completing " + jobId);
+      this.actualBatchId = actualBatchId;
+    }
+
+    public @Nullable UUID actualBatchId() {
+      return actualBatchId;
+    }
+  }
 
   /** Identifies this exact write so an ambiguous acknowledgement can be resolved. */
   public JobCompletionPlan withCommitToken(UUID token) {
@@ -72,7 +163,8 @@ public record JobCompletionPlan(
         expectedAttempts,
         outboxEvents,
         token,
-        expectedWaitingVersion);
+        expectedWaitingVersion,
+        guardBatchAssociation);
   }
 
   public JobCompletionPlan {

@@ -507,6 +507,14 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    ClaimRetryResult result = operations.lifecycle().retryClaim(retry);
+    if (result.disposition() == RetryDisposition.SCHEDULED && retry.failedExecution() != null)
+      operations.auxiliary().saveExecution(retry.failedExecution().toEntity());
+    return result;
+  }
+
+  @Override
   public boolean scheduleJobRetry(
       UUID id,
       String error,

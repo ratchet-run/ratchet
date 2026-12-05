@@ -72,8 +72,23 @@ public class JobExecutionCoordinator {
     jobSubmissionService.retainUnsubmittedClaim(claim);
   }
 
+  public void prepareGuardedOutcomeRecovery() {
+    if (jobExecutorService instanceof DefaultJobExecutorService service) {
+      service.startGuardedOutcomeRecovery();
+    }
+  }
+
   public void initRetryBufferDrainer() {
-    retryBufferDrainer.start();
+    if (jobExecutorService instanceof DefaultJobExecutorService service) {
+      try {
+        retryBufferDrainer.startWithGuardedOutcomeRecovery(service::recoverGuardedOutcome);
+      } catch (RuntimeException | Error failure) {
+        service.stopGuardedOutcomeRecovery();
+        throw failure;
+      }
+    } else {
+      retryBufferDrainer.start();
+    }
   }
 
   public void shutdown() {
@@ -84,7 +99,12 @@ public class JobExecutionCoordinator {
   public void shutdown(Duration timeout) {
     boolean interrupted = Thread.interrupted();
     try {
-      retryBufferDrainer.shutdown();
+      try {
+        retryBufferDrainer.shutdown();
+      } finally {
+        if (jobExecutorService instanceof DefaultJobExecutorService service)
+          service.stopGuardedOutcomeRecovery();
+      }
       if (!timeout.isZero() && !timeout.isNegative()) {
         try {
           jobExecutorService.awaitIdle(timeout);

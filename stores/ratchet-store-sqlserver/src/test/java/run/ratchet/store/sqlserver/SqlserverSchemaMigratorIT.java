@@ -158,7 +158,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "CREATE STATISTICS fixture_other_filter ON scheduler_job_properties (property_key) WHERE property_key IS NOT NULL WITH FULLSCAN, NORECOMPUTE");
       var before = fixtureStatisticTimes(st, "scheduler_job_properties");
       assertEquals(
-          List.of("024"),
+          List.of("024", "025"),
           migrator.migrate().applied().stream()
               .map(SchemaMigrator.MigrationScript::version)
               .toList());
@@ -211,7 +211,11 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
         assertEquals(0, rows.getInt(4));
       }
       st.executeUpdate("DROP INDEX fixture_filtered_value ON scheduler_job_properties");
-      assertEquals(1, newMigrator().migrate().appliedCount());
+      assertEquals(
+          List.of("024", "025"),
+          newMigrator().migrate().applied().stream()
+              .map(SchemaMigrator.MigrationScript::version)
+              .toList());
     }
   }
 
@@ -290,6 +294,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "scheduler_job_extension_state",
           "scheduler_job_log",
           "scheduler_job_execution",
+          "scheduler_job_completion_receipt",
           "scheduler_resource_waiter",
           "scheduler_resource_permit",
           "scheduler_workflow_condition",
@@ -374,7 +379,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024"),
+        List.of("018", "019", "020", "021", "022", "023", "024", "025"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
@@ -734,7 +739,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024"),
+        List.of("018", "019", "020", "021", "022", "023", "024", "025"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());

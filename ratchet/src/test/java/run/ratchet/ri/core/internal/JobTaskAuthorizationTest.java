@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -68,6 +69,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 
 @ExtendWith(MockitoExtension.class)
@@ -218,19 +220,24 @@ class JobTaskAuthorizationTest {
     RuntimeException failure = new RuntimeException("authorization backend unavailable");
     doThrow(failure).when(authorizationPolicy).checkExecute(any(UUID.class), anyString());
     when(validationFacade.shouldNotRetry(failure)).thenReturn(false);
-    when(jobStore.incrementRetryAttempt(JOB_UUID, 0L, 0)).thenReturn(1);
     when(retryPolicy.shouldRetry(1, failure)).thenReturn(true);
     when(retryPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(5));
     when(errorSanitizer.sanitize(failure)).thenReturn("authorization backend unavailable");
-    when(jobStore.scheduleJobRetry(eq(JOB_UUID), anyString(), any(), eq(1), eq(0L)))
-        .thenReturn(true);
+    when(lifecycleFacade.retryClaim(eq(jobStore), any())).thenReturn(ClaimRetryResult.SCHEDULED);
 
     jobTask.call();
 
     verify(resilienceStrategy, never()).execute(anyString(), any(), any());
-    verify(jobStore).incrementRetryAttempt(JOB_UUID, 0L, 0);
     verify(retryPolicy).shouldRetry(1, failure);
-    verify(jobStore).scheduleJobRetry(eq(JOB_UUID), anyString(), any(), eq(1), eq(0L));
+    verify(lifecycleFacade)
+        .retryClaim(
+            eq(jobStore),
+            argThat(
+                retry ->
+                    retry.jobId().equals(JOB_UUID)
+                        && retry.claimSeq() == 0L
+                        && retry.expectedAttempts() == 0
+                        && retry.attemptsToStore() == 1));
     verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
     verify(lifecycleFacade, never())
         .completeFailure(any(JobEntity.class), any(), eq(false), nullable(Integer.class));
