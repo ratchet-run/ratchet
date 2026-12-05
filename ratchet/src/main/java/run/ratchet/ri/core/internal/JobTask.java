@@ -1917,7 +1917,7 @@ public class JobTask implements Callable<Void> {
     private @Nullable Error guardedWriteError;
     private boolean fatalRecoveryOffered;
     private PostExecutionHandler.GuardedFailureProof pendingProof;
-    private boolean guardedCommitConfirmed;
+    private volatile boolean guardedCommitConfirmed;
 
     WorkerRetry(Throwable failure, String error, int attemptNumber) {
       this.failure = failure;
