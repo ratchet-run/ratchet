@@ -731,8 +731,14 @@ class JobTaskTest {
   }
 
   @Test
-  void deferredDelayRetainsTheAcceptedPolicyDecision() throws Exception {
+  void deferredDelayRetainsTheAcceptedPolicyDecisionAndDeadline() throws Exception {
     failureTransitionScenario();
+    AtomicReference<Instant> now = new AtomicReference<>(FIXED_NOW);
+    Clock clock = mock(Clock.class);
+    when(clock.instant()).thenAnswer(invocation -> now.get());
+    Field field = JobTask.class.getDeclaredField("clock");
+    field.setAccessible(true);
+    field.set(jobTask, clock);
     recordOutcomeRetries();
     when(retryPolicy.shouldRetry(3, RETRY_BODY_FAILURE)).thenReturn(true);
     when(retryPolicy.getDelay(3))
@@ -743,13 +749,16 @@ class JobTaskTest {
     when(jobStore.retryClaim(retryRequest(7L, 2))).thenReturn(ClaimRetryResult.SCHEDULED);
 
     jobTask.call();
+    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    now.set(FIXED_NOW.plusSeconds(5));
     runOutcomeRetryOffWorker();
     Assertions.assertEquals(1, outcomePending.size());
     runOutcomeRetryOffWorker();
 
     verify(retryPolicy).shouldRetry(3, RETRY_BODY_FAILURE);
     verify(retryPolicy, times(4)).getDelay(3);
-    verify(jobStore).retryClaim(retryRequest(7L, 2));
+    verify(jobStore).retryClaim(retryRequest(7L, 2, FIXED_NOW.plusSeconds(10)));
+    verify(observabilityFacade).scheduleDelayedJobReadyCallback(5_000L);
     assertRetryLanded();
     Assertions.assertTrue(outcomePending.isEmpty());
     assertNoForcedFailure();
@@ -979,18 +988,20 @@ class JobTaskTest {
   }
 
   @Test
-  void executionHistoryRetrySavesCanceledStateAfterCancelSavesFail() throws Exception {
+  void transientCancellationSaveAfterRetryDoesNotWriteFailedHistory() throws Exception {
     var scenario = retryTransitionScenario();
     CancelRace race = cancelRace();
-    recordOutcomeRetries();
+    List<ExecutionStatus> attempted = new ArrayList<>();
     List<ExecutionStatus> saved = new ArrayList<>();
     when(observabilityFacade.saveExecution(scenario.execution()))
         .thenAnswer(
             invocation -> {
-              saved.add(scenario.execution().getStatus());
-              if (saved.size() <= 2) throw new RatchetTransientStoreException("execution save");
-              if (saved.size() <= 4) throw new IllegalStateException("cancel save");
-              return scenario.execution();
+              JobExecutionEntity execution = invocation.getArgument(0);
+              attempted.add(execution.getStatus());
+              if (attempted.size() == 1)
+                throw new RatchetTransientStoreException("canceled history save");
+              saved.add(execution.getStatus());
+              return execution;
             });
     when(jobStore.retryClaim(retryRequest(7L, 2)))
         .thenThrow(new RatchetTransientStoreException("retry outcome unavailable"))
@@ -1001,22 +1012,13 @@ class JobTaskTest {
             });
 
     jobTask.call();
-    Assertions.assertEquals(ExecutionStatus.CANCELED, scenario.execution().getStatus());
-    Assertions.assertEquals(1, outcomePending.size());
-    scenario.attempt().revoke();
-    runOutcomeRetryOffWorker();
 
-    Assertions.assertEquals(
-        List.of(
-            ExecutionStatus.FAILED,
-            ExecutionStatus.FAILED,
-            ExecutionStatus.CANCELED,
-            ExecutionStatus.CANCELED,
-            ExecutionStatus.CANCELED),
-        saved);
+    Assertions.assertEquals(List.of(ExecutionStatus.CANCELED, ExecutionStatus.CANCELED), attempted);
+    Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), saved);
+    Assertions.assertEquals(ExecutionStatus.CANCELED, scenario.execution().getStatus());
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2));
     verify(observabilityFacade).recordJobCancellation(scenario.job());
-    Assertions.assertTrue(outcomePending.isEmpty());
+    verifyNoInteractions(outcomeScheduler);
     assertNoForcedFailure();
   }
 
@@ -1192,6 +1194,37 @@ class JobTaskTest {
     verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
     verify(scope, never()).failure(anyString(), nullable(String.class), anyInt());
     verify(scope).close();
+    assertNoForcedFailure();
+  }
+
+  @Test
+  void unmonitoredDeferredRetrySavesOnlyTheConfirmedCancel() throws Exception {
+    JobEntity job = cancelScenario(false);
+    CancelRace race = cancelRace();
+    recordSaves(race, status -> {});
+    retryAfterAnOrdinaryFailure();
+    recordOutcomeRetries();
+    when(jobStore.retryClaim(retryRequest(7L, 0)))
+        .thenThrow(new RatchetTransientStoreException("worker retry write"))
+        .thenThrow(new RatchetTransientStoreException("inline retry write"))
+        .thenReturn(ClaimRetryResult.CANCELED_UNDER_CLAIM);
+
+    jobTask.call();
+
+    Assertions.assertEquals(JobStatus.RUNNING, race.status().get());
+    Assertions.assertEquals(1, outcomePending.size());
+    Assertions.assertTrue(race.saved().isEmpty());
+    race.cancel();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), race.saved());
+    verify(observabilityFacade).saveExecution(any(JobExecutionEntity.class));
+    verify(observabilityFacade).recordJobCancellation(job);
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    verify(jobStore, times(3)).retryClaim(retryRequest(7L, 0));
+    verify(jobStore, never()).wasCanceledUnderClaim(JOB_UUID, 7L);
+    Assertions.assertTrue(outcomePending.isEmpty());
     assertNoForcedFailure();
   }
 
@@ -8989,7 +9022,7 @@ class JobTaskTest {
   }
 
   @Test
-  void retryRecordsOneFailureAfterTheRetryWrite() throws Exception {
+  void acknowledgedRetryCarriesFailedHistoryAndRecordsOneFailure() throws Exception {
     // A retried failure counts one failure and fails the tracing scope after the retry write.
     JobEntity job = cancelScenario(false);
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
@@ -8998,11 +9031,41 @@ class JobTaskTest {
     RuntimeException error = new IllegalStateException("retry me");
     failBody(() -> error);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
+    when(errorSanitizer.sanitize(error)).thenReturn("safe retry failure");
     when(retryPolicy.shouldRetry(1, error)).thenReturn(true);
     when(retryPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(5));
-    when(jobStore.retryClaim(retryRequest(7L, 0))).thenReturn(ClaimRetryResult.SCHEDULED);
+    JobExecutionEntity execution = JobExecutionEntity.start(JOB_UUID, 1, "node-1");
+    UUID executionId = UUID.randomUUID();
+    execution.setId(executionId);
+    when(observabilityFacade.startExecution(JOB_UUID, 1, "node-1")).thenReturn(execution);
+    AtomicReference<ClaimRetry> writtenRetry = new AtomicReference<>();
+    AtomicReference<ExecutionStatus> statusAtWrite = new AtomicReference<>();
+    when(jobStore.retryClaim(retryRequest(7L, 0)))
+        .thenAnswer(
+            invocation -> {
+              writtenRetry.set(invocation.getArgument(0));
+              statusAtWrite.set(execution.getStatus());
+              return ClaimRetryResult.SCHEDULED;
+            });
 
     jobTask.call();
+
+    Assertions.assertEquals(ExecutionStatus.RUNNING, statusAtWrite.get());
+    Assertions.assertEquals(ExecutionStatus.FAILED, execution.getStatus());
+    var history = writtenRetry.get().failedExecution();
+    Assertions.assertNotNull(history);
+    Assertions.assertEquals(execution.getEndedAt(), history.endedAt());
+    execution.markCanceled();
+    var stored = history.toEntity();
+    Assertions.assertEquals(ExecutionStatus.FAILED, stored.getStatus());
+    Assertions.assertEquals(executionId, stored.getId());
+    Assertions.assertEquals(JOB_UUID, stored.getJobId());
+    Assertions.assertEquals(1, stored.getAttempt());
+    Assertions.assertEquals("node-1", stored.getNodeId());
+    Assertions.assertEquals(execution.getStartedAt(), stored.getStartedAt());
+    Assertions.assertEquals(error.getClass().getName(), stored.getErrorClass());
+    Assertions.assertEquals("safe retry failure", stored.getErrorMessage());
+    verify(observabilityFacade, never()).saveExecution(any());
 
     InOrder order = inOrder(jobStore, observabilityFacade, scope);
     order.verify(jobStore).retryClaim(retryRequest(7L, 0));
