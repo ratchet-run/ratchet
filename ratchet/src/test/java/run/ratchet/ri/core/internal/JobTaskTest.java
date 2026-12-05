@@ -1099,20 +1099,31 @@ class JobTaskTest {
     Assertions.assertTrue(outcomePending.isEmpty());
   }
 
-  @ParameterizedTest(name = "ownCommit={0}, revoked={1}, firstReadUnavailable={2}")
+  @ParameterizedTest(
+      name = "ownCommit={0}, revoked={1}, firstReadUnavailable={2}, offWorkerWrite={3}")
   @CsvSource({
-    "true, false, false",
-    "false, false, false",
-    "true, true, false",
-    "false, true, false",
-    "true, false, true"
+    "true, false, false, false",
+    "false, false, false, false",
+    "true, true, false, false",
+    "false, true, false, false",
+    "true, false, true, false",
+    "true, false, true, true"
   })
   void guardedFatalWriteRecoversOnlyItsOwnCommit(
-      boolean ownCommit, boolean revoked, boolean firstReadUnavailable) throws Exception {
+      boolean ownCommit, boolean revoked, boolean firstReadUnavailable, boolean offWorkerWrite)
+      throws Exception {
     var scenario = retryTransitionScenario();
     UUID closedParent = UUID.randomUUID();
-    when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+    var closed = ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED);
+    var retry = when(jobStore.retryClaim(retryRequest(7L, 2)));
+    if (offWorkerWrite) {
+      retry
+          .thenThrow(new RatchetTransientStoreException("worker retry write unavailable"))
+          .thenThrow(new RatchetTransientStoreException("inline retry write unavailable"))
+          .thenReturn(closed);
+    } else {
+      retry.thenReturn(closed);
+    }
     recordOutcomeRetries();
     var workflow = mock(WorkflowScheduler.class);
     var deadLetters = mock(DeadLetterService.class);
@@ -1152,9 +1163,22 @@ class JobTaskTest {
               return committedToken.get().equals(token);
             });
 
-    Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
+    long firstDelay = AttemptWrites.FIRST_RETRY_DELAY.toMillis();
+    if (offWorkerWrite) {
+      jobTask.call();
+      Assertions.assertTrue(plans.isEmpty());
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertEquals(List.of(firstDelay), outcomeDelays);
+
+      runOutcomeRetryOffWorker();
+
+      Assertions.assertEquals(List.of(firstDelay, 2 * firstDelay), outcomeDelays);
+    } else {
+      Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
+    }
 
     Assertions.assertEquals(1, plans.size());
+    Assertions.assertTrue(proofReads.isEmpty());
     JobCompletionPlan initial = plans.get(0);
     Assertions.assertNotNull(initial.commitToken());
     Assertions.assertEquals(JobStatus.FAILED, storedStatus.get());
@@ -1172,6 +1196,8 @@ class JobTaskTest {
       Assertions.assertNull(CallbackRecorder.failure);
       verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
       verifyNoInteractions(deadLetters);
+      if (offWorkerWrite)
+        Assertions.assertEquals(List.of(firstDelay, 2 * firstDelay, 4 * firstDelay), outcomeDelays);
 
       runOutcomeRetryOffWorker();
     }
@@ -1205,6 +1231,7 @@ class JobTaskTest {
       verifyNoInteractions(deadLetters);
     }
     verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    verify(jobStore, times(offWorkerWrite ? 3 : 1)).retryClaim(retryRequest(7L, 2));
     verifyNoUnguardedCompletion();
     Assertions.assertTrue(outcomePending.isEmpty());
   }
