@@ -347,7 +347,7 @@ class SqlserverExceptionTranslationTest {
             queryThrowingOnExecute());
     var ctx = new SqlserverStoreContext(em);
     var tags = new SqlserverTagOperations(ctx);
-    var reads = new SqlserverJobReadOperations(ctx, tags);
+    var reads = SqlserverSqlDialectProvider.reads(ctx, tags);
     var deletes = new SqlserverJobDeleteOperations(ctx, new SqlserverBusinessKeyReservations(ctx));
     var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     JobEntity input = new JobEntity();
@@ -403,7 +403,7 @@ class SqlserverExceptionTranslationTest {
   private static SqlserverArchiveOperations archiveOperations(EntityManager em) {
     var ctx = new SqlserverStoreContext(em);
     var tags = new SqlserverTagOperations(ctx);
-    var reads = new SqlserverJobReadOperations(ctx, tags);
+    var reads = SqlserverSqlDialectProvider.reads(ctx, tags);
     var deletes = new SqlserverJobDeleteOperations(ctx, new SqlserverBusinessKeyReservations(ctx));
     return new SqlserverArchiveOperations(ctx, reads, deletes);
   }
@@ -438,7 +438,7 @@ class SqlserverExceptionTranslationTest {
   @Test
   void readOperationsTranslateDeadlock() {
     var ctx = new SqlserverStoreContext(entityManager(queryThrowingOnResults()));
-    var reads = new SqlserverJobReadOperations(ctx, new SqlserverTagOperations(ctx));
+    var reads = SqlserverSqlDialectProvider.reads(ctx, new SqlserverTagOperations(ctx));
 
     assertThrows(RatchetTransientStoreException.class, () -> reads.findById(JOB_ID));
   }

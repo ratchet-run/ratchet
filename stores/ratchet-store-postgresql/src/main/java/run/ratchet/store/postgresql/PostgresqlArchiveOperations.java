@@ -31,6 +31,7 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
@@ -53,12 +54,12 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
 
   private final PostgresqlStoreContext ctx;
   private final PostgresqlBusinessKeyReservations reservations;
-  private final PostgresqlJobReadOperations reads;
+  private final SqlJobReadOperations reads;
   private final PostgresqlJobDeleteOperations deletes;
 
   PostgresqlArchiveOperations(
       PostgresqlStoreContext ctx,
-      PostgresqlJobReadOperations reads,
+      SqlJobReadOperations reads,
       PostgresqlJobDeleteOperations deletes) {
     this.ctx = ctx;
     this.reservations = new PostgresqlBusinessKeyReservations(ctx);
