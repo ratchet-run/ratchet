@@ -582,7 +582,7 @@ public class JobTimeoutHandler {
             timeoutEx,
             retryPolicy,
             shouldNotRetry,
-            () -> lockParentForHardTimeout(job),
+            () -> batchAllowsRetry(job),
             clock);
     if (retryTime != null) {
       ClaimRetryResult result =
@@ -693,17 +693,6 @@ public class JobTimeoutHandler {
       }
     }
     return RetryParentLock.CONTENDED;
-  }
-
-  private boolean lockParentForHardTimeout(JobEntity job) {
-    if (!batchAllowsRetry(job)) return false;
-    RetryParentLock lock = lockRetryParent(job);
-    if (lock == RetryParentLock.CONTENDED) {
-      log.warnf(
-          "Job %s hard timeout could not lock batch parent %s after 3 attempts; finalizing child",
-          job.getId(), job.getDependsOn());
-    }
-    return lock == RetryParentLock.LOCKED;
   }
 
   private boolean batchAllowsRetry(JobEntity job) {

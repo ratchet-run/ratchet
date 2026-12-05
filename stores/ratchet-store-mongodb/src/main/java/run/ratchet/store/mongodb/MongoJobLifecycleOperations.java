@@ -414,7 +414,7 @@ final class MongoJobLifecycleOperations
   @Override
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
     return ctx.timedStoreOperation(
-        "retry_claim",
+        "schedule_retry",
         () -> {
           try (ClientSession session = ctx.startSession()) {
             return session.withTransaction(() -> retryClaim(session, retry), TRANSACTION_OPTIONS);

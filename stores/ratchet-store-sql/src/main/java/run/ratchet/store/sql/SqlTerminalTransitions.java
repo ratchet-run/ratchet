@@ -138,6 +138,13 @@ public final class SqlTerminalTransitions {
   }
 
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
+    return ctx.timedStoreOperation(
+        "schedule_retry",
+        () -> retryOwnedClaim(retry),
+        result -> result == ClaimRetryResult.SCHEDULED ? "updated" : "miss");
+  }
+
+  private ClaimRetryResult retryOwnedClaim(ClaimRetry retry) {
     try {
       Object childId = codec.uuid(retry.jobId());
       // The relation is immutable. Read it without taking the child's write lock.
