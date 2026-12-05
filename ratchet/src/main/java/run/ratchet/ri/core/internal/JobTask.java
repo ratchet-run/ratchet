@@ -2019,10 +2019,11 @@ public class JobTask implements Callable<Void> {
       workerOutcome().deferRetry();
       prepareHistory();
       if (writes != null) {
-        writes.retryOutcome(
-            "failure transition for job " + job.getId(),
-            this::finishDeferred,
-            () -> closedParentRetry == this);
+        String what = "failure transition for job " + job.getId();
+        var result =
+            writes.retryOutcome(what, this::finishDeferred, () -> closedParentRetry == this);
+        if (result == ReleaseRetries.Result.LIVE_REFUSED && closedParentRetry == this)
+          recoverRefusedGuardedWrite(what, null);
       } else {
         // With no drain, try the guarded write once and replan once if it rejects the association.
         try {
@@ -2095,16 +2096,16 @@ public class JobTask implements Callable<Void> {
           }
           return;
         }
-        offerGuardedRecovery(fatal);
+        String what = "guarded failure transition for job " + snapshot.getId();
+        if (writes.deferGuardedOutcome(what, this::finishDeferred)
+            == ReleaseRetries.Result.LIVE_REFUSED) recoverRefusedGuardedWrite(what, fatal);
       } catch (Throwable handoffFailure) {
         if (handoffFailure != fatal) fatal.addSuppressed(handoffFailure);
       }
     }
 
-    private void offerGuardedRecovery(Error original) throws InterruptedException {
-      String what = "guarded failure transition for job " + snapshot.getId();
-      while (writes.deferGuardedOutcome(what, this::finishDeferred)
-          == ReleaseRetries.Deferral.LIVE_REFUSED) {
+    private void recoverRefusedGuardedWrite(String what, @Nullable Error original) {
+      do {
         // No executor accepted the reservation. This worker still owns the fenced recovery.
         if (original instanceof VirtualMachineError || original instanceof ThreadDeath) {
           log.errorf(original, "Could not schedule %s during VM or thread termination", what);
@@ -2119,7 +2120,8 @@ public class JobTask implements Callable<Void> {
         } catch (InterruptedException interrupted) {
           workerInterrupted = true;
           Thread.currentThread().interrupt();
-          throw interrupted;
+          if (original != null) original.addSuppressed(interrupted);
+          return;
         }
         if (workerInterrupted || Thread.currentThread().isInterrupted()) return;
         try {
@@ -2128,10 +2130,12 @@ public class JobTask implements Callable<Void> {
         } catch (VirtualMachineError | ThreadDeath fatal) {
           throw fatal;
         } catch (RuntimeException | Error unresolved) {
+          if (original == null && unresolved instanceof Error fatal) throw fatal;
           // No new owner yet. Try the drain again before another worker-side attempt.
           log.warnf(unresolved, "Could not finish %s after scheduler refusal", what);
         }
-      }
+      } while (writes.deferGuardedOutcome(what, this::finishDeferred)
+          == ReleaseRetries.Result.LIVE_REFUSED);
     }
 
     private RuntimeException delayFailure(Throwable invalid) {

@@ -134,23 +134,23 @@ final class ReleaseRetries {
   }
 
   boolean release(Release release) {
-    return release(release, () -> false);
+    return release(release, () -> false) == Result.FINISHED;
   }
 
-  boolean release(Release release, BooleanSupplier retainWhenRefused) {
+  Result release(Release release, BooleanSupplier retainWhenRefused) {
     // Reserve before the inline try: duplicate idempotent releases share the first write's
-    // outcome or backstop. A false return only means the write did not run on this thread.
+    // outcome or backstop.
     RetryDrain.Entry entry = drain.reserve(release.key(), () -> {}, retainWhenRefused);
     if (entry == null) {
       log.debugf("%s is already pending", release.what());
-      return false;
+      return Result.ACCEPTED;
     }
     Retry retry = new Retry();
     if (!Thread.currentThread().isInterrupted()) {
       try {
         release.call().run();
         drain.finish(entry);
-        return true;
+        return Result.FINISHED;
       } catch (RuntimeException failure) {
         log.warnf(failure, "Could not finish %s; scheduling retry", release.what());
         retry.delayMillis = policy.firstDelay().toMillis();
@@ -161,24 +161,23 @@ final class ReleaseRetries {
         throw failure;
       }
     }
-    schedule(release, entry, retry);
-    return false;
+    return schedule(release, entry, retry);
   }
 
-  enum Deferral {
+  enum Result {
+    FINISHED,
     ACCEPTED,
     LIVE_REFUSED,
     STOPPING
   }
 
   /** Starts with a delayed try when the caller has already attempted the write. */
-  Deferral deferGuarded(Release release) {
+  Result deferGuarded(Release release) {
     RetryDrain.Entry entry = drain.reserve(release.key(), () -> {}, () -> true);
-    if (entry == null) return Deferral.ACCEPTED;
+    if (entry == null) return Result.ACCEPTED;
     Retry retry = new Retry();
     retry.delayMillis = policy.firstDelay().toMillis();
-    if (schedule(release, entry, retry)) return Deferral.ACCEPTED;
-    return entry.refusedDuringShutdown ? Deferral.STOPPING : Deferral.LIVE_REFUSED;
+    return schedule(release, entry, retry);
   }
 
   void startGuardedRecovery() {
@@ -193,33 +192,39 @@ final class ReleaseRetries {
     drain.recoverOne();
   }
 
-  private boolean schedule(Release release, RetryDrain.Entry entry, Retry retry) {
-    return drain.schedule(
-        entry,
-        nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(retry.delayMillis),
-        () -> retry(release, retry),
-        (stopping, failure) -> {
-          if (stopping)
-            log.infof(
-                failure, "This node is stopping; %s left to %s", release.what(), release.leftTo());
-          else
-            log.logf(
-                release.unscheduledLevel(),
-                failure,
-                "Could not schedule %s; left to %s",
-                release.what(),
-                release.leftTo());
-        },
-        (delay, failure) -> {
-          log.logf(
-              release.unscheduledLevel(),
-              failure,
-              "Could not schedule %s; trying again in %s seconds",
-              release.what(),
-              TimeUnit.NANOSECONDS.toSeconds(delay));
-          retry.warned = true;
-          retry.warnedAtNanos = nanoTime.getAsLong();
-        });
+  private Result schedule(Release release, RetryDrain.Entry entry, Retry retry) {
+    boolean accepted =
+        drain.schedule(
+            entry,
+            nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(retry.delayMillis),
+            () -> retry(release, retry),
+            (stopping, failure) -> {
+              if (stopping)
+                log.infof(
+                    failure,
+                    "This node is stopping; %s left to %s",
+                    release.what(),
+                    release.leftTo());
+              else
+                log.logf(
+                    release.unscheduledLevel(),
+                    failure,
+                    "Could not schedule %s; left to %s",
+                    release.what(),
+                    release.leftTo());
+            },
+            (delay, failure) -> {
+              log.logf(
+                  release.unscheduledLevel(),
+                  failure,
+                  "Could not schedule %s; trying again in %s seconds",
+                  release.what(),
+                  TimeUnit.NANOSECONDS.toSeconds(delay));
+              retry.warned = true;
+              retry.warnedAtNanos = nanoTime.getAsLong();
+            });
+    if (accepted) return Result.ACCEPTED;
+    return entry.refusedDuringShutdown ? Result.STOPPING : Result.LIVE_REFUSED;
   }
 
   static boolean isStopping(RuntimeException failure, ScheduledExecutorService executor) {

@@ -131,11 +131,11 @@ class AttemptWrites {
     return outcomes.release(outcomeWrite(what, write));
   }
 
-  boolean retryOutcome(String what, Runnable write, BooleanSupplier guarded) {
+  ReleaseRetries.Result retryOutcome(String what, Runnable write, BooleanSupplier guarded) {
     return outcomes.release(outcomeWrite(what, write), guarded);
   }
 
-  ReleaseRetries.Deferral deferGuardedOutcome(String what, Runnable write) {
+  ReleaseRetries.Result deferGuardedOutcome(String what, Runnable write) {
     return outcomes.deferGuarded(outcomeWrite(what, write));
   }
 

@@ -209,7 +209,7 @@ final class RetryDrain {
       entry.retrying = retrying;
       enqueue(entry, due);
       if (pending.size() > 1000) warnBacklog(clock.getAsLong());
-      accepted = arm(dropped, entry);
+      accepted = arm(dropped, entry) || entry.retained;
     }
     // An initial hand-off refusal belongs to the caller, not its dropped callback.
     dropped.remove(entry);
@@ -305,9 +305,11 @@ final class RetryDrain {
     int retainedCount = 0;
     while (!queue.isEmpty()) {
       Entry entry = queue.remove();
-      // Only the live runtime can leave an already accepted guarded write with its periodic
-      // owner. The initial submission still reports refusal to its caller.
-      if (recoveryStarted && entry != initial && entry.retainWhenRefused.getAsBoolean()) {
+      // A live refusal can transfer the initial guarded write to the periodic recovery owner.
+      // A stopping executor can still strand earlier accepted writes while the runtime is live.
+      if (recoveryStarted
+          && (entry != initial || !stopping)
+          && entry.retainWhenRefused.getAsBoolean()) {
         entry.retained = true;
         retained.add(entry);
         retainedCount++;
@@ -331,8 +333,11 @@ final class RetryDrain {
       }
     }
     if (count > 0 && (!stopping || !stoppingLogged)) {
-      if (!stopping && count == 1 && initial != null && initial.refused != null)
-        initial.refused.accept(stopping, failure);
+      if (!stopping
+          && count == 1
+          && initial != null
+          && !initial.retained
+          && initial.refused != null) initial.refused.accept(stopping, failure);
       else refusal.dropped(count, stopping, failure);
     }
     if (stopping && count > 0) stoppingLogged = true;
