@@ -81,7 +81,7 @@ public class JobExecutionCoordinator {
   public void initRetryBufferDrainer() {
     if (jobExecutorService instanceof DefaultJobExecutorService service) {
       try {
-        retryBufferDrainer.start(service::recoverGuardedOutcome);
+        retryBufferDrainer.startWithGuardedOutcomeRecovery(service::recoverGuardedOutcome);
       } catch (RuntimeException | Error failure) {
         service.stopGuardedOutcomeRecovery();
         throw failure;

@@ -87,10 +87,14 @@ public class RetryBufferDrainer {
   }
 
   public void start() {
-    start(null);
+    startPeriodic(null);
   }
 
-  public void start(@Nullable Runnable recoverGuardedOutcome) {
+  public void startWithGuardedOutcomeRecovery(Runnable recoverGuardedOutcome) {
+    startPeriodic(recoverGuardedOutcome);
+  }
+
+  private void startPeriodic(@Nullable Runnable recoverGuardedOutcome) {
     synchronized (lifecycleLock) {
       if (!started.compareAndSet(false, true)) {
         return;
