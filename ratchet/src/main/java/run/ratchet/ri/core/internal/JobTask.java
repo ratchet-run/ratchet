@@ -86,6 +86,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
@@ -1879,10 +1880,10 @@ public class JobTask implements Callable<Void> {
 
     ClaimRetryResult write() {
       if (request == null) {
-        saveDeferredExecutionFailure(failure.getClass().getName(), error);
         // Preserve the policy's ordering: an already closed batch never asks for a delay.
         BatchRetryGuard.ParentState parent = BatchRetryGuard.check(jobStore, snapshot);
         if (parent.closed()) {
+          saveDeferredExecutionFailure(failure.getClass().getName(), error);
           return ClaimRetryResult.parentClosed(parent.status());
         }
         backoff =
@@ -1896,7 +1897,11 @@ public class JobTask implements Callable<Void> {
             new ClaimRetry(
                 snapshot.getId(), claimSeq, baseline, false, error, timestamp.plusMillis(backoff));
       }
-      return lifecycleFacade.retryClaim(jobStore, request);
+      ClaimRetryResult result = lifecycleFacade.retryClaim(jobStore, request);
+      if (result.disposition() != RetryDisposition.CANCELED_UNDER_CLAIM) {
+        saveDeferredExecutionFailure(failure.getClass().getName(), error);
+      }
+      return result;
     }
 
     void markScheduled(JobEntity target) {
