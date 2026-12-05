@@ -45,10 +45,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
 
-class JobAttemptControlTest {
+class AttemptTest {
   @Test
   void revocationSetsBothFlagsWhileFenceBounceOnlySupersedes() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertFalse(attempt.isRevoked());
     attempt.markSuperseded();
     assertTrue(attempt.isSuperseded());
@@ -57,7 +57,7 @@ class JobAttemptControlTest {
     assertTrue(attempt.isRevoked());
     assertTrue(attempt.isSuperseded());
 
-    JobAttemptControl fresh = newAttempt();
+    Attempt fresh = newAttempt();
     fresh.revoke();
     assertTrue(fresh.isRevoked());
     assertTrue(fresh.isSuperseded());
@@ -70,7 +70,7 @@ class JobAttemptControlTest {
 
   @Test
   void checkpointFlushRunsAttachedHook() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable hook = mock(Runnable.class);
     attempt.attachStateFlush(hook);
     attempt.flushStateQuietly();
@@ -79,7 +79,7 @@ class JobAttemptControlTest {
 
   @Test
   void checkpointFlushCatchesThrowable() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     attempt.attachStateFlush(
         () -> {
           throw new AssertionError("flush failed");
@@ -87,20 +87,20 @@ class JobAttemptControlTest {
     attempt.flushStateQuietly();
   }
 
-  private JobAttemptControl newAttempt() {
-    return new JobAttemptControl(
+  private Attempt newAttempt() {
+    return new Attempt(
         new UUID(0L, 42L), Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 0L, "node-1");
   }
 
-  private JobAttemptControl claimedAttempt() {
-    return new JobAttemptControl(
+  private Attempt claimedAttempt() {
+    return new Attempt(
         new UUID(0L, 42L), Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node-1");
   }
 
   @Test
   void tokensRequirePositiveClaimSequence() {
     assertTrue(newAttempt().token().isEmpty());
-    JobAttemptControl attempt = claimedAttempt();
+    Attempt attempt = claimedAttempt();
     assertEquals(Optional.of(new AttemptToken(attempt.jobId(), 7)), attempt.token());
     JobClaimStore store = mock(JobClaimStore.class);
     assertFalse(newAttempt().isCurrent(store));
@@ -114,7 +114,7 @@ class JobAttemptControlTest {
 
   @Test
   void currentReadTracksRunningWithoutStickingOnPaused() {
-    JobAttemptControl attempt = claimedAttempt();
+    Attempt attempt = claimedAttempt();
     JobClaimStore store = mock(JobClaimStore.class);
     when(store.currentClaim(attempt.jobId()))
         .thenReturn(
@@ -133,7 +133,7 @@ class JobAttemptControlTest {
     for (Optional<ClaimState> state :
         List.of(
             Optional.<ClaimState>empty(), Optional.of(new ClaimState(JobStatus.RUNNING, 8, 0)))) {
-      JobAttemptControl attempt = claimedAttempt();
+      Attempt attempt = claimedAttempt();
       JobClaimStore store = mock(JobClaimStore.class);
       when(store.currentClaim(attempt.jobId())).thenReturn(state);
       assertFalse(attempt.isCurrent(store));
@@ -145,7 +145,7 @@ class JobAttemptControlTest {
 
   @Test
   void storeErrorsPropagateWithoutSuperseding() {
-    JobAttemptControl attempt = claimedAttempt();
+    Attempt attempt = claimedAttempt();
     JobClaimStore store = mock(JobClaimStore.class);
     IllegalStateException failure = new IllegalStateException("store down");
     when(store.currentClaim(attempt.jobId()))
@@ -158,7 +158,7 @@ class JobAttemptControlTest {
 
   @Test
   void supersedingDuringReadWins() {
-    JobAttemptControl attempt = claimedAttempt();
+    Attempt attempt = claimedAttempt();
     JobClaimStore store = mock(JobClaimStore.class);
     when(store.currentClaim(attempt.jobId()))
         .thenAnswer(
@@ -171,22 +171,50 @@ class JobAttemptControlTest {
   }
 
   @Test
+  void revokeCanFinishWhileAClaimReadIsInFlight() throws Exception {
+    Attempt attempt = claimedAttempt();
+    JobClaimStore store = mock(JobClaimStore.class);
+    CountDownLatch reading = new CountDownLatch(1);
+    CountDownLatch finishRead = new CountDownLatch(1);
+    when(store.currentClaim(attempt.jobId()))
+        .thenAnswer(
+            invocation -> {
+              reading.countDown();
+              assertTrue(finishRead.await(5, TimeUnit.SECONDS));
+              return Optional.of(new ClaimState(JobStatus.RUNNING, 7, 0));
+            });
+    FutureTask<Boolean> read = new FutureTask<>(() -> attempt.isCurrent(store));
+    Thread reader = new Thread(read);
+    reader.start();
+    try {
+      assertTrue(reading.await(5, TimeUnit.SECONDS));
+      attempt.revoke();
+    } finally {
+      finishRead.countDown();
+      reader.join(5000);
+    }
+    assertFalse(reader.isAlive());
+    assertFalse(read.get());
+    assertTrue(attempt.isRevoked());
+  }
+
+  @Test
   void retainsClaimFenceAndNullableNode() {
-    JobAttemptControl attempt =
-        new JobAttemptControl(
+    Attempt attempt =
+        new Attempt(
             new UUID(0L, 42L), Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node-1");
     assertEquals(7L, attempt.claimSeq());
     assertEquals("node-1", attempt.nodeId());
-    JobAttemptControl withoutNode =
-        new JobAttemptControl(
+    Attempt withoutNode =
+        new Attempt(
             new UUID(0L, 42L), Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, null);
     assertNull(withoutNode.nodeId());
   }
 
   @Test
   void cancellationIdentitiesAreStableAndDistinct() {
-    JobAttemptControl first = newAttempt();
-    JobAttemptControl second = newAttempt();
+    Attempt first = newAttempt();
+    Attempt second = newAttempt();
     assertNotNull(first.cancellationIdentity());
     assertNotNull(second.cancellationIdentity());
     assertSame(first.cancellationIdentity(), first.cancellationIdentity());
@@ -195,7 +223,7 @@ class JobAttemptControlTest {
 
   @Test
   void workerCanHandTimeoutBackForWatchdogToClaim() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertFalse(attempt.isTimeoutHandedBack());
     assertFalse(attempt.handBackTimeoutToWatchdog());
     assertTrue(attempt.claimTimeoutForWorker());
@@ -213,7 +241,7 @@ class JobAttemptControlTest {
 
   @Test
   void watchdogCanClaimUnclaimedTimeoutAndExcludeWorker() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWatchdog());
     assertTrue(attempt.isRevoked());
     assertTrue(attempt.isSuperseded());
@@ -225,7 +253,7 @@ class JobAttemptControlTest {
 
   @Test
   void watchdogPassingWorkerPreventsHandBack() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWorker());
     assertFalse(attempt.claimTimeoutForWatchdog());
     assertFalse(attempt.isRevoked());
@@ -238,7 +266,7 @@ class JobAttemptControlTest {
 
   @Test
   void holdTimeoutForWorkerClaimsUnclaimedTimeout() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.holdTimeoutForWorker());
     assertFalse(attempt.claimTimeoutForWatchdog());
     assertFalse(attempt.isRevoked());
@@ -246,14 +274,14 @@ class JobAttemptControlTest {
 
   @Test
   void holdTimeoutForWorkerKeepsWorkerOwnership() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWorker());
     assertTrue(attempt.holdTimeoutForWorker());
   }
 
   @Test
   void holdTimeoutForWorkerKeepsOwnershipAfterWatchdogPassed() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWorker());
     assertFalse(attempt.claimTimeoutForWatchdog());
     assertTrue(attempt.holdTimeoutForWorker());
@@ -261,14 +289,14 @@ class JobAttemptControlTest {
 
   @Test
   void holdTimeoutForWorkerRejectsWatchdogOwnership() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWatchdog());
     assertFalse(attempt.holdTimeoutForWorker());
   }
 
   @Test
   void holdTimeoutForWorkerRejectsHandedBackTimeout() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWorker());
     assertTrue(attempt.handBackTimeoutToWatchdog());
     assertFalse(attempt.holdTimeoutForWorker());
@@ -277,7 +305,7 @@ class JobAttemptControlTest {
   @Test
   void requestUserCancel_setsUserAndGeneralCancelFlags() {
     // A user stop sets both the user flag and the general cancellation flag.
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     assertFalse(attempt.isUserCancelRequested());
     attempt.requestUserCancel();
     assertTrue(attempt.isUserCancelRequested());
@@ -287,7 +315,7 @@ class JobAttemptControlTest {
   @Test
   void requestCancellation_isNotAUserCancel() {
     // A timeout stop does not masquerade as a user cancellation.
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     attempt.requestCancellation();
     assertTrue(attempt.isCancellationRequested());
     assertFalse(attempt.isUserCancelRequested());
@@ -295,7 +323,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancellationBeforeStartPreventsBodyAndNeverInterrupts() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Future<?> future = mock(Future.class);
     when(future.cancel(false)).thenReturn(true, false);
     assertTrue(attempt.cancelExecution(future));
@@ -306,7 +334,7 @@ class JobAttemptControlTest {
 
   @Test
   void onlyRunningBodyCanBeInterrupted() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Future<?> future = mock(Future.class);
     when(future.cancel(true)).thenReturn(true);
     assertTrue(attempt.markBodyStarted());
@@ -320,7 +348,7 @@ class JobAttemptControlTest {
 
   @Test
   void finishedBodyCanStartAgainUntilCancelledBetweenBodies() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Future<?> future = mock(Future.class);
     assertTrue(attempt.markBodyStarted());
     attempt.markBodyFinished();
@@ -333,7 +361,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancellationAfterLastBodyPreventsAnyLaterStart() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Future<?> future = mock(Future.class);
     assertTrue(attempt.markBodyStarted());
     attempt.markBodyFinished();
@@ -346,7 +374,7 @@ class JobAttemptControlTest {
   @Test
   void racingCancellationCannotInterruptAfterGateCloses() throws Exception {
     for (int iteration = 0; iteration < 100; iteration++) {
-      JobAttemptControl attempt = newAttempt();
+      Attempt attempt = newAttempt();
       CountDownLatch bodyStarted = new CountDownLatch(1);
       CountDownLatch race = new CountDownLatch(1);
       CountDownLatch finished = new CountDownLatch(1);
@@ -409,7 +437,7 @@ class JobAttemptControlTest {
   void cancelFoundBeforeTheWorkerStarts_onlyReleasesTheHold() {
     // No body can start once the watchdog cancelled execution, so the hold can go at once. A
     // worker that still starts handles the cancel itself.
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -427,7 +455,7 @@ class JobAttemptControlTest {
   @Test
   void cancelFoundBeforeTheWorkerStarts_keepsTheHoldUntilExecutionIsCancelled() {
     // Without cancelExecution a worker could still start the body, so the hold must stay.
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -441,7 +469,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancelFoundAfterTheWorkerEnded_isFinishedOnceByTheWatchdog() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -458,7 +486,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancelFoundWhileTheWorkerRuns_isLeftToTheWorker() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -474,7 +502,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancelLeftToTheWorker_canBeClaimedByItsOwnCancelHandlingOnce() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     attempt.workerStarted();
     attempt.finishCancelFoundByTimeout();
 
@@ -485,7 +513,7 @@ class JobAttemptControlTest {
 
   @Test
   void cancelTheWorkerHandled_isNotFinishedAgain() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -501,7 +529,7 @@ class JobAttemptControlTest {
 
   @Test
   void failingRecordStillReleasesTheHold() {
-    JobAttemptControl attempt = newAttempt();
+    Attempt attempt = newAttempt();
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(
         () -> {
@@ -519,7 +547,7 @@ class JobAttemptControlTest {
   @Test
   void workerAndWatchdogRacingOverACancel_finishItExactlyOnce() throws Exception {
     for (int iteration = 0; iteration < 500; iteration++) {
-      JobAttemptControl attempt = newAttempt();
+      Attempt attempt = newAttempt();
       AtomicInteger finishes = new AtomicInteger();
       attempt.attachCancelFinish(finishes::incrementAndGet, () -> {});
       attempt.workerStarted();

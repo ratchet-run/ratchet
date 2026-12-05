@@ -130,7 +130,7 @@ class JobTaskTransactionalTest {
   private final AtomicReference<Throwable> supplierFailure = new AtomicReference<>();
   private JobEntity job;
   private JobExecutionEntity execution;
-  private JobAttemptControl attempt;
+  private Attempt attempt;
   private JobTask task;
   private final JobTimeoutHandler timeoutHandler = mock(JobTimeoutHandler.class);
 
@@ -161,7 +161,7 @@ class JobTaskTransactionalTest {
     job.setMaxRetries(3);
     job.setPayload(payload("transactionalBody", "()Ljava/lang/Object;"));
     execution = JobExecutionEntity.start(job.getId(), 1, "node");
-    attempt = new JobAttemptControl(job.getId(), NOW.plusSeconds(30), 30, NOW, 0, 7L, "node");
+    attempt = new Attempt(job.getId(), NOW.plusSeconds(30), 30, NOW, 0, 7L, "node");
     task =
         new JobTask(
             store,
@@ -247,7 +247,7 @@ class JobTaskTransactionalTest {
             null,
             null,
             7L));
-    attempt = new JobAttemptControl(job.getId(), NOW.plusSeconds(30), 30, NOW, 2, 7L, "node");
+    attempt = new Attempt(job.getId(), NOW.plusSeconds(30), 30, NOW, 2, 7L, "node");
     task.attach(attempt);
   }
 

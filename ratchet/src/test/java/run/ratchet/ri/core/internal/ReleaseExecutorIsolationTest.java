@@ -244,7 +244,7 @@ class ReleaseExecutorIsolationTest {
                 null,
                 500);
         for (int i = 0; i < 3; i++) {
-          JobAttemptControl attempt =
+          Attempt attempt =
               timeouts.newAttempt(UUID.randomUUID(), 1, Instant.now(), 0, 1L, "isolation");
           // A running body makes the watchdog interrupt the worker.
           assertTrue(attempt.markBodyStarted());

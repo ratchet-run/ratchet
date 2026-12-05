@@ -114,6 +114,7 @@ import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.tck.api.ManualScheduler;
 
 @ExtendWith(MockitoExtension.class)
 class JobTimeoutHandlerTest {
@@ -175,7 +176,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void handedBackTimeoutKeepsHardTaskWhenHandlesAreCancelled() {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     assertTrue(attempt.handBackTimeoutToWatchdog());
     ScheduledFuture<?> soft = mock(ScheduledFuture.class);
@@ -191,7 +192,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void workerOwnedTimeoutCancelsAllHandles() {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     ScheduledFuture<?> soft = mock(ScheduledFuture.class);
     ScheduledFuture<?> request = mock(ScheduledFuture.class);
@@ -213,7 +214,7 @@ class JobTimeoutHandlerTest {
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(3), eq(7L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
 
     hardTaskAfterHandlesCancel(attempt, true).run();
 
@@ -231,7 +232,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 2)).thenReturn(3);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(), eq(3), eq(7L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
 
     hardTaskAfterHandlesCancel(attempt, true).run();
 
@@ -241,7 +242,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void cancelledTimeoutWithoutHandbackDoesNotFire() {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 7L, "node-1");
 
     hardTaskAfterHandlesCancel(attempt, false).run();
 
@@ -252,7 +253,7 @@ class JobTimeoutHandlerTest {
         .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
   }
 
-  private Runnable hardTaskAfterHandlesCancel(JobAttemptControl attempt, boolean handBack) {
+  private Runnable hardTaskAfterHandlesCancel(Attempt attempt, boolean handBack) {
     // Advance scheduled tasks explicitly; FutureTask preserves cancellation before the deadline.
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     List<FutureTask<Void>> tasks = new ArrayList<>();
@@ -569,7 +570,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 0L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(0L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.markBodyStarted());
     assertTrue(attempt.claimTimeoutForWorker());
     assertTrue(attempt.handBackTimeoutToWatchdog());
@@ -598,7 +599,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 0L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(0L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.markBodyStarted());
     assertTrue(attempt.claimTimeoutForWorker());
     assertTrue(attempt.handBackTimeoutToWatchdog());
@@ -622,7 +623,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void completedWorkerOwnedTimeoutDoesNotTransition() throws Exception {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     Future<?> future = mock(Future.class);
     when(future.isDone()).thenReturn(true);
@@ -636,7 +637,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void runningWorkerOwnedTimeoutRecordsThatWatchdogPassed() throws Exception {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     Future<?> future = mock(Future.class);
 
@@ -663,7 +664,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 0L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(0L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.markBodyStarted());
     Runnable hook = mock(Runnable.class);
     doAnswer(
@@ -688,18 +689,15 @@ class JobTimeoutHandlerTest {
         .scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(0L));
   }
 
-  private void invokeHardTimeout(JobAttemptControl attempt, Future<?> future) throws Exception {
+  private void invokeHardTimeout(Attempt attempt, Future<?> future) throws Exception {
     invokeHardTimeout(attempt, future, null);
   }
 
-  private void invokeHardTimeout(
-      JobAttemptControl attempt, Future<?> future, OutcomeWriteRetries retries) throws Exception {
+  private void invokeHardTimeout(Attempt attempt, Future<?> future, OutcomeWriteRetries retries)
+      throws Exception {
     Method method =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById",
-            JobAttemptControl.class,
-            Future.class,
-            OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
     method.setAccessible(true);
     method.invoke(handler, attempt, future, retries);
   }
@@ -717,7 +715,7 @@ class JobTimeoutHandlerTest {
     CountDownLatch entered = new CountDownLatch(1);
     CountDownLatch complete = new CountDownLatch(1);
     Thread caller = Thread.currentThread();
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     assertTrue(attempt.markBodyStarted());
     if (handedBack) {
       assertTrue(attempt.claimTimeoutForWorker());
@@ -792,6 +790,54 @@ class JobTimeoutHandlerTest {
     }
   }
 
+  @Test
+  void overlappingClaimsShareTheWatchdogMarkerAndRevokeIndependently() {
+    var timers = new ManualScheduler(Instant.EPOCH);
+    var firstWrites = new ManualScheduler(Instant.EPOCH);
+    var secondWrites = new ManualScheduler(Instant.EPOCH);
+    Attempt first = handler.newAttempt(JOB_ID, 10, Instant.EPOCH, 0, 7, "node-1");
+    Attempt second = handler.newAttempt(JOB_ID, 20, Instant.EPOCH, 0, 8, "node-1");
+    var firstHandles =
+        handler.scheduleTimeoutMonitoring(
+            first,
+            mock(Future.class),
+            timers,
+            Instant.EPOCH,
+            new OutcomeWriteRetries(1, () -> firstWrites, null));
+    var secondHandles =
+        handler.scheduleTimeoutMonitoring(
+            second,
+            mock(Future.class),
+            timers,
+            Instant.EPOCH,
+            new OutcomeWriteRetries(1, () -> secondWrites, null));
+    List<Boolean> markerAtStoreRead = new ArrayList<>();
+    when(jobCrudStore.findById(JOB_ID))
+        .thenAnswer(
+            call -> {
+              markerAtStoreRead.add(handler.isWatchdogCancelled(JOB_ID));
+              return Optional.empty();
+            });
+
+    timers.advance(Duration.ofSeconds(10));
+    assertTrue(handler.isWatchdogCancelled(second.jobId()));
+    assertTrue(first.isRevoked());
+    assertFalse(second.isRevoked());
+    firstHandles.cancel();
+    assertEquals(List.of(second), handler.localAttemptsStartedBefore(Instant.MAX));
+
+    timers.advance(Duration.ofSeconds(10));
+    assertTrue(second.isRevoked());
+    assertTrue(handler.isWatchdogCancelled(JOB_ID));
+    firstWrites.advance(Duration.ZERO);
+    // Either watchdog's first transition clears the one marker for the UUID.
+    assertFalse(handler.isWatchdogCancelled(JOB_ID));
+    secondWrites.advance(Duration.ZERO);
+    assertEquals(List.of(true, false), markerAtStoreRead);
+    secondHandles.cancel();
+    assertTrue(handler.localAttemptsStartedBefore(Instant.MAX).isEmpty());
+  }
+
   private static void awaitTimeoutLatch(CountDownLatch latch) {
     try {
       assertTrue(latch.await(5, TimeUnit.SECONDS));
@@ -811,7 +857,7 @@ class JobTimeoutHandlerTest {
           if (closedSupplier) throw new ExecutorProviderClosedException("closed");
           return releases;
         };
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     Runnable flush = mock(Runnable.class);
     attempt.attachStateFlush(flush);
     Logger logger = Logger.getLogger(JobTimeoutHandler.class.getName());
@@ -856,7 +902,7 @@ class JobTimeoutHandlerTest {
   @Test
   void unavailableReleaseExecutorRunsHardTimeoutInline() throws Exception {
     Thread caller = Thread.currentThread();
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     attempt.attachStateFlush(() -> assertSame(caller, Thread.currentThread()));
     when(jobCrudStore.findById(JOB_ID))
         .thenAnswer(
@@ -881,7 +927,7 @@ class JobTimeoutHandlerTest {
   @Test
   void graceSchedulesRequestBeforeHardTimeoutWithoutInterrupting() {
     handler = handlerWithGrace(3L);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.markBodyStarted());
     Future<?> future = mock(Future.class);
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
@@ -900,7 +946,7 @@ class JobTimeoutHandlerTest {
   @Test
   void zeroGraceSetsFlagBeforeInterruptAndSchedulesNoEarlyRequest() {
     handler = handlerWithGrace(0L);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.markBodyStarted());
     Future<?> future = mock(Future.class);
     AtomicBoolean flagAtInterrupt = new AtomicBoolean();
@@ -925,7 +971,7 @@ class JobTimeoutHandlerTest {
   void graceAtOrAboveTimeoutDoesNotScheduleEarlyRequest() {
     for (long grace : List.of(10L, 11L)) {
       handler = handlerWithGrace(grace);
-      JobAttemptControl attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
+      Attempt attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
       ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
       assertNull(
           handler
@@ -939,8 +985,8 @@ class JobTimeoutHandlerTest {
   @Test
   void attemptsHaveIndependentFlagsAndEffectiveDeadlines() {
     Instant start = Instant.parse("2026-10-01T12:00:00Z");
-    JobAttemptControl first = handler.newAttempt(JOB_ID, 10, start, 0, 0L, "node-1");
-    JobAttemptControl retry = handler.newAttempt(JOB_ID, 10, start, 0, 0L, "node-1");
+    Attempt first = handler.newAttempt(JOB_ID, 10, start, 0, 0L, "node-1");
+    Attempt retry = handler.newAttempt(JOB_ID, 10, start, 0, 0L, "node-1");
     first.requestCancellation();
     assertTrue(first.isCancellationRequested());
     assertFalse(retry.isCancellationRequested());
@@ -953,7 +999,7 @@ class JobTimeoutHandlerTest {
 
   @Test
   void workerClaimPreventsHardInterruptAndTransition() {
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 10, Instant.now(), 0, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     Future<?> future = mock(Future.class);
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
@@ -974,7 +1020,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(1);
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(1), eq(7L)))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     attempt.requestCancellation();
     assertTrue(attempt.claimTimeoutForWorker());
     handler.processCooperativeTimeout(attempt);
@@ -989,7 +1035,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
 
     hardTaskAfterHandlesCancel(attempt, true).run();
 
@@ -1006,7 +1052,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     attempt.requestCancellation();
     assertTrue(attempt.claimTimeoutForWorker());
 
@@ -1027,7 +1073,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3);
     job.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     attempt.requestCancellation();
     assertTrue(attempt.claimTimeoutForWorker());
 
@@ -1055,7 +1101,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(3), eq(0L)))
         .thenThrow(new IllegalStateException("retry store down"))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
 
     assertThrows(IllegalStateException.class, () -> handler.processCooperativeTimeout(attempt));
     handler.processCooperativeTimeout(attempt);
@@ -1081,7 +1127,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.scheduleJobRetry(eq(JOB_ID), anyString(), any(Instant.class), eq(3), eq(0L)))
         .thenThrow(new IllegalStateException("retry store down"))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
     assertTrue(attempt.claimTimeoutForWorker());
     assertThrows(IllegalStateException.class, () -> handler.processCooperativeTimeout(attempt));
     assertTrue(attempt.handBackTimeoutToWatchdog());
@@ -1106,7 +1152,7 @@ class JobTimeoutHandlerTest {
             any(), eq(JobStatus.RUNNING), eq(false), any(), any()))
         .thenThrow(new IllegalStateException("completion store down"))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 2, 0L, "node-1");
 
     assertThrows(IllegalStateException.class, () -> handler.processCooperativeTimeout(attempt));
     handler.processCooperativeTimeout(attempt);
@@ -1129,7 +1175,7 @@ class JobTimeoutHandlerTest {
             any(), eq(JobStatus.RUNNING), eq(false), any(), any()))
         .thenThrow(new IllegalStateException("completion store down"))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 3, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 3, 0L, "node-1");
 
     assertThrows(IllegalStateException.class, () -> handler.processCooperativeTimeout(attempt));
     handler.processCooperativeTimeout(attempt);
@@ -1185,7 +1231,7 @@ class JobTimeoutHandlerTest {
             signalStore,
             metricsCollector,
             500);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 0, Instant.EPOCH, 2, 0L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 0, Instant.EPOCH, 2, 0L, "node-1");
     assertEquals(Instant.EPOCH.plusSeconds(Integer.MAX_VALUE), attempt.deadline());
     assertEquals(2, attempt.baselineAttempts());
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
@@ -1315,7 +1361,7 @@ class JobTimeoutHandlerTest {
     when(payloadInvoker.materializeArguments(any(JobPayload.class), eq(payloadSerializer)))
         .thenAnswer(invocation -> invocation.getArgument(0));
     JobTimeoutHandler callbackHandler = callbackHandler();
-    JobAttemptControl attempt =
+    Attempt attempt =
         callbackHandler.newAttempt(JOB_ID, (int) TIMEOUT_SEC, Instant.now(), 0, 0L, "node-1");
     try {
       JobMdcContext.bindJobContext(JOB_ID, Map.of());
@@ -1629,7 +1675,7 @@ class JobTimeoutHandlerTest {
               pending.add(invocation.getArgument(0));
               return null;
             });
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -1687,7 +1733,7 @@ class JobTimeoutHandlerTest {
               pending.add(invocation.getArgument(0));
               return null;
             });
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -1744,7 +1790,7 @@ class JobTimeoutHandlerTest {
               delays.add(TimeUnit.NANOSECONDS.toMillis(invocation.getArgument(1)));
               return null;
             });
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     handler.scheduleTimeoutMonitoring(
         attempt,
         mock(Future.class),
@@ -1775,7 +1821,7 @@ class JobTimeoutHandlerTest {
   void fourArgumentTimeoutMonitoringTriesOnceWithoutThrowingFromTask() {
     when(jobCrudStore.findById(JOB_ID)).thenThrow(new IllegalStateException("store down"));
     ScheduledExecutorService timers = mock(ScheduledExecutorService.class);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
     handler.scheduleTimeoutMonitoring(attempt, mock(Future.class), timers, Instant.EPOCH);
     ArgumentCaptor<Runnable> tasks = ArgumentCaptor.forClass(Runnable.class);
     verify(timers, times(2)).schedule(tasks.capture(), anyLong(), eq(TimeUnit.SECONDS));
@@ -2007,8 +2053,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3, 8L);
     job.setPickedBy("current-node");
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt =
-        handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, staleClaim, "old-node");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, staleClaim, "old-node");
 
     hardTaskAfterHandlesCancel(attempt, true).run();
 
@@ -2036,7 +2081,7 @@ class JobTimeoutHandlerTest {
     when(lifecycleFacade.completeTimeoutFailure(
             eq(job), eq(JobStatus.RUNNING), eq(false), any(TimeoutException.class), any()))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
 
     hardTaskAfterHandlesCancel(attempt, true).run();
 
@@ -2061,7 +2106,7 @@ class JobTimeoutHandlerTest {
     handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
     JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
 
     var failure =
         assertThrows(
@@ -2082,7 +2127,7 @@ class JobTimeoutHandlerTest {
     RetryPolicy policy = mock(RetryPolicy.class);
     handler = timeoutHandlerWithPolicy(policy, Instant.EPOCH);
     when(jobCrudStore.findById(JOB_ID)).thenThrow(storeFailure);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
 
     var failure =
         assertThrows(
@@ -2115,7 +2160,7 @@ class JobTimeoutHandlerTest {
             any()))
         .thenThrow(new RatchetTransientStoreException("completion unavailable"))
         .thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
 
     assertThrows(
         RatchetTransientStoreException.class, () -> handler.processCooperativeTimeout(attempt));
@@ -2846,7 +2891,7 @@ class JobTimeoutHandlerTest {
     canceled.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(canceled));
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(false);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2864,7 +2909,7 @@ class JobTimeoutHandlerTest {
     canceled.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(canceled));
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(exact);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2882,7 +2927,7 @@ class JobTimeoutHandlerTest {
     job.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(true);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2904,7 +2949,7 @@ class JobTimeoutHandlerTest {
     job.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(true);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2922,7 +2967,7 @@ class JobTimeoutHandlerTest {
     job.setStatus(JobStatus.CANCELED);
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(true);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2938,7 +2983,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3);
     job.setStatus(JobStatus.PENDING);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2964,7 +3009,7 @@ class JobTimeoutHandlerTest {
     // after its transaction, and finishes the cancel only if one beat the write.
     missTimeoutWrite(write);
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(finished);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -2982,7 +3027,7 @@ class JobTimeoutHandlerTest {
     // The re-read finds the cancel, but the worker still runs, so it finishes the cancel itself.
     missTimeoutWrite("increment");
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L)).thenReturn(true);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable record = mock(Runnable.class);
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(record, release);
@@ -3000,7 +3045,7 @@ class JobTimeoutHandlerTest {
     JobEntity job = jobWithMaxRetries(3, 7L);
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobRetryStore.incrementRetryAttempt(JOB_ID, 7L, 0)).thenReturn(-1);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(() -> {}, release);
     attempt.requestCancellation();
@@ -3024,7 +3069,7 @@ class JobTimeoutHandlerTest {
               interruptedDuring.add(Thread.currentThread().isInterrupted());
               return true;
             });
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     attempt.attachCancelFinish(
         () -> interruptedDuring.add(Thread.currentThread().isInterrupted()),
         () -> interruptedDuring.add(Thread.currentThread().isInterrupted()));
@@ -3046,7 +3091,7 @@ class JobTimeoutHandlerTest {
     missTimeoutWrite("increment");
     when(jobCrudStore.wasCanceledUnderClaim(JOB_ID, 7L))
         .thenThrow(new IllegalStateException("store down"));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.now(), 0, 7L, "node-1");
     Runnable release = mock(Runnable.class);
     attempt.attachCancelFinish(() -> {}, release);
     attempt.workerStarted();
@@ -3254,7 +3299,7 @@ class JobTimeoutHandlerTest {
     var future = mock(Future.class);
     var hard = ArgumentCaptor.forClass(Runnable.class);
     Instant start = Instant.now();
-    JobAttemptControl attempt =
+    Attempt attempt =
         handler.newAttempt(
             claimed.getId(),
             claimed.getTimeoutSec(),
@@ -3304,13 +3349,13 @@ class JobTimeoutHandlerTest {
   void scheduledAttempt_receivesUserCancelUntilHandlesCancelled() {
     // Only registered attempts receive user cancellation, until their handles are cancelled.
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
     var handles =
         handler.scheduleTimeoutMonitoring(attempt, mock(Future.class), scheduler, Instant.EPOCH);
     assertTrue(handler.requestUserCancel(JOB_ID));
     assertTrue(attempt.isUserCancelRequested());
     handles.cancel();
-    JobAttemptControl unscheduled = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 8, "node-1");
+    Attempt unscheduled = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 8, "node-1");
     assertFalse(handler.requestUserCancel(JOB_ID));
     assertFalse(unscheduled.isUserCancelRequested());
   }
@@ -3319,11 +3364,10 @@ class JobTimeoutHandlerTest {
   void requestUserCancel_reachesEveryLocalAttemptOfTheJob() {
     // Cancellation reaches overlapping attempts of one job without touching another job.
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
-    JobAttemptControl first = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
-    JobAttemptControl second = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 8, "node-1");
-    JobAttemptControl other =
-        handler.newAttempt(UUID.randomUUID(), 30, Instant.EPOCH, 0, 9, "node-1");
-    for (JobAttemptControl attempt : List.of(first, second, other)) {
+    Attempt first = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
+    Attempt second = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 8, "node-1");
+    Attempt other = handler.newAttempt(UUID.randomUUID(), 30, Instant.EPOCH, 0, 9, "node-1");
+    for (Attempt attempt : List.of(first, second, other)) {
       handler.scheduleTimeoutMonitoring(attempt, mock(Future.class), scheduler, Instant.EPOCH);
     }
     assertTrue(handler.requestUserCancel(JOB_ID));
@@ -3337,12 +3381,11 @@ class JobTimeoutHandlerTest {
     // Only older attempts without a prior user stop appear in the polling snapshot.
     Instant cutoff = Instant.EPOCH.plusSeconds(10);
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
-    JobAttemptControl old = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
-    JobAttemptControl canceled =
-        handler.newAttempt(UUID.randomUUID(), 30, Instant.EPOCH, 0, 8, "node-1");
-    JobAttemptControl recent =
+    Attempt old = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
+    Attempt canceled = handler.newAttempt(UUID.randomUUID(), 30, Instant.EPOCH, 0, 8, "node-1");
+    Attempt recent =
         handler.newAttempt(UUID.randomUUID(), 30, cutoff.plusSeconds(1), 0, 9, "node-1");
-    for (JobAttemptControl attempt : List.of(old, canceled, recent)) {
+    for (Attempt attempt : List.of(old, canceled, recent)) {
       handler.scheduleTimeoutMonitoring(
           attempt, mock(Future.class), scheduler, attempt.executionStartTime());
     }
@@ -3359,7 +3402,7 @@ class JobTimeoutHandlerTest {
         .doThrow(new IllegalStateException("rejected"))
         .when(scheduler)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.SECONDS));
-    JobAttemptControl attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7, "node-1");
     assertThrows(
         IllegalStateException.class,
         () ->

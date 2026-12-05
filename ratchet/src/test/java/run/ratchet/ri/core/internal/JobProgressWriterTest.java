@@ -44,8 +44,7 @@ import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 class JobProgressWriterTest {
   private final UUID id = UUID.randomUUID();
   private final Instant now = Instant.parse("2026-11-06T12:00:00Z");
-  private final JobAttemptControl attempt =
-      new JobAttemptControl(id, now.plusSeconds(30), 30, now, 0, 7L, "node");
+  private final Attempt attempt = new Attempt(id, now.plusSeconds(30), 30, now, 0, 7L, "node");
   private final JobStateStore store = mock(JobStateStore.class);
   private final JobStateFlusher flusher = mock(JobStateFlusher.class);
   private final JsonbTestPayloadSerializer serializer = new JsonbTestPayloadSerializer();

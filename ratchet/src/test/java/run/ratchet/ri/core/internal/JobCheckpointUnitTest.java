@@ -54,8 +54,8 @@ class JobCheckpointUnitTest {
   private final AfterCommitRegistrar registrar = mock(AfterCommitRegistrar.class);
   private final PayloadSerializer serializer = mock(PayloadSerializer.class);
   private final JobStateFlusher flusher = mock(JobStateFlusher.class);
-  private final JobAttemptControl attempt =
-      new JobAttemptControl(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7, "node");
+  private final Attempt attempt =
+      new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7, "node");
   private final List<String> events = Collections.synchronizedList(new ArrayList<>());
   private final Carrier carrier = new Carrier();
   private final List<Runnable> commits = new ArrayList<>();

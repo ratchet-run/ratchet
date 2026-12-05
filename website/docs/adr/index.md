@@ -6,4 +6,5 @@ later decision supersedes an earlier one rather than editing it in place.
 
 | # | Title | Status |
 |---|---|---|
-| [0001](./0001-payload-encryption-threat-model) | Payload encryption: threat model and protected-surface scope | Proposed |
+| [0001](./0001-payload-encryption-threat-model.md) | Payload encryption: threat model and protected-surface scope | Proposed |
+| [0002](./0002-attempt-outcomes.md) | Ownership of an attempt's outcome | Accepted |

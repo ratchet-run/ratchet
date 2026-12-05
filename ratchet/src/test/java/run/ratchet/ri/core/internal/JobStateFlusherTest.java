@@ -443,7 +443,7 @@ class JobStateFlusherTest {
     JobProgressWriter progress =
         new JobProgressWriter(
             id,
-            new JobAttemptControl(id, start.plusSeconds(30), 30, start, 0, 7L, "node"),
+            new Attempt(id, start.plusSeconds(30), 30, start, 0, 7L, "node"),
             store,
             new JsonbTestPayloadSerializer(),
             flusher,
@@ -478,7 +478,7 @@ class JobStateFlusherTest {
     JobProgressWriter progress =
         new JobProgressWriter(
             id,
-            new JobAttemptControl(id, start.plusSeconds(30), 30, start, 0, 7L, "node"),
+            new Attempt(id, start.plusSeconds(30), 30, start, 0, 7L, "node"),
             store,
             new JsonbTestPayloadSerializer(),
             flusher,
@@ -725,8 +725,8 @@ class JobStateFlusherTest {
     when(store.getState(id, JobCheckpointWriter.NAMESPACE)).thenReturn(Optional.empty());
     when(store.initState(eq(id), anyString(), anyString(), eq(7L)))
         .thenReturn(StateWriteResult.UPDATED);
-    JobAttemptControl attempt =
-        new JobAttemptControl(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node");
+    Attempt attempt =
+        new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node");
     JobCheckpointWriter writer =
         new JobCheckpointWriter(
             id, attempt, store, registrar, new JsonbTestPayloadSerializer(), flusher);

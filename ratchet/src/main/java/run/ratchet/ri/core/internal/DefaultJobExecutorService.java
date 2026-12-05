@@ -407,7 +407,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
     Runnable release = permitRelease(jobType, poolName, handlesRef);
     try {
-      JobAttemptControl attempt =
+      Attempt attempt =
           timeoutHandler.newAttempt(
               job.getId(),
               job.getTimeoutSec(),
@@ -440,7 +440,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
     Runnable release = permitRelease(jobType, poolName, handlesRef);
     try {
-      JobAttemptControl attempt =
+      Attempt attempt =
           timeoutHandler.newAttempt(
               claim.id(),
               claim.timeoutSec(),
@@ -486,7 +486,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   private ExecutionResult execute(
       UUID jobId,
-      JobAttemptControl attempt,
+      Attempt attempt,
       Instant executionStartTime,
       Callable<Void> callable,
       AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef,
@@ -647,7 +647,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   }
 
   private JobTimeoutHandler.TimeoutHandles scheduleWatchdog(
-      UUID jobId, JobAttemptControl attempt, Future<?> fut, Instant executionStartTime) {
+      UUID jobId, Attempt attempt, Future<?> fut, Instant executionStartTime) {
     try {
       return timeoutHandler.scheduleTimeoutMonitoring(
           attempt,
@@ -664,7 +664,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   private TrackingFutureTask prepareTask(
       Callable<Void> callable,
       Runnable release,
-      @Nullable JobAttemptControl attempt,
+      @Nullable Attempt attempt,
       AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef) {
     TrackingFutureTask task = new TrackingFutureTask(callable, release, attempt, handlesRef);
     synchronized (submissionLock) {
@@ -710,12 +710,12 @@ public class DefaultJobExecutorService implements JobExecutorService {
     private final CountDownLatch runnerExited = new CountDownLatch(1);
     private final Runnable release;
     private final AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef;
-    private final @Nullable JobAttemptControl attempt;
+    private final @Nullable Attempt attempt;
 
     private TrackingFutureTask(
         Callable<Void> callable,
         Runnable release,
-        @Nullable JobAttemptControl attempt,
+        @Nullable Attempt attempt,
         AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef) {
       super(callable);
       this.handlesRef = handlesRef;

@@ -23,9 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -81,7 +79,7 @@ public class JobTimeoutHandler {
   private final SignalStore signalStore;
   private final MetricsCollector metricsCollector;
   private final int softTimeoutPercent;
-  private final long defaultTimeoutSeconds;
+  private final Attempts attempts;
   private final Clock clock;
   private final int signalTimeoutBatchSize;
   private final long cancellationGraceSeconds;
@@ -92,19 +90,6 @@ public class JobTimeoutHandler {
   // Runs onFailure after a terminal timeout commits: on the hard-timeout watchdog's thread, or on
   // the thread running the signal-timeout scan.
   private final LifecycleCallbackInvoker callbackInvoker;
-
-  /**
-   * Job ids the hard-timeout watchdog has cancelled and is about to retry/finalize itself. The
-   * watchdog records the id before it interrupts the worker, so when {@link JobTask} handles the
-   * resulting failure, the worker can see the timeout is watchdog-owned and skip its own attempt
-   * increment. Without this, both the watchdog and the interrupted worker increment while the row
-   * is still RUNNING and a single timeout burns two attempts.
-   */
-  private final Set<UUID> watchdogCancelledJobIds = ConcurrentHashMap.newKeySet();
-
-  /** Attempts running on this node, by job id, so a user cancel can reach them. */
-  private final ConcurrentHashMap<UUID, Set<JobAttemptControl>> localAttempts =
-      new ConcurrentHashMap<>();
 
   protected JobTimeoutHandler() {
     this.durableEventsEnabled = false;
@@ -118,7 +103,7 @@ public class JobTimeoutHandler {
     this.signalStore = null;
     this.metricsCollector = null;
     this.softTimeoutPercent = 0;
-    this.defaultTimeoutSeconds = 0;
+    this.attempts = new Attempts(0);
     this.clock = null;
     this.signalTimeoutBatchSize = 0;
     this.cancellationGraceSeconds = 0L;
@@ -303,7 +288,7 @@ public class JobTimeoutHandler {
     this.jobBatchStatusStore = jobBatchStatusStore;
     this.lifecycleFacade = lifecycleFacade;
     this.softTimeoutPercent = softTimeoutPercent;
-    this.defaultTimeoutSeconds = defaultTimeoutSeconds;
+    this.attempts = new Attempts(defaultTimeoutSeconds);
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
     this.eventPublisher = eventPublisher;
     this.signalStore = signalStore;
@@ -318,69 +303,27 @@ public class JobTimeoutHandler {
   }
 
   public boolean requestUserCancel(UUID jobId) {
-    Set<JobAttemptControl> attempts = localAttempts.get(jobId);
-    if (attempts == null || attempts.isEmpty()) return false;
-    attempts.forEach(JobAttemptControl::requestUserCancel);
-    return true;
+    return attempts.requestUserCancel(jobId);
   }
 
   /** Returns local attempts that started before the cutoff and have no user cancel yet. */
-  public List<JobAttemptControl> localAttemptsStartedBefore(Instant cutoff) {
-    List<JobAttemptControl> result = new ArrayList<>();
-    for (Set<JobAttemptControl> attempts : localAttempts.values()) {
-      for (JobAttemptControl attempt : attempts) {
-        if (attempt.executionStartTime().isBefore(cutoff) && !attempt.isUserCancelRequested()) {
-          result.add(attempt);
-        }
-      }
-    }
-    return result;
+  public List<Attempt> localAttemptsStartedBefore(Instant cutoff) {
+    return attempts.localAttemptsStartedBefore(cutoff);
   }
 
-  private void trackAttempt(JobAttemptControl attempt) {
-    localAttempts.compute(
-        attempt.jobId(),
-        (id, attempts) -> {
-          Set<JobAttemptControl> tracked =
-              attempts != null ? attempts : ConcurrentHashMap.newKeySet();
-          tracked.add(attempt);
-          return tracked;
-        });
-  }
-
-  private void untrackAttempt(JobAttemptControl attempt) {
-    localAttempts.computeIfPresent(
-        attempt.jobId(),
-        (id, attempts) -> {
-          attempts.remove(attempt);
-          return attempts.isEmpty() ? null : attempts;
-        });
-  }
-
-  private long effectiveTimeoutSeconds(int jobTimeoutSec) {
-    return jobTimeoutSec > 0 ? jobTimeoutSec : defaultTimeoutSeconds;
-  }
-
-  public JobAttemptControl newAttempt(
+  public Attempt newAttempt(
       UUID jobId,
       int jobTimeoutSec,
       Instant executionStartTime,
       int baselineAttempts,
       long claimSeq,
       @Nullable String nodeId) {
-    long timeoutSec = effectiveTimeoutSeconds(jobTimeoutSec);
-    return new JobAttemptControl(
-        jobId,
-        executionStartTime.plusSeconds(timeoutSec),
-        timeoutSec,
-        executionStartTime,
-        baselineAttempts,
-        claimSeq,
-        nodeId);
+    return attempts.open(
+        jobId, jobTimeoutSec, executionStartTime, baselineAttempts, claimSeq, nodeId);
   }
 
   public TimeoutHandles scheduleTimeoutMonitoring(
-      JobAttemptControl attempt,
+      Attempt attempt,
       Future<?> future,
       ScheduledExecutorService scheduler,
       Instant executionStartTime) {
@@ -388,7 +331,7 @@ public class JobTimeoutHandler {
   }
 
   public TimeoutHandles scheduleTimeoutMonitoring(
-      JobAttemptControl attempt,
+      Attempt attempt,
       Future<?> future,
       ScheduledExecutorService scheduler,
       Instant executionStartTime,
@@ -422,9 +365,9 @@ public class JobTimeoutHandler {
       ScheduledFuture<?> hard =
           scheduler.schedule(
               () -> handleHardTimeoutById(attempt, future, retries), timeoutSec, TimeUnit.SECONDS);
-      trackAttempt(attempt);
+      attempts.track(attempt);
       return new TimeoutHandles(
-          soft, cancellationRequest, hard, attempt, () -> untrackAttempt(attempt));
+          soft, cancellationRequest, hard, attempt, () -> attempts.untrack(attempt));
     } catch (RuntimeException | Error failure) {
       soft.cancel(false);
       if (cancellationRequest != null) cancellationRequest.cancel(false);
@@ -432,7 +375,7 @@ public class JobTimeoutHandler {
     }
   }
 
-  void processCooperativeTimeout(JobAttemptControl attempt) {
+  void processCooperativeTimeout(Attempt attempt) {
     Duration elapsed = Duration.between(attempt.executionStartTime(), effective().instant());
     log.warnf(
         "Job %s stopped cooperatively after a cancellation request; handling as a timeout",
@@ -520,7 +463,7 @@ public class JobTimeoutHandler {
       boolean workerContextBound,
       long expectedClaimSeq,
       @Nullable String nodeId,
-      @Nullable JobAttemptControl attempt) {
+      @Nullable Attempt attempt) {
     Duration observedElapsedTime = elapsedTime.isNegative() ? Duration.ZERO : elapsedTime;
     TimeoutException timeoutEx = hardTimeoutException(timeoutSec);
     // The interrupted worker cannot also run onFailure: it defers to the watchdog marker, gets
@@ -605,7 +548,7 @@ public class JobTimeoutHandler {
       @Nullable Integer baselineAttempts,
       long expectedClaimSeq,
       @Nullable String nodeId,
-      @Nullable JobAttemptControl attempt,
+      @Nullable Attempt attempt,
       AtomicReference<TimeoutMiss> miss,
       Consumer<JobEntity> prepared) {
     String sanitizedError = sanitizeTimeoutError(timeoutEx);
@@ -727,8 +670,7 @@ public class JobTimeoutHandler {
    * cleared for the store calls, since some drivers close the connection of an interrupted thread.
    * A failed cancel lookup must reach the outcome retry drain.
    */
-  private void finishCanceledAttempt(
-      @Nullable JobAttemptControl attempt, @Nullable TimeoutMiss miss) {
+  private void finishCanceledAttempt(@Nullable Attempt attempt, @Nullable TimeoutMiss miss) {
     if (attempt == null || miss == null) return;
     boolean interrupted = Thread.interrupted();
     try {
@@ -743,7 +685,7 @@ public class JobTimeoutHandler {
   }
 
   private void warnRejectedOwnerWrite(
-      UUID jobId, long claimSeq, String nodeId, @Nullable JobAttemptControl attempt) {
+      UUID jobId, long claimSeq, String nodeId, @Nullable Attempt attempt) {
     if (attempt != null) {
       attempt.markSuperseded();
     }
@@ -840,7 +782,8 @@ public class JobTimeoutHandler {
       RetryParentLock parentLock = lockRetryParent(job);
       if (parentLock == RetryParentLock.CONTENDED) {
         log.debugf(
-            "Job %s signal timeout could not lock batch parent %s after 3 attempts; deferring retry",
+            "Job %s signal timeout could not lock batch parent %s after 3 attempts; deferring"
+                + " retry",
             jobId, job.getDependsOn());
         return Optional.empty();
       }
@@ -1106,7 +1049,7 @@ public class JobTimeoutHandler {
   }
 
   private void handleHardTimeoutById(
-      JobAttemptControl attempt, Future<?> future, OutcomeWriteRetries retries) {
+      Attempt attempt, Future<?> future, OutcomeWriteRetries retries) {
     UUID jobId = attempt.jobId();
     Instant executionStartTime = attempt.executionStartTime();
     long timeoutSec = attempt.timeoutSeconds();
@@ -1127,7 +1070,7 @@ public class JobTimeoutHandler {
     // interrupt that lands in JobTask.handleFailure already sees the marker and defers to us. The
     // marker stays set until the first try finishes on the release executor; retries run after
     // that try's finally clears it.
-    watchdogCancelledJobIds.add(jobId);
+    attempts.markWatchdogCancelled(jobId);
 
     attempt.cancelExecution(future);
 
@@ -1156,13 +1099,13 @@ public class JobTimeoutHandler {
           } catch (Exception e) {
             log.errorf(e, "Timeout post-processing error for job %s", jobId);
           } finally {
-            watchdogCancelledJobIds.remove(jobId);
+            attempts.clearWatchdogCancelled(jobId);
           }
         };
     if (retries == null) {
       finish.run();
     } else if (!retries.execute(what, finish)) {
-      watchdogCancelledJobIds.remove(jobId);
+      attempts.clearWatchdogCancelled(jobId);
       log.infof(
           "This node is stopping; hard-timeout transition for job %s left to shutdown reset or"
               + " orphan recovery",
@@ -1177,7 +1120,7 @@ public class JobTimeoutHandler {
    * non-watchdog interrupt is absent from the set and still counts as a normal failed attempt.
    */
   boolean isWatchdogCancelled(UUID jobId) {
-    return watchdogCancelledJobIds.contains(jobId);
+    return attempts.isWatchdogCancelled(jobId);
   }
 
   /**
@@ -1191,7 +1134,7 @@ public class JobTimeoutHandler {
       @Nullable ScheduledFuture<?> soft,
       @Nullable ScheduledFuture<?> cancellationRequest,
       ScheduledFuture<?> hard,
-      @Nullable JobAttemptControl attempt,
+      @Nullable Attempt attempt,
       Runnable untrack) {
     public void cancel() {
       untrack.run();
