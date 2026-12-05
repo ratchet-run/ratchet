@@ -15,17 +15,16 @@
  */
 package run.ratchet.store.postgresql;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.spi.ProtectedSurface;
-import run.ratchet.store.context.AbstractJobRowMapper;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.JsonMapConverter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.sql.AbstractJobRowMapper;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.RowValues;
@@ -86,11 +85,7 @@ final class PostgresqlJobRowMapper extends AbstractJobRowMapper {
   }
 
   static List<JobEntity> hydrateRows(List<Object[]> rows) {
-    List<JobEntity> jobs = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      jobs.add(hydrate(row));
-    }
-    return jobs;
+    return SHARED.hydrateJobRows(rows);
   }
 
   static boolean isLiveStatus(JobStatus s) {
