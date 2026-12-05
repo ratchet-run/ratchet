@@ -747,7 +747,7 @@ Ratchet ships MySQL, PostgreSQL, Oracle, SQL Server, and MongoDB implementations
 | `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `delete()` |
 | `JobClaimStore` | Atomic job claiming for execution, and the current claim of a job | `claimNextBatch()`, `claimNextBatchOptimized()`, `currentClaim()` |
 | `JobTerminalStore` | Terminal success, failure, and cancellation transitions | `markJobSucceeded()`, `markJobFailedTerminal()`, `cancelJob()` |
-| `JobRetryStore` | Retry scheduling and attempt-state updates | `scheduleJobRetry()`, `releaseClaim()`, `incrementRetryAttempt()` |
+| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `incrementRetryAttempt()` |
 | `JobPauseStore` | Pause and resume transitions | `transitionToPaused()`, `transitionFromPausedAtomic()` |
 | `JobBatchStatusStore` | Non-terminal status, pickup, and orphan operations | `updateJobStatus()`, `compareAndSwapStatus()`, `resetRunningJobs()` |
 | `JobBulkStore` | Bulk operations | `bulkInsert()`, `resetOrphanJobs()`, `closeStaleExecutions()`, `deleteDlqOlderThan()` |
@@ -779,7 +779,7 @@ A store advertises each of these by implementing the interface; the engine probe
 
 `JobCrudStore.save()` is an optimistic write. The version it must check is the job version, the value `JobEntity.getVersion()` returns. If the entity's job version differs from the stored one, `save()` throws `RatchetOptimisticLockException` and writes nothing, even when every field it would write matches the stored job.
 
-On a live job, every other write that changes a field `save()` writes back must add one to the job version in the same statement. In the bundled stores this covers:
+A live write that changes a field `save()` writes back must advance the job version in the same statement. Charging and releasing a claim through `retryClaim` adds two, preserving the version after both changes. Finishing a retry already charged by an earlier worker adds one. Each operation below adds one.
 
 - claims, `tryPickUpJob`, and the orphan, startup and shutdown resets
 - `updateJobStatus` and `compareAndSwapStatus` to a live status, and the pause and resume transitions
@@ -842,13 +842,11 @@ For a signal-timeout completion, require WAITING status and compare both `expect
 and `expectedAttempts`. A mismatch returns `JobCompletionResult.notCommitted()` with no writes.
 
 SQL stores compare the locked queue row's attempts after checking its claim sequence. MongoDB
-includes the expected attempts in the same update filter as status and claim sequence. Do not
-merge the planned count with the stored count: a committed timeout charge under the same claim
-must reject the worker's completion. Workers pass the claim-time count, or the count returned
-by their own successful increment. When the worker's own increment throws, its forced FAILED
-write has no attempt fence (`expectedAttempts` is null). It is fenced on the claim only and
-writes the count it re-reads from the store. Hard-timeout completions and unclaimed completions outside
-the signal-timeout path pass null. A signal-timeout completion passes the previous attempt count
+includes the expected attempts in the same update filter as status and claim sequence. Workers
+pass their original claim-time count for terminal writes, including forced failure after an
+uncertain retry. The planned terminal count can include the charge for the failed body. A
+changed stored count rejects that completion. Hard-timeout completions and unclaimed
+completions outside the signal-timeout path pass null. A signal-timeout completion passes the previous attempt count
 and the queue version observed by the scanner.
 
 ### Claim-fenced job state
@@ -872,24 +870,32 @@ delivery, pickup or a newer wait wins, leave the job, attempts and worker owners
 For an exhausted wait, `commitCompletion` must match `JobCompletionPlan.expectedWaitingVersion()`
 and `expectedAttempts()` together with WAITING status before applying terminal effects.
 
-`JobRetryStore.incrementRetryAttempt(id, expectedClaimSeq, expectedAttempts)` adds one to the
-attempt count and returns the new count. Atomically require RUNNING or WAITING status, the
-claim sequence when given, and `attempts == expectedAttempts` when given. A miss returns -1
-and writes nothing. The worker passes the count it was claimed with and the hard-timeout watchdog
-passes the count it read, so when both charge the same attempt only the first increment
-commits. Each successful increment adds one to the job version. The signal-timeout scanner
-charges retries through `retryWaitingAfterSignalTimeout`, which compares WAITING status,
-the previous attempt count, and the observed queue version.
+`JobRetryStore.retryClaim(ClaimRetry)` performs an ordinary worker or watchdog retry in one
+backing-store transaction. Read the batch association from the stored child and lock or fence
+the parent before updating the child. Require RUNNING status, the exact claim sequence and
+the expected attempt count. Release to PENDING, or to PAUSED with paused-from PENDING if
+the parent is paused. Store the deadline, error and charged count, and clear the pickup fields.
+Return `SCHEDULED` after both changes succeed. A watchdog finishing an already charged
+claim from an older worker retains the stored count.
+
+Classify a miss in the same transaction. Return `CANCELED_UNDER_CLAIM` when the durable
+cancellation marker matches the claim, and `SUPERSEDED` for other lost ownership.
+Return `PARENT_CLOSED` only for a still-owned child whose parent is missing or has a status
+other than PENDING or PAUSED. Include the parent's status when it exists. A missed request
+leaves both rows unchanged.
+
+`incrementRetryAttempt(id, expectedClaimSeq, expectedAttempts)` remains a standalone
+operation. It requires RUNNING or WAITING status, matches each supplied fence and returns
+the new count, or -1 on a miss. A successful increment adds one to the job version.
 
 ### No-charge claim release
 
 `JobRetryStore.releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq)` returns a
 claim a worker gives back before running its payload or when a finished run asks to continue
 later. Atomically require RUNNING status, matching `claim_seq`, and
-`attempts == expectedAttempts`. WAITING jobs are rejected. Do not
-write attempts: a timeout charge committed by `incrementRetryAttempt` under the same claim
-must make the release return false, leaving the watchdog free to schedule its charged retry
-with `scheduleJobRetry`. Set the reason as `last_error` (null clears it) and the scheduled time,
+`attempts == expectedAttempts`. WAITING jobs are rejected. Preserve the stored count. A changed
+count makes the release return false, including when an earlier worker has already charged the
+claim. Set the reason as `last_error` (null clears it) and the scheduled time,
 clear `picked_by`/`picked_at`, and add one to the job version. For batch children, serialize the parent-status check and child update with pause/resume,
 releasing into PAUSED with paused-from PENDING when the parent is PAUSED. The entire operation
 uses one REQUIRED transaction. The background drainer's revoked check only avoids a write;
