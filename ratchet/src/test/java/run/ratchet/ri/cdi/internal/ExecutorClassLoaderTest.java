@@ -480,7 +480,7 @@ public class ExecutorClassLoaderTest {
               mock(PreExecutionValidator.class),
               new JobPayloadInvoker(null, name -> true),
               new JobTransaction(),
-              mock(JobSuccessFinalizer.class),
+              mock(AttemptCompletions.class),
               retry,
               resilience,
               mock(ErrorSanitizer.class),

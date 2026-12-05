@@ -46,12 +46,12 @@ import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.internal.AfterCommitActions;
+import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
 import run.ratchet.ri.core.internal.ExecutorClassLoader;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
-import run.ratchet.ri.core.internal.JobSuccessFinalizer;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.TerminalEventMapper;
@@ -991,7 +991,7 @@ public class BatchService {
   }
 
   private static boolean deferrable(Throwable failure) {
-    if (JobSuccessFinalizer.isTransientStoreFailure(failure)) return true;
+    if (AttemptCompletions.isTransientStoreFailure(failure)) return true;
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
       if (cause instanceof KeyProviderUnavailableException
           || cause instanceof UnsupportedEnvelopeVersionException) return true;

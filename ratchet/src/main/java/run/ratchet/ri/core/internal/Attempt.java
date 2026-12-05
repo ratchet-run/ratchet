@@ -191,8 +191,11 @@ final class Attempt {
   private final long timeoutSeconds;
   private final int baselineAttempts;
 
-  // Accessed by the sole owner of the timeout transition, including its deferred writes.
-  private JobTimeoutHandler.TimeoutRetry timeoutRetry;
+  private final AttemptOutcome outcome = new AttemptOutcome();
+
+  AttemptOutcome outcome() {
+    return outcome;
+  }
 
   /**
    * The claim this attempt runs under; watchdog and cooperative stops fence their writes with it.
@@ -296,11 +299,6 @@ final class Attempt {
 
   long timeoutSeconds() {
     return timeoutSeconds;
-  }
-
-  JobTimeoutHandler.TimeoutRetry timeoutRetry() {
-    if (timeoutRetry == null) timeoutRetry = new JobTimeoutHandler.TimeoutRetry();
-    return timeoutRetry;
   }
 
   /** Attempt count persisted when this execution attempt started. */

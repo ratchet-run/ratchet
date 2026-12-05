@@ -25,7 +25,6 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
@@ -34,19 +33,20 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 
-/** Persists successful execution using bounded retries and a result-free fallback. */
+/** Supplies the store writes, retry timing and observations used to complete a worker attempt. */
 @ApplicationScoped
-public class JobSuccessFinalizer {
+public class AttemptCompletions {
 
-  private static final Logger log = Logger.getLogger(JobSuccessFinalizer.class);
-  private static final int MAX_ATTEMPTS = 5;
+  // Operators can filter success-finalization messages by this category.
+  static final Logger SUCCESS_LOG =
+      Logger.getLogger("run.ratchet.ri.core.internal.JobSuccessFinalizer");
   private static final long[] BACKOFF_MS = {25L, 50L, 100L, 200L, 400L};
   private static final long JITTER_MAX_MS = 25L;
 
   private BatchStore batchStore;
 
   @Inject
-  public JobSuccessFinalizer(
+  public AttemptCompletions(
       PostExecutionHandler lifecycle, ExecutionObserver observer, Instance<BatchStore> batches) {
     this(lifecycle, observer);
     this.batchStore = batches.isResolvable() ? batches.get() : null;
@@ -57,18 +57,18 @@ public class JobSuccessFinalizer {
   }
 
   private final PostExecutionHandler lifecycle;
-  private final ExecutionObserver observer;
+  final ExecutionObserver observer;
   private final Sleeper sleeper;
   private final LongSupplier jitter;
 
-  protected JobSuccessFinalizer() {
+  protected AttemptCompletions() {
     this.lifecycle = null;
     this.observer = null;
     this.sleeper = null;
     this.jitter = null;
   }
 
-  public JobSuccessFinalizer(PostExecutionHandler lifecycle, ExecutionObserver observer) {
+  public AttemptCompletions(PostExecutionHandler lifecycle, ExecutionObserver observer) {
     this(
         lifecycle,
         observer,
@@ -76,7 +76,7 @@ public class JobSuccessFinalizer {
         () -> ThreadLocalRandom.current().nextLong(JITTER_MAX_MS + 1L));
   }
 
-  JobSuccessFinalizer(
+  AttemptCompletions(
       PostExecutionHandler lifecycle,
       ExecutionObserver observer,
       Sleeper sleeper,
@@ -85,27 +85,6 @@ public class JobSuccessFinalizer {
     this.observer = observer;
     this.sleeper = sleeper;
     this.jitter = jitter;
-  }
-
-  /** Owned by a single worker across both full and minimal retries. */
-  public static final class PendingSuccess {
-    private PostExecutionHandler.UnconfirmedCompletion uncertain;
-    private Outcome originalOutcome;
-
-    Outcome write(Outcome onSuccess, BooleanSupplier write) {
-      if (uncertain != null) {
-        boolean committed = uncertain.confirm();
-        uncertain = null;
-        if (committed) return originalOutcome;
-      }
-      try {
-        return write.getAsBoolean() ? onSuccess : Outcome.TERMINAL_SKIPPED;
-      } catch (PostExecutionHandler.UnconfirmedCompletion failure) {
-        originalOutcome = onSuccess;
-        uncertain = failure;
-        throw failure;
-      }
-    }
   }
 
   /**
@@ -122,51 +101,11 @@ public class JobSuccessFinalizer {
       long durationMs,
       long queueWaitMs,
       @Nullable Integer expectedAttempts,
-      PendingSuccess pending) {
-    for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      try {
-        return pending.write(
-            Outcome.COMPLETED_FULL,
-            () ->
-                lifecycle.completeSuccess(
-                    job,
-                    resultJson,
-                    resultType,
-                    start,
-                    end,
-                    durationMs,
-                    queueWaitMs,
-                    expectedAttempts));
-      } catch (RuntimeException e) {
-        if (!isTransientStoreFailure(e)) throw e;
-        observer.recordSuccessFinalizationRetry(job);
-        if (attempt == MAX_ATTEMPTS) {
-          log.warnf(
-              "Job %s exhausted success finalization retries after transient store conflicts: %s",
-              job.getId(), e.getMessage());
-          break;
-        }
-
-        log.warnf(
-            "Job %s transient success finalization failure on attempt %s/%s: %s",
-            job.getId(), attempt, MAX_ATTEMPTS, e.getMessage());
-        if (!sleepBeforeRetry(job, attempt)) {
-          return Outcome.INTERRUPTED;
-        }
-      }
-    }
-
-    return finalizeMinimalSuccess(
-        job,
-        resultJson,
-        resultType,
-        start,
-        end,
-        durationMs,
-        queueWaitMs,
-        true,
-        expectedAttempts,
-        pending);
+      AttemptOutcome pending) {
+    return pending.completeSuccess(
+        this,
+        new Success(
+            job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts));
   }
 
   /** Makes one reducer-preserving minimal success write after full retries are exhausted. */
@@ -179,7 +118,7 @@ public class JobSuccessFinalizer {
       long durationMs,
       long queueWaitMs,
       @Nullable Integer expectedAttempts,
-      PendingSuccess pending) {
+      AttemptOutcome pending) {
     return finalizeMinimalSuccess(
         job,
         resultJson,
@@ -203,51 +142,55 @@ public class JobSuccessFinalizer {
       long queueWaitMs,
       boolean reportStuck,
       @Nullable Integer expectedAttempts,
-      PendingSuccess pending) {
-    try {
-      Outcome outcome =
-          pending.write(
-              Outcome.COMPLETED_MINIMAL,
-              () -> {
-                boolean preserveResult =
-                    batchStore != null
-                        && job.getJobType() == JobExecutionType.BATCH_CHILD
-                        && job.getDependsOn() != null
-                        && batchStore
-                            .findBatchById(job.getDependsOn())
-                            .map(batch -> batch.getReducer() != null)
-                            .orElse(false);
-                return preserveResult
-                    ? lifecycle.completeSuccess(
-                        job,
-                        resultJson,
-                        resultType,
-                        start,
-                        end,
-                        durationMs,
-                        queueWaitMs,
-                        expectedAttempts)
-                    : lifecycle.completeSuccessMinimal(
-                        job, start, end, durationMs, queueWaitMs, expectedAttempts);
-              });
-      if (outcome == Outcome.COMPLETED_MINIMAL) {
-        observer.recordSuccessFinalizationMinimal(job);
-        log.warnf(
-            "Job %s persisted minimal success after transient store finalization conflicts",
-            job.getId());
-      }
-      return outcome;
-    } catch (RuntimeException e) {
-      if (!isTransientStoreFailure(e)) throw e;
-      if (reportStuck) {
-        observer.recordSuccessFinalizationStuck(job);
-        log.errorf(
-            e,
-            "Job %s succeeded but success finalization is stuck after transient store conflicts",
-            job.getId());
-      }
-      return Outcome.STUCK;
-    }
+      AttemptOutcome pending) {
+    return pending.completeMinimal(
+        this,
+        new Success(
+            job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts),
+        reportStuck);
+  }
+
+  record Success(
+      JobEntity job,
+      String resultJson,
+      String resultType,
+      Instant start,
+      Instant end,
+      long durationMs,
+      long queueWaitMs,
+      @Nullable Integer expectedAttempts) {}
+
+  boolean writeFull(Success success) {
+    return lifecycle.completeSuccess(
+        success.job(),
+        success.resultJson(),
+        success.resultType(),
+        success.start(),
+        success.end(),
+        success.durationMs(),
+        success.queueWaitMs(),
+        success.expectedAttempts());
+  }
+
+  boolean writeMinimal(Success success) {
+    JobEntity job = success.job();
+    boolean preserveResult =
+        batchStore != null
+            && job.getJobType() == JobExecutionType.BATCH_CHILD
+            && job.getDependsOn() != null
+            && batchStore
+                .findBatchById(job.getDependsOn())
+                .map(batch -> batch.getReducer() != null)
+                .orElse(false);
+    return preserveResult
+        ? writeFull(success)
+        : lifecycle.completeSuccessMinimal(
+            job,
+            success.start(),
+            success.end(),
+            success.durationMs(),
+            success.queueWaitMs(),
+            success.expectedAttempts());
   }
 
   /** Transaction interceptors can fail before the store translates a JDBC exception. */
@@ -268,14 +211,14 @@ public class JobSuccessFinalizer {
     return false;
   }
 
-  private boolean sleepBeforeRetry(JobEntity job, int attempt) {
+  boolean sleepBeforeRetry(JobEntity job, int attempt) {
     long baseDelay = BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)];
     long delay = baseDelay + jitter.getAsLong();
     try {
       sleeper.sleep(delay);
       return true;
     } catch (InterruptedException e) {
-      log.warnf("Job %s finalization retry interrupted", job.getId());
+      SUCCESS_LOG.warnf("Job %s finalization retry interrupted", job.getId());
       return false;
     }
   }

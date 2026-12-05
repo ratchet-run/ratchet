@@ -44,7 +44,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 
-class JobSuccessFinalizerTest {
+class AttemptCompletionsTest {
 
   private static final UUID JOB_ID = new UUID(0L, 42L);
   private static final Instant START = Instant.parse("2026-07-12T12:00:00Z");
@@ -80,21 +80,13 @@ class JobSuccessFinalizerTest {
         .thenThrow(new RatchetTransientStoreException("busy"))
         .thenThrow(new RatchetTransientStoreException("busy"))
         .thenReturn(true);
-    JobSuccessFinalizer finalizer =
-        new JobSuccessFinalizer(lifecycleFacade, observer, delays::add, () -> 0L);
+    AttemptCompletions finalizer =
+        new AttemptCompletions(lifecycleFacade, observer, delays::add, () -> 0L);
     finalizer.configureBatchStore(batches);
     assertEquals(
-        JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL,
+        AttemptCompletions.Outcome.COMPLETED_MINIMAL,
         finalizer.finalizeSuccess(
-            job,
-            "7",
-            "java.lang.Long",
-            START,
-            END,
-            1000L,
-            0L,
-            2,
-            new JobSuccessFinalizer.PendingSuccess()));
+            job, "7", "java.lang.Long", START, END, 1000L, 0L, 2, new AttemptOutcome()));
     verify(lifecycleFacade, times(6))
         .completeSuccess(job, "7", "java.lang.Long", START, END, 1000L, 0L, 2);
     verify(lifecycleFacade, never()).completeSuccessMinimal(job, START, END, 1000L, 0L, 2);
@@ -110,11 +102,11 @@ class JobSuccessFinalizerTest {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("deadlock"))
         .thenReturn(true);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
-    JobSuccessFinalizer.Outcome outcome = finalizeSuccess(finalizer);
+    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
 
-    assertEquals(JobSuccessFinalizer.Outcome.COMPLETED_FULL, outcome);
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, outcome);
     assertEquals(List.of(25L), delays);
     verify(lifecycleFacade, times(2))
         .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
@@ -132,7 +124,7 @@ class JobSuccessFinalizerTest {
             new IllegalStateException("transaction failed", new SQLException("temporary", state)))
         .thenReturn(true);
     assertEquals(
-        JobSuccessFinalizer.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
+        AttemptCompletions.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
     assertEquals(List.of(25L), delays);
     verify(lifecycleFacade, times(2))
         .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
@@ -145,15 +137,15 @@ class JobSuccessFinalizerTest {
             new IllegalStateException("rollback failed", new SQLException("Connection is closed")))
         .thenReturn(true);
     assertEquals(
-        JobSuccessFinalizer.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
+        AttemptCompletions.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
     assertEquals(List.of(25L), delays);
   }
 
   @Test
   void unknownSqlErrorAndExplicitConstraintStateAreNotClosedConnectionSentinels() {
-    assertFalse(JobSuccessFinalizer.isTransientStoreFailure(new SQLException("unknown")));
+    assertFalse(AttemptCompletions.isTransientStoreFailure(new SQLException("unknown")));
     assertFalse(
-        JobSuccessFinalizer.isTransientStoreFailure(
+        AttemptCompletions.isTransientStoreFailure(
             new SQLException("Connection is closed", "23505")));
   }
 
@@ -178,11 +170,11 @@ class JobSuccessFinalizerTest {
         .thenThrow(new RatchetTransientStoreException("deadlock"));
     when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
         .thenReturn(true);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
-    JobSuccessFinalizer.Outcome outcome = finalizeSuccess(finalizer);
+    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
 
-    assertEquals(JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL, outcome);
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_MINIMAL, outcome);
     assertEquals(List.of(25L, 50L, 100L, 200L), delays);
     verify(lifecycleFacade, times(5))
         .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
@@ -196,11 +188,11 @@ class JobSuccessFinalizerTest {
         .thenThrow(new RatchetTransientStoreException("deadlock"));
     when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("deadlock"));
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
-    JobSuccessFinalizer.Outcome outcome = finalizeSuccess(finalizer);
+    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
 
-    assertEquals(JobSuccessFinalizer.Outcome.STUCK, outcome);
+    assertEquals(AttemptCompletions.Outcome.STUCK, outcome);
     verify(observer).recordSuccessFinalizationStuck(job);
     verify(observer, never()).recordSuccessFinalizationMinimal(any());
   }
@@ -209,11 +201,11 @@ class JobSuccessFinalizerTest {
   void falseCompareAndSwapReturnsTerminalSkippedWithoutRetrying() {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenReturn(false);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
-    JobSuccessFinalizer.Outcome outcome = finalizeSuccess(finalizer);
+    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
 
-    assertEquals(JobSuccessFinalizer.Outcome.TERMINAL_SKIPPED, outcome);
+    assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, outcome);
     assertTrue(delays.isEmpty());
     verify(observer, never()).recordSuccessFinalizationRetry(any());
   }
@@ -222,7 +214,7 @@ class JobSuccessFinalizerTest {
   void interruptedRetryReportsToCallerBeforeMinimalSuccess() {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("deadlock"));
-    JobSuccessFinalizer finalizer =
+    AttemptCompletions finalizer =
         finalizer(
             delay -> {
               delays.add(delay);
@@ -230,9 +222,9 @@ class JobSuccessFinalizerTest {
             },
             0L);
 
-    JobSuccessFinalizer.Outcome outcome = finalizeSuccess(finalizer);
+    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
 
-    assertEquals(JobSuccessFinalizer.Outcome.INTERRUPTED, outcome);
+    assertEquals(AttemptCompletions.Outcome.INTERRUPTED, outcome);
     assertEquals(List.of(25L), delays);
     assertFalse(Thread.currentThread().isInterrupted());
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
@@ -244,7 +236,7 @@ class JobSuccessFinalizerTest {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("deadlock"))
         .thenReturn(true);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 7L);
+    AttemptCompletions finalizer = finalizer(delays::add, 7L);
 
     finalizeSuccess(finalizer);
 
@@ -256,7 +248,7 @@ class JobSuccessFinalizerTest {
     IllegalStateException storeFailure = new IllegalStateException("database unavailable");
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(storeFailure);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
     IllegalStateException failure =
         assertThrows(IllegalStateException.class, () -> finalizeSuccess(finalizer));
@@ -269,7 +261,7 @@ class JobSuccessFinalizerTest {
   void minimalSuccessWritesOnceAndRecordsCompletion() {
     when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
         .thenReturn(true);
-    assertEquals(JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL, finalizeMinimalSuccess());
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_MINIMAL, finalizeMinimalSuccess());
     verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
     verify(observer).recordSuccessFinalizationMinimal(job);
     assertTrue(delays.isEmpty());
@@ -277,7 +269,7 @@ class JobSuccessFinalizerTest {
 
   @Test
   void minimalSuccessReturnsTerminalSkipped() {
-    assertEquals(JobSuccessFinalizer.Outcome.TERMINAL_SKIPPED, finalizeMinimalSuccess());
+    assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, finalizeMinimalSuccess());
     verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
     verify(observer, never()).recordSuccessFinalizationMinimal(any());
   }
@@ -286,7 +278,7 @@ class JobSuccessFinalizerTest {
   void minimalSuccessReturnsStuckWithoutRepeatingStuckObservation() {
     when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("busy"));
-    assertEquals(JobSuccessFinalizer.Outcome.STUCK, finalizeMinimalSuccess());
+    assertEquals(AttemptCompletions.Outcome.STUCK, finalizeMinimalSuccess());
     verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
     verify(observer, never()).recordSuccessFinalizationStuck(any());
     assertTrue(delays.isEmpty());
@@ -312,54 +304,30 @@ class JobSuccessFinalizerTest {
     when(batches.findBatchById(batchId)).thenReturn(Optional.of(batch));
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenReturn(true);
-    JobSuccessFinalizer finalizer = finalizer(delays::add, 0L);
+    AttemptCompletions finalizer = finalizer(delays::add, 0L);
     finalizer.configureBatchStore(batches);
     assertEquals(
-        JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL,
+        AttemptCompletions.Outcome.COMPLETED_MINIMAL,
         finalizer.finalizeMinimalSuccess(
-            job,
-            "json",
-            "type",
-            START,
-            END,
-            1_000L,
-            25L,
-            null,
-            new JobSuccessFinalizer.PendingSuccess()));
+            job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome()));
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
     verify(lifecycleFacade, never())
         .completeSuccessMinimal(any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
     verify(observer).recordSuccessFinalizationMinimal(job);
   }
 
-  private JobSuccessFinalizer.Outcome finalizeMinimalSuccess() {
+  private AttemptCompletions.Outcome finalizeMinimalSuccess() {
     return finalizer(delays::add, 0L)
         .finalizeMinimalSuccess(
-            job,
-            "json",
-            "type",
-            START,
-            END,
-            1_000L,
-            25L,
-            null,
-            new JobSuccessFinalizer.PendingSuccess());
+            job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome());
   }
 
-  private JobSuccessFinalizer finalizer(JobSuccessFinalizer.Sleeper sleeper, long jitter) {
-    return new JobSuccessFinalizer(lifecycleFacade, observer, sleeper, () -> jitter);
+  private AttemptCompletions finalizer(AttemptCompletions.Sleeper sleeper, long jitter) {
+    return new AttemptCompletions(lifecycleFacade, observer, sleeper, () -> jitter);
   }
 
-  private JobSuccessFinalizer.Outcome finalizeSuccess(JobSuccessFinalizer finalizer) {
+  private AttemptCompletions.Outcome finalizeSuccess(AttemptCompletions finalizer) {
     return finalizer.finalizeSuccess(
-        job,
-        "json",
-        "type",
-        START,
-        END,
-        1_000L,
-        25L,
-        null,
-        new JobSuccessFinalizer.PendingSuccess());
+        job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome());
   }
 }
