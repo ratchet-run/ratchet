@@ -55,6 +55,7 @@ import run.ratchet.ri.core.RecurringScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
+import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DefaultJobExecutorService;
 import run.ratchet.ri.core.internal.DefaultPollerScheduler;
@@ -68,7 +69,6 @@ import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobStateFlusher;
-import run.ratchet.ri.core.internal.JobSuccessFinalizer;
 import run.ratchet.ri.core.internal.JobTimeoutHandler;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.core.internal.LifecycleCallbackInvoker;
@@ -198,10 +198,10 @@ class RatchetExecutionConfiguration {
   }
 
   @Singleton
-  @Requires(missingBeans = JobSuccessFinalizer.class)
-  JobSuccessFinalizer jobSuccessFinalizer(
+  @Requires(missingBeans = AttemptCompletions.class)
+  AttemptCompletions jobSuccessFinalizer(
       PostExecutionHandler lifecycle, ExecutionObserver observer, JobStore store) {
-    JobSuccessFinalizer finalizer = new JobSuccessFinalizer(lifecycle, observer);
+    AttemptCompletions finalizer = new AttemptCompletions(lifecycle, observer);
     finalizer.configureBatchStore(store.capability(BatchStore.class).orElse(null));
     return finalizer;
   }
@@ -367,7 +367,7 @@ class RatchetExecutionConfiguration {
       PreExecutionValidator preExecutionValidator,
       JobPayloadInvoker payloadInvoker,
       JobTransaction jobTransaction,
-      JobSuccessFinalizer successFinalizer,
+      AttemptCompletions successFinalizer,
       RetryPolicy retryPolicy,
       ResilienceStrategy resilienceStrategy,
       ErrorSanitizer errorSanitizer,

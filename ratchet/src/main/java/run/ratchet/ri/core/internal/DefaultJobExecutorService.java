@@ -94,7 +94,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   private final PreExecutionValidator preExecutionValidator;
   private final JobPayloadInvoker payloadInvoker;
   private final JobTransaction jobTransaction;
-  private final JobSuccessFinalizer successFinalizer;
+  private final AttemptCompletions successFinalizer;
   private final RetryPolicy retryPolicy;
   private final ResilienceStrategy resilienceStrategy;
   private final ErrorSanitizer errorSanitizer;
@@ -156,7 +156,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       PreExecutionValidator preExecutionValidator,
       JobPayloadInvoker payloadInvoker,
       JobTransaction jobTransaction,
-      JobSuccessFinalizer successFinalizer,
+      AttemptCompletions successFinalizer,
       RetryPolicy retryPolicy,
       ResilienceStrategy resilienceStrategy,
       ErrorSanitizer errorSanitizer,
@@ -215,7 +215,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       PreExecutionValidator preExecutionValidator,
       JobPayloadInvoker payloadInvoker,
       JobTransaction jobTransaction,
-      JobSuccessFinalizer successFinalizer,
+      AttemptCompletions successFinalizer,
       RetryPolicy retryPolicy,
       ResilienceStrategy resilienceStrategy,
       ErrorSanitizer errorSanitizer,
@@ -271,7 +271,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       PreExecutionValidator preExecutionValidator,
       JobPayloadInvoker payloadInvoker,
       JobTransaction jobTransaction,
-      JobSuccessFinalizer successFinalizer,
+      AttemptCompletions successFinalizer,
       RetryPolicy retryPolicy,
       ResilienceStrategy resilienceStrategy,
       ErrorSanitizer errorSanitizer,
@@ -326,7 +326,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       PreExecutionValidator preExecutionValidator,
       JobPayloadInvoker payloadInvoker,
       JobTransaction jobTransaction,
-      JobSuccessFinalizer successFinalizer,
+      AttemptCompletions successFinalizer,
       RetryPolicy retryPolicy,
       ResilienceStrategy resilienceStrategy,
       ErrorSanitizer errorSanitizer,

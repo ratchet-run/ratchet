@@ -439,19 +439,19 @@ class PostExecutionHandlerTest {
                 throw new RatchetTransientStoreException("connection lost");
               return true;
             });
-    JobSuccessFinalizer finalizer =
-        new JobSuccessFinalizer(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
-    var pending = new JobSuccessFinalizer.PendingSuccess();
+    AttemptCompletions finalizer =
+        new AttemptCompletions(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
+    var pending = new AttemptOutcome();
     var outcome =
         finalizer.finalizeSuccess(
             child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
     if (failedReads == 8) {
-      assertEquals(JobSuccessFinalizer.Outcome.STUCK, outcome);
+      assertEquals(AttemptCompletions.Outcome.STUCK, outcome);
       outcome =
           finalizer.finalizeMinimalSuccess(
               child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
     }
-    assertEquals(JobSuccessFinalizer.Outcome.COMPLETED_FULL, outcome);
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, outcome);
     verify(jobTerminalStore).commitCompletion(any());
     verify(workflowScheduler).publishTerminalEvent(any(JobCompletedEvent.class));
     verify(workflowScheduler).publishCompletion(any());
@@ -472,7 +472,7 @@ class PostExecutionHandlerTest {
         .thenThrow(readFailure, readFailure, readFailure)
         .thenReturn(false);
     var finalizer =
-        new JobSuccessFinalizer(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
+        new AttemptCompletions(handler, mock(ExecutionObserver.class), delay -> {}, () -> 0);
     var outcome =
         finalizer.finalizeSuccess(
             child,
@@ -483,8 +483,8 @@ class PostExecutionHandlerTest {
             0,
             0,
             null,
-            new JobSuccessFinalizer.PendingSuccess());
-    assertEquals(JobSuccessFinalizer.Outcome.TERMINAL_SKIPPED, outcome);
+            new AttemptOutcome());
+    assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, outcome);
     verify(workflowScheduler, never()).publishTerminalEvent(any());
     verify(workflowScheduler, never()).publishCompletion(any());
   }

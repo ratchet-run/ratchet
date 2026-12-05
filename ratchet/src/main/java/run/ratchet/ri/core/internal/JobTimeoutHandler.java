@@ -46,6 +46,8 @@ import run.ratchet.api.event.JobSignalTimedOutEvent;
 import run.ratchet.api.exception.SignalTimeoutException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.SingletonLease;
+import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptOutcome.TimeoutRetry;
 import run.ratchet.ri.core.internal.PostExecutionHandler.TerminalTimeoutTransition;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
@@ -468,7 +470,7 @@ public class JobTimeoutHandler {
     TimeoutException timeoutEx = hardTimeoutException(timeoutSec);
     // The interrupted worker cannot also run onFailure: it defers to the watchdog marker, gets
     // incrementRetryAttempt == -1, or loses completeFailure's CAS in transitionToDlq.
-    AtomicReference<TimeoutMiss> miss = new AtomicReference<>();
+    AtomicReference<Miss> miss = new AtomicReference<>();
     try {
       runTimeoutTransition(
           timeoutEx,
@@ -490,7 +492,7 @@ public class JobTimeoutHandler {
           });
     } finally {
       // The cooperative worker checks for the cancel itself once this returns.
-      if (!workerContextBound) finishCanceledAttempt(attempt, miss.get());
+      if (!workerContextBound) AttemptOutcome.finishTimeoutMiss(jobCrudStore, attempt, miss.get());
     }
   }
 
@@ -532,14 +534,6 @@ public class JobTimeoutHandler {
     }
   }
 
-  /** Why a hard-timeout transition left the attempt's outcome alone. */
-  private enum TimeoutMiss {
-    /** The read found a cancel that ended this claim. */
-    CANCELED,
-    /** A fenced write missed, so a cancel may have committed after the read. */
-    WRITE_MISSED
-  }
-
   private Optional<TerminalTimeoutTransition> applyHardTimeoutTransition(
       UUID jobId,
       TimeoutException timeoutEx,
@@ -549,7 +543,7 @@ public class JobTimeoutHandler {
       long expectedClaimSeq,
       @Nullable String nodeId,
       @Nullable Attempt attempt,
-      AtomicReference<TimeoutMiss> miss,
+      AtomicReference<Miss> miss,
       Consumer<JobEntity> prepared) {
     String sanitizedError = sanitizeTimeoutError(timeoutEx);
     JobEntity job = jobCrudStore.findById(jobId).orElse(null);
@@ -558,20 +552,10 @@ public class JobTimeoutHandler {
       return Optional.empty();
     }
 
-    if (job.getStatus() != JobStatus.RUNNING) {
-      // The attempt lost its claim, for example to a cancel. A cooperative worker then checks
-      // for the cancel.
-      if (attempt != null) {
-        attempt.markSuperseded();
-      }
-      if (job.getStatus() == JobStatus.CANCELED
-          && jobCrudStore.wasCanceledUnderClaim(jobId, expectedClaimSeq)) {
-        miss.set(TimeoutMiss.CANCELED);
-      }
-      return Optional.empty();
-    }
-    if (!Objects.equals(job.getClaimSeq(), expectedClaimSeq)) {
-      warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
+    Miss readMiss =
+        AttemptOutcome.timeoutReadMiss(jobCrudStore, jobId, job, expectedClaimSeq, nodeId, attempt);
+    if (readMiss != null) {
+      miss.set(readMiss);
       return Optional.empty();
     }
     job.setPickedBy(nodeId);
@@ -584,43 +568,28 @@ public class JobTimeoutHandler {
     }
     // The exclusive timeout owner can retry this transaction, sometimes after the worker exited.
     // Keep the policy decision and deadline but recheck the parent on every transaction.
-    TimeoutRetry retry = attempt == null ? new TimeoutRetry() : attempt.timeoutRetry();
-    if (retry.allowed == null) {
-      try {
-        retry.allowed =
-            !shouldNotRetry.test(timeoutEx)
-                && AttemptRetryRule.allows(
-                    retryPolicy, job.getMaxRetries(), newAttempts, timeoutEx);
-      } catch (RuntimeException | Error policyFailure) {
-        declineTimeoutRetry(jobId, retry, policyFailure);
-      }
-    }
-    boolean retryAllowed =
-        retry.allowed && newAttempts <= job.getMaxRetries() && batchAllowsRetry(job);
-    if (retryAllowed) {
-      RetryParentLock parentLock = lockRetryParent(job);
-      retryAllowed = parentLock == RetryParentLock.LOCKED;
-      if (parentLock == RetryParentLock.CONTENDED) {
-        log.warnf(
-            "Job %s hard timeout could not lock batch parent %s after 3 attempts; finalizing child",
-            jobId, job.getDependsOn());
-      }
-    }
-    if (retryAllowed && retry.scheduled == null) {
-      retryAllowed = setTimeoutRetryDeadline(job, retry, newAttempts);
-    }
+    TimeoutRetry retry = attempt == null ? new TimeoutRetry() : attempt.outcome().timeoutRetry();
+    Instant retryTime =
+        retry.retryAt(
+            job,
+            newAttempts,
+            timeoutEx,
+            retryPolicy,
+            shouldNotRetry,
+            () -> lockParentForHardTimeout(job),
+            clock);
+    boolean retryAllowed = retryTime != null;
     // An attempt baseline prevents re-runs from repeating a committed retry increment. Terminal
     // attempts are part of commitCompletion, including for stores without ambient JTA.
     if (!incrementAlreadyApplied && retryAllowed) {
       newAttempts = jobRetryStore.incrementRetryAttempt(jobId, expectedClaimSeq, readAttempts);
       if (newAttempts < 0) {
-        warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
-        miss.set(TimeoutMiss.WRITE_MISSED);
+        AttemptOutcome.warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
+        miss.set(Miss.WRITE_MISSED);
         return Optional.empty();
       }
     }
     if (retryAllowed && newAttempts <= job.getMaxRetries()) {
-      Instant retryTime = retry.scheduled;
       boolean rescheduled =
           jobRetryStore.scheduleJobRetry(
               jobId, sanitizedError, retryTime, newAttempts, expectedClaimSeq);
@@ -635,8 +604,8 @@ public class JobTimeoutHandler {
       // scheduleJobRetry returned false — a competing path finalized the job between the
       // increment and the reschedule. Do NOT escalate to DLQ; the job already has a terminal
       // state set by the competing path.
-      warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
-      miss.set(TimeoutMiss.WRITE_MISSED);
+      AttemptOutcome.warnRejectedOwnerWrite(jobId, expectedClaimSeq, nodeId, attempt);
+      miss.set(Miss.WRITE_MISSED);
       return Optional.empty();
     }
 
@@ -654,7 +623,7 @@ public class JobTimeoutHandler {
       if (attempt != null) {
         attempt.markSuperseded();
       }
-      miss.set(TimeoutMiss.WRITE_MISSED);
+      miss.set(Miss.WRITE_MISSED);
       return Optional.empty();
     }
     log.infof("Job %s marked as FAILED due to hard timeout", jobId);
@@ -662,35 +631,6 @@ public class JobTimeoutHandler {
     job.setStatus(JobStatus.FAILED);
     job.setLastError(sanitizedError);
     return Optional.of(outcome);
-  }
-
-  /**
-   * Finishes a cancel that beat this hard timeout. It runs after the timeout transaction, so the
-   * re-read after a missed write sees a cancel that committed in the meantime. The interrupt is
-   * cleared for the store calls, since some drivers close the connection of an interrupted thread.
-   * A failed cancel lookup must reach the outcome retry drain.
-   */
-  private void finishCanceledAttempt(@Nullable Attempt attempt, @Nullable TimeoutMiss miss) {
-    if (attempt == null || miss == null) return;
-    boolean interrupted = Thread.interrupted();
-    try {
-      // A CANCELED miss was already attributed to this claim by the transition's own read.
-      if (miss == TimeoutMiss.CANCELED
-          || jobCrudStore.wasCanceledUnderClaim(attempt.jobId(), attempt.claimSeq())) {
-        attempt.finishCancelFoundByTimeout();
-      }
-    } finally {
-      if (interrupted) Thread.currentThread().interrupt();
-    }
-  }
-
-  private void warnRejectedOwnerWrite(
-      UUID jobId, long claimSeq, String nodeId, @Nullable Attempt attempt) {
-    if (attempt != null) {
-      attempt.markSuperseded();
-    }
-    log.warnf(
-        "Rejected owner write for job %s, stale claimSeq %s, node %s", jobId, claimSeq, nodeId);
   }
 
   static TimeoutException hardTimeoutException(long timeoutSec) {
@@ -744,6 +684,17 @@ public class JobTimeoutHandler {
       }
     }
     return RetryParentLock.CONTENDED;
+  }
+
+  private boolean lockParentForHardTimeout(JobEntity job) {
+    if (!batchAllowsRetry(job)) return false;
+    RetryParentLock lock = lockRetryParent(job);
+    if (lock == RetryParentLock.CONTENDED) {
+      log.warnf(
+          "Job %s hard timeout could not lock batch parent %s after 3 attempts; finalizing child",
+          job.getId(), job.getDependsOn());
+    }
+    return lock == RetryParentLock.LOCKED;
   }
 
   private boolean batchAllowsRetry(JobEntity job) {
@@ -850,40 +801,6 @@ public class JobTimeoutHandler {
       throw new IllegalStateException("JobTimeoutHandler clock was not initialized");
     }
     return clock;
-  }
-
-  private boolean setTimeoutRetryDeadline(JobEntity job, TimeoutRetry retry, int newAttempts) {
-    long delay;
-    try {
-      delay =
-          AttemptRetryRule.delayMillis(
-              retryPolicy, job.getBackoffPolicy(), job.getBackoffParamMs(), newAttempts);
-    } catch (RuntimeException | Error policyFailure) {
-      declineTimeoutRetry(job.getId(), retry, policyFailure);
-      return false;
-    }
-    try {
-      retry.scheduled = effective().instant().plusMillis(delay);
-    } catch (RuntimeException failure) {
-      declineTimeoutRetry(job.getId(), retry, failure);
-      return false;
-    }
-    return true;
-  }
-
-  private static void declineTimeoutRetry(UUID jobId, TimeoutRetry retry, Throwable policyFailure) {
-    // A broken policy can decline a retry, but JVM failure and forced thread termination propagate.
-    if (policyFailure instanceof VirtualMachineError fatal) throw fatal;
-    if (policyFailure instanceof ThreadDeath terminated) throw terminated;
-    log.warnf(
-        policyFailure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
-    // A store failure while finalizing can retry the write without invoking the policy again.
-    retry.allowed = false;
-  }
-
-  static final class TimeoutRetry {
-    private Boolean allowed;
-    private Instant scheduled;
   }
 
   private TerminalTimeoutTransition terminalSignalTimeoutTransition(

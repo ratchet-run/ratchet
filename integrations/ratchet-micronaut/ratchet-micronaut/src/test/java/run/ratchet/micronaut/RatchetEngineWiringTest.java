@@ -66,6 +66,7 @@ import run.ratchet.ri.core.RetryBufferManager;
 import run.ratchet.ri.core.SubmissionFailureHandler;
 import run.ratchet.ri.core.SubmissionGateChecker;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
+import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.BatchRecoveryTimer;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
 import run.ratchet.ri.core.internal.CancelStatusReader;
@@ -80,7 +81,6 @@ import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobStateFlusher;
-import run.ratchet.ri.core.internal.JobSuccessFinalizer;
 import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.ri.core.internal.JobTimeoutHandler;
 import run.ratchet.ri.core.internal.JobWakeupService;
@@ -450,7 +450,7 @@ class RatchetEngineWiringTest {
           Map.entry("defaultJobLoggerFactory", JobLoggerFactory.class),
           Map.entry("defaultResourcePermitService", ResourcePermitService.class),
           Map.entry("defaultRecurringScheduler", RecurringScheduler.class),
-          Map.entry("jobSuccessFinalizer", JobSuccessFinalizer.class),
+          Map.entry("jobSuccessFinalizer", AttemptCompletions.class),
           Map.entry("pollerWakeupListener", PollerWakeupListener.class),
           Map.entry("jobPayloadInvoker", JobPayloadInvoker.class),
           Map.entry("deadLetterService", DeadLetterService.class),

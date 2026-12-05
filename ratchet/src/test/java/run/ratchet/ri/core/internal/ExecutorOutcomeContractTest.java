@@ -221,7 +221,7 @@ public class ExecutorOutcomeContractTest {
                 retries,
                 failure -> false));
     var serializer = new JsonbTestPayloadSerializer();
-    var finalizer = new JobSuccessFinalizer(lifecycle, observer, scheduler::sleep, () -> 0L);
+    var finalizer = new AttemptCompletions(lifecycle, observer, scheduler::sleep, () -> 0L);
     when(retries.shouldRetry(anyInt(), any())).thenReturn(true);
     when(retries.getDelay(anyInt())).thenReturn(Duration.ofSeconds(1));
     when(resilience.isServiceAvailable(anyString())).thenReturn(true);

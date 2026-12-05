@@ -19,14 +19,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.transaction.Transactional.TxType;
-import java.io.Serial;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -628,27 +626,13 @@ public class PostExecutionHandler {
               .formatted(
                   plan.jobId(), plan.expectedClaimSeq(), plan.terminalStatus(), plan.commitToken());
       var unresolved =
-          new UnconfirmedCompletion(message, writeFailure, () -> confirmLater(context));
+          new AttemptOutcome.UnconfirmedCompletion(
+              message, writeFailure, () -> confirmLater(context));
       // Record the uncertainty even when the caller subsequently retries the fenced transition.
       Logger.getLogger(PostExecutionHandler.class).error(message, unresolved);
       throw unresolved;
     } finally {
       if (interrupted) Thread.currentThread().interrupt();
-    }
-  }
-
-  /** Retains the exact write and its deferred steps while the worker retries its success. */
-  static final class UnconfirmedCompletion extends RatchetTransientStoreException {
-    @Serial private static final long serialVersionUID = 1L;
-    private final transient BooleanSupplier confirm;
-
-    private UnconfirmedCompletion(String message, RuntimeException cause, BooleanSupplier confirm) {
-      super(message, cause);
-      this.confirm = confirm;
-    }
-
-    boolean confirm() {
-      return confirm.getAsBoolean();
     }
   }
 

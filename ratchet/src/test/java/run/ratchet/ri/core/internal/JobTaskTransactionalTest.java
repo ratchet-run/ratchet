@@ -118,7 +118,7 @@ class JobTaskTransactionalTest {
   private final PostExecutionHandler lifecycle = mock(PostExecutionHandler.class);
   private final ExecutionObserver observer = mock(ExecutionObserver.class);
   private final PreExecutionValidator validator = mock(PreExecutionValidator.class);
-  private final JobSuccessFinalizer finalizer = mock(JobSuccessFinalizer.class);
+  private final AttemptCompletions finalizer = mock(AttemptCompletions.class);
   private final FakeCarrier carrier = spy(new FakeCarrier());
   private final AfterCommitRegistrar registrar = mock(AfterCommitRegistrar.class);
   private final ResilienceStrategy resilience = mock(ResilienceStrategy.class);
@@ -336,7 +336,7 @@ class JobTaskTransactionalTest {
               assertTrue(attempt.cancelExecution(future));
               assertFalse(Thread.currentThread().isInterrupted());
               wrote.set(true);
-              return JobSuccessFinalizer.Outcome.COMPLETED_FULL;
+              return AttemptCompletions.Outcome.COMPLETED_FULL;
             });
     AtomicReference<Throwable> failure = new AtomicReference<>();
     Thread worker =
@@ -407,7 +407,7 @@ class JobTaskTransactionalTest {
         .thenAnswer(
             inv -> {
               flags.add(Thread.currentThread().isInterrupted());
-              return JobSuccessFinalizer.Outcome.COMPLETED_FULL;
+              return AttemptCompletions.Outcome.COMPLETED_FULL;
             });
     doAnswer(
             inv -> {
@@ -501,7 +501,7 @@ class JobTaskTransactionalTest {
             anyLong(),
             nullable(Integer.class),
             any()))
-        .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
+        .thenReturn(AttemptCompletions.Outcome.COMPLETED_FULL);
   }
 
   @Test
@@ -586,7 +586,7 @@ class JobTaskTransactionalTest {
             anyLong(),
             nullable(Integer.class),
             any()))
-        .thenReturn(JobSuccessFinalizer.Outcome.INTERRUPTED);
+        .thenReturn(AttemptCompletions.Outcome.INTERRUPTED);
     List<Boolean> flags = new ArrayList<>();
     when(finalizer.finalizeMinimalSuccess(
             eq(job),
@@ -602,7 +602,7 @@ class JobTaskTransactionalTest {
         .thenAnswer(
             inv -> {
               flags.add(Thread.currentThread().isInterrupted());
-              return JobSuccessFinalizer.Outcome.COMPLETED_MINIMAL;
+              return AttemptCompletions.Outcome.COMPLETED_MINIMAL;
             });
 
     task.call();
@@ -1570,7 +1570,7 @@ class JobTaskTransactionalTest {
             anyLong(),
             nullable(Integer.class),
             any()))
-        .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
+        .thenReturn(AttemptCompletions.Outcome.COMPLETED_FULL);
   }
 
   private void assertFallbackDidNotSucceed(String phrase) {
@@ -1621,7 +1621,7 @@ class JobTaskTransactionalTest {
             anyLong(),
             nullable(Integer.class),
             any()))
-        .thenReturn(JobSuccessFinalizer.Outcome.COMPLETED_FULL);
+        .thenReturn(AttemptCompletions.Outcome.COMPLETED_FULL);
     task.call();
     verify(finalizer)
         .finalizeSuccess(

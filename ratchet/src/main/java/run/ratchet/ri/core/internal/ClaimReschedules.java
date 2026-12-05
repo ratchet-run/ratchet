@@ -167,7 +167,7 @@ class ClaimReschedules {
         runCallback(key, item.afterRejected, "Rejected");
       }
     } catch (RuntimeException failure) {
-      if (!JobSuccessFinalizer.isTransientStoreFailure(failure)) {
+      if (!AttemptCompletions.isTransientStoreFailure(failure)) {
         drain.finish(entry);
         runCallback(key, item.afterDropped, "Dropped");
         log.errorf(
