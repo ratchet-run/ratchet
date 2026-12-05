@@ -355,7 +355,7 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
   }
 
   @Test
-  void refreshedNodeKeepsItsPermitHoldAndMarkerAfterStaleSelection() {
+  void refreshedNodeKeepsItsPermitHoldAndMarkerAfterStaleSelection() throws Exception {
     var store = fixture().store();
     var permits = store.capability(ResourcePermitStore.class).orElseThrow();
     String node = "refreshed-node";
