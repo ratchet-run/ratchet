@@ -972,6 +972,50 @@ class JobTaskTest {
   }
 
   @Test
+  void inlineRetryPropagatesFatalClosedParentWriteWithoutForcingFailure() throws Exception {
+    var scenario = retryTransitionScenario();
+    UUID originalParent = UUID.randomUUID();
+    UUID closedParent = UUID.randomUUID();
+    scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
+    scenario.job().setDependsOn(originalParent);
+    when(jobStore.getJobStatus(originalParent)).thenReturn(JobStatus.PENDING);
+    Instant due = FIXED_NOW.plusSeconds(10);
+    when(jobStore.retryClaim(retryRequest(7L, 2, due)))
+        .thenThrow(new RatchetTransientStoreException("initial retry write failed"))
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+
+    AssertionError fatal = new AssertionError("guarded terminal write failed");
+    AtomicReference<UUID> guardedParent = new AtomicReference<>();
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(
+            invocation -> {
+              guardedParent.set(invocation.getArgument(0, JobEntity.class).getDependsOn());
+              throw fatal;
+            });
+    AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
+    lenient()
+        .when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
+        .thenAnswer(
+            invocation -> {
+              storedStatus.set(JobStatus.FAILED);
+              return true;
+            });
+
+    Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
+
+    Assertions.assertEquals(closedParent, guardedParent.get());
+    Assertions.assertEquals(JobStatus.RUNNING, storedStatus.get());
+    Assertions.assertNull(CallbackRecorder.failure);
+    verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2, due));
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verifyNoInteractions(outcomeScheduler);
+  }
+
+  @Test
   void wrappedSqlTransientRescheduleFailureDefersAndLands() throws Exception {
     retryTransitionScenario();
     recordOutcomeRetries();
