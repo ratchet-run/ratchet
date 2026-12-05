@@ -147,8 +147,7 @@ public class JobTask implements Callable<Void> {
   private final JobTimeoutHandler timeoutHandler;
   private final HeldKeyReleases holdReleases;
   private final PermitReleases permitReleases;
-  private final ClaimReschedules claimReschedules;
-  private final OutcomeWriteRetries outcomeRetries;
+  private final AttemptWrites writes;
   private final Clock clock;
   private final LifecycleCallbackInvoker callbackInvoker;
   private @Nullable Attempt attempt;
@@ -210,8 +209,7 @@ public class JobTask implements Callable<Void> {
     this.timeoutHandler = null;
     this.holdReleases = null;
     this.permitReleases = null;
-    this.claimReschedules = null;
-    this.outcomeRetries = null;
+    this.writes = null;
     this.clock = null;
     this.callbackInvoker = null;
     this.argResolver = null;
@@ -240,8 +238,7 @@ public class JobTask implements Callable<Void> {
       JobTimeoutHandler timeoutHandler,
       HeldKeyReleases holdReleases,
       PermitReleases permitReleases,
-      ClaimReschedules claimReschedules,
-      OutcomeWriteRetries outcomeRetries,
+      AttemptWrites writes,
       Clock clock,
       PreExecutionArgResolver argResolver,
       RatchetOptions options) {
@@ -268,8 +265,7 @@ public class JobTask implements Callable<Void> {
     this.timeoutHandler = timeoutHandler;
     this.holdReleases = holdReleases;
     this.permitReleases = permitReleases;
-    this.claimReschedules = claimReschedules;
-    this.outcomeRetries = outcomeRetries;
+    this.writes = writes;
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
     this.callbackInvoker =
         new LifecycleCallbackInvoker(
@@ -1020,8 +1016,8 @@ public class JobTask implements Callable<Void> {
         saveDeferredExecutionFailure(t);
         workerOutcome().deferFailure();
         log.warnf("Job %s forced FAILED write is retried until it lands", job.getId());
-        if (outcomeRetries != null) {
-          outcomeRetries.run(
+        if (writes != null) {
+          writes.retryOutcome(
               "forced FAILED write for job " + job.getId(), forcedFailureFinisher(safeError, t));
         } else {
           log.errorf(
@@ -1290,8 +1286,8 @@ public class JobTask implements Callable<Void> {
             }
           };
       if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-      if (claimReschedules != null
-          && claimReschedules.handOff(
+      if (writes != null
+          && writes.handOffClaim(
               jobId,
               claimSeq,
               reason,
@@ -1324,8 +1320,8 @@ public class JobTask implements Callable<Void> {
         } catch (RuntimeException retryFailure) {
           if (!AttemptCompletions.isTransientStoreFailure(retryFailure)) throw retryFailure;
           if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-          if (claimReschedules != null
-              && claimReschedules.handOff(
+          if (writes != null
+              && writes.handOffClaim(
                   jobId,
                   claimSeq,
                   reason,
@@ -1728,13 +1724,10 @@ public class JobTask implements Callable<Void> {
             return;
           }
           Runnable finish =
-              cooperativeTimeoutFinisher(
-                  timeoutHandler,
-                  attempt,
-                  observabilityFacade,
-                  executionSaved ? null : currentExecution);
-          if (outcomeRetries != null) {
-            outcomeRetries.run("cooperative timeout for job " + job.getId(), finish);
+              attempt.cooperativeTimeoutFinisher(
+                  timeoutHandler, observabilityFacade, executionSaved ? null : currentExecution);
+          if (writes != null) {
+            writes.retryOutcome("cooperative timeout for job " + job.getId(), finish);
           } else {
             try {
               finish.run();
@@ -1771,25 +1764,6 @@ public class JobTask implements Callable<Void> {
 
     handleHeldFailure(ex, sanitized);
     leaveUnconfirmedCancelToWatchdog();
-  }
-
-  private static Runnable cooperativeTimeoutFinisher(
-      JobTimeoutHandler handler,
-      Attempt control,
-      ExecutionObserver observer,
-      @Nullable JobExecutionEntity unsavedExecution) {
-    return new Runnable() {
-      private JobExecutionEntity pendingHistory = unsavedExecution;
-
-      @Override
-      public void run() {
-        if (pendingHistory != null) {
-          observer.saveExecution(pendingHistory);
-          pendingHistory = null;
-        }
-        handler.processCooperativeTimeout(control);
-      }
-    };
   }
 
   /**
@@ -1843,7 +1817,7 @@ public class JobTask implements Callable<Void> {
       attempt = jobStore.incrementRetryAttempt(job.getId(), expectedClaimSeq(), claimAttempts);
     } catch (Throwable incrementFailure) {
       expectedAttempts = null;
-      if (AttemptCompletions.isTransientStoreFailure(incrementFailure) && outcomeRetries != null) {
+      if (AttemptCompletions.isTransientStoreFailure(incrementFailure) && writes != null) {
         deferRetryTransition(ex, sanitized, new FailureRetryState(null));
         return;
       }
@@ -1869,8 +1843,7 @@ public class JobTask implements Callable<Void> {
       try {
         retry = batchAllowsRetry();
       } catch (RuntimeException failure) {
-        if (!AttemptCompletions.isTransientStoreFailure(failure) || outcomeRetries == null)
-          throw failure;
+        if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
         FailureRetryState state = new FailureRetryState(attempt);
         state.accepted = true;
         deferRetryTransition(ex, sanitized, state);
@@ -1913,7 +1886,7 @@ public class JobTask implements Callable<Void> {
     workerOutcome().deferRetry();
     saveDeferredExecutionFailure(failure.getClass().getName(), sanitized);
     Runnable finisher = retryTransitionFinisher(failure, sanitized, failureInstant, state);
-    outcomeRetries.run("failure transition for job " + job.getId(), finisher);
+    writes.retryOutcome("failure transition for job " + job.getId(), finisher);
     // A pending transition leaves the span without an outcome because a later try may end in a
     // cancel.
     if (state.confirmedFailure) {
@@ -2195,31 +2168,9 @@ public class JobTask implements Callable<Void> {
         observabilityFacade.saveExecution(currentExecution);
       } catch (RuntimeException failure) {
         log.warnf(failure, "Job %s could not save deferred execution failure", job.getId());
-        if (AttemptCompletions.isTransientStoreFailure(failure) && outcomeRetries != null) {
-          JobExecutionEntity execution = currentExecution;
-          ExecutionObserver observer = observabilityFacade;
-          ReentrantLock finishLock = executionFinishLock;
-          outcomeRetries.run(
-              "execution history save for job " + job.getId(),
-              () -> {
-                finishLock.lock();
-                try {
-                  if (execution.getStatus() != ExecutionStatus.RUNNING) {
-                    try {
-                      observer.saveExecution(execution);
-                    } catch (RuntimeException saveFailure) {
-                      if (AttemptCompletions.isTransientStoreFailure(saveFailure))
-                        throw saveFailure;
-                      log.warnf(
-                          saveFailure,
-                          "Job %s could not save deferred execution failure; stopping retry",
-                          execution.getJobId());
-                    }
-                  }
-                } finally {
-                  finishLock.unlock();
-                }
-              });
+        if (AttemptCompletions.isTransientStoreFailure(failure) && writes != null) {
+          writes.retryHistory(
+              job.getId(), currentExecution, observabilityFacade, executionFinishLock);
         }
       }
     } finally {
@@ -3128,8 +3079,7 @@ public class JobTask implements Callable<Void> {
       timestamp = effective().instant();
       newScheduledTime = timestamp.plusMillis(backoff);
     } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure) || outcomeRetries == null)
-        throw failure;
+      if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
       FailureRetryState state = new FailureRetryState(attempt);
       state.accepted = true;
       deferRetryTransition(ex, sanitized, state);
@@ -3142,8 +3092,7 @@ public class JobTask implements Callable<Void> {
           jobStore.scheduleJobRetry(
               job.getId(), sanitized, newScheduledTime, attempt, expectedClaimSeq());
     } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure) || outcomeRetries == null)
-        throw failure;
+      if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
       FailureRetryState state = new FailureRetryState(attempt);
       state.scheduled = newScheduledTime;
       deferRetryTransition(ex, sanitized, timestamp, state);

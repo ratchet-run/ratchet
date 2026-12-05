@@ -693,11 +693,11 @@ class JobTimeoutHandlerTest {
     invokeHardTimeout(attempt, future, null);
   }
 
-  private void invokeHardTimeout(Attempt attempt, Future<?> future, OutcomeWriteRetries retries)
+  private void invokeHardTimeout(Attempt attempt, Future<?> future, AttemptWrites retries)
       throws Exception {
     Method method =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, AttemptWrites.class);
     method.setAccessible(true);
     method.invoke(handler, attempt, future, retries);
   }
@@ -758,7 +758,7 @@ class JobTimeoutHandlerTest {
           .submit(
               () -> {
                 invokeHardTimeout(
-                    attempt, future, new OutcomeWriteRetries(2, () -> releases, null));
+                    attempt, future, new AttemptWrites(2, jobRetryStore, () -> releases, null));
                 return null;
               })
           .get(1, TimeUnit.SECONDS);
@@ -803,14 +803,14 @@ class JobTimeoutHandlerTest {
             mock(Future.class),
             timers,
             Instant.EPOCH,
-            new OutcomeWriteRetries(1, () -> firstWrites, null));
+            new AttemptWrites(1, jobRetryStore, () -> firstWrites, null));
     var secondHandles =
         handler.scheduleTimeoutMonitoring(
             second,
             mock(Future.class),
             timers,
             Instant.EPOCH,
-            new OutcomeWriteRetries(1, () -> secondWrites, null));
+            new AttemptWrites(1, jobRetryStore, () -> secondWrites, null));
     List<Boolean> markerAtStoreRead = new ArrayList<>();
     when(jobCrudStore.findById(JOB_ID))
         .thenAnswer(
@@ -881,7 +881,8 @@ class JobTimeoutHandlerTest {
     logger.setUseParentHandlers(false);
     logger.addHandler(capture);
     try {
-      invokeHardTimeout(attempt, mock(Future.class), new OutcomeWriteRetries(2, supplier, null));
+      invokeHardTimeout(
+          attempt, mock(Future.class), new AttemptWrites(2, jobRetryStore, supplier, null));
       assertEquals(1, records.size());
       assertEquals(Level.INFO.intValue(), records.get(0).getLevel().intValue());
       assertEquals(
@@ -914,8 +915,9 @@ class JobTimeoutHandlerTest {
     invokeHardTimeout(
         attempt,
         mock(Future.class),
-        new OutcomeWriteRetries(
+        new AttemptWrites(
             2,
+            jobRetryStore,
             () -> {
               throw new IllegalStateException("unavailable");
             },
@@ -1686,7 +1688,7 @@ class JobTimeoutHandlerTest {
         mock(Future.class),
         timers,
         Instant.EPOCH,
-        new OutcomeWriteRetries(2, () -> releases, null, clock::get));
+        new AttemptWrites(2, jobRetryStore, () -> releases, null, clock::get));
     ArgumentCaptor<Runnable> tasks = ArgumentCaptor.forClass(Runnable.class);
     verify(timers, times(2)).schedule(tasks.capture(), anyLong(), eq(TimeUnit.SECONDS));
     tasks.getAllValues().get(1).run();
@@ -1744,7 +1746,7 @@ class JobTimeoutHandlerTest {
         mock(Future.class),
         timers,
         Instant.EPOCH,
-        new OutcomeWriteRetries(2, () -> releases, null, clock::get));
+        new AttemptWrites(2, jobRetryStore, () -> releases, null, clock::get));
     ArgumentCaptor<Runnable> tasks = ArgumentCaptor.forClass(Runnable.class);
     verify(timers, times(2)).schedule(tasks.capture(), anyLong(), eq(TimeUnit.SECONDS));
     tasks.getAllValues().get(1).run();
@@ -1796,7 +1798,7 @@ class JobTimeoutHandlerTest {
         mock(Future.class),
         timers,
         Instant.EPOCH,
-        new OutcomeWriteRetries(2, () -> releases, null, clock::get));
+        new AttemptWrites(2, jobRetryStore, () -> releases, null, clock::get));
     ArgumentCaptor<Runnable> tasks = ArgumentCaptor.forClass(Runnable.class);
     verify(timers, times(2)).schedule(tasks.capture(), anyLong(), eq(TimeUnit.SECONDS));
 

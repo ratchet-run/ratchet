@@ -177,8 +177,7 @@ class JobTaskTest {
 
   private final ScheduledExecutorService outcomeScheduler = mock(ScheduledExecutorService.class);
   private final AtomicLong outcomeClock = new AtomicLong();
-  private final OutcomeWriteRetries outcomeRetries =
-      new OutcomeWriteRetries(2, () -> outcomeScheduler, null, outcomeClock::get);
+  private AttemptWrites writes;
   private final List<Runnable> outcomePending = new ArrayList<>();
   private final List<Long> outcomeDelays = new ArrayList<>();
 
@@ -255,8 +254,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             FIXED_CLOCK,
             null,
             RatchetOptions.builder().execution(e -> e.maxContinuations(limit)).build());
@@ -1138,7 +1136,7 @@ class JobTaskTest {
   @Test
   void transientExecutionSaveWithoutOutcomeRetriesDoesNotRetry() throws Exception {
     var scenario = retryTransitionScenario();
-    Field field = JobTask.class.getDeclaredField("outcomeRetries");
+    Field field = JobTask.class.getDeclaredField("writes");
     field.setAccessible(true);
     field.set(jobTask, null);
     when(observabilityFacade.saveExecution(scenario.execution()))
@@ -1264,7 +1262,7 @@ class JobTaskTest {
   @Test
   void absentOutcomeRetriesStillForcesFailedReschedule() throws Exception {
     var scenario = retryTransitionScenario();
-    Field field = JobTask.class.getDeclaredField("outcomeRetries");
+    Field field = JobTask.class.getDeclaredField("writes");
     field.setAccessible(true);
     field.set(jobTask, null);
     when(jobStore.scheduleJobRetry(eq(JOB_UUID), any(), any(), eq(3), eq(7L)))
@@ -2080,14 +2078,14 @@ class JobTaskTest {
     var scenario = preparedContinuation();
     when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L))
         .thenThrow(new RuntimeException(new SQLTransientConnectionException("connection lost")));
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     jobTask.call();
     verify(jobStore, times(JobTask.TRANSIENT_STORE_TRIES))
         .releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L);
-    verify(claimReschedules)
-        .handOff(eq(JOB_UUID), eq(7L), any(), eq(FIXED_NOW), eq(0), any(), any(), any(), any());
+    verify(writes)
+        .handOffClaim(
+            eq(JOB_UUID), eq(7L), any(), eq(FIXED_NOW), eq(0), any(), any(), any(), any());
     verify(resilienceStrategy).execute(anyString(), any(), any(Callable.class));
     assertContinuationUncharged(scenario);
     verify(lifecycleFacade, never())
@@ -2107,7 +2105,8 @@ class JobTaskTest {
     jobTask.call();
 
     verify(jobStore).releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L);
-    verifyNoInteractions(claimReschedules);
+    verify(writes, never())
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
     assertContinuationDiscarded(scenario);
     Assertions.assertEquals(JobStatus.RUNNING, scenario.job().getStatus());
     verify(lifecycleFacade, never())
@@ -2162,8 +2161,8 @@ class JobTaskTest {
     jobTask.call();
 
     verify(jobStore, times(2)).releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L);
-    verify(claimReschedules, never())
-        .handOff(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
+    verify(writes, never())
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
     return scenario;
   }
 
@@ -2560,8 +2559,7 @@ class JobTaskTest {
     scenario.job().setBusinessKey("continuation-key");
     when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     jobTask.call();
     Assertions.assertEquals(ExecutionStatus.RUNNING, scenario.execution().getStatus());
@@ -2574,8 +2572,8 @@ class JobTaskTest {
     ArgumentCaptor<Runnable> accepted = ArgumentCaptor.forClass(Runnable.class);
     ArgumentCaptor<Runnable> rejected = ArgumentCaptor.forClass(Runnable.class);
     ArgumentCaptor<Runnable> dropped = ArgumentCaptor.forClass(Runnable.class);
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID),
             eq(7L),
             isNull(),
@@ -2784,7 +2782,8 @@ class JobTaskTest {
               throw new RatchetTransientStoreException("unavailable");
             });
     jobTask.call();
-    verifyNoInteractions(claimReschedules);
+    verify(writes, never())
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
     assertContinuationDiscarded(scenario);
   }
 
@@ -4127,7 +4126,6 @@ class JobTaskTest {
   @Mock private RetryPolicy retryPolicy;
   @Mock private ResilienceStrategy resilienceStrategy;
   @Mock private ErrorSanitizer errorSanitizer;
-  @Mock private ClaimReschedules claimReschedules;
 
   private JobTask jobTask;
 
@@ -4307,8 +4305,7 @@ class JobTaskTest {
                     () -> permitReleaseScheduler,
                     null,
                     outcomeClock::get),
-                claimReschedules,
-                outcomeRetries,
+                writes,
                 null,
                 null,
                 RatchetOptions.builder().build()));
@@ -4335,6 +4332,11 @@ class JobTaskTest {
 
   @BeforeEach
   void setUp() {
+    writes = spy(new AttemptWrites(2, jobStore, () -> outcomeScheduler, null, outcomeClock::get));
+    lenient()
+        .doReturn(false)
+        .when(writes)
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
     lenient().when(jobStore.incrementRetryAttempt(any(), any(), any())).thenReturn(1);
     CallbackRecorder.reset();
     OBSERVED_SIGNAL_DECISION.remove();
@@ -4365,8 +4367,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             Clock.systemUTC(),
             null,
             RatchetOptions.defaults());
@@ -5059,7 +5060,7 @@ class JobTaskTest {
     FutureTask<Void> future = new FutureTask<>(() -> null);
     Method handleHard =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, AttemptWrites.class);
     handleHard.setAccessible(true);
     handleHard.invoke(
         timeoutHandler,
@@ -5618,8 +5619,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             FIXED_CLOCK,
             null,
             RatchetOptions.defaults());
@@ -5683,8 +5683,7 @@ class JobTaskTest {
         new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
         new PermitReleases(
             2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-        claimReschedules,
-        outcomeRetries,
+        writes,
         FIXED_CLOCK,
         null,
         RatchetOptions.defaults());
@@ -6700,7 +6699,7 @@ class JobTaskTest {
     when(jobStore.releaseClaim(
             eq(JOB_UUID), eq("sanitized skew"), any(), eq(claim.attempts()), eq(0L)))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
-    when(claimReschedules.handOff(
+    when(writes.handOffClaim(
             any(), anyLong(), anyString(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
 
@@ -6710,8 +6709,8 @@ class JobTaskTest {
     verify(jobStore, times(3))
         .releaseClaim(
             eq(JOB_UUID), eq("sanitized skew"), scheduled.capture(), eq(claim.attempts()), eq(0L));
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID),
             eq(0L),
             eq("sanitized skew"),
@@ -6730,8 +6729,7 @@ class JobTaskTest {
   void call_batchGuardRescheduleExhaustedHandsOff() throws Exception {
     when(jobStore.releaseClaim(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(2), eq(7L)))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     assertBatchChildNeverStarts(
         parentId ->
@@ -6741,8 +6739,8 @@ class JobTaskTest {
     ArgumentCaptor<String> reason = ArgumentCaptor.forClass(String.class);
     verify(jobStore, times(3))
         .releaseClaim(eq(JOB_UUID), reason.capture(), eq(FIXED_NOW.plusSeconds(30)), eq(2), eq(7L));
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID),
             eq(7L),
             eq(reason.getValue()),
@@ -6768,15 +6766,14 @@ class JobTaskTest {
               Thread.currentThread().interrupt();
               throw new RatchetTransientStoreException("interrupted write");
             });
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     try {
       jobTask.call();
       Assertions.assertTrue(Thread.currentThread().isInterrupted());
       verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), anyInt(), eq(0L));
-      verify(claimReschedules)
-          .handOff(
+      verify(writes)
+          .handOffClaim(
               eq(JOB_UUID),
               eq(0L),
               eq("sanitized skew"),
@@ -6800,8 +6797,7 @@ class JobTaskTest {
               Thread.currentThread().interrupt();
               throw new RatchetTransientStoreException("interrupted write");
             });
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     try {
       assertBatchChildNeverStarts(
@@ -6812,8 +6808,8 @@ class JobTaskTest {
       Assertions.assertTrue(Thread.currentThread().isInterrupted());
       verify(jobStore)
           .releaseClaim(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(2), eq(7L));
-      verify(claimReschedules)
-          .handOff(
+      verify(writes)
+          .handOffClaim(
               eq(JOB_UUID),
               eq(7L),
               any(),
@@ -6843,16 +6839,15 @@ class JobTaskTest {
               Thread.currentThread().interrupt();
               throw new RatchetTransientStoreException("interrupted write");
             });
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     try {
       jobTask.call();
       Assertions.assertTrue(Thread.currentThread().isInterrupted());
       verify(job).getSignalPayload();
       verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), anyInt(), eq(0L));
-      verify(claimReschedules)
-          .handOff(
+      verify(writes)
+          .handOffClaim(
               eq(JOB_UUID),
               eq(0L),
               eq("sanitized skew"),
@@ -6870,13 +6865,12 @@ class JobTaskTest {
   @Test
   void reschedule_handoffSupplierTracksAttemptRevocation() throws Exception {
     Attempt attempt = prepareClaimReschedule();
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     invokeClaimReschedule();
     ArgumentCaptor<BooleanSupplier> revoked = ArgumentCaptor.forClass(BooleanSupplier.class);
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID),
             eq(7L),
             eq("release"),
@@ -6896,7 +6890,8 @@ class JobTaskTest {
     Attempt attempt = prepareClaimReschedule();
     attempt.revoke();
     invokeClaimReschedule();
-    verifyNoInteractions(claimReschedules);
+    verify(writes, never())
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
     // A revoked attempt makes its first try but no quick retries.
     verify(jobStore, times(1)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
   }
@@ -6921,29 +6916,27 @@ class JobTaskTest {
     Assertions.assertTrue(
         waitedMs >= 5_040 && waitedMs <= 5_200, "two quick backoffs and one fallback: " + waitedMs);
     verify(jobStore, times(4)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID), eq(7L), eq("release"), eq(FIXED_NOW), eq(2), any(), any(), any(), any());
   }
 
   @Test
   void reschedule_refusedHandoffRetriesOfferingAfterNextTransientRound() throws Exception {
     prepareClaimReschedule();
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(false, true);
     invokeClaimReschedule();
     verify(jobStore, times(4)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
-    verify(claimReschedules, times(2))
-        .handOff(
+    verify(writes, times(2))
+        .handOffClaim(
             eq(JOB_UUID), eq(7L), eq("release"), eq(FIXED_NOW), eq(2), any(), any(), any(), any());
   }
 
   @Test
   void reschedule_refusedHandoffStopsWhenInterruptedWithoutInterruptedStoreCall() throws Exception {
     prepareClaimReschedule();
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenAnswer(
             inv -> {
               Thread.currentThread().interrupt();
@@ -6969,14 +6962,13 @@ class JobTaskTest {
             })
         .when(jobStore)
         .releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     try {
       invokeClaimReschedule();
       verify(jobStore).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
-      verify(claimReschedules)
-          .handOff(
+      verify(writes)
+          .handOffClaim(
               eq(JOB_UUID),
               eq(7L),
               eq("release"),
@@ -7067,8 +7059,7 @@ class JobTaskTest {
     when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofSeconds(1));
     when(jobStore.releaseClaim(eq(JOB_UUID), anyString(), any(), eq(2), eq(7L)))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
-    when(claimReschedules.handOff(
-            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
     jobTask.call();
     ArgumentCaptor<JobExecutionEntity> saved = ArgumentCaptor.forClass(JobExecutionEntity.class);
@@ -7094,8 +7085,8 @@ class JobTaskTest {
 
   private Runnable rejectedClaimCallback() {
     ArgumentCaptor<Runnable> callback = ArgumentCaptor.forClass(Runnable.class);
-    verify(claimReschedules)
-        .handOff(
+    verify(writes)
+        .handOffClaim(
             eq(JOB_UUID),
             eq(7L),
             anyString(),
@@ -7146,7 +7137,7 @@ class JobTaskTest {
     }
 
     if (exhausted)
-      when(claimReschedules.handOff(
+      when(writes.handOffClaim(
               any(), anyLong(), anyString(), any(), anyInt(), any(), any(), any(), any()))
           .thenReturn(true);
     jobTask.call();
@@ -7159,8 +7150,8 @@ class JobTaskTest {
                 ? "Waiting for resource: gpu"
                 : "Permit check failed transiently for resource: gpu";
     if (exhausted)
-      verify(claimReschedules)
-          .handOff(
+      verify(writes)
+          .handOffClaim(
               eq(JOB_UUID),
               eq(7L),
               eq(reason),
@@ -7923,8 +7914,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             Clock.systemUTC(),
             null,
             RatchetOptions.defaults());
@@ -8029,8 +8019,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             Clock.systemUTC(),
             null,
             RatchetOptions.defaults());
@@ -8147,8 +8136,7 @@ class JobTaskTest {
             new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
             new PermitReleases(
                 2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-            claimReschedules,
-            outcomeRetries,
+            writes,
             Clock.systemUTC(),
             resolver,
             RatchetOptions.defaults());
@@ -8280,8 +8268,7 @@ class JobTaskTest {
         new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
         new PermitReleases(
             2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-        claimReschedules,
-        outcomeRetries,
+        writes,
         FIXED_CLOCK,
         null,
         RatchetOptions.defaults());
@@ -8313,8 +8300,7 @@ class JobTaskTest {
         new HeldKeyReleases(2, jobStore, () -> holdReleaseScheduler),
         new PermitReleases(
             2, resourcePermitService, () -> permitReleaseScheduler, null, outcomeClock::get),
-        claimReschedules,
-        outcomeRetries,
+        writes,
         taskClock,
         null,
         RatchetOptions.defaults());
@@ -9134,6 +9120,82 @@ class JobTaskTest {
     }
     Assertions.assertEquals(3, writes.get());
     Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  @Test
+  void cooperativeTimeoutRetriesTransitionWithoutSavingDeferredHistoryAgain() throws Exception {
+    var events = mock(InternalEventPublisher.class);
+    var timeoutPolicy = mock(RetryPolicy.class);
+    when(timeoutPolicy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+    when(timeoutPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(13));
+    jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler(timeoutPolicy, events));
+    cancelScenario(false);
+    Attempt attempt = cancelAttempt();
+    jobTask.attach(attempt);
+    attempt.requestCancellation();
+    failBody(() -> new CancellationRequestedException("grace stop"));
+    recordOutcomeRetries();
+    var row = storedRow(JobStatus.RUNNING);
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> row.getStatus());
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
+    when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(row));
+    List<JobExecutionEntity> savedHistory = new ArrayList<>();
+    when(observabilityFacade.saveExecution(any(JobExecutionEntity.class)))
+        .thenAnswer(
+            call -> {
+              Assertions.assertFalse(attempt.claimTimeoutForWatchdog());
+              throw new RatchetTransientStoreException("execution store unavailable");
+            })
+        .thenThrow(new RatchetTransientStoreException("execution store still unavailable"))
+        .thenAnswer(
+            call -> {
+              JobExecutionEntity execution = call.getArgument(0);
+              savedHistory.add(execution);
+              return execution;
+            });
+    when(jobStore.incrementRetryAttempt(JOB_UUID, 7L, 0))
+        .thenAnswer(
+            call -> {
+              row.setAttempts(1);
+              return 1;
+            });
+    when(jobStore.scheduleJobRetry(
+            eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(13)), eq(1), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("retry write unavailable"))
+        .thenAnswer(
+            call -> {
+              row.setStatus(JobStatus.PENDING);
+              return true;
+            });
+
+    jobTask.call();
+
+    Assertions.assertTrue(savedHistory.isEmpty());
+    Assertions.assertEquals(0, row.getAttempts());
+    Assertions.assertEquals(1, outcomePending.size());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(1, savedHistory.size());
+    JobExecutionEntity execution = savedHistory.get(0);
+    Assertions.assertEquals(ExecutionStatus.FAILED, execution.getStatus());
+    Assertions.assertEquals(
+        CancellationRequestedException.class.getName(), execution.getErrorClass());
+    Assertions.assertEquals(1, row.getAttempts());
+    Assertions.assertEquals(JobStatus.RUNNING, row.getStatus());
+    verify(events, never()).publish(any());
+    Assertions.assertEquals(1, outcomePending.size());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertEquals(1, savedHistory.size());
+    Assertions.assertEquals(JobStatus.PENDING, row.getStatus());
+    verify(jobStore).incrementRetryAttempt(JOB_UUID, 7L, 0);
+    verify(jobStore, times(2))
+        .scheduleJobRetry(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(13)), eq(1), eq(7L));
+    InOrder order = inOrder(events);
+    order.verify(events).publish(any(JobExecutionTimedOutEvent.class));
+    order.verify(events).publish(any(JobRetryingEvent.class));
+    order.verifyNoMoreInteractions();
   }
 
   @Test
@@ -10432,7 +10494,7 @@ class JobTaskTest {
       throws Exception {
     Method hardTimeout =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, AttemptWrites.class);
     hardTimeout.setAccessible(true);
     hardTimeout.invoke(handler, attempt, future, null);
   }

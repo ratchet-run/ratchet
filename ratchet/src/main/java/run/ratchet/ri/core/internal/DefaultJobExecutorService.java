@@ -82,8 +82,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   private final JobTimeoutHandler timeoutHandler;
   private final HeldKeyReleases holdReleases;
   private final PermitReleases permitReleases;
-  private final ClaimReschedules claimReschedules;
-  private final OutcomeWriteRetries outcomeRetries;
+  private final AttemptWrites writes;
   private final ExecutorProvider executorProvider;
   private final RatchetOptions options;
   private final JobStore jobStore;
@@ -116,8 +115,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     this.timeoutHandler = null;
     this.holdReleases = null;
     this.permitReleases = null;
-    this.claimReschedules = null;
-    this.outcomeRetries = null;
+    this.writes = null;
     this.executorProvider = null;
     this.options = null;
     this.jobStore = null;
@@ -344,9 +342,10 @@ public class DefaultJobExecutorService implements JobExecutorService {
         options == null
             ? RatchetConfigKeys.WORKER_RELEASE_THREADS.defaultValue()
             : options.execution().releaseThreads();
-    this.outcomeRetries =
-        new OutcomeWriteRetries(
+    this.writes =
+        new AttemptWrites(
             parallelism,
+            jobStore,
             () -> executorProvider.getReleaseExecutor(),
             () -> executorProvider.getScheduledExecutor(),
             timing.ticker());
@@ -357,13 +356,6 @@ public class DefaultJobExecutorService implements JobExecutorService {
         new PermitReleases(
             parallelism,
             resourcePermitService,
-            () -> executorProvider.getReleaseExecutor(),
-            () -> executorProvider.getScheduledExecutor(),
-            timing.ticker());
-    this.claimReschedules =
-        new ClaimReschedules(
-            parallelism,
-            jobStore,
             () -> executorProvider.getReleaseExecutor(),
             () -> executorProvider.getScheduledExecutor(),
             timing.ticker());
@@ -636,8 +628,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
             timeoutHandler,
             holdReleases,
             permitReleases,
-            claimReschedules,
-            outcomeRetries,
+            writes,
             timing.clock(),
             argResolver,
             options);
@@ -650,11 +641,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       UUID jobId, Attempt attempt, Future<?> fut, Instant executionStartTime) {
     try {
       return timeoutHandler.scheduleTimeoutMonitoring(
-          attempt,
-          fut,
-          executorProvider.getScheduledExecutor(),
-          executionStartTime,
-          outcomeRetries);
+          attempt, fut, executorProvider.getScheduledExecutor(), executionStartTime, writes);
     } catch (Exception e) {
       log.warnf(e, "Watchdog scheduling error for job %s; rejecting execution", jobId);
       throw new RejectedExecutionException("Timeout monitoring could not be scheduled", e);

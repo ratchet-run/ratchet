@@ -125,8 +125,7 @@ class JobTaskAuthorizationTest {
             new HeldKeyReleases(2, jobStore, () -> mock(ScheduledExecutorService.class)),
             new PermitReleases(
                 2, resourcePermitService, () -> mock(ScheduledExecutorService.class), null),
-            new ClaimReschedules(2, jobStore, () -> mock(ScheduledExecutorService.class), null),
-            new OutcomeWriteRetries(2, () -> mock(ScheduledExecutorService.class), null),
+            new AttemptWrites(2, jobStore, () -> mock(ScheduledExecutorService.class), null),
             Clock.systemUTC(),
             null,
             RatchetOptions.defaults());
@@ -279,8 +278,7 @@ class JobTaskAuthorizationTest {
             new HeldKeyReleases(2, jobStore, () -> mock(ScheduledExecutorService.class)),
             new PermitReleases(
                 2, resourcePermitService, () -> mock(ScheduledExecutorService.class), null),
-            new ClaimReschedules(2, jobStore, () -> mock(ScheduledExecutorService.class), null),
-            new OutcomeWriteRetries(2, () -> mock(ScheduledExecutorService.class), null),
+            new AttemptWrites(2, jobStore, () -> mock(ScheduledExecutorService.class), null),
             Clock.systemUTC(),
             null,
             RatchetOptions.defaults());

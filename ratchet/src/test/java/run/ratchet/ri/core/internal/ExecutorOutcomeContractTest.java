@@ -707,7 +707,7 @@ public class ExecutorOutcomeContractTest {
     assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
     assertEquals(1, store.currentClaim(id).orElseThrow().attempts());
     int writesBeforeDrain = writeCalls.get();
-    scheduler.advance(OutcomeWriteRetries.FIRST_RETRY_DELAY);
+    scheduler.advance(AttemptWrites.FIRST_RETRY_DELAY);
     assertEquals(writesBeforeDrain + 1, writeCalls.get());
     assertEquals(JobStatus.RUNNING, store.getJobStatus(id));
     unavailable.set(false);

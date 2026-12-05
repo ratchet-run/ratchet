@@ -92,7 +92,7 @@ class FailedRescheduleRetryIT extends BaseRatchetIT {
     fault.awaitFired(Duration.ofSeconds(30));
     assertEquals(job.id(), fault.jobId());
     assertNotSame(Thread.currentThread(), fault.thread());
-    // OutcomeWriteRetries first retries inline on the worker after the injected failure.
+    // The worker retries the write inline after the injected failure.
     retry.awaitParked(Duration.ofSeconds(30));
     assertEquals(job.id(), retry.jobId());
     assertEquals(1, retries.count(), "The first retry write must have thrown");

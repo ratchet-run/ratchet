@@ -337,7 +337,7 @@ public class JobTimeoutHandler {
       Future<?> future,
       ScheduledExecutorService scheduler,
       Instant executionStartTime,
-      OutcomeWriteRetries retries) {
+      AttemptWrites writes) {
     UUID jobId = attempt.jobId();
     long timeoutSec = attempt.timeoutSeconds();
     AtomicBoolean softTimeoutSent = new AtomicBoolean(false);
@@ -366,7 +366,7 @@ public class JobTimeoutHandler {
       }
       ScheduledFuture<?> hard =
           scheduler.schedule(
-              () -> handleHardTimeoutById(attempt, future, retries), timeoutSec, TimeUnit.SECONDS);
+              () -> handleHardTimeoutById(attempt, future, writes), timeoutSec, TimeUnit.SECONDS);
       attempts.track(attempt);
       return new TimeoutHandles(
           soft, cancellationRequest, hard, attempt, () -> attempts.untrack(attempt));
@@ -965,8 +965,7 @@ public class JobTimeoutHandler {
     }
   }
 
-  private void handleHardTimeoutById(
-      Attempt attempt, Future<?> future, OutcomeWriteRetries retries) {
+  private void handleHardTimeoutById(Attempt attempt, Future<?> future, AttemptWrites writes) {
     UUID jobId = attempt.jobId();
     Instant executionStartTime = attempt.executionStartTime();
     long timeoutSec = attempt.timeoutSeconds();
@@ -1003,31 +1002,7 @@ public class JobTimeoutHandler {
                 attempt.claimSeq(),
                 attempt.nodeId(),
                 attempt);
-    String what = "hard-timeout transition for job " + jobId;
-    Runnable finish =
-        () -> {
-          attempt.flushStateQuietly();
-          try {
-            if (retries != null) {
-              retries.run(what, transition);
-            } else {
-              transition.run();
-            }
-          } catch (Exception e) {
-            log.errorf(e, "Timeout post-processing error for job %s", jobId);
-          } finally {
-            attempts.clearWatchdogCancelled(jobId);
-          }
-        };
-    if (retries == null) {
-      finish.run();
-    } else if (!retries.execute(what, finish)) {
-      attempts.clearWatchdogCancelled(jobId);
-      log.infof(
-          "This node is stopping; hard-timeout transition for job %s left to shutdown reset or"
-              + " orphan recovery",
-          jobId);
-    }
+    attempts.finishWatchdogTimeout(attempt, transition, writes);
   }
 
   /**

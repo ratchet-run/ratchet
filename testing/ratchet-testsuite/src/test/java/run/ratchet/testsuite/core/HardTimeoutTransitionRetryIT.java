@@ -123,7 +123,7 @@ class HardTimeoutTransitionRetryIT extends BaseRatchetIT {
     fault.awaitFired(Duration.ofSeconds(30));
     assertEquals(job.id(), fault.jobId());
     assertNotSame(Thread.currentThread(), fault.thread());
-    // OutcomeWriteRetries waits 5 s before the release executor retries the transition.
+    // The release executor retries the transition after 5 s.
     retry.awaitParked(Duration.ofSeconds(30));
     assertEquals(job.id(), retry.jobId());
     assertEquals(1, retries.count(), "The first retry write must have thrown");

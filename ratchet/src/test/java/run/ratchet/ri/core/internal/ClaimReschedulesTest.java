@@ -66,8 +66,8 @@ class ClaimReschedulesTest {
   private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
   private final AtomicLong clock = new AtomicLong();
   private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
-  private ClaimReschedules reschedules =
-      new ClaimReschedules(2, store, () -> scheduler, null, clock::get);
+  private AttemptWrites reschedules =
+      new AttemptWrites(2, store, () -> scheduler, null, clock::get);
 
   @BeforeEach
   void captureTasks() {
@@ -81,7 +81,7 @@ class ClaimReschedulesTest {
   }
 
   private boolean handOff(long seq, Runnable callback) {
-    return reschedules.handOff(
+    return reschedules.handOffClaim(
         JOB, seq, "release", TIME, 2, () -> false, () -> {}, callback, () -> {});
   }
 
@@ -90,9 +90,9 @@ class ClaimReschedulesTest {
     tasks.remove().run();
   }
 
-  private static Object drainLock(ClaimReschedules reschedules) {
+  private static Object drainLock(AttemptWrites reschedules) {
     try {
-      Field drainField = ClaimReschedules.class.getDeclaredField("drain");
+      Field drainField = AttemptWrites.class.getDeclaredField("claims");
       drainField.setAccessible(true);
       Field lockField = RetryDrain.class.getDeclaredField("lock");
       lockField.setAccessible(true);
@@ -110,13 +110,13 @@ class ClaimReschedulesTest {
     Runnable secondAccepted = mock(Runnable.class);
     Runnable secondRejected = mock(Runnable.class);
     Runnable secondDropped = mock(Runnable.class);
-    AtomicReference<ClaimReschedules> owner = new AtomicReference<>();
+    AtomicReference<AttemptWrites> owner = new AtomicReference<>();
     FutureTask<Boolean> second =
         new FutureTask<>(
             () ->
                 owner
                     .get()
-                    .handOff(
+                    .handOffClaim(
                         JOB,
                         7,
                         "second",
@@ -157,12 +157,12 @@ class ClaimReschedulesTest {
             })
         .when(releaseScheduler)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
-    ClaimReschedules competing =
-        new ClaimReschedules(1, store, () -> releaseScheduler, null, handoffClock);
+    AttemptWrites competing =
+        new AttemptWrites(1, store, () -> releaseScheduler, null, handoffClock);
     owner.set(competing);
     when(store.releaseClaim(eq(JOB), any(), eq(TIME), anyInt(), eq(7L))).thenReturn(true);
     boolean firstResult =
-        competing.handOff(
+        competing.handOffClaim(
             JOB, 7, "first", TIME, 2, () -> false, firstAccepted, firstRejected, firstDropped);
     boolean secondResult = second.get(5, TimeUnit.SECONDS);
     assertEquals(1, (firstResult ? 1 : 0) + (secondResult ? 1 : 0));
@@ -199,7 +199,7 @@ class ClaimReschedulesTest {
     doThrow(failure).when(terminal).run();
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenReturn(accepted);
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB,
             7,
             "release",
@@ -216,7 +216,7 @@ class ClaimReschedulesTest {
     assertTrue(tasks.isEmpty());
     Runnable resumed = mock(Runnable.class);
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB,
             7,
             "release",
@@ -241,7 +241,8 @@ class ClaimReschedulesTest {
     AssertionError failure = new AssertionError("dropped callback error");
     doThrow(failure).when(dropped).run();
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> true, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> true, accepted, rejected, dropped));
     assertSame(failure, assertThrows(AssertionError.class, () -> drainAt(1)));
     verify(dropped).run();
     verifyNoMoreInteractions(dropped);
@@ -260,13 +261,15 @@ class ClaimReschedulesTest {
     AssertionError failure = new AssertionError("store error");
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenThrow(failure).thenReturn(true);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     assertSame(failure, assertThrows(AssertionError.class, () -> drainAt(1)));
     verify(dropped).run();
     verifyNoMoreInteractions(dropped);
     verifyNoInteractions(accepted, rejected);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     drainAt(2);
     verify(store, times(2)).releaseClaim(JOB, "release", TIME, 2, 7L);
     verify(accepted).run();
@@ -277,7 +280,7 @@ class ClaimReschedulesTest {
 
   @Test
   void drainYieldsAfterTimeBudget() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     when(store.releaseClaim(eq(JOB), any(), any(), anyInt(), anyLong()))
         .thenAnswer(
             invocation -> {
@@ -295,7 +298,7 @@ class ClaimReschedulesTest {
 
   @Test
   void wrappedTransientFailureRetriesThenAcceptsOnce() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     Runnable accepted = mock(Runnable.class);
     Runnable rejected = mock(Runnable.class);
     Runnable dropped = mock(Runnable.class);
@@ -303,7 +306,8 @@ class ClaimReschedulesTest {
         .thenThrow(new RuntimeException(new SQLTransientConnectionException("connection lost")))
         .thenReturn(true);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     // The first try runs a second after hand-off, the second five seconds after it.
     verify(scheduler)
         .schedule(any(Runnable.class), eq(TimeUnit.SECONDS.toNanos(1)), eq(TimeUnit.NANOSECONDS));
@@ -326,7 +330,8 @@ class ClaimReschedulesTest {
     Runnable dropped = mock(Runnable.class);
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenReturn(true);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     drainAt(1);
     verify(accepted).run();
     verifyNoMoreInteractions(accepted);
@@ -340,7 +345,8 @@ class ClaimReschedulesTest {
     Runnable rejected = mock(Runnable.class);
     Runnable dropped = mock(Runnable.class);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     drainAt(1);
     verify(rejected).run();
     verifyNoMoreInteractions(rejected);
@@ -353,7 +359,8 @@ class ClaimReschedulesTest {
     Runnable rejected = mock(Runnable.class);
     Runnable dropped = mock(Runnable.class);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> true, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> true, accepted, rejected, dropped));
     drainAt(1);
     verify(dropped).run();
     verifyNoMoreInteractions(dropped);
@@ -369,7 +376,8 @@ class ClaimReschedulesTest {
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L))
         .thenThrow(new IllegalStateException("broken store"));
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
     drainAt(1);
     verify(dropped).run();
     verifyNoMoreInteractions(dropped);
@@ -401,10 +409,10 @@ class ClaimReschedulesTest {
     when(store.releaseClaim(eq(JOB), any(), any(), anyInt(), anyLong()))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB, 7, "release", TIME, 2, () -> false, unexpected, unexpected, dropped));
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB, 8, "release", TIME, 2, () -> false, unexpected, unexpected, other));
     doThrow(new RejectedExecutionException("stopped"))
         .when(scheduler)
@@ -420,7 +428,7 @@ class ClaimReschedulesTest {
 
   @Test
   void throwingAcceptedCallbackDoesNotDropEntryAndDrainRearms() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     Runnable accepted = mock(Runnable.class);
     Runnable dropped = mock(Runnable.class);
     doThrow(new IllegalStateException("callback failed")).when(accepted).run();
@@ -429,7 +437,7 @@ class ClaimReschedulesTest {
         .thenThrow(new RatchetTransientStoreException("unavailable"))
         .thenReturn(true);
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB, 7, "release", TIME, 2, () -> false, accepted, () -> fail("rejected"), dropped));
     handOff(8, () -> fail("rejected"));
     assertDoesNotThrow(() -> drainAt(1));
@@ -447,7 +455,7 @@ class ClaimReschedulesTest {
     Runnable second = mock(Runnable.class);
     assertTrue(handOff(7, first));
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB, 7, "other", TIME.plusSeconds(1), 9, () -> false, () -> {}, second, () -> {}));
     assertEquals(1, tasks.size());
     drainAt(1);
@@ -462,7 +470,8 @@ class ClaimReschedulesTest {
   void revokedAtFirstDrainRemovesItemWithoutWriteOrCallback() {
     Runnable callback = mock(Runnable.class);
     assertTrue(
-        reschedules.handOff(JOB, 7, "release", TIME, 2, () -> true, () -> {}, callback, () -> {}));
+        reschedules.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> true, () -> {}, callback, () -> {}));
     drainAt(1);
     verifyNoInteractions(store, callback);
     assertTrue(tasks.isEmpty());
@@ -475,7 +484,7 @@ class ClaimReschedulesTest {
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB, 7, "release", TIME, 2, revoked::get, () -> {}, callback, () -> {}));
     drainAt(1);
     revoked.set(true);
@@ -490,7 +499,7 @@ class ClaimReschedulesTest {
   void throwingRevocationSupplierStillWrites() {
     Runnable callback = mock(Runnable.class);
     assertTrue(
-        reschedules.handOff(
+        reschedules.handOffClaim(
             JOB,
             7,
             "release",
@@ -510,7 +519,7 @@ class ClaimReschedulesTest {
 
   @Test
   void differentClaimOfSameJobIsSeparate() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     handOff(7, () -> {});
     handOff(8, () -> {});
     drainAt(1);
@@ -566,7 +575,7 @@ class ClaimReschedulesTest {
 
   @Test
   void throwingCallbackDoesNotStopOtherItems() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     Runnable callback = mock(Runnable.class);
     doThrow(new IllegalStateException("callback failed")).when(callback).run();
     handOff(7, callback);
@@ -589,7 +598,7 @@ class ClaimReschedulesTest {
 
   @Test
   void eachDrainProcessesAtMostOneHundredItems() {
-    reschedules = new ClaimReschedules(1, store, () -> scheduler, null, clock::get);
+    reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     for (int i = 0; i < 101; i++) handOff(i, () -> {});
     drainAt(1);
     verify(store, times(100)).releaseClaim(eq(JOB), eq("release"), eq(TIME), eq(2), anyLong());
@@ -615,17 +624,17 @@ class ClaimReschedulesTest {
   @Test
   void missingOrThrowingSchedulerRefusesHandoff() {
     assertFalse(
-        new ClaimReschedules(2, store, () -> null, null)
-            .handOff(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+        new AttemptWrites(2, store, () -> null, null)
+            .handOffClaim(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
     assertFalse(
-        new ClaimReschedules(
+        new AttemptWrites(
                 2,
                 store,
                 () -> {
                   throw new IllegalStateException("missing");
                 },
                 null)
-            .handOff(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+            .handOffClaim(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
     verifyNoInteractions(store);
   }
 
@@ -671,12 +680,13 @@ class ClaimReschedulesTest {
     doThrow(new RejectedExecutionException("busy"))
         .when(scheduler)
         .schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
-    ClaimReschedules retrying =
-        new ClaimReschedules(2, store, () -> scheduler, () -> timer, clock::get);
+    AttemptWrites retrying = new AttemptWrites(2, store, () -> scheduler, () -> timer, clock::get);
     assertTrue(
-        retrying.handOff(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+        retrying.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
     assertTrue(
-        retrying.handOff(JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+        retrying.handOffClaim(
+            JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
     assertEquals(1, rearms.size());
     for (int i = 0; i < 7; i++) rearms.remove().run();
     ArgumentCaptor<Long> delays = ArgumentCaptor.forClass(Long.class);
@@ -708,13 +718,12 @@ class ClaimReschedulesTest {
             })
         .when(timer)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
-    ClaimReschedules retrying =
-        new ClaimReschedules(2, store, () -> scheduler, () -> timer, clock::get);
+    AttemptWrites retrying = new AttemptWrites(2, store, () -> scheduler, () -> timer, clock::get);
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L))
         .thenThrow(new RatchetTransientStoreException("down"))
         .thenReturn(true);
     assertTrue(
-        retrying.handOff(
+        retrying.handOffClaim(
             JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> fail("rejected"), () -> {}));
     doThrow(new RejectedExecutionException("busy"))
         .when(scheduler)
@@ -734,13 +743,12 @@ class ClaimReschedulesTest {
     doThrow(new RejectedExecutionException("busy"))
         .when(timer)
         .schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
-    ClaimReschedules retrying =
-        new ClaimReschedules(2, store, () -> scheduler, () -> timer, clock::get);
+    AttemptWrites retrying = new AttemptWrites(2, store, () -> scheduler, () -> timer, clock::get);
     AtomicBoolean droppedUnderLock = new AtomicBoolean(true);
     when(store.releaseClaim(JOB, "release", TIME, 2, 7L))
         .thenThrow(new RatchetTransientStoreException("down"));
     assertTrue(
-        retrying.handOff(
+        retrying.handOffClaim(
             JOB,
             7,
             "release",
@@ -756,11 +764,12 @@ class ClaimReschedulesTest {
     drainAt(1);
     assertFalse(droppedUnderLock.get());
     assertFalse(
-        retrying.handOff(
+        retrying.handOffClaim(
             JOB, 8, "release", TIME, 2, () -> false, () -> {}, () -> fail("rejected"), () -> {}));
     captureTasks();
     assertTrue(
-        retrying.handOff(JOB, 9, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+        retrying.handOffClaim(
+            JOB, 9, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
     drainAt(100);
     verify(store).releaseClaim(JOB, "release", TIME, 2, 7L);
     verify(store).releaseClaim(JOB, "release", TIME, 2, 9L);

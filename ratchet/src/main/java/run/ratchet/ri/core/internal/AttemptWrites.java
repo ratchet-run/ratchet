@@ -20,40 +20,35 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobRetryStore;
 
 /**
- * Retries, on a release executor thread, a claim release that a worker could not write. A worker
- * gives back a claim it will not run (after a transient permit failure, a superseded permit, an
- * open circuit, an envelope upgrade, a failed batch check or a completed continuation) through
- * {@link JobRetryStore#releaseClaim}. If the store keeps failing, the job would stay RUNNING with
- * no worker: the timeout watchdog stops when the worker returns, and orphan recovery skips nodes
- * that still heartbeat.
- *
- * <p>Pending writes are keyed by job and claim sequence. Each write is fenced on the claim sequence
- * and attempt count, so a charge committed under the same claim always wins. No write charges an
- * attempt. While this node runs, each hand-off that adds an entry ends in exactly one accepted,
- * rejected or dropped callback. A hand-off for a job and claim that already has an entry adds
- * nothing, and the first entry's callbacks run. A dropped write has no store result, including when
- * the watchdog revokes it. There is one entry per ended attempt whose write still fails, so at most
- * the attempts this node ended during the outage. Entries are dropped when revoked, after a
- * non-transient store failure, or when both executors refuse. If this node stops with a drain still
- * scheduled, its entries run no callback. Shutdown reset or orphan recovery handles unwritten rows,
- * and orphan recovery closes their stale execution rows. The revoked check only avoids a write the
- * timeout watchdog has taken over. Refused release tasks are resubmitted from the scheduled
- * executor while this node runs.
+ * Owns this node's retries for writes a worker or watchdog still owes. Outcome writes have a
+ * distinct entry per obligation. Claim releases share an entry for the same job and claim. The two
+ * drains have independent backlogs, retry schedules and refusal handling.
  */
-class ClaimReschedules {
-  private static final Logger log = Logger.getLogger(ClaimReschedules.class);
+class AttemptWrites {
+  static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(5);
+  private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(1);
+  private static final Logger claimLog =
+      Logger.getLogger("run.ratchet.ri.core.internal.ClaimReschedules");
+  private static final Logger outcomeLog =
+      Logger.getLogger("run.ratchet.ri.core.internal.OutcomeWriteRetries");
+  private static final Logger workerLog = Logger.getLogger(JobTask.class);
+  private final Supplier<ScheduledExecutorService> scheduler;
+  private final ReleaseRetries outcomes;
   private final JobRetryStore store;
   private final LongSupplier clock;
-  private final RetryDrain drain;
+  private final RetryDrain claims;
 
-  ClaimReschedules(
+  AttemptWrites(
       int parallelism,
       JobRetryStore store,
       Supplier<ScheduledExecutorService> scheduler,
@@ -61,7 +56,7 @@ class ClaimReschedules {
     this(parallelism, store, scheduler, timer, System::nanoTime);
   }
 
-  ClaimReschedules(
+  AttemptWrites(
       int parallelism,
       JobRetryStore store,
       Supplier<ScheduledExecutorService> scheduler,
@@ -69,7 +64,18 @@ class ClaimReschedules {
       LongSupplier clock) {
     this.store = store;
     this.clock = clock;
-    drain =
+    this.scheduler = scheduler;
+    outcomes =
+        new ReleaseRetries(
+            parallelism,
+            scheduler,
+            timer,
+            ReleaseRetries.Policy.untilReleased(FIRST_RETRY_DELAY, MAX_RETRY_DELAY),
+            clock,
+            "outcome writes",
+            "orphan recovery once this node stops heartbeating",
+            Logger.Level.WARN);
+    claims =
         new RetryDrain(
             parallelism,
             "claim reschedules",
@@ -81,19 +87,19 @@ class ClaimReschedules {
             new RetryDrain.Refusal() {
               public void dropped(int count, boolean stopping, RuntimeException failure) {
                 if (stopping)
-                  log.infof(
+                  claimLog.infof(
                       "This node is stopping; %s claim reschedules left to this node's shutdown"
                           + " reset or orphan recovery",
                       count);
                 else
-                  log.warnf(
+                  claimLog.warnf(
                       "Could not re-arm claim reschedules; %s pending items pass to this node's"
                           + " shutdown reset or orphan recovery",
                       count);
               }
 
               public void retrying(long delayNanos, RuntimeException failure) {
-                log.warnf(
+                claimLog.warnf(
                     failure,
                     "Could not schedule claim reschedules; trying again in %s seconds",
                     TimeUnit.NANOSECONDS.toSeconds(delayNanos));
@@ -101,7 +107,85 @@ class ClaimReschedules {
             });
   }
 
-  boolean handOff(
+  /**
+   * Submits the first try to the release executor. Returns false only when the node is stopping;
+   * other refusals are logged and run inline so the outcome is not stranded.
+   */
+  boolean executeTimeout(String what, Runnable task) {
+    ScheduledExecutorService executor = null;
+    try {
+      executor = scheduler.get();
+      executor.execute(task);
+      return true;
+    } catch (RuntimeException failure) {
+      if (ReleaseRetries.isStopping(failure, executor)) return false;
+      outcomeLog.warnf(
+          failure, "Could not execute %s on the release executor; running inline", what);
+    }
+    task.run();
+    return true;
+  }
+
+  /** A separate reservation lets the same claim owe both a history write and a transition. */
+  boolean retryOutcome(String what, Runnable write) {
+    return outcomes.release(
+        new ReleaseRetries.Release(
+            new Object(),
+            what,
+            "orphan recovery once this node stops heartbeating",
+            Logger.Level.WARN,
+            write));
+  }
+
+  void retryHistory(
+      UUID jobId,
+      JobExecutionEntity execution,
+      ExecutionObserver observer,
+      ReentrantLock finishLock) {
+    retryOutcome(
+        "execution history save for job " + jobId,
+        () -> {
+          finishLock.lock();
+          try {
+            if (execution.getStatus() != ExecutionStatus.RUNNING) {
+              try {
+                observer.saveExecution(execution);
+              } catch (RuntimeException saveFailure) {
+                if (AttemptCompletions.isTransientStoreFailure(saveFailure)) throw saveFailure;
+                workerLog.warnf(
+                    saveFailure,
+                    "Job %s could not save deferred execution failure; stopping retry",
+                    execution.getJobId());
+              }
+            }
+          } finally {
+            finishLock.unlock();
+          }
+        });
+  }
+
+  /**
+   * Retries, on a release executor thread, a claim release that a worker could not write. A worker
+   * gives back a claim it will not run (after a transient permit failure, a superseded permit, an
+   * open circuit, an envelope upgrade, a failed batch check or a completed continuation) through
+   * {@link JobRetryStore#releaseClaim}. If the store keeps failing, the job would stay RUNNING with
+   * no worker: the timeout watchdog stops when the worker returns, and orphan recovery skips nodes
+   * that still heartbeat.
+   *
+   * <p>Pending writes are keyed by job and claim sequence. Each write is fenced on the claim
+   * sequence and attempt count, so a charge committed under the same claim always wins. No write
+   * charges an attempt. While this node runs, each hand-off that adds an entry ends in exactly one
+   * accepted, rejected or dropped callback. A hand-off for a job and claim that already has an
+   * entry adds nothing, and the first entry's callbacks run. A dropped write has no store result,
+   * including when the watchdog revokes it. There is one entry per ended attempt whose write still
+   * fails, so at most the attempts this node ended during the outage. Entries are dropped when
+   * revoked, after a non-transient store failure, or when both executors refuse. If this node stops
+   * with a drain still scheduled, its entries run no callback. Shutdown reset or orphan recovery
+   * handles unwritten rows, and orphan recovery closes their stale execution rows. The revoked
+   * check only avoids a write the timeout watchdog has taken over. Refused release tasks are
+   * resubmitted from the scheduled executor while this node runs.
+   */
+  boolean handOffClaim(
       UUID jobId,
       long claimSeq,
       String reason,
@@ -123,14 +207,14 @@ class ClaimReschedules {
             afterDropped,
             clock.getAsLong());
     RetryDrain.Submission result =
-        drain.submit(
+        claims.submit(
             key,
             item.due,
             entry -> () -> tryItem(key, item, entry),
             () -> runCallback(key, afterDropped, "Dropped"));
     if (result == RetryDrain.Submission.DUPLICATE) return true;
     if (result == RetryDrain.Submission.REFUSED) return false;
-    log.warnf(
+    claimLog.warnf(
         "Job %s claim %s could not be rescheduled; retrying in the background", jobId, claimSeq);
     return true;
   }
@@ -141,13 +225,13 @@ class ClaimReschedules {
     try {
       revoked = item.revoked.getAsBoolean();
     } catch (RuntimeException failure) {
-      log.debugf(
+      claimLog.debugf(
           failure, "Could not check revocation for job %s claim %s", key.jobId(), key.claimSeq());
     }
     if (revoked) {
-      drain.finish(entry);
+      claims.finish(entry);
       runCallback(key, item.afterDropped, "Dropped");
-      log.infof(
+      claimLog.infof(
           "Job %s claim %s reschedule belongs to the timeout watchdog",
           key.jobId(), key.claimSeq());
       return null;
@@ -157,9 +241,9 @@ class ClaimReschedules {
       boolean accepted =
           store.releaseClaim(
               key.jobId(), item.reason, item.scheduledTime, item.attempts, key.claimSeq());
-      drain.finish(entry);
+      claims.finish(entry);
       if (accepted) {
-        log.infof(
+        claimLog.infof(
             "Job %s claim %s rescheduled after %s background tries",
             key.jobId(), key.claimSeq(), item.tries);
         runCallback(key, item.afterAccepted, "Accepted");
@@ -168,9 +252,9 @@ class ClaimReschedules {
       }
     } catch (RuntimeException failure) {
       if (!AttemptCompletions.isTransientStoreFailure(failure)) {
-        drain.finish(entry);
+        claims.finish(entry);
         runCallback(key, item.afterDropped, "Dropped");
-        log.errorf(
+        claimLog.errorf(
             failure,
             "Job %s claim %s stays RUNNING until this node's shutdown reset or,"
                 + " after its heartbeat stops, orphan recovery",
@@ -185,10 +269,10 @@ class ClaimReschedules {
               ? item.started + TimeUnit.SECONDS.toNanos(5)
               : now + TimeUnit.SECONDS.toNanos(item.delaySeconds);
       if (item.tries > 1) item.delaySeconds = Math.min(60, item.delaySeconds * 2);
-      log.debugf(failure, "Could not reschedule job %s claim %s", key.jobId(), key.claimSeq());
+      claimLog.debugf(failure, "Could not reschedule job %s claim %s", key.jobId(), key.claimSeq());
       if (now - item.lastWarn >= TimeUnit.MINUTES.toNanos(10)) {
         item.lastWarn = now;
-        log.warnf(
+        claimLog.warnf(
             failure, "Job %s claim %s still could not be rescheduled", key.jobId(), key.claimSeq());
       }
       return item.due;
@@ -200,7 +284,7 @@ class ClaimReschedules {
     try {
       callback.run();
     } catch (RuntimeException failure) {
-      log.warnf(
+      claimLog.warnf(
           failure,
           "%s reschedule callback failed for job %s claim %s",
           outcome,

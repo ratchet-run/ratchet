@@ -97,8 +97,8 @@ class ReleaseExecutorIsolationTest {
       unblockPool.countDown();
       assertTrue(retriesEntered.await(5, TimeUnit.SECONDS));
       assertTrue(
-          new OutcomeWriteRetries(2, () -> releases, null)
-              .execute("timeout", timeoutWritten::countDown));
+          new AttemptWrites(2, store, () -> releases, null)
+              .executeTimeout("timeout", timeoutWritten::countDown));
       FlushableState writer = mock(FlushableState.class);
       when(writer.flushIntervalMs()).thenReturn(1L);
       doAnswer(
@@ -202,7 +202,7 @@ class ReleaseExecutorIsolationTest {
     JobStateFlusher flusher = new JobStateFlusher(RatchetOptions.defaults(), now::get);
     HeldKeyReleases holds = new HeldKeyReleases(2, store, releases);
     PermitReleases permitReleases = new PermitReleases(2, permits, releases, null);
-    ClaimReschedules claims = new ClaimReschedules(2, store, releases, null);
+    AttemptWrites claims = new AttemptWrites(2, store, releases, null);
     try {
       liveness.init();
       doAnswer(
@@ -266,13 +266,13 @@ class ReleaseExecutorIsolationTest {
               future,
               provider.getScheduledExecutor(),
               Instant.now(),
-              new OutcomeWriteRetries(2, releases, null));
+              new AttemptWrites(2, store, releases, null));
         }
         assertTrue(timeoutEntered.await(10, TimeUnit.SECONDS));
         if (!sharedScheduler) assertTrue(interrupted.await(10, TimeUnit.SECONDS));
       } else {
         assertTrue(
-            claims.handOff(
+            claims.handOffClaim(
                 UUID.randomUUID(),
                 1,
                 "release",

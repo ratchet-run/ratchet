@@ -55,8 +55,8 @@ class ReleaseSchedulingShutdownTest {
   }
 
   private void checkStopping(Supplier<ScheduledExecutorService> executor) {
-    try (Capture releases = new Capture(ReleaseRetries.class);
-        Capture claims = new Capture(ClaimReschedules.class)) {
+    try (Capture releases = new Capture(ReleaseRetries.class.getName());
+        Capture claims = new Capture("run.ratchet.ri.core.internal.ClaimReschedules")) {
       ReleaseRetries retries =
           new ReleaseRetries(
               2,
@@ -77,12 +77,11 @@ class ReleaseSchedulingShutdownTest {
       } finally {
         Thread.interrupted();
       }
-      ClaimReschedules reschedules =
-          new ClaimReschedules(2, mock(JobRetryStore.class), executor, null);
+      AttemptWrites reschedules = new AttemptWrites(2, mock(JobRetryStore.class), executor, null);
       assertFalse(
           assertDoesNotThrow(
               () ->
-                  reschedules.handOff(
+                  reschedules.handOffClaim(
                       UUID.randomUUID(),
                       1,
                       "release",
@@ -118,8 +117,8 @@ class ReleaseSchedulingShutdownTest {
           public void close() {}
         };
 
-    Capture(Class<?> type) {
-      logger = Logger.getLogger(type.getName());
+    Capture(String category) {
+      logger = Logger.getLogger(category);
       previousLevel = logger.getLevel();
       previousParents = logger.getUseParentHandlers();
       logger.setLevel(Level.ALL);
