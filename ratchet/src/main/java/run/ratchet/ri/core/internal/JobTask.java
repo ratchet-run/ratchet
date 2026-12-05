@@ -155,7 +155,7 @@ public class JobTask implements Callable<Void> {
   private final OutcomeWriteRetries outcomeRetries;
   private final Clock clock;
   private final LifecycleCallbackInvoker callbackInvoker;
-  private @Nullable JobAttemptControl attempt;
+  private @Nullable Attempt attempt;
   private @Nullable JobCheckpointWriter checkpointWriter;
   private boolean stateFlushed;
   private volatile boolean workerInterrupted;
@@ -593,7 +593,8 @@ public class JobTask implements Callable<Void> {
 
         if (log.isDebugEnabled()) {
           log.debugv(
-              "Job {0} starting execution [type={1}, priority={2}, attempt={3}/{4}, payload={5}.{6}]",
+              "Job {0} starting execution [type={1}, priority={2}, attempt={3}/{4},"
+                  + " payload={5}.{6}]",
               jobId,
               jobEntity.getJobType(),
               jobEntity.getPriority(),
@@ -742,7 +743,7 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  public void attach(@Nullable JobAttemptControl attempt) {
+  public void attach(@Nullable Attempt attempt) {
     this.attempt = attempt;
     if (attempt != null) {
       attempt.attachCancelFinish(this::recordCancelFoundByTimeout, this::releaseClaimHold);
@@ -1059,7 +1060,7 @@ public class JobTask implements Callable<Void> {
   private static Runnable forcedFailureFinisher(
       JobEntity copy,
       Integer expected,
-      JobAttemptControl control,
+      Attempt control,
       PostExecutionHandler lifecycle,
       JobStore store,
       LifecycleCallbackInvoker callbacks,
@@ -1577,7 +1578,7 @@ public class JobTask implements Callable<Void> {
 
   /** Releases the business-key hold of the claim this attempt runs under. */
   private void releaseClaimHold() {
-    JobAttemptControl current = attempt;
+    Attempt current = attempt;
     String key = claim != null ? claim.businessKey() : job != null ? job.getBusinessKey() : null;
     if (current != null) releaseHeldBusinessKey(current.jobId(), key, current.claimSeq());
   }
@@ -1774,7 +1775,7 @@ public class JobTask implements Callable<Void> {
 
   private static Runnable cooperativeTimeoutFinisher(
       JobTimeoutHandler handler,
-      JobAttemptControl control,
+      Attempt control,
       ExecutionObserver observer,
       @Nullable JobExecutionEntity unsavedExecution) {
     return new Runnable() {
@@ -1934,7 +1935,7 @@ public class JobTask implements Callable<Void> {
     int maxRetries = job.getMaxRetries();
     var backoffPolicy = job.getBackoffPolicy();
     int backoffParam = job.getBackoffParamMs();
-    JobAttemptControl control = attempt;
+    Attempt control = attempt;
     JobStore store = jobStore;
     RetryPolicy policy = retryPolicy;
     Clock retryClock = effective();

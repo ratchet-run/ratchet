@@ -37,7 +37,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
   public static final String NAMESPACE = "ratchet.checkpoint";
   private static final Logger log = Logger.getLogger(JobCheckpointWriter.class);
   private final UUID jobId;
-  private final JobAttemptControl attempt;
+  private final Attempt attempt;
   private final @Nullable JobStateStore stateStore;
   private final AfterCommitRegistrar registrar;
   private final PayloadSerializer serializer;
@@ -69,7 +69,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
 
   public JobCheckpointWriter(
       UUID jobId,
-      JobAttemptControl attempt,
+      Attempt attempt,
       @Nullable JobStateStore stateStore,
       AfterCommitRegistrar registrar,
       PayloadSerializer serializer,
@@ -79,7 +79,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
 
   public JobCheckpointWriter(
       UUID jobId,
-      JobAttemptControl attempt,
+      Attempt attempt,
       @Nullable JobStateStore stateStore,
       AfterCommitRegistrar registrar,
       PayloadSerializer serializer,
@@ -90,7 +90,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
 
   public JobCheckpointWriter(
       UUID jobId,
-      JobAttemptControl attempt,
+      Attempt attempt,
       @Nullable JobStateStore stateStore,
       AfterCommitRegistrar registrar,
       PayloadSerializer serializer,

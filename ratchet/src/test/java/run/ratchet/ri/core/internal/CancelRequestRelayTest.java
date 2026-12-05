@@ -124,9 +124,9 @@ class CancelRequestRelayTest {
   @Test
   void tick_requestsCancelOnlyForCanceledStatus() {
     // Only an explicit canceled row signals cancellation; running and missing rows do nothing.
-    JobAttemptControl a = attempt(UUID.randomUUID());
-    JobAttemptControl b = attempt(UUID.randomUUID());
-    JobAttemptControl c = attempt(UUID.randomUUID());
+    Attempt a = attempt(UUID.randomUUID());
+    Attempt b = attempt(UUID.randomUUID());
+    Attempt c = attempt(UUID.randomUUID());
     when(timeoutHandler.localAttemptsStartedBefore(CUTOFF)).thenReturn(List.of(a, b, c));
     when(statusReader.findStatuses(any()))
         .thenReturn(Map.of(a.jobId(), JobStatus.CANCELED, b.jobId(), JobStatus.RUNNING));
@@ -151,7 +151,7 @@ class CancelRequestRelayTest {
   @Test
   void tick_chunksReadsAtTheStatusLimit() {
     // A large snapshot is read in bounded chunks with every job read exactly once.
-    List<JobAttemptControl> attempts =
+    List<Attempt> attempts =
         IntStream.range(0, 2 * JobCrudStore.STATUS_READ_LIMIT + 1)
             .mapToObj(i -> attempt(new UUID(0, i)))
             .toList();
@@ -163,7 +163,7 @@ class CancelRequestRelayTest {
         List.of(JobCrudStore.STATUS_READ_LIMIT, JobCrudStore.STATUS_READ_LIMIT, 1),
         reads.getAllValues().stream().map(Collection::size).toList());
     assertEquals(
-        attempts.stream().map(JobAttemptControl::jobId).collect(Collectors.toSet()),
+        attempts.stream().map(Attempt::jobId).collect(Collectors.toSet()),
         reads.getAllValues().stream().flatMap(Collection::stream).collect(Collectors.toSet()));
   }
 
@@ -182,7 +182,7 @@ class CancelRequestRelayTest {
     verify(timeoutHandler).requestUserCancel(id);
   }
 
-  private JobAttemptControl attempt(UUID id) {
+  private Attempt attempt(UUID id) {
     return new JobTimeoutHandler().newAttempt(id, 30, NOW.minusSeconds(10), 0, 7, "node-1");
   }
 

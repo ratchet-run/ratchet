@@ -31,7 +31,7 @@ import run.ratchet.store.util.ExtensionValidation;
 public final class JobProgressWriter implements JobProgressSink, FlushableState {
   public static final String NAMESPACE = "ratchet.progress";
   private final UUID jobId;
-  private final JobAttemptControl attempt;
+  private final Attempt attempt;
   private final JobStateStore store;
   private final PayloadSerializer serializer;
   private final JobStateFlusher flusher;
@@ -45,7 +45,7 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
 
   public JobProgressWriter(
       UUID jobId,
-      JobAttemptControl attempt,
+      Attempt attempt,
       JobStateStore store,
       PayloadSerializer serializer,
       JobStateFlusher flusher,

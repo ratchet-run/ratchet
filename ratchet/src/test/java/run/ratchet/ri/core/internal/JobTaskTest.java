@@ -219,7 +219,7 @@ class JobTaskTest {
   private record ContinuationScenario(
       JobEntity job,
       JobStateStore store,
-      JobAttemptControl attempt,
+      Attempt attempt,
       JobExecutionEntity execution,
       ResultPersistenceStrategy results) {}
 
@@ -272,8 +272,8 @@ class JobTaskTest {
             true,
             List.of(),
             null));
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.init(job);
     when(nodeIdProvider.getNodeId()).thenReturn("node-1");
     // Lenient: a claim parked at the permit stops before execution recording.
@@ -304,8 +304,7 @@ class JobTaskTest {
     scenario.job().setBusinessKey(businessKey);
     scenario.job().setAttempts(3);
     initJobTaskFromClaimWithDefaultStubs(attemptFenceClaim(businessKey), scenario.job());
-    var attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
     jobTask.attach(attempt);
     return new ContinuationScenario(
         scenario.job(), scenario.store(), attempt, scenario.execution(), scenario.results());
@@ -3029,7 +3028,7 @@ class JobTaskTest {
 
   @Test
   void supersededPrecheckSkipsCounter() throws Exception {
-    AtomicReference<JobAttemptControl> attempt = new AtomicReference<>();
+    AtomicReference<Attempt> attempt = new AtomicReference<>();
     var scenario =
         continuationScenario(
             () -> {
@@ -3453,8 +3452,8 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     job.setClaimSeq(7L);
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -3541,8 +3540,8 @@ class JobTaskTest {
       throws Exception {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -3651,7 +3650,7 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
     jobTask.attach(
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"));
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"));
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
     AtomicReference<JobContext> context = new AtomicReference<>();
@@ -3686,7 +3685,7 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
     jobTask.attach(
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
     when(jobStore.capability(JobStateStore.class)).thenReturn(Optional.empty());
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -3708,8 +3707,8 @@ class JobTaskTest {
     JobTask task = newJobTaskWithTimeoutHandler(timeout);
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(task, job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     task.attach(attempt);
     attempt.requestCancellation();
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
@@ -3868,8 +3867,8 @@ class JobTaskTest {
             true,
             List.of(),
             null));
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     initJobTaskWithDefaultStubs(job);
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
@@ -3892,8 +3891,8 @@ class JobTaskTest {
   }
 
   private CancellationRequestedException cancellationFromPreviousAttempt() {
-    JobAttemptControl previous =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
+    Attempt previous =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
     previous.requestCancellation();
     JobContext.bind(
         JOB_UUID,
@@ -3925,7 +3924,7 @@ class JobTaskTest {
 
   @SuppressWarnings("unchecked")
   private void runCooperativeScenario(
-      boolean requested, boolean claimed, Function<JobAttemptControl, RuntimeException> failure)
+      boolean requested, boolean claimed, Function<Attempt, RuntimeException> failure)
       throws Exception {
     runCooperativeScenario(requested, claimed, failure, false, false, false, false, requested);
   }
@@ -3947,7 +3946,7 @@ class JobTaskTest {
   private void runCooperativeScenario(
       boolean requested,
       boolean claimed,
-      Function<JobAttemptControl, RuntimeException> failure,
+      Function<Attempt, RuntimeException> failure,
       boolean handlingFails,
       boolean saveFails,
       boolean watchdogPassed,
@@ -3955,8 +3954,8 @@ class JobTaskTest {
       boolean expectCooperative)
       throws Exception {
     JobTimeoutHandler timeoutHandler = mock(JobTimeoutHandler.class);
-    JobAttemptControl attempt =
-        new JobAttemptControl(
+    Attempt attempt =
+        new Attempt(
             JOB_UUID,
             FIXED_NOW.plusSeconds(30),
             30,
@@ -4030,8 +4029,7 @@ class JobTaskTest {
         doAnswer(
                 invocation -> {
                   Assertions.assertSame(attempt, invocation.getArgument(0));
-                  Assertions.assertEquals(
-                      2, invocation.<JobAttemptControl>getArgument(0).baselineAttempts());
+                  Assertions.assertEquals(2, invocation.<Attempt>getArgument(0).baselineAttempts());
                   if (calls.incrementAndGet() == 1) {
                     if (watchdogPassed) {
                       Assertions.assertFalse(attempt.claimTimeoutForWatchdog());
@@ -4171,7 +4169,7 @@ class JobTaskTest {
     job.setOnSuccessPayload(JobPayloadFactory.fromLambda(callback));
     initJobTaskWithDefaultStubs(job);
     jobTask.attach(
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"));
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"));
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
     succeedBody();
@@ -4814,8 +4812,8 @@ class JobTaskTest {
     initJobTaskWithDefaultStubs(task, job);
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
     when(observabilityFacade.startExecutionScope(job)).thenReturn(scope);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     task.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -4881,8 +4879,8 @@ class JobTaskTest {
   void supersededAttemptDefersOrdinaryFailureWithoutWatchdog() throws Exception {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -4911,8 +4909,8 @@ class JobTaskTest {
   void workerHoldDuringFailureHandlingPreventsWatchdogOutcome() throws Exception {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -4959,8 +4957,8 @@ class JobTaskTest {
     JobTimeoutHandler timeoutHandler = mock(JobTimeoutHandler.class);
     JobTask task = newJobTaskWithTimeoutHandler(timeoutHandler);
     initJobTaskWithDefaultStubs(task, job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
     task.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
@@ -5061,10 +5059,7 @@ class JobTaskTest {
     FutureTask<Void> future = new FutureTask<>(() -> null);
     Method handleHard =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById",
-            JobAttemptControl.class,
-            Future.class,
-            OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
     handleHard.setAccessible(true);
     handleHard.invoke(
         timeoutHandler,
@@ -5123,7 +5118,7 @@ class JobTaskTest {
   @Test
   void cancelledBlockingBody_restoresInterruptAfterFailureWrites() throws Exception {
     JobPayloadInvoker invoker = mock(JobPayloadInvoker.class);
-    JobAttemptControl attempt = initInterruptibleBodyTask(invoker);
+    Attempt attempt = initInterruptibleBodyTask(invoker);
     CountDownLatch started = new CountDownLatch(1);
     CountDownLatch finished = new CountDownLatch(1);
     AtomicBoolean interruptedAfterReturn = new AtomicBoolean();
@@ -5220,7 +5215,7 @@ class JobTaskTest {
         callbackTask(
             invoker, new JsonbTestPayloadSerializer(), checkpointRegistrar, jobStateFlusher));
     jobTask.attach(
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
     JobStateStore stateStore = pendingCheckpointStore();
     when(invoker.invoke(any()))
         .thenAnswer(
@@ -5253,7 +5248,7 @@ class JobTaskTest {
   @Test
   void cancelledBeforeBodyStarts_doesNotRestoreInterrupt() throws Exception {
     JobPayloadInvoker invoker = mock(JobPayloadInvoker.class);
-    JobAttemptControl attempt = initInterruptibleBodyTask(invoker);
+    Attempt attempt = initInterruptibleBodyTask(invoker);
     FutureTask<Void> future = new FutureTask<>(() -> null);
     Assertions.assertTrue(attempt.cancelExecution(future));
 
@@ -5276,11 +5271,11 @@ class JobTaskTest {
   }
 
   @SuppressWarnings("unchecked")
-  private JobAttemptControl initInterruptibleBodyTask(JobPayloadInvoker invoker) throws Exception {
+  private Attempt initInterruptibleBodyTask(JobPayloadInvoker invoker) throws Exception {
     return initInterruptibleBodyTask(invoker, callbackTask(invoker));
   }
 
-  private JobAttemptControl initInterruptibleBodyTask(JobPayloadInvoker invoker, JobTask task)
+  private Attempt initInterruptibleBodyTask(JobPayloadInvoker invoker, JobTask task)
       throws Exception {
     jobTask = task;
     JobEntity job = createTestJob();
@@ -5292,8 +5287,8 @@ class JobTaskTest {
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
         .thenAnswer(inv -> ((Callable<?>) inv.getArgument(2)).call());
     when(jobStore.incrementRetryAttempt(JOB_UUID, 0L, 0)).thenReturn(1);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1");
     jobTask.attach(attempt);
     return attempt;
   }
@@ -6501,8 +6496,8 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     job.setClaimSeq(7L);
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(null);
 
@@ -6524,8 +6519,8 @@ class JobTaskTest {
     JobEntity job = createTestJob();
     job.setClaimSeq(7L);
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.CANCELED);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
@@ -6874,7 +6869,7 @@ class JobTaskTest {
 
   @Test
   void reschedule_handoffSupplierTracksAttemptRevocation() throws Exception {
-    JobAttemptControl attempt = prepareClaimReschedule();
+    Attempt attempt = prepareClaimReschedule();
     when(claimReschedules.handOff(
             any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
         .thenReturn(true);
@@ -6898,7 +6893,7 @@ class JobTaskTest {
 
   @Test
   void reschedule_revokedAttemptDoesNotHandOff() throws Exception {
-    JobAttemptControl attempt = prepareClaimReschedule();
+    Attempt attempt = prepareClaimReschedule();
     attempt.revoke();
     invokeClaimReschedule();
     verifyNoInteractions(claimReschedules);
@@ -6997,15 +6992,15 @@ class JobTaskTest {
     }
   }
 
-  private JobAttemptControl prepareClaimReschedule() {
+  private Attempt prepareClaimReschedule() {
     jobTask = newJobTaskWithTimeoutHandler(null);
     JobEntity job = createTestJob();
     job.setBusinessKey("held-key");
     job.setAttempts(2);
     job.setClaimSeq(7L);
     jobTask.init(job);
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     jobTask.attach(attempt);
     lenient()
         .when(jobStore.releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L))
@@ -7044,7 +7039,7 @@ class JobTaskTest {
 
   @Test
   void permitBackgroundRejectionReleasesHoldWithoutChangingExecution() throws Exception {
-    JobAttemptControl attempt = assertNoChargeRescheduleRetries(false, false, true);
+    Attempt attempt = assertNoChargeRescheduleRetries(false, false, true);
     Runnable callback = rejectedClaimCallback();
     callback.run();
     Assertions.assertTrue(attempt.isSuperseded());
@@ -7065,7 +7060,7 @@ class JobTaskTest {
   private void assertOpenCircuitBackgroundRejection(boolean canceled) throws Exception {
     jobTask = newJobTaskWithTimeoutHandler(null);
     JobEntity job = cancelScenario(true, 2);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     failBody(() -> new CircuitBreakerOpenException("Circuit breaker OPEN"));
@@ -7114,7 +7109,7 @@ class JobTaskTest {
   }
 
   @SuppressWarnings("unchecked")
-  private JobAttemptControl assertNoChargeRescheduleRetries(
+  private Attempt assertNoChargeRescheduleRetries(
       boolean superseded, boolean circuitOpen, boolean exhausted) throws Exception {
     jobTask = newJobTaskWithTimeoutHandler(null);
     ManualScheduler scheduler = new ManualScheduler(FIXED_NOW);
@@ -7125,7 +7120,7 @@ class JobTaskTest {
     job.setAttempts(2);
     job.setClaimSeq(7L);
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(!circuitOpen);
@@ -8389,8 +8384,8 @@ class JobTaskTest {
     when(validationFacade.shouldNotRetry(failure)).thenReturn(false);
     when(jobStore.incrementRetryAttempt(JOB_UUID, 37L, 0)).thenReturn(-1);
 
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 37L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 37L, "node-1");
     task.attach(attempt);
     task.call();
     Assertions.assertTrue(attempt.isSuperseded());
@@ -8470,7 +8465,7 @@ class JobTaskTest {
     CallbackRecorder.reset();
     SerializableBiConsumer<JobContext, Throwable> callback = CallbackRecorder::failure;
     job.setOnFailurePayload(JobPayloadFactory.fromLambda(callback));
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestUserCancel();
     failBody(() -> new CancellationRequestedException("user stop"));
@@ -8505,7 +8500,7 @@ class JobTaskTest {
   void supersededAttemptDoesNotRecordAnotherClaimsCancel() throws Exception {
     cancelScenario(true);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(
         () -> {
@@ -8526,7 +8521,7 @@ class JobTaskTest {
     JobEntity job = cancelScenario(false);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestUserCancel();
     failBody(() -> new CancellationRequestedException("user stop"));
@@ -8542,7 +8537,7 @@ class JobTaskTest {
   void supersededAttemptFailure_withCanceledStatus_endsCanceled() throws Exception {
     // A canceled superseded attempt closes canceled rather than recording a deferred failure.
     JobEntity job = cancelScenario(false);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(
         () -> {
@@ -8587,7 +8582,7 @@ class JobTaskTest {
     // to the scheduler and keeps its interrupt.
     JobEntity job = cancelScenario(true);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(
         () -> {
@@ -8625,7 +8620,7 @@ class JobTaskTest {
     when(invoker.materializeArguments(any(), any())).thenAnswer(inv -> inv.getArgument(0));
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
         .thenAnswer(inv -> ((Callable<?>) inv.getArgument(2)).call());
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     when(invoker.invoke(any()))
         .thenAnswer(
@@ -8706,7 +8701,7 @@ class JobTaskTest {
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
     when(resourcePermitService.tryAcquire("gpu", JOB_UUID, 7L, "node-1"))
         .thenReturn(AcquireResult.ACQUIRED);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(
         () -> {
@@ -8850,7 +8845,7 @@ class JobTaskTest {
     job.setSignalPayloadType(DefaultJobSchedulerService.SIGNAL_PAYLOAD_TYPE_DECISION);
     job.setSignalOutcome("UNKNOWN");
     initJobTaskWithDefaultStubs(job);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     attempt.requestUserCancel();
     jobTask.attach(attempt);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
@@ -8952,7 +8947,7 @@ class JobTaskTest {
     JobEntity job = cancelScenario(true);
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
     when(observabilityFacade.startExecutionScope(job)).thenReturn(scope);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
@@ -8992,7 +8987,7 @@ class JobTaskTest {
     JobEntity job = cancelScenario(true);
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
     when(observabilityFacade.startExecutionScope(job)).thenReturn(scope);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
@@ -9070,7 +9065,7 @@ class JobTaskTest {
     when(timeoutPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(13));
     jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler(timeoutPolicy, events));
     JobEntity job = cancelScenario(cancelWins);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     // IllegalArgumentException is normally non-retryable. A qualifying cooperative stop is
@@ -9149,7 +9144,7 @@ class JobTaskTest {
     JobEntity job = cancelScenario(true);
     TracingCollector.ExecutionScope scope = mock(TracingCollector.ExecutionScope.class);
     when(observabilityFacade.startExecutionScope(job)).thenReturn(scope);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
@@ -9363,7 +9358,7 @@ class JobTaskTest {
   void canceledAfterFailedExecutionRecord_usesAttemptStartTime() throws Exception {
     // Cancellation before an execution record exists uses the attempt's original start time.
     JobEntity job = cancelScenario(false);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     attempt.requestUserCancel();
     jobTask.attach(attempt);
     when(observabilityFacade.startExecution(JOB_UUID, 1, "node-1"))
@@ -9379,7 +9374,7 @@ class JobTaskTest {
     JobTimeoutHandler timeout = mock(JobTimeoutHandler.class);
     jobTask = newJobTaskWithTimeoutHandler(timeout);
     JobEntity job = cancelScenario(false);
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
@@ -9422,7 +9417,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     interruptBody();
     recordSaves(
@@ -9459,7 +9454,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     if (recordFails) {
       doThrow(new IllegalStateException("metrics down"))
@@ -9538,7 +9533,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     interruptBody();
     recordSaves(race, status -> {});
@@ -9567,7 +9562,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     interruptBody();
     recordSaves(race, status -> {});
@@ -9602,7 +9597,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestCancellation();
     failBody(() -> new CancellationRequestedException("grace stop"));
@@ -9637,7 +9632,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
         .thenAnswer(
@@ -9669,7 +9664,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     CountDownLatch bodyRunning = new CountDownLatch(1);
     CountDownLatch bodyMayEnd = new CountDownLatch(1);
@@ -9714,7 +9709,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     jobTask.setTerminalRetryDelays(1, 2);
     succeedBody();
@@ -9759,7 +9754,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     retryAfterAnOrdinaryFailure();
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L))
@@ -9797,7 +9792,7 @@ class JobTaskTest {
   void watchdogPassedBeforeMissedRetryWrite_workerRechecksCancel(boolean exact) throws Exception {
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     retryAfterAnOrdinaryFailure();
     AtomicReference<Boolean> watchdogClaimed = new AtomicReference<>();
@@ -9846,7 +9841,7 @@ class JobTaskTest {
   void watchdogPassedRecheckClearsInterrupt() throws Exception {
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     retryAfterAnOrdinaryFailure();
     AtomicReference<Boolean> watchdogClaimed = new AtomicReference<>();
@@ -9901,7 +9896,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     recordSaves(race, status -> {});
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
@@ -10054,7 +10049,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(() -> new IllegalStateException("body"));
     when(jobStore.incrementRetryAttempt(JOB_UUID, 7L, 0))
@@ -10093,7 +10088,7 @@ class JobTaskTest {
   void forcedFailureMissAfterWatchdogPassed_workerRechecksCancel() throws Exception {
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     failBody(() -> new IllegalStateException("body"));
     AtomicReference<Boolean> watchdogClaimed = new AtomicReference<>();
@@ -10134,7 +10129,7 @@ class JobTaskTest {
   void supersededFailureHandlingErrorWithUnconfirmedCancel_handsTimeoutBack() throws Exception {
     JobEntity job = cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     retryAfterAnOrdinaryFailure();
     when(jobStore.scheduleJobRetry(eq(JOB_UUID), anyString(), any(), eq(1), eq(7L)))
@@ -10175,7 +10170,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     cancelScenario(true);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     retryAfterAnOrdinaryFailure();
     when(jobStore.scheduleJobRetry(eq(JOB_UUID), anyString(), any(), eq(1), eq(7L)))
@@ -10221,7 +10216,7 @@ class JobTaskTest {
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true, 2);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     if (site == NoChargeReleaseSite.UPGRADE || site == NoChargeReleaseSite.BATCH_CHECK) {
       // These gates return before service availability is checked.
@@ -10300,7 +10295,7 @@ class JobTaskTest {
             List.of(),
             null));
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     succeedBody();
     // The watchdog reads only after the worker saved, so its interrupt marker is still set.
@@ -10351,7 +10346,7 @@ class JobTaskTest {
     job.setBusinessKey("held");
     initJobTaskWithDefaultStubs(job);
     CancelRace race = cancelRace();
-    JobAttemptControl attempt = cancelAttempt();
+    Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     when(jobStore.findById(JOB_UUID))
         .thenAnswer(invocation -> Optional.of(storedRow(race.status().get())));
@@ -10433,14 +10428,11 @@ class JobTaskTest {
             });
   }
 
-  private static void runWatchdog(
-      JobTimeoutHandler handler, JobAttemptControl attempt, Future<?> future) throws Exception {
+  private static void runWatchdog(JobTimeoutHandler handler, Attempt attempt, Future<?> future)
+      throws Exception {
     Method hardTimeout =
         JobTimeoutHandler.class.getDeclaredMethod(
-            "handleHardTimeoutById",
-            JobAttemptControl.class,
-            Future.class,
-            OutcomeWriteRetries.class);
+            "handleHardTimeoutById", Attempt.class, Future.class, OutcomeWriteRetries.class);
     hardTimeout.setAccessible(true);
     hardTimeout.invoke(handler, attempt, future, null);
   }
@@ -10521,8 +10513,8 @@ class JobTaskTest {
     return row;
   }
 
-  private JobAttemptControl cancelAttempt() {
-    return new JobAttemptControl(
+  private Attempt cancelAttempt() {
+    return new Attempt(
         JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW.minusSeconds(10), 0, 7L, "node-1");
   }
 

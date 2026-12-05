@@ -288,7 +288,7 @@ public class ExecutorOutcomeContractTest {
     return result;
   }
 
-  private JobAttemptControl activeAttempt() {
+  private Attempt activeAttempt() {
     var attempts = watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1));
     assertEquals(1, attempts.size());
     var active = attempts.get(0);

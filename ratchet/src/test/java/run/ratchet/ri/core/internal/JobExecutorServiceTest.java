@@ -294,7 +294,7 @@ class JobExecutorServiceTest {
     verify(jobExecutor, never()).execute(any(Runnable.class));
     verify(timeoutHandler, never())
         .scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class), any(), any(), any(), any(OutcomeWriteRetries.class));
+            any(Attempt.class), any(), any(), any(), any(OutcomeWriteRetries.class));
     verify(pool).releasePermit(JobExecutionType.SINGLE);
   }
 
@@ -308,8 +308,8 @@ class JobExecutorServiceTest {
     job.setId(JOB_ID);
     job.setClaimSeq(7L);
     job.setPickedBy("node-1");
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     when(timeoutHandler.newAttempt(JOB_ID, job.getTimeoutSec(), FIXED_NOW, 0, 7L, "node-1"))
         .thenReturn(attempt);
     ExecutionResult result = service.execute(job, "platform");
@@ -347,8 +347,8 @@ class JobExecutorServiceTest {
     job.setId(JOB_ID);
     job.setClaimSeq(7L);
     job.setPickedBy("node-1");
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     when(timeoutHandler.newAttempt(JOB_ID, job.getTimeoutSec(), FIXED_NOW, 0, 7L, "node-1"))
         .thenReturn(attempt);
     ExecutionResult result = service.execute(job, "platform");
@@ -439,8 +439,8 @@ class JobExecutorServiceTest {
   void shutdownCancelsFinishedBodyWithoutInterrupting() throws Exception {
     var scheduler = new ManualScheduler(FIXED_NOW);
     service = wiredReleaseService(null, null, manualTiming(scheduler));
-    JobAttemptControl attempt =
-        new JobAttemptControl(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    Attempt attempt =
+        new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
     CountDownLatch writing = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch idle = new CountDownLatch(1);
@@ -449,11 +449,7 @@ class JobExecutorServiceTest {
     var quiescent = service.onIdle(idle::countDown);
     Method prepare =
         DefaultJobExecutorService.class.getDeclaredMethod(
-            "prepareTask",
-            Callable.class,
-            Runnable.class,
-            JobAttemptControl.class,
-            AtomicReference.class);
+            "prepareTask", Callable.class, Runnable.class, Attempt.class, AtomicReference.class);
     prepare.setAccessible(true);
     Callable<Void> callable =
         () -> {
@@ -552,7 +548,7 @@ class JobExecutorServiceTest {
         .when(jobExecutor)
         .execute(any(Runnable.class));
     when(timeoutHandler.scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
@@ -569,7 +565,7 @@ class JobExecutorServiceTest {
     verify(hardTimeout).cancel(false);
     verify(timeoutHandler)
         .scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             eq(FIXED_NOW),
@@ -589,7 +585,7 @@ class JobExecutorServiceTest {
   void watchdogSchedulingFailureRejectsWithoutSubmittingTask() throws Exception {
     when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     when(timeoutHandler.scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
@@ -610,7 +606,7 @@ class JobExecutorServiceTest {
     when(poolRegistry.pool(any())).thenReturn(pool);
     when(pool.getExecutor()).thenThrow(lookupFailure);
     when(timeoutHandler.scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
@@ -637,7 +633,7 @@ class JobExecutorServiceTest {
     when(poolRegistry.pool(any())).thenReturn(pool);
     when(pool.getExecutor()).thenReturn(jobExecutor);
     when(timeoutHandler.scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
@@ -682,7 +678,7 @@ class JobExecutorServiceTest {
     when(poolRegistry.pool(any())).thenReturn(pool);
     when(pool.getExecutor()).thenReturn(jobExecutor);
     when(timeoutHandler.scheduleTimeoutMonitoring(
-            any(JobAttemptControl.class),
+            any(Attempt.class),
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
@@ -735,7 +731,7 @@ class JobExecutorServiceTest {
         DefaultJobExecutorService.class.getDeclaredMethod(
             "execute",
             UUID.class,
-            JobAttemptControl.class,
+            Attempt.class,
             Instant.class,
             Callable.class,
             AtomicReference.class,
@@ -746,8 +742,7 @@ class JobExecutorServiceTest {
         method.invoke(
             service,
             JOB_ID,
-            new JobAttemptControl(
-                JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"),
+            new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 0L, "node-1"),
             FIXED_NOW,
             callable,
             handlesRef,
