@@ -33,6 +33,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlPartitionOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 /**
@@ -137,7 +138,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
             tags);
     var query = new SqlserverJobQueryOperations(ctx, tags);
     var batches = new SqlserverBatchOperations(ctx);
-    var partitions = new SqlserverPartitionOperations(ctx, jobs, batches);
+    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.SQLSERVER, jobs, batches);
     var claims = new SqlserverJobClaimOperations(ctx, reads);
     var lifecycle =
         new SqlJobLifecycleOperations(

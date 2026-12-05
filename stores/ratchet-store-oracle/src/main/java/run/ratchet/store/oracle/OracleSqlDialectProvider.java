@@ -32,6 +32,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlPartitionOperations;
 
 /**
  * Creates the Oracle operations and supplies its database-specific startup and payload statements.
@@ -116,7 +117,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
             tags);
     var query = new OracleJobQueryOperations(ctx, mapper, tags);
     var batches = new OracleBatchOperations(ctx);
-    var partitions = new OraclePartitionOperations(ctx, jobs, batches);
+    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.ORACLE, jobs, batches);
     var claims = new OracleJobClaimOperations(ctx, jobs);
     var lifecycle =
         new SqlJobLifecycleOperations(

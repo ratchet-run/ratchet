@@ -31,6 +31,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlPartitionOperations;
 
 /**
  * Creates the Mysql operations and supplies its database-specific startup and payload statements.
@@ -92,7 +93,7 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
             tags);
     var query = new MysqlJobQueryOperations(ctx, mapper, tags);
     var batches = new MysqlBatchOperations(ctx);
-    var partitions = new MysqlPartitionOperations(ctx, jobs, batches);
+    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.MYSQL, jobs, batches);
     var claims = new MysqlJobClaimOperations(ctx, jobs);
     var lifecycle =
         new SqlJobLifecycleOperations(
