@@ -46,6 +46,9 @@ public interface SchemaMigrationDialect {
    */
   String id();
 
+  /** Checks internal schema objects specific to this dialect during read-only validation. */
+  default void validateAdditionalSchema(Connection connection) throws SQLException {}
+
   /**
    * Returns a single executable statement that creates {@code ratchet_schema_version} if it does
    * not already exist — the engine runs it before every migration and does not catch already-exists

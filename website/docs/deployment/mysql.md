@@ -38,6 +38,18 @@ The scheduler's recurring cancellation API compares existing tags using the same
 lowercasing and trimming as new tags. This lets it cancel masters with tags saved before V021.
 Direct store calls use the exact tag supplied by the caller.
 
+## Tag guard cutover
+
+V026 creates and seeds a MySQL-only table used to coordinate tag writes with terminal job
+archiving. Stop scheduled archiving and direct archive calls while old and new Ratchet writers
+coexist. Apply the migration, replace all writers, then resume archiving. Keep archiving stopped
+during any direct SQL maintenance of the tag table. The consolidated schema includes the same
+table and seed for new databases.
+
+The migration does not rewrite job or tag data. A binary rollback can retain the table, but
+older Ratchet schema validation rejects the newer recorded migration. Check the deployment's
+schema validation mode as part of the rollback plan.
+
 ## Schema Setup
 
 ### Apply DDL

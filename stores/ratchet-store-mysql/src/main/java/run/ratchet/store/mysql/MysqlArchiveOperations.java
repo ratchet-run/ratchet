@@ -20,6 +20,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,6 +43,7 @@ import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
 final class MysqlArchiveOperations implements ArchiveStore {
+  private static final int TERMINAL_READ_CHUNK_SIZE = 500;
 
   // language=MySQL
   private static final String INSERT_ARCHIVE_SQL =
@@ -112,21 +114,22 @@ final class MysqlArchiveOperations implements ArchiveStore {
       }
 
       List<UUID> ids = jobsToArchive.stream().map(JobEntity::getId).toList();
-      lockJobRowsForArchive(ids);
+      List<UUID> ordered =
+          ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
       List<JobEntity> currentJobs =
-          ArchiveHelper.requireCurrentTerminalJobs(ids, jobs.findByIds(ids));
-      ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ids));
+          ArchiveHelper.requireCurrentTerminalJobs(ids, lockTerminalJobs(ordered));
+      ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ordered));
+      tags.lockArchiveTags(ordered);
+      ArchiveExtensionData extensionData =
+          ArchiveExtensionData.fetchForUpdate(
+              ctx.em(), ordered, SqlDialectCodec.MYSQL::uuid, RowValues::uuidOrNull);
+      tags.hydrateArchivedTags(currentJobs);
       List<ArchivedJobEntity> archives = new ArrayList<>(jobsToArchive.size());
-      List<UUID> archiveIds = new ArrayList<>(jobsToArchive.size());
       for (JobEntity hydrated : currentJobs) {
         ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
         prepareArchive(archive);
+        populateExtensionData(archive, extensionData, hydrated.getId());
         archives.add(archive);
-        archiveIds.add(hydrated.getId());
-      }
-      ArchiveExtensionData extensionData = fetchArchiveExtensionData(archiveIds);
-      for (int i = 0; i < archives.size(); i++) {
-        populateExtensionData(archives.get(i), extensionData, archiveIds.get(i));
       }
 
       String rows =
@@ -154,22 +157,32 @@ final class MysqlArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Locks the hot rows before the snapshot read so a concurrent resurrect cannot commit between the
-   * read and the terminal-guarded delete, which would archive stale content while deleting the
-   * newer terminal row.
-   */
-  private void lockJobRowsForArchive(List<UUID> ids) {
-    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // language=MySQL
-    String sql =
-        "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (UUID id : ids) {
-      lock.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
+  /** Takes current cold-row locks in the same order as terminal purge and failed-job retry. */
+  private List<JobEntity> lockTerminalJobs(List<UUID> ids) {
+    List<JobEntity> jobs = new ArrayList<>(ids.size());
+    for (int start = 0; start < ids.size(); start += TERMINAL_READ_CHUNK_SIZE) {
+      List<UUID> chunk = ids.subList(start, Math.min(start + TERMINAL_READ_CHUNK_SIZE, ids.size()));
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      // The terminal row has no queue key. Locking its absence would contend with retry's insert.
+      String sql =
+          "SELECT "
+              + MysqlJobRowMapper.TERMINAL_HYDRATION_SELECT
+              + " FROM scheduler_job c FORCE INDEX (PRIMARY)"
+              + " WHERE c.job_id IN ("
+              + placeholders
+              + ") AND c.terminal_status IS NOT NULL ORDER BY c.job_id FOR UPDATE";
+      Query query = NativeQueries.create(ctx.em(), sql);
+      int parameter = 1;
+      for (UUID id : chunk) {
+        query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
+      }
+      @SuppressWarnings("unchecked")
+      List<Object[]> rows = query.getResultList();
+      for (Object[] row : rows) {
+        jobs.add(mapper.hydrateJobEntity(row));
+      }
     }
-    lock.getResultList();
+    return jobs;
   }
 
   @Override

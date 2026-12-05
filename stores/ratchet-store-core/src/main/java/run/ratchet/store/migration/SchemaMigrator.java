@@ -313,7 +313,9 @@ public final class SchemaMigrator {
       String schema = connection.getSchema();
       Set<String> tables = tableNames(metadata, catalog, schema);
       validateRequiredTablesAndColumns(metadata, catalog, schema, tables);
-      return new ValidationResult(validateRecordedMigrations(connection, tables, scripts));
+      List<MigrationScript> validated = validateRecordedMigrations(connection, tables, scripts);
+      dialect.validateAdditionalSchema(connection);
+      return new ValidationResult(validated);
     }
   }
 

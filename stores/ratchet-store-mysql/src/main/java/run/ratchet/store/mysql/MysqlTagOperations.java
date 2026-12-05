@@ -16,16 +16,20 @@
 package run.ratchet.store.mysql;
 
 import jakarta.persistence.Query;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
@@ -34,10 +38,80 @@ import run.ratchet.store.sql.SqlOperations;
 
 final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
 
+  static final int TAG_BUCKET_COUNT = 65_536;
+  private static final int TAG_GUARD_CHUNK_SIZE = 500;
+  private static final int MYSQL_NOWAIT_ERROR = 3572;
+
   private final MysqlStoreContext ctx;
+  // A store instance connects to one server family; MySQL and MariaDB spell shared NOWAIT
+  // differently.
+  private volatile String sharedGuardClause;
 
   MysqlTagOperations(MysqlStoreContext ctx) {
     this.ctx = ctx;
+  }
+
+  void lockTagWrites(Collection<UUID> ids) {
+    lockTagBuckets(ids, false);
+  }
+
+  void lockArchiveTags(Collection<UUID> ids) {
+    lockTagBuckets(ids, true);
+  }
+
+  private void lockTagBuckets(Collection<UUID> ids, boolean exclusive) {
+    if (ids.isEmpty()) return;
+    int[] buckets =
+        ids.stream().mapToInt(MysqlTagOperations::tagBucket).distinct().sorted().toArray();
+    try {
+      String clause = exclusive ? " FOR UPDATE NOWAIT" : sharedGuardClause();
+      for (int start = 0; start < buckets.length; start += TAG_GUARD_CHUNK_SIZE) {
+        int end = Math.min(start + TAG_GUARD_CHUNK_SIZE, buckets.length);
+        String placeholders = String.join(",", Collections.nCopies(end - start, "?"));
+        Query guard =
+            NativeQueries.create(
+                ctx.em(),
+                "SELECT 1 FROM scheduler_job_tag_guard FORCE INDEX (PRIMARY)"
+                    + " WHERE bucket_id IN ("
+                    + placeholders
+                    + ") ORDER BY bucket_id"
+                    + clause);
+        for (int i = start; i < end; i++) {
+          guard.setParameter(i - start + 1, buckets[i]);
+        }
+        if (guard.getResultList().size() != end - start) {
+          throw new IllegalStateException(
+              "MySQL tag guard buckets are missing; apply the schema migration");
+        }
+      }
+    } catch (RuntimeException failure) {
+      for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+        if (cause instanceof SQLException sql && sql.getErrorCode() == MYSQL_NOWAIT_ERROR) {
+          throw new RatchetTransientStoreException("MySQL tag guard is busy", failure);
+        }
+      }
+      throw ctx.translateTransientStoreException("lock job tag buckets", failure);
+    }
+  }
+
+  private String sharedGuardClause() {
+    String clause = sharedGuardClause;
+    if (clause == null) {
+      String version =
+          (String) NativeQueries.create(ctx.em(), "SELECT VERSION()").getSingleResult();
+      clause =
+          version.toLowerCase(Locale.ROOT).contains("mariadb")
+              ? " LOCK IN SHARE MODE NOWAIT"
+              : " FOR SHARE NOWAIT";
+      sharedGuardClause = clause;
+    }
+    return clause;
+  }
+
+  // Fold the UUID's four 16-bit pairs from each half into the fixed bucket space.
+  private static int tagBucket(UUID id) {
+    long bits = id.getMostSignificantBits() ^ id.getLeastSignificantBits();
+    return (int) (bits ^ (bits >>> 16) ^ (bits >>> 32) ^ (bits >>> 48)) & (TAG_BUCKET_COUNT - 1);
   }
 
   private static Map<String, Long> toStringCountMap(List<Object[]> rows) {
@@ -63,6 +137,7 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
       return;
     }
     try {
+      lockTagWrites(List.of(jobId));
       // Build a single INSERT IGNORE with one VALUES row per tag to avoid N round-trips.
       // language=MySQL
       String placeholders = String.join(",", Collections.nCopies(tags.size(), "(?,?)"));
@@ -83,6 +158,7 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
   @Override
   public int deleteTagsByJobId(UUID jobId) {
     try {
+      lockTagWrites(List.of(jobId));
       // language=MySQL
       String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
       return NativeQueries.create(ctx.em(), sql)
@@ -230,6 +306,14 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
   }
 
   void hydrateTagsBatch(List<JobEntity> jobs) {
+    hydrateTagsBatch(jobs, false);
+  }
+
+  void hydrateArchivedTags(List<JobEntity> jobs) {
+    hydrateTagsBatch(jobs, true);
+  }
+
+  private void hydrateTagsBatch(List<JobEntity> jobs, boolean current) {
     if (jobs.isEmpty()) return;
     try {
       List<UUID> ids = new ArrayList<>(jobs.size());
@@ -246,7 +330,8 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
       String sql =
           "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
               + placeholders
-              + ") ORDER BY job_id";
+              + ") ORDER BY job_id"
+              + (current ? " LOCK IN SHARE MODE" : "");
       Query tagQuery = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : ids) {

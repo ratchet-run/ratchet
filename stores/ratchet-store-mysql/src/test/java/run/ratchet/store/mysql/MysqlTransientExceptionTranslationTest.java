@@ -502,7 +502,10 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void tagOperationsTranslateTransientWriteFailure() {
-    MysqlTagOperations tags = new MysqlTagOperations(throwingContext("executeUpdate"));
+    Query version = mock(Query.class);
+    when(version.getSingleResult()).thenReturn("8.0.46");
+    EntityManager em = entityManager(version, queryReturning(List.of(1)), queryThrowingOnExecute());
+    MysqlTagOperations tags = new MysqlTagOperations(new MysqlStoreContext(em, null));
 
     assertThrows(RatchetTransientStoreException.class, () -> tags.deleteTagsByJobId(JOB_ID));
   }

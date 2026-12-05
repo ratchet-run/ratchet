@@ -60,6 +60,28 @@ public final class ArchiveExtensionData {
       Function<UUID, Object> idEncoder,
       Function<Object, UUID> idDecoder,
       boolean hasEmptyPropertyMarker) {
+    return fetch(
+        em, jobIds, copyProperties, copyState, idEncoder, idDecoder, hasEmptyPropertyMarker, false);
+  }
+
+  /** Reads and locks the current property and state rows in the caller's SQL transaction. */
+  public static ArchiveExtensionData fetchForUpdate(
+      EntityManager em,
+      Collection<UUID> jobIds,
+      Function<UUID, Object> idEncoder,
+      Function<Object, UUID> idDecoder) {
+    return fetch(em, jobIds, true, true, idEncoder, idDecoder, false, true);
+  }
+
+  private static ArchiveExtensionData fetch(
+      EntityManager em,
+      Collection<UUID> jobIds,
+      boolean copyProperties,
+      boolean copyState,
+      Function<UUID, Object> idEncoder,
+      Function<Object, UUID> idDecoder,
+      boolean hasEmptyPropertyMarker,
+      boolean forUpdate) {
     Objects.requireNonNull(em, "em");
     Objects.requireNonNull(jobIds, "jobIds");
     Objects.requireNonNull(idEncoder, "idEncoder");
@@ -74,10 +96,11 @@ public final class ArchiveExtensionData {
     for (int start = 0; start < ids.size(); start += FIND_BY_IDS_CHUNK_SIZE) {
       List<UUID> chunk = ids.subList(start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, ids.size()));
       if (copyProperties) {
-        fetchProperties(em, chunk, idEncoder, idDecoder, propertiesByJobId, hasEmptyPropertyMarker);
+        fetchProperties(
+            em, chunk, idEncoder, idDecoder, propertiesByJobId, hasEmptyPropertyMarker, forUpdate);
       }
       if (copyState) {
-        fetchStates(em, chunk, idEncoder, idDecoder, statesByJobId);
+        fetchStates(em, chunk, idEncoder, idDecoder, statesByJobId, forUpdate);
       }
     }
     return new ArchiveExtensionData(propertiesByJobId, statesByJobId);
@@ -97,7 +120,8 @@ public final class ArchiveExtensionData {
       Function<UUID, Object> idEncoder,
       Function<Object, UUID> idDecoder,
       Map<UUID, Map<String, String>> propertiesByJobId,
-      boolean hasEmptyPropertyMarker) {
+      boolean hasEmptyPropertyMarker,
+      boolean forUpdate) {
     String placeholders = String.join(",", Collections.nCopies(jobIds.size(), "?"));
     String sql =
         """
@@ -105,7 +129,8 @@ public final class ArchiveExtensionData {
         FROM scheduler_job_properties
         WHERE job_id IN (%s)
         """
-            .formatted(hasEmptyPropertyMarker ? ", value_is_empty" : "", placeholders);
+                .formatted(hasEmptyPropertyMarker ? ", value_is_empty" : "", placeholders)
+            + (forUpdate ? " ORDER BY job_id, property_key FOR UPDATE" : "");
     @SuppressWarnings("unchecked")
     List<Object[]> rows = bindIds(NativeQueries.create(em, sql), jobIds, idEncoder).getResultList();
     for (Object[] row : rows) {
@@ -127,7 +152,8 @@ public final class ArchiveExtensionData {
       List<UUID> jobIds,
       Function<UUID, Object> idEncoder,
       Function<Object, UUID> idDecoder,
-      Map<UUID, List<ExtensionArchiveJson.StateRow>> statesByJobId) {
+      Map<UUID, List<ExtensionArchiveJson.StateRow>> statesByJobId,
+      boolean forUpdate) {
     String placeholders = String.join(",", Collections.nCopies(jobIds.size(), "?"));
     String sql =
         """
@@ -135,7 +161,8 @@ public final class ArchiveExtensionData {
         FROM scheduler_job_extension_state
         WHERE job_id IN (%s)
         """
-            .formatted(placeholders);
+                .formatted(placeholders)
+            + (forUpdate ? " ORDER BY job_id, namespace FOR UPDATE" : "");
     @SuppressWarnings("unchecked")
     List<Object[]> rows = bindIds(NativeQueries.create(em, sql), jobIds, idEncoder).getResultList();
     for (Object[] row : rows) {
