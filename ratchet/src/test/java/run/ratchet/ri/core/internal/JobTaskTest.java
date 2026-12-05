@@ -965,35 +965,50 @@ class JobTaskTest {
     }
     verify(lifecycleFacade, times(2))
         .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
-    verify(lifecycleFacade, never())
-        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verifyNoUnguardedCompletion();
     verify(retryPolicy).shouldRetry(3, RETRY_BODY_FAILURE);
     Assertions.assertTrue(outcomePending.isEmpty());
   }
 
-  @Test
-  void inlineRetryPropagatesFatalClosedParentWriteWithoutForcingFailure() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void inlineRetryPropagatesFatalClosedParentWriteAndHandsOffRecovery(boolean reparented)
+      throws Exception {
     var scenario = retryTransitionScenario();
     UUID originalParent = UUID.randomUUID();
     UUID closedParent = UUID.randomUUID();
+    UUID openParent = UUID.randomUUID();
     scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
     scenario.job().setDependsOn(originalParent);
     when(jobStore.getJobStatus(originalParent)).thenReturn(JobStatus.PENDING);
+    recordOutcomeRetries();
+    AtomicReference<UUID> storedParent = new AtomicReference<>(closedParent);
+    AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
     Instant due = FIXED_NOW.plusSeconds(10);
     when(jobStore.retryClaim(retryRequest(7L, 2, due)))
         .thenThrow(new RatchetTransientStoreException("initial retry write failed"))
-        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
+        .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED))
+        .thenAnswer(
+            invocation -> {
+              storedStatus.set(JobStatus.PENDING);
+              return ClaimRetryResult.SCHEDULED;
+            });
 
     AssertionError fatal = new AssertionError("guarded terminal write failed");
-    AtomicReference<UUID> guardedParent = new AtomicReference<>();
+    List<UUID> guardedParents = new ArrayList<>();
     when(lifecycleFacade.completeFailure(
             any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
         .thenAnswer(
             invocation -> {
-              guardedParent.set(invocation.getArgument(0, JobEntity.class).getDependsOn());
-              throw fatal;
+              JobEntity child = invocation.getArgument(0);
+              UUID parent = child.getDependsOn();
+              guardedParents.add(parent);
+              if (guardedParents.size() == 1) throw fatal;
+              if (!storedParent.get().equals(parent))
+                throw new BatchAssociationChanged(child.getId(), storedParent.get());
+              storedStatus.set(JobStatus.FAILED);
+              return true;
             });
-    AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
     lenient()
         .when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
         .thenAnswer(
@@ -1004,15 +1019,120 @@ class JobTaskTest {
 
     Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
 
-    Assertions.assertEquals(closedParent, guardedParent.get());
+    Assertions.assertEquals(List.of(closedParent), guardedParents);
     Assertions.assertEquals(JobStatus.RUNNING, storedStatus.get());
     Assertions.assertNull(CallbackRecorder.failure);
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2, due));
-    verify(lifecycleFacade)
+    verifyNoUnguardedCompletion();
+    Assertions.assertEquals(1, outcomePending.size());
+    if (reparented) storedParent.set(openParent);
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(List.of(closedParent, closedParent), guardedParents);
+    if (reparented) {
+      Assertions.assertEquals(JobStatus.RUNNING, storedStatus.get());
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertNull(CallbackRecorder.failure);
+      runOutcomeRetryOffWorker();
+
+      Assertions.assertEquals(JobStatus.PENDING, storedStatus.get());
+      Assertions.assertEquals(openParent, storedParent.get());
+      verify(jobStore, times(3)).retryClaim(retryRequest(7L, 2, due));
+      assertRetryLanded();
+      Assertions.assertNull(CallbackRecorder.failure);
+    } else {
+      Assertions.assertEquals(JobStatus.FAILED, storedStatus.get());
+      verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2, due));
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    }
+    verify(lifecycleFacade, times(2))
         .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
+    verifyNoUnguardedCompletion();
+    verify(retryPolicy).getDelay(3);
+    Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void permanentDelayFailureAfterReparentUsesTheNewParentGuard(boolean movedAgain)
+      throws Exception {
+    var scenario = retryTransitionScenario();
+    UUID closedParent = UUID.randomUUID();
+    UUID openParent = UUID.randomUUID();
+    UUID laterParent = UUID.randomUUID();
+    scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
+    scenario.job().setDependsOn(closedParent);
+    when(jobStore.getJobStatus(closedParent)).thenReturn(JobStatus.PENDING, JobStatus.FAILED);
+    when(jobStore.getJobStatus(openParent)).thenReturn(JobStatus.PENDING);
+    when(retryPolicy.getDelay(3))
+        .thenThrow(new IllegalStateException("delay policy failed"))
+        .thenReturn(Duration.ofSeconds(10));
+
+    AtomicReference<UUID> storedParent = new AtomicReference<>(closedParent);
+    AtomicReference<JobStatus> storedStatus = new AtomicReference<>(JobStatus.RUNNING);
+    List<UUID> guardedParents = new ArrayList<>();
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(
+            invocation -> {
+              JobEntity child = invocation.getArgument(0);
+              UUID parent = child.getDependsOn();
+              guardedParents.add(parent);
+              if (storedParent.get().equals(closedParent)) storedParent.set(openParent);
+              else if (movedAgain) storedParent.set(laterParent);
+              if (!storedParent.get().equals(parent))
+                throw new BatchAssociationChanged(child.getId(), storedParent.get());
+              storedStatus.set(JobStatus.FAILED);
+              return true;
+            });
+    Instant due = FIXED_NOW.plusSeconds(10);
+    if (movedAgain) {
+      recordOutcomeRetries();
+      when(jobStore.getJobStatus(laterParent)).thenReturn(JobStatus.PENDING);
+      when(jobStore.retryClaim(retryRequest(7L, 2, due)))
+          .thenAnswer(
+              invocation -> {
+                storedStatus.set(JobStatus.PENDING);
+                return ClaimRetryResult.SCHEDULED;
+              });
+    }
+
+    jobTask.call();
+
+    Assertions.assertEquals(List.of(closedParent, openParent), guardedParents);
+    verify(retryPolicy).getDelay(3);
+    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    if (movedAgain) {
+      Assertions.assertEquals(JobStatus.RUNNING, storedStatus.get());
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertNull(CallbackRecorder.failure);
+      runOutcomeRetryOffWorker();
+
+      Assertions.assertEquals(JobStatus.PENDING, storedStatus.get());
+      Assertions.assertEquals(laterParent, storedParent.get());
+      verify(retryPolicy, times(2)).getDelay(3);
+      verify(jobStore).retryClaim(retryRequest(7L, 2, due));
+      assertRetryLanded();
+      Assertions.assertNull(CallbackRecorder.failure);
+    } else {
+      Assertions.assertEquals(JobStatus.FAILED, storedStatus.get());
+      Assertions.assertEquals(openParent, storedParent.get());
+      Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+      verify(observabilityFacade, never()).publishEvent(any(JobRetryingEvent.class));
+    }
+    verify(lifecycleFacade, times(2))
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true));
+    verifyNoUnguardedCompletion();
+    verify(retryPolicy).shouldRetry(3, RETRY_BODY_FAILURE);
+    Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  private void verifyNoUnguardedCompletion() {
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
-    verifyNoInteractions(outcomeScheduler);
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class), eq(false));
   }
 
   @Test
