@@ -111,6 +111,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
 
     def test_chaos_uses_one_sql_cache_and_retains_shared_fallback(self):
         steps = job_steps('chaos')
+        stage_java, run_java = [step for step in steps if step.startswith('uses: actions/setup-java')]
         primary, shared = [step for step in steps if step.startswith('uses: actions/cache/restore')]
         warmer = next(step for step in job_steps('cache-warm')
                       if step.startswith('uses: actions/cache/restore'))
@@ -134,13 +135,18 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         prune = next(step for step in steps if step.startswith('name: Keep Ratchet artifacts out'))
         save, = [step for step in steps if step.startswith('uses: actions/cache/save')]
         order = [steps.index(step)
-                 for step in (primary, shared, seed, cleanup, stage, verify, warm, prune, save)]
+                 for step in (stage_java, primary, shared, seed, cleanup, stage,
+                              run_java, verify, warm, prune, save)]
         self.assertEqual(order, sorted(order))
+        self.assertEqual(setting(stage_java, 'id'), 'stage-java')
+        self.assertEqual(setting(stage_java, 'java-version'), "'17'")
+        self.assertEqual(setting(run_java, 'java-version'), "'21'")
         self.assertEqual(setting(seed, 'if'), "steps.shared-m2.outputs.cache-matched-key != ''")
         self.assertIn("-Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version=\"$CHAOS_BOOT_VERSION\"", verify)
         self.assertIn("'-Dit.test=*ChaosIT'", verify)
         self.assertNotIn('if:', verify)
         self.assertEqual(setting(warm, 'run'), 'bash infra/ci/warm-chaos-cache.sh')
+        self.assertEqual(setting(warm, 'CHAOS_STAGE_JAVA_HOME'), '${{ steps.stage-java.outputs.path }}')
         writer_guard = ("success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && "
                         "matrix.store == 'postgresql' && "
                         "steps.m2.outputs.cache-hit != 'true'")
@@ -161,7 +167,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         for phase, store, _, java, args in calls:
             with self.subTest(phase=phase, store=store):
                 if phase == 'stage':
-                    self.assertEqual(java, 'java17')
+                    self.assertEqual(java, 'selected-java17')
                     self.assertIn(f':ratchet-spring-boot-starter,:ratchet-store-{store}', args)
                     self.assertIn('-Pgithub', args)
                     self.assertIn('install', args)
@@ -234,7 +240,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             maven.chmod(0o755)
             result = subprocess.run(['bash', str(helper)], check=False, cwd=root, env={
                 **os.environ, 'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}',
-                'RUNNER_TEMP': str(root), 'JAVA_HOME_17_X64': str(root / 'java17'),
+                'RUNNER_TEMP': str(root), 'JAVA_HOME_17_X64': str(root / 'preinstalled-java17'),
+                'CHAOS_STAGE_JAVA_HOME': str(root / 'selected-java17'),
                 'JAVA_HOME': str(root / 'java21'), 'CHAOS_BOOT_VERSION': '3.5.16',
                 'PROBE_REPORT': report,
             }, capture_output=True, text=True)

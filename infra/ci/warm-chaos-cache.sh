@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repository="${RUNNER_TEMP:?}/ratchet-chaos-repository"
-java17=${JAVA_HOME_17_X64:?}
+java17=${CHAOS_STAGE_JAVA_HOME:?}
 boot_version=${CHAOS_BOOT_VERSION:?}
 consumer=integrations/ratchet-spring-boot/consumer-tests
 test_class=RatchetPersistenceMetadataTest

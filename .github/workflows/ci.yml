@@ -913,6 +913,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
+        id: stage-java
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -956,6 +957,8 @@ jobs:
           -pl :sql-consumer -am verify
       - name: Verify the SQL chaos cache offline before saving
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
+        env:
+          CHAOS_STAGE_JAVA_HOME: ${{ steps.stage-java.outputs.path }}
         run: bash infra/ci/warm-chaos-cache.sh
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
