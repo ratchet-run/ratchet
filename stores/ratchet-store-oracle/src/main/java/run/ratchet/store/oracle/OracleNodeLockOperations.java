@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlOperations;
 
 final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
@@ -177,10 +178,14 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   @SuppressWarnings("unchecked")
   public List<NodeEntity> findInactiveNodesSince(Instant cutoff) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
       // language=Oracle
-      String sql = "SELECT * FROM scheduler_node WHERE heartbeat_ts < ? FETCH FIRST ? ROWS ONLY";
+      String sql =
+          "SELECT * FROM scheduler_node WHERE heartbeat_ts "
+              + bound.operator()
+              + " ? FETCH FIRST ? ROWS ONLY";
       return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
-          .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
+          .setParameter(1, bound.timestamp())
           .setParameter(2, MAX_INACTIVE_NODES)
           .getResultList();
     } catch (RuntimeException e) {
@@ -210,11 +215,10 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   @Override
   public int deleteInactiveNodesSince(Instant cutoff) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
       // language=Oracle
-      String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
-          .executeUpdate();
+      String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts " + bound.operator() + " ?";
+      return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete inactive nodes", e);
     }
