@@ -21,6 +21,7 @@ import java.util.OptionalInt;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
@@ -133,9 +134,13 @@ final class ReleaseRetries {
   }
 
   boolean release(Release release) {
+    return release(release, () -> false);
+  }
+
+  boolean release(Release release, BooleanSupplier retainWhenRefused) {
     // Reserve before the inline try: duplicate idempotent releases share the first write's
     // outcome or backstop. A false return only means the write did not run on this thread.
-    RetryDrain.Entry entry = drain.reserve(release.key(), () -> {});
+    RetryDrain.Entry entry = drain.reserve(release.key(), () -> {}, retainWhenRefused);
     if (entry == null) {
       log.debugf("%s is already pending", release.what());
       return false;
@@ -167,13 +172,25 @@ final class ReleaseRetries {
   }
 
   /** Starts with a delayed try when the caller has already attempted the write. */
-  Deferral defer(Release release) {
-    RetryDrain.Entry entry = drain.reserve(release.key(), () -> {});
+  Deferral deferGuarded(Release release) {
+    RetryDrain.Entry entry = drain.reserve(release.key(), () -> {}, () -> true);
     if (entry == null) return Deferral.ACCEPTED;
     Retry retry = new Retry();
     retry.delayMillis = policy.firstDelay().toMillis();
     if (schedule(release, entry, retry)) return Deferral.ACCEPTED;
     return entry.refusedDuringShutdown ? Deferral.STOPPING : Deferral.LIVE_REFUSED;
+  }
+
+  void startGuardedRecovery() {
+    drain.startRecovery();
+  }
+
+  void stopGuardedRecovery() {
+    drain.stopRecovery();
+  }
+
+  void recoverGuardedOutcome() {
+    drain.recoverOne();
   }
 
   private boolean schedule(Release release, RetryDrain.Entry entry, Retry retry) {

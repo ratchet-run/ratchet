@@ -191,6 +191,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
             options.recurring().maxPollMs(),
             options.recurring().batchLimit());
         if (options.events().durable()) durable.start(scheduledExecutor);
+        jobExecutionCoordinator.prepareGuardedOutcomeRecovery();
         poller.init();
         recurringScheduler.init();
 

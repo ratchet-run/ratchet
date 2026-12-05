@@ -17,6 +17,7 @@ package run.ratchet.ri.core.internal;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -35,6 +37,11 @@ final class RetryDrain {
   static final int MAX_ITEMS = 100;
   static final long TICK_NANOS = Duration.ofSeconds(1).toNanos();
   private static final Logger log = Logger.getLogger(RetryDrain.class);
+  private static final Comparator<Entry> DUE_ORDER =
+      (a, b) -> {
+        int due = Long.compare(a.due - b.due, 0);
+        return due != 0 ? due : Long.compare(a.sequence, b.sequence);
+      };
 
   enum Submission {
     ACCEPTED,
@@ -56,16 +63,23 @@ final class RetryDrain {
   static final class Entry {
     final Object key;
     final Runnable dropped;
+    final BooleanSupplier retainWhenRefused;
     Attempt attempt;
     BiConsumer<Boolean, RuntimeException> refused;
     BiConsumer<Long, RuntimeException> retrying;
     long due;
     long sequence;
     boolean refusedDuringShutdown;
+    boolean retained;
 
     Entry(Object key, Runnable dropped) {
+      this(key, dropped, () -> false);
+    }
+
+    Entry(Object key, Runnable dropped, BooleanSupplier retainWhenRefused) {
       this.key = key;
       this.dropped = dropped;
+      this.retainWhenRefused = retainWhenRefused;
     }
   }
 
@@ -84,12 +98,9 @@ final class RetryDrain {
 
   private final Object lock = new Object();
   private final Map<Object, Entry> pending = new HashMap<>();
-  private final PriorityQueue<Entry> queue =
-      new PriorityQueue<>(
-          (a, b) -> {
-            int due = Long.compare(a.due - b.due, 0);
-            return due != 0 ? due : Long.compare(a.sequence, b.sequence);
-          });
+  private final PriorityQueue<Entry> queue = new PriorityQueue<>(DUE_ORDER);
+  private final PriorityQueue<Entry> retained = new PriorityQueue<>(DUE_ORDER);
+  private boolean recoveryStarted;
   private final String kind;
   private final Supplier<ScheduledExecutorService> scheduler;
   private final Supplier<ScheduledExecutorService> timer;
@@ -155,12 +166,16 @@ final class RetryDrain {
   }
 
   Entry reserve(Object key, Runnable dropped) {
+    return reserve(key, dropped, () -> false);
+  }
+
+  Entry reserve(Object key, Runnable dropped, BooleanSupplier retainWhenRefused) {
     List<Entry> abandoned = new ArrayList<>();
     Entry entry;
     synchronized (lock) {
       if (pending.containsKey(key)) entry = null;
       else {
-        entry = new Entry(key, dropped);
+        entry = new Entry(key, dropped, retainWhenRefused);
         pending.put(key, entry);
       }
       arm(abandoned);
@@ -205,7 +220,7 @@ final class RetryDrain {
   private void enqueue(Entry entry, long due) {
     entry.due = due;
     entry.sequence = sequence++;
-    queue.add(entry);
+    (entry.retained ? retained : queue).add(entry);
   }
 
   // Called with lock held. Store attempts and dropped callbacks run outside this lock.
@@ -286,19 +301,81 @@ final class RetryDrain {
 
   private void drop(
       List<Entry> dropped, boolean stopping, RuntimeException failure, Entry initial) {
-    int count = queue.size();
+    int count = 0;
+    int retainedCount = 0;
     while (!queue.isEmpty()) {
       Entry entry = queue.remove();
+      // Only the live runtime can leave an already accepted guarded write with its periodic
+      // owner. The initial submission still reports refusal to its caller.
+      if (recoveryStarted && entry != initial && entry.retainWhenRefused.getAsBoolean()) {
+        entry.retained = true;
+        retained.add(entry);
+        retainedCount++;
+        continue;
+      }
       entry.refusedDuringShutdown = stopping;
       pending.remove(entry.key, entry);
       dropped.add(entry);
+      count++;
     }
-    if (!stopping || !stoppingLogged) {
+    if (retainedCount > 0) {
+      long now = clock.getAsLong();
+      if (!refusalWarned || now - refusalWarnedAt >= ReleaseRetries.WARN_INTERVAL.toNanos()) {
+        log.warnf(
+            failure,
+            "Retaining %s refused %s for the runtime's retry buffer tick",
+            retainedCount,
+            kind);
+        refusalWarned = true;
+        refusalWarnedAt = now;
+      }
+    }
+    if (count > 0 && (!stopping || !stoppingLogged)) {
       if (!stopping && count == 1 && initial != null && initial.refused != null)
         initial.refused.accept(stopping, failure);
       else refusal.dropped(count, stopping, failure);
     }
-    if (stopping) stoppingLogged = true;
+    if (stopping && count > 0) stoppingLogged = true;
+  }
+
+  void startRecovery() {
+    synchronized (lock) {
+      recoveryStarted = true;
+    }
+  }
+
+  void stopRecovery() {
+    List<Entry> dropped = new ArrayList<>();
+    synchronized (lock) {
+      recoveryStarted = false;
+      while (!retained.isEmpty()) {
+        Entry entry = retained.remove();
+        pending.remove(entry.key, entry);
+        entry.refusedDuringShutdown = true;
+        dropped.add(entry);
+      }
+    }
+    notifyDropped(dropped);
+  }
+
+  /** Runs one due write on the existing periodic tick after its original scheduling failed. */
+  void recoverOne() {
+    if (Thread.currentThread().isInterrupted()) return;
+    Entry entry;
+    synchronized (lock) {
+      Entry next = retained.peek();
+      if (!recoveryStarted
+          || running >= parallelism
+          || next == null
+          || next.due - clock.getAsLong() > 0) return;
+      entry = retained.remove();
+      running++;
+    }
+    try {
+      runEntry(entry);
+    } finally {
+      finishTick();
+    }
   }
 
   private void rearm(Ticket ticket) {
@@ -332,36 +409,47 @@ final class RetryDrain {
           arm(dropped);
         }
         notifyDropped(dropped);
-        Long next = null;
-        try {
-          next = entry.attempt.run();
-        } catch (Error failure) {
-          boolean owned;
-          synchronized (lock) {
-            owned = pending.remove(entry.key, entry);
-          }
-          log.errorf(failure, "Error while retrying %s", kind);
-          if (owned) notifyDropped(List.of(entry));
-          throw failure;
-        } finally {
-          List<Entry> requeueDropped = new ArrayList<>();
-          synchronized (lock) {
-            if (next == null) pending.remove(entry.key, entry);
-            else if (pending.get(entry.key) == entry) enqueue(entry, next);
-            arm(requeueDropped);
-          }
-          notifyDropped(requeueDropped);
-        }
+        runEntry(entry);
         if (clock.getAsLong() - started >= TICK_NANOS) break;
       }
     } finally {
+      finishTick();
+    }
+  }
+
+  private void runEntry(Entry entry) {
+    Long next = null;
+    try {
+      next = entry.attempt.run();
+    } catch (Error failure) {
+      boolean owned;
+      synchronized (lock) {
+        owned = pending.remove(entry.key, entry);
+      }
+      log.errorf(failure, "Error while retrying %s", kind);
+      if (owned) notifyDropped(List.of(entry));
+      throw failure;
+    } finally {
       List<Entry> dropped = new ArrayList<>();
       synchronized (lock) {
-        running--;
+        if (next == null) pending.remove(entry.key, entry);
+        else if (entry.retained && !recoveryStarted) {
+          entry.refusedDuringShutdown = true;
+          if (pending.remove(entry.key, entry)) dropped.add(entry);
+        } else if (pending.get(entry.key) == entry) enqueue(entry, next);
         arm(dropped);
       }
       notifyDropped(dropped);
     }
+  }
+
+  private void finishTick() {
+    List<Entry> dropped = new ArrayList<>();
+    synchronized (lock) {
+      running--;
+      arm(dropped);
+    }
+    notifyDropped(dropped);
   }
 
   // Called with lock held, sharing one throttle for queue-time and tick-time warnings.

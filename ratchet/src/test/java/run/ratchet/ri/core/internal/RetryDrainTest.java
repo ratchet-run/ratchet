@@ -57,6 +57,8 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class RetryDrainTest {
   private final AtomicLong clock = new AtomicLong();
@@ -1063,6 +1065,66 @@ class RetryDrainTest {
     add("next", clock.get(), () -> null);
     assertEquals(TimeUnit.SECONDS.toNanos(1), timers.peek().delay());
     verify(refusal).retrying(eq(TimeUnit.SECONDS.toNanos(1)), any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void liveRefusalRetainsAnAcceptedGuardedRetryUntilItsDueTimeOrRuntimeStop(
+      boolean primaryStopped) {
+    long firstRetryDue = TimeUnit.SECONDS.toNanos(5);
+    long secondRetryDue = TimeUnit.SECONDS.toNanos(10);
+    drain.startRecovery();
+    AtomicBoolean guarded = new AtomicBoolean();
+    AtomicInteger writes = new AtomicInteger();
+    Runnable guardedDrop = mock(Runnable.class);
+    Runnable ordinaryDrop = mock(Runnable.class);
+    var accepted = drain.reserve("guarded", guardedDrop, guarded::get);
+    assertTrue(
+        drain.schedule(
+            accepted,
+            0,
+            () -> {
+              guarded.set(true);
+              return writes.incrementAndGet() == 1 ? firstRetryDue : secondRetryDue;
+            }));
+    var ordinary = drain.reserve("ordinary", ordinaryDrop);
+    assertTrue(drain.schedule(ordinary, secondRetryDue, () -> fail("ordinary retry was refused")));
+
+    for (ScheduledExecutorService refusing : List.of(executor, timer)) {
+      doThrow(new RejectedExecutionException("live refusal"))
+          .when(refusing)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+    }
+    when(executor.isShutdown()).thenReturn(primaryStopped);
+    runNext();
+
+    assertEquals(1, writes.get());
+    assertNull(drain.reserve("guarded", () -> {}));
+    verifyNoInteractions(guardedDrop);
+    verify(ordinaryDrop).run();
+    int timerRefusals = primaryStopped ? 0 : 2;
+    verify(timer, times(timerRefusals))
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+
+    clock.set(firstRetryDue - 1);
+    drain.recoverOne();
+    assertEquals(1, writes.get(), "The periodic tick must respect the original due time");
+
+    capture(timer, timers);
+    clock.set(firstRetryDue);
+    drain.recoverOne();
+    assertEquals(2, writes.get(), "The runtime's tick still owns the write");
+    assertTrue(timers.isEmpty(), "A timer becoming available cannot postpone a due recovery");
+    verify(timer, times(timerRefusals))
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+    assertNull(drain.reserve("guarded", () -> {}));
+    verifyNoInteractions(guardedDrop);
+
+    drain.stopRecovery();
+    clock.set(secondRetryDue);
+    drain.recoverOne();
+    assertEquals(2, writes.get());
+    verify(guardedDrop).run();
   }
 
   @Test

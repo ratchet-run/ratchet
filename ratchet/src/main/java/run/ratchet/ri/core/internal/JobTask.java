@@ -2019,7 +2019,10 @@ public class JobTask implements Callable<Void> {
       workerOutcome().deferRetry();
       prepareHistory();
       if (writes != null) {
-        writes.retryOutcome("failure transition for job " + job.getId(), this::finishDeferred);
+        writes.retryOutcome(
+            "failure transition for job " + job.getId(),
+            this::finishDeferred,
+            () -> closedParentRetry == this);
       } else {
         // With no drain, try the guarded write once and replan once if it rejects the association.
         try {

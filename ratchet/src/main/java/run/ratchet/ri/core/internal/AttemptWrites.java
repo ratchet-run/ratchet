@@ -131,8 +131,24 @@ class AttemptWrites {
     return outcomes.release(outcomeWrite(what, write));
   }
 
+  boolean retryOutcome(String what, Runnable write, BooleanSupplier guarded) {
+    return outcomes.release(outcomeWrite(what, write), guarded);
+  }
+
   ReleaseRetries.Deferral deferGuardedOutcome(String what, Runnable write) {
-    return outcomes.defer(outcomeWrite(what, write));
+    return outcomes.deferGuarded(outcomeWrite(what, write));
+  }
+
+  void startGuardedRecovery() {
+    outcomes.startGuardedRecovery();
+  }
+
+  void stopGuardedRecovery() {
+    outcomes.stopGuardedRecovery();
+  }
+
+  void recoverGuardedOutcome() {
+    outcomes.recoverGuardedOutcome();
   }
 
   private ReleaseRetries.Release outcomeWrite(String what, Runnable write) {
