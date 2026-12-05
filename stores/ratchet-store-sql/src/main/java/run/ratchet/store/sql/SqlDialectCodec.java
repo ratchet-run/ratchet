@@ -21,15 +21,22 @@ import java.util.UUID;
 
 /** Native parameter representations and SQL fragments used by the bundled SQL stores. */
 public enum SqlDialectCodec {
-  MYSQL("NOW(3)"),
-  POSTGRESQL("statement_timestamp()"),
-  ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"),
-  SQLSERVER("SYSUTCDATETIME()");
+  MYSQL("NOW(3)", SqlPartitionSetInsert.MYSQL),
+  POSTGRESQL("statement_timestamp()", SqlPartitionSetInsert.POSTGRESQL),
+  ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)", SqlPartitionSetInsert.ORACLE),
+  SQLSERVER("SYSUTCDATETIME()", SqlPartitionSetInsert.SQLSERVER);
 
   private final String currentTimeSql;
 
-  SqlDialectCodec(String currentTimeSql) {
+  private final SqlPartitionSetInsert partitionSetInsert;
+
+  SqlDialectCodec(String currentTimeSql, SqlPartitionSetInsert partitionSetInsert) {
+    this.partitionSetInsert = partitionSetInsert;
     this.currentTimeSql = currentTimeSql;
+  }
+
+  SqlPartitionSetInsert partitionSetInsert() {
+    return partitionSetInsert;
   }
 
   String currentTimeSql() {

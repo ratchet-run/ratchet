@@ -30,6 +30,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlPartitionOperations;
 
 /**
  * Creates the Postgresql operations and supplies its database-specific startup and payload
@@ -96,7 +97,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
             tags);
     var query = new PostgresqlJobQueryOperations(ctx, tags);
     var batches = new PostgresqlBatchOperations(ctx);
-    var partitions = new PostgresqlPartitionOperations(ctx, jobs, batches);
+    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.POSTGRESQL, jobs, batches);
     var claims = new PostgresqlJobClaimOperations(ctx, reads);
     var lifecycle =
         new SqlJobLifecycleOperations(

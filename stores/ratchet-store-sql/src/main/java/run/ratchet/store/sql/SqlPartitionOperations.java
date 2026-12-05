@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.postgresql;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
@@ -22,17 +22,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionOutcome;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.PartitionStore;
-import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
 /** Native partition persistence, joining the caller's transaction. */
-final class PostgresqlPartitionOperations implements PartitionStore {
+public final class SqlPartitionOperations implements PartitionStore {
   private static final String SET_COLUMNS =
       "set_id, set_key, name, partition_count, latest_generation, latest_batch_id,"
           + " sealed_generation, generation_started_at, owner_principal, version, created_at,"
@@ -40,19 +41,21 @@ final class PostgresqlPartitionOperations implements PartitionStore {
   private static final String PARTITION_COLUMNS =
       "set_id, partition_index, range_from, range_to, generation, child_job_id, outcome,"
           + " last_error, checkpoint_json";
-  private final PostgresqlStoreContext ctx;
+  private final AbstractSqlStoreContext ctx;
   private final SqlJobCrudOperations jobs;
-  private final PostgresqlBatchOperations batches;
+  private final BatchStore batches;
 
-  PostgresqlPartitionOperations(
-      PostgresqlStoreContext ctx, SqlJobCrudOperations jobs, PostgresqlBatchOperations batches) {
+  private final SqlDialectCodec codec;
+
+  public SqlPartitionOperations(
+      AbstractSqlStoreContext ctx,
+      SqlDialectCodec codec,
+      SqlJobCrudOperations jobs,
+      BatchStore batches) {
     this.ctx = ctx;
+    this.codec = codec;
     this.jobs = jobs;
     this.batches = batches;
-  }
-
-  private Object id(UUID value) {
-    return value;
   }
 
   private Query query(String sql, Object... values) {
@@ -72,7 +75,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
 
   @Override
   public Optional<PartitionSetEntity> findPartitionSetById(UUID setId) {
-    return findSet("set_id = ?", id(setId));
+    return findSet("set_id = ?", codec.uuid(setId));
   }
 
   private Optional<PartitionSetEntity> findSet(String predicate, Object value) {
@@ -88,37 +91,19 @@ final class PostgresqlPartitionOperations implements PartitionStore {
       jobs.reservePartitionParentKey(write.parent());
       PartitionSetEntity set = write.set();
       if (write.expectedVersion() == null) {
-        int inserted =
-            update(
-                """
-                INSERT INTO scheduler_partition_set (set_id, set_key, name, partition_count, latest_generation, latest_batch_id, sealed_generation, generation_started_at, owner_principal, version, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-                ON CONFLICT (set_key) DO NOTHING
-                """,
-                id(set.getSetId()),
-                set.getSetKey(),
-                set.getName(),
-                set.getPartitionCount(),
-                set.getLatestGeneration(),
-                id(set.getLatestBatchId()),
-                set.getSealedGeneration(),
-                Timestamp.from(set.getGenerationStartedAt()),
-                set.getOwnerPrincipal(),
-                Timestamp.from(set.getCreatedAt()),
-                Timestamp.from(set.getUpdatedAt()));
-        if (inserted == 0) return false;
+        if (!codec.partitionSetInsert().insert(this::query, codec, set)) return false;
         for (PartitionEntity row : write.rows()) {
           update(
               """
               INSERT INTO scheduler_partition (set_id, partition_index, range_from, range_to, generation, child_job_id)
               VALUES (?, ?, ?, ?, ?, ?)
               """,
-              id(set.getSetId()),
+              codec.uuid(set.getSetId()),
               row.getPartitionIndex(),
               row.getRangeFrom(),
               row.getRangeTo(),
               row.getGeneration(),
-              id(row.getChildJobId()));
+              codec.uuid(row.getChildJobId()));
           // Bind opaque large text only in a plain UPDATE SET, including Oracle CLOBs.
           update(
               "UPDATE scheduler_partition SET outcome = ?, last_error = ?, checkpoint_json = ?"
@@ -126,7 +111,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
               row.getOutcome() == null ? null : row.getOutcome().name(),
               row.getLastError(),
               row.getCheckpoint(),
-              id(set.getSetId()),
+              codec.uuid(set.getSetId()),
               row.getPartitionIndex());
         }
       } else {
@@ -139,10 +124,10 @@ final class PostgresqlPartitionOperations implements PartitionStore {
                 AND version = ?
                 """,
                 set.getLatestGeneration(),
-                id(set.getLatestBatchId()),
+                codec.uuid(set.getLatestBatchId()),
                 Timestamp.from(set.getGenerationStartedAt()),
                 Timestamp.from(set.getUpdatedAt()),
-                id(set.getSetId()),
+                codec.uuid(set.getSetId()),
                 write.expectedVersion());
         if (changed == 0) return false;
         for (PartitionEntity row : write.rows()) {
@@ -154,9 +139,9 @@ final class PostgresqlPartitionOperations implements PartitionStore {
               AND partition_index = ?
               """,
               row.getGeneration(),
-              id(row.getChildJobId()),
+              codec.uuid(row.getChildJobId()),
               row.getCheckpoint(),
-              id(set.getSetId()),
+              codec.uuid(set.getSetId()),
               row.getPartitionIndex());
         }
       }
@@ -187,7 +172,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
             + " FROM scheduler_partition WHERE set_id = ? AND partition_index > ?"
             + (generation == null ? "" : " AND generation = ?")
             + " ORDER BY partition_index";
-    Query q = query(sql, id(setId), afterIndex);
+    Query q = query(sql, codec.uuid(setId), afterIndex);
     if (generation != null) q.setParameter(3, generation);
     List<?> rows = q.setMaxResults(limit).getResultList();
     List<PartitionEntity> result = new ArrayList<>();
@@ -214,11 +199,11 @@ final class PostgresqlPartitionOperations implements PartitionStore {
               row.getOutcome() == null ? null : row.getOutcome().name(),
               row.getLastError(),
               row.getCheckpoint(),
-              id(setId),
+              codec.uuid(setId),
               row.getPartitionIndex(),
               generation,
-              id(row.getChildJobId()),
-              id(setId),
+              codec.uuid(row.getChildJobId()),
+              codec.uuid(setId),
               generation);
     }
     return changed;
@@ -231,7 +216,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
                 + " = ? AND sealed_generation < ?",
             generation,
             Timestamp.from(Instant.now()),
-            id(setId),
+            codec.uuid(setId),
             generation)
         > 0;
   }
@@ -246,7 +231,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
             + (afterSetId == null ? "" : " AND set_id > ?")
             + " ORDER BY set_id";
     List<?> rows =
-        (afterSetId == null ? query(sql) : query(sql, id(afterSetId)))
+        (afterSetId == null ? query(sql) : query(sql, codec.uuid(afterSetId)))
             .setMaxResults(limit)
             .getResultList();
     List<PartitionSetEntity> result = new ArrayList<>();
@@ -259,7 +244,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
     List<?> rows =
         query(
                 "SELECT " + PARTITION_COLUMNS + " FROM scheduler_partition WHERE child_job_id = ?",
-                id(childJobId))
+                codec.uuid(childJobId))
             .setMaxResults(1)
             .getResultList();
     return rows.isEmpty() ? Optional.empty() : Optional.of(mapPartition((Object[]) rows.get(0)));
@@ -282,7 +267,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
                 ? " AND (terminal_status IS NULL OR terminal_status NOT IN ('SUCCEEDED', 'FAILED',"
                     + " 'CANCELED'))"
                 : "");
-    return ((Number) query(sql, id(batchId)).getSingleResult()).longValue();
+    return ((Number) query(sql, codec.uuid(batchId)).getSingleResult()).longValue();
   }
 
   @Override
@@ -290,7 +275,7 @@ final class PostgresqlPartitionOperations implements PartitionStore {
     return update(
             "DELETE FROM scheduler_partition_set WHERE set_id = ? AND sealed_generation ="
                 + " latest_generation",
-            id(setId))
+            codec.uuid(setId))
         > 0;
   }
 
