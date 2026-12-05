@@ -22,20 +22,28 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TERMINAL_STATUS;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobTerminalStoreContract;
 
@@ -92,6 +100,53 @@ class MongoJobTerminalStoreContractTest extends AbstractJobTerminalStoreContract
       session.commitTransaction();
     }
     assertTrue(confirmation.get(5, TimeUnit.SECONDS));
+  }
+
+  private enum Removal {
+    ARCHIVE,
+    BATCH_ARCHIVE,
+    BULK_DELETE,
+    DLQ_PURGE
+  }
+
+  @ParameterizedTest
+  @EnumSource(Removal.class)
+  void removingLiveJobDiscardsOnlyItsCompletionReceipts(Removal removal) {
+    JobEntity job = runningClaim();
+    JobEntity remaining = runningClaim();
+    assertTrue(
+        store().compareAndSwapStatus(job.getId(), JobStatus.RUNNING, JobStatus.FAILED, "failure"));
+    UUID token = UUID.randomUUID();
+    var receipts = fixture.database().getCollection("scheduler_job_completion_receipt");
+    for (JobEntity claim : List.of(job, remaining)) {
+      receipts.insertOne(
+          new Document(JOB_ID, claim.getId())
+              .append(COMPLETION_TOKEN, token)
+              .append(CLAIM_SEQ, claim.getClaimSeq())
+              .append(TERMINAL_STATUS, JobStatus.FAILED.name()));
+    }
+
+    JobEntity failed = store().findById(job.getId()).orElseThrow();
+    switch (removal) {
+      case ARCHIVE ->
+          store()
+              .capability(ArchiveStore.class)
+              .orElseThrow()
+              .archiveJob(failed, "retention", "test");
+      case BATCH_ARCHIVE ->
+          assertEquals(
+              1,
+              store()
+                  .capability(ArchiveStore.class)
+                  .orElseThrow()
+                  .archiveAndDeleteJobsBatch(List.of(failed), "retention", "test"));
+      case BULK_DELETE -> assertEquals(1, store().deleteJobsByIds(List.of(job.getId())));
+      case DLQ_PURGE -> assertEquals(1, store().deleteDlqOlderThan(Instant.now().plusSeconds(60)));
+    }
+
+    assertTrue(store().findById(job.getId()).isEmpty());
+    assertEquals(0, receipts.countDocuments(eq(JOB_ID, job.getId())));
+    assertEquals(1, receipts.countDocuments(eq(JOB_ID, remaining.getId())));
   }
 
   @Test
