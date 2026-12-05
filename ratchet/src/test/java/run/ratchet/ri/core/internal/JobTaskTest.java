@@ -1099,10 +1099,16 @@ class JobTaskTest {
     Assertions.assertTrue(outcomePending.isEmpty());
   }
 
-  @ParameterizedTest(name = "ownCommit={0}, revoked={1}")
-  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
-  void guardedFatalWriteRecoversOnlyItsOwnCommit(boolean ownCommit, boolean revoked)
-      throws Exception {
+  @ParameterizedTest(name = "ownCommit={0}, revoked={1}, firstReadUnavailable={2}")
+  @CsvSource({
+    "true, false, false",
+    "false, false, false",
+    "true, true, false",
+    "false, true, false",
+    "true, false, true"
+  })
+  void guardedFatalWriteRecoversOnlyItsOwnCommit(
+      boolean ownCommit, boolean revoked, boolean firstReadUnavailable) throws Exception {
     var scenario = retryTransitionScenario();
     UUID closedParent = UUID.randomUUID();
     when(jobStore.retryClaim(retryRequest(7L, 2)))
@@ -1134,9 +1140,17 @@ class JobTaskTest {
               }
               return JobCompletionResult.notCommitted();
             });
+    List<UUID> proofReads = new ArrayList<>();
     when(jobStore.wasCompletionCommitted(
             eq(JOB_UUID), eq(JobStatus.FAILED), eq(7L), any(UUID.class)))
-        .thenAnswer(invocation -> committedToken.get().equals(invocation.getArgument(3)));
+        .thenAnswer(
+            invocation -> {
+              UUID token = invocation.getArgument(3);
+              proofReads.add(token);
+              if (firstReadUnavailable && proofReads.size() == 1)
+                throw new RatchetTransientStoreException("completion proof read unavailable");
+              return committedToken.get().equals(token);
+            });
 
     Assertions.assertSame(fatal, Assertions.assertThrows(AssertionError.class, jobTask::call));
 
@@ -1151,7 +1165,20 @@ class JobTaskTest {
 
     runOutcomeRetryOffWorker();
 
-    verify(jobStore).wasCompletionCommitted(JOB_UUID, JobStatus.FAILED, 7L, initial.commitToken());
+    if (firstReadUnavailable) {
+      Assertions.assertEquals(List.of(initial.commitToken()), proofReads);
+      Assertions.assertEquals(1, plans.size());
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertNull(CallbackRecorder.failure);
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+      verifyNoInteractions(deadLetters);
+
+      runOutcomeRetryOffWorker();
+    }
+    int proofReadCount = firstReadUnavailable ? 2 : 1;
+    Assertions.assertEquals(Collections.nCopies(proofReadCount, initial.commitToken()), proofReads);
+    verify(jobStore, times(proofReadCount))
+        .wasCompletionCommitted(JOB_UUID, JobStatus.FAILED, 7L, initial.commitToken());
     for (JobCompletionPlan plan : plans) {
       Assertions.assertEquals(closedParent, plan.batchId());
       Assertions.assertEquals(JobStatus.RUNNING, plan.expectedStatus());
