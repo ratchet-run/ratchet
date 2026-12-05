@@ -158,7 +158,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "CREATE STATISTICS fixture_other_filter ON scheduler_job_properties (property_key) WHERE property_key IS NOT NULL WITH FULLSCAN, NORECOMPUTE");
       var before = fixtureStatisticTimes(st, "scheduler_job_properties");
       assertEquals(
-          List.of("024"),
+          List.of("024", "025"),
           migrator.migrate().applied().stream()
               .map(SchemaMigrator.MigrationScript::version)
               .toList());
@@ -375,7 +375,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024"),
+        List.of("018", "019", "020", "021", "022", "023", "024", "025"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
@@ -735,7 +735,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024"),
+        List.of("018", "019", "020", "021", "022", "023", "024", "025"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
