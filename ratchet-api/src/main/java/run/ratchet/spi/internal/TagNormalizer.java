@@ -36,11 +36,9 @@ public final class TagNormalizer {
   }
 
   /**
-   * Applies the tag rule used by the 0.6.0 data migration, preserving the encounter order of
-   * distinct tags. Keep the migration's trim and root-locale casing semantics when adding new
-   * rules.
+   * Applies the scheduler tag rule while preserving the encounter order of distinct tags.
    *
-   * @param tags non-null tags supplied by a node or present in storage
+   * @param tags non-null tags supplied by a node
    * @return immutable list of normalized tags
    */
   public static List<String> normalizeTags(List<String> tags) {

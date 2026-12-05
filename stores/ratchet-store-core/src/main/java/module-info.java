@@ -32,6 +32,7 @@ module run.ratchet.store.core {
   exports run.ratchet.store.entity;
   exports run.ratchet.store.id;
   exports run.ratchet.store.migration;
+  exports run.ratchet.store.migration.internal to run.ratchet.store.mongodb;
   exports run.ratchet.store.spi;
   exports run.ratchet.store.query;
   exports run.ratchet.store.query.internal to run.ratchet.store.sqlserver;

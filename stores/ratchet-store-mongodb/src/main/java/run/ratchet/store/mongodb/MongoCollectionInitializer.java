@@ -49,7 +49,7 @@ import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
-import run.ratchet.spi.internal.TagNormalizer;
+import run.ratchet.store.migration.internal.LegacyTagNormalization;
 import run.ratchet.store.util.BusinessKeyReservations;
 
 /** Creates MongoDB collections and indexes required by the Ratchet scheduler at startup. */
@@ -192,7 +192,7 @@ class MongoCollectionInitializer {
                     + ". Reconcile the stored tags and worker filters before retrying the"
                     + " migration.");
           }
-          var normalized = TagNormalizer.normalizeTags(original);
+          var normalized = LegacyTagNormalization.normalize(original);
           if (original.equals(normalized)) continue;
           var id = eq("_id", row.get("_id"));
           var result =
