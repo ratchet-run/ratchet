@@ -211,7 +211,11 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
         assertEquals(0, rows.getInt(4));
       }
       st.executeUpdate("DROP INDEX fixture_filtered_value ON scheduler_job_properties");
-      assertEquals(1, newMigrator().migrate().appliedCount());
+      assertEquals(
+          List.of("024", "025"),
+          newMigrator().migrate().applied().stream()
+              .map(SchemaMigrator.MigrationScript::version)
+              .toList());
     }
   }
 
