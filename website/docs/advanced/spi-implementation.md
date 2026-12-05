@@ -887,9 +887,10 @@ Return `PARENT_CLOSED` only for a still-owned child whose parent is missing or h
 other than PENDING or PAUSED. Include the parent ID from the stored child and the parent's
 status when it exists. A missed request leaves both rows unchanged.
 
-A terminal completion planned after a retry finds a closed parent can set
-`JobCompletionPlan.guardBatchAssociation()`. Check that the stored child's batch parent still
-matches `plan.batchId()` after matching the primary row's ownership fences. A null batch ID
+When a retry finds a closed parent, call `JobCompletionPlan.withBatchAssociationGuard()`
+and pass the returned plan to terminal completion. If `plan.guardBatchAssociation()` is
+true, check that the stored child's batch parent still matches `plan.batchId()` after
+matching the primary row's ownership fences. A null batch ID
 requires that the child have no batch parent. If the association changed, throw
 `JobCompletionPlan.BatchAssociationChanged` with the current parent ID before applying any
 terminal, dependency, batch, or outbox changes. The caller can then rebuild the plan.
