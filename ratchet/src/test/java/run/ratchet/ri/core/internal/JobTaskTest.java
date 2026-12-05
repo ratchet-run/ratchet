@@ -1383,6 +1383,59 @@ class JobTaskTest {
     }
   }
 
+  @ParameterizedTest(name = "runtime={0}, stopping={1}")
+  @CsvSource({"true,false", "false,false", "true,true", "false,true"})
+  void initiallyRefusedGuardedFailureKeepsOneRecoveryOwner(boolean runtime, boolean stopping)
+      throws Exception {
+    retryTransitionScenario();
+    UUID parent = UUID.randomUUID();
+    when(jobStore.retryClaim(retryRequest(7L, 2)))
+        .thenReturn(ClaimRetryResult.parentClosed(parent, JobStatus.FAILED));
+    when(outcomeScheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS)))
+        .thenThrow(new RejectedExecutionException("initial timer refused"));
+    when(outcomeScheduler.isShutdown()).thenReturn(stopping);
+    var writesAttempted = new AtomicInteger();
+    when(lifecycleFacade.completeFailure(
+            any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
+        .thenAnswer(
+            call -> {
+              JobEntity child = call.getArgument(0);
+              Assertions.assertEquals(parent, child.getDependsOn());
+              Assertions.assertEquals(7L, child.getClaimSeq());
+              if (writesAttempted.incrementAndGet() <= 2)
+                throw new RatchetTransientStoreException("guarded terminal unavailable");
+              return true;
+            });
+    List<Long> sleeps = new ArrayList<>();
+    jobTask.setRetrySleeper(sleeps::add);
+    if (runtime) writes.startGuardedRecovery();
+    try {
+      jobTask.call();
+      Assertions.assertEquals(runtime || stopping ? 2 : 3, writesAttempted.get());
+      Assertions.assertEquals(
+          runtime || stopping ? List.of() : List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()),
+          sleeps);
+      outcomeClock.set(AttemptWrites.FIRST_RETRY_DELAY.toNanos() - 1);
+      runOffWorker(writes::recoverGuardedOutcome);
+      Assertions.assertEquals(runtime || stopping ? 2 : 3, writesAttempted.get());
+      outcomeClock.incrementAndGet();
+      runOffWorker(writes::recoverGuardedOutcome);
+      runOffWorker(writes::recoverGuardedOutcome);
+      Assertions.assertEquals(stopping ? 2 : 3, writesAttempted.get());
+      if (stopping) {
+        Assertions.assertNull(CallbackRecorder.failure);
+        verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+      } else {
+        Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
+        verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+      }
+      verify(jobStore).retryClaim(retryRequest(7L, 2));
+      verifyNoUnguardedCompletion();
+    } finally {
+      if (runtime) writes.stopGuardedRecovery();
+    }
+  }
+
   @Test
   void acceptedGuardedFailureSurvivesLateSchedulerRefusal() throws Exception {
     var timer = mock(ScheduledExecutorService.class);
