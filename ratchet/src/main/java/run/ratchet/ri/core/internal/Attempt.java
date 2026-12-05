@@ -24,6 +24,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
 
@@ -195,6 +196,24 @@ final class Attempt {
 
   AttemptOutcome outcome() {
     return outcome;
+  }
+
+  Runnable cooperativeTimeoutFinisher(
+      JobTimeoutHandler handler,
+      ExecutionObserver observer,
+      @Nullable JobExecutionEntity unsavedExecution) {
+    return new Runnable() {
+      private JobExecutionEntity pendingHistory = unsavedExecution;
+
+      @Override
+      public void run() {
+        if (pendingHistory != null) {
+          observer.saveExecution(pendingHistory);
+          pendingHistory = null;
+        }
+        handler.processCooperativeTimeout(Attempt.this);
+      }
+    };
   }
 
   /**

@@ -21,10 +21,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 
 /** The claims tracked by the executor and watchdog on one node. */
 final class Attempts {
+  private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
   private final long defaultTimeoutSeconds;
   private final Set<UUID> watchdogCancelledJobIds = ConcurrentHashMap.newKeySet();
 
@@ -90,6 +92,35 @@ final class Attempts {
           attempts.remove(attempt);
           return attempts.isEmpty() ? null : attempts;
         });
+  }
+
+  void finishWatchdogTimeout(Attempt attempt, Runnable transition, @Nullable AttemptWrites writes) {
+    UUID jobId = attempt.jobId();
+    String what = "hard-timeout transition for job " + jobId;
+    Runnable finish =
+        () -> {
+          attempt.flushStateQuietly();
+          try {
+            if (writes != null) {
+              writes.retryOutcome(what, transition);
+            } else {
+              transition.run();
+            }
+          } catch (Exception e) {
+            timeoutLog.errorf(e, "Timeout post-processing error for job %s", jobId);
+          } finally {
+            clearWatchdogCancelled(jobId);
+          }
+        };
+    if (writes == null) {
+      finish.run();
+    } else if (!writes.executeTimeout(what, finish)) {
+      clearWatchdogCancelled(jobId);
+      timeoutLog.infof(
+          "This node is stopping; hard-timeout transition for job %s left to shutdown reset or"
+              + " orphan recovery",
+          jobId);
+    }
   }
 
   void markWatchdogCancelled(UUID jobId) {

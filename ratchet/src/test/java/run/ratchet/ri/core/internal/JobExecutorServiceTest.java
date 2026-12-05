@@ -130,14 +130,13 @@ class JobExecutorServiceTest {
     HeldKeyReleases holds = serviceField(wiredService, "holdReleases", HeldKeyReleases.class);
     PermitReleases permitReleases =
         serviceField(wiredService, "permitReleases", PermitReleases.class);
-    ClaimReschedules claims =
-        serviceField(wiredService, "claimReschedules", ClaimReschedules.class);
+    AttemptWrites writes = serviceField(wiredService, "writes", AttemptWrites.class);
     try {
       Thread.currentThread().interrupt();
       holds.release(JOB_ID, 1);
       permitReleases.release("gpu", JOB_ID, 1);
       assertTrue(
-          claims.handOff(
+          writes.handOffClaim(
               JOB_ID, 1, "release", FIXED_NOW, 0, () -> false, () -> {}, () -> {}, () -> {}));
     } finally {
       Thread.interrupted();
@@ -166,20 +165,17 @@ class JobExecutorServiceTest {
         .schedule(any(Runnable.class), Mockito.anyLong(), any(TimeUnit.class));
     PermitReleases permitReleases =
         serviceField(wiredService, "permitReleases", PermitReleases.class);
-    OutcomeWriteRetries outcomes =
-        serviceField(wiredService, "outcomeRetries", OutcomeWriteRetries.class);
-    ClaimReschedules claims =
-        serviceField(wiredService, "claimReschedules", ClaimReschedules.class);
+    AttemptWrites writes = serviceField(wiredService, "writes", AttemptWrites.class);
     try {
       Thread.currentThread().interrupt();
       permitReleases.release("gpu", JOB_ID, 2);
-      outcomes.run(
+      writes.retryOutcome(
           "outcome",
           () -> {
             throw new AssertionError("write on caller");
           });
       assertTrue(
-          claims.handOff(
+          writes.handOffClaim(
               JOB_ID, 2, "release", FIXED_NOW, 0, () -> false, () -> {}, () -> {}, () -> {}));
     } finally {
       Thread.interrupted();
@@ -205,10 +201,10 @@ class JobExecutorServiceTest {
       Thread.currentThread().interrupt();
       serviceField(service, "holdReleases", HeldKeyReleases.class).release(JOB_ID, 1);
       serviceField(service, "permitReleases", PermitReleases.class).release("gpu", JOB_ID, 1);
-      serviceField(service, "outcomeRetries", OutcomeWriteRetries.class)
-          .run("outcome", () -> outcomeWritten.set(true));
-      serviceField(service, "claimReschedules", ClaimReschedules.class)
-          .handOff(
+      serviceField(service, "writes", AttemptWrites.class)
+          .retryOutcome("outcome", () -> outcomeWritten.set(true));
+      serviceField(service, "writes", AttemptWrites.class)
+          .handOffClaim(
               JOB_ID,
               1,
               "reason",
@@ -294,7 +290,7 @@ class JobExecutorServiceTest {
     verify(jobExecutor, never()).execute(any(Runnable.class));
     verify(timeoutHandler, never())
         .scheduleTimeoutMonitoring(
-            any(Attempt.class), any(), any(), any(), any(OutcomeWriteRetries.class));
+            any(Attempt.class), any(), any(), any(), any(AttemptWrites.class));
     verify(pool).releasePermit(JobExecutionType.SINGLE);
   }
 
@@ -319,15 +315,14 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             eq(FIXED_NOW),
-            eq(serviceField(service, "outcomeRetries", OutcomeWriteRetries.class)));
+            eq(serviceField(service, "writes", AttemptWrites.class)));
     assertFalse(result.isRejected());
     Method createTask = DefaultJobExecutorService.class.getDeclaredMethod("createTask");
     createTask.setAccessible(true);
     JobTask task = (JobTask) createTask.invoke(service);
-    Field retries = JobTask.class.getDeclaredField("outcomeRetries");
+    Field retries = JobTask.class.getDeclaredField("writes");
     retries.setAccessible(true);
-    assertSame(
-        serviceField(service, "outcomeRetries", OutcomeWriteRetries.class), retries.get(task));
+    assertSame(serviceField(service, "writes", AttemptWrites.class), retries.get(task));
     ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
     verify(jobExecutor).execute(queued.capture());
     attempt.cancelExecution(result.future());
@@ -358,7 +353,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             eq(FIXED_NOW),
-            any(OutcomeWriteRetries.class));
+            any(AttemptWrites.class));
     assertFalse(result.isRejected());
     ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
     verify(jobExecutor).execute(queued.capture());
@@ -552,7 +547,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
-            any(OutcomeWriteRetries.class)))
+            any(AttemptWrites.class)))
         .thenReturn(
             new JobTimeoutHandler.TimeoutHandles(softTimeout, null, hardTimeout, null, () -> {}));
 
@@ -569,7 +564,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             eq(FIXED_NOW),
-            any(OutcomeWriteRetries.class));
+            any(AttemptWrites.class));
   }
 
   @Test
@@ -589,7 +584,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
-            any(OutcomeWriteRetries.class)))
+            any(AttemptWrites.class)))
         .thenThrow(new RejectedExecutionException("scheduler stopped"));
 
     ExecutionResult result = invokeExecute(() -> null, new AtomicReference<>());
@@ -610,7 +605,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
-            any(OutcomeWriteRetries.class)))
+            any(AttemptWrites.class)))
         .thenReturn(
             new JobTimeoutHandler.TimeoutHandles(softTimeout, null, hardTimeout, null, () -> {}));
 
@@ -637,7 +632,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
-            any(OutcomeWriteRetries.class)))
+            any(AttemptWrites.class)))
         .thenReturn(
             new JobTimeoutHandler.TimeoutHandles(softTimeout, null, hardTimeout, null, () -> {}));
     doAnswer(
@@ -682,7 +677,7 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             any(Instant.class),
-            any(OutcomeWriteRetries.class)))
+            any(AttemptWrites.class)))
         .thenReturn(
             new JobTimeoutHandler.TimeoutHandles(softTimeout, null, hardTimeout, null, () -> {}));
     AtomicReference<Thread> runner = new AtomicReference<>();

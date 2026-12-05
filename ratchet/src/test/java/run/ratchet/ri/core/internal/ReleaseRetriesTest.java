@@ -47,6 +47,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import run.ratchet.ri.core.internal.ReleaseRetries.Policy;
+import run.ratchet.store.spi.JobRetryStore;
 
 class ReleaseRetriesTest {
 
@@ -61,12 +62,13 @@ class ReleaseRetriesTest {
             })
         .when(executor)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
-    OutcomeWriteRetries outcomes = new OutcomeWriteRetries(2, () -> executor, null, () -> 0);
+    AttemptWrites outcomes =
+        new AttemptWrites(2, mock(JobRetryStore.class), () -> executor, null, () -> 0);
     Runnable write = mock(Runnable.class);
     try {
       Thread.currentThread().interrupt();
-      assertFalse(outcomes.run("same outcome", write));
-      assertFalse(outcomes.run("same outcome", write));
+      assertFalse(outcomes.retryOutcome("same outcome", write));
+      assertFalse(outcomes.retryOutcome("same outcome", write));
     } finally {
       Thread.interrupted();
     }

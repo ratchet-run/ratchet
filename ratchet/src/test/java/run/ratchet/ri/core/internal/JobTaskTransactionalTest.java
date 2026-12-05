@@ -185,8 +185,7 @@ class JobTaskTransactionalTest {
             timeoutHandler,
             new HeldKeyReleases(2, store, () -> mock(ScheduledExecutorService.class)),
             new PermitReleases(2, permits, () -> mock(ScheduledExecutorService.class), null),
-            new ClaimReschedules(2, store, () -> mock(ScheduledExecutorService.class), null),
-            new OutcomeWriteRetries(2, () -> mock(ScheduledExecutorService.class), null),
+            new AttemptWrites(2, store, () -> mock(ScheduledExecutorService.class), null),
             Clock.fixed(NOW, ZoneOffset.UTC),
             null,
             RatchetOptions.defaults());
