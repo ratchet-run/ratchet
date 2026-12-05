@@ -307,7 +307,8 @@ public class PostExecutionHandler {
           null,
           List.of(),
           CompletionReads.transactional(store),
-          expectedAttempts)) {
+          expectedAttempts,
+          false)) {
         throw new CompletionRejectedException();
       }
       return new TransactionalCompletion(context.batchFollowups);
@@ -359,15 +360,28 @@ public class PostExecutionHandler {
       JobStatus expectedStatus,
       boolean cancelChain,
       @Nullable Integer expectedAttempts) {
+    return completeFailure(source, expectedStatus, cancelChain, expectedAttempts, false);
+  }
+
+  @Transactional(value = TxType.NOT_SUPPORTED)
+  public boolean completeFailure(
+      JobEntity source,
+      JobStatus expectedStatus,
+      boolean cancelChain,
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     return inCompletionTransaction(
-        () -> completeFailureBody(source, expectedStatus, cancelChain, expectedAttempts));
+        () ->
+            completeFailureBody(
+                source, expectedStatus, cancelChain, expectedAttempts, guardBatchAssociation));
   }
 
   private boolean completeFailureBody(
       JobEntity source,
       JobStatus expectedStatus,
       boolean cancelChain,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     JobEntity completed = completionSnapshot(source, JobStatus.FAILED);
     String error = completed.getLastError() != null ? completed.getLastError() : "Job failed";
     completed.setLastError(error);
@@ -386,7 +400,9 @@ public class PostExecutionHandler {
                 completed.getPickedBy(),
                 error,
                 completed.getAttempts())),
-        expectedAttempts);
+        null,
+        expectedAttempts,
+        guardBatchAssociation);
   }
 
   /**
@@ -400,13 +416,27 @@ public class PostExecutionHandler {
       boolean cancelChain,
       Throwable cause,
       List<AbstractJobSchedulerEvent> eventsBeforeDlq) {
+    return completeTimeoutFailure(
+        source, expectedStatus, cancelChain, cause, eventsBeforeDlq, false);
+  }
+
+  @Transactional(value = TxType.REQUIRED, rollbackOn = Exception.class)
+  public boolean completeTimeoutFailure(
+      JobEntity source,
+      JobStatus expectedStatus,
+      boolean cancelChain,
+      Throwable cause,
+      List<AbstractJobSchedulerEvent> eventsBeforeDlq,
+      boolean guardBatchAssociation) {
     return complete(
         completionSnapshot(source, JobStatus.FAILED),
         expectedStatus,
         cancelChain,
         cause,
         eventsBeforeDlq,
-        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null);
+        null,
+        expectedStatus == JobStatus.WAITING ? source.getAttempts() - 1 : null,
+        guardBatchAssociation);
   }
 
   private boolean complete(
@@ -417,7 +447,14 @@ public class PostExecutionHandler {
       List<AbstractJobSchedulerEvent> failureEvents,
       @Nullable Integer expectedAttempts) {
     return complete(
-        completed, expectedStatus, cancelChain, cause, failureEvents, null, expectedAttempts);
+        completed,
+        expectedStatus,
+        cancelChain,
+        cause,
+        failureEvents,
+        null,
+        expectedAttempts,
+        false);
   }
 
   private boolean complete(
@@ -427,7 +464,8 @@ public class PostExecutionHandler {
       Throwable cause,
       List<AbstractJobSchedulerEvent> failureEvents,
       CompletionReads reads,
-      @Nullable Integer expectedAttempts) {
+      @Nullable Integer expectedAttempts,
+      boolean guardBatchAssociation) {
     WorkflowCompletionPlan workflow =
         completed.getJobType() == JobExecutionType.BATCH_CHILD
             ? WorkflowCompletionPlan.empty()
@@ -460,6 +498,7 @@ public class PostExecutionHandler {
     }
     JobCompletionPlan plan =
         completionPlan(completed, expectedStatus, null, workflow, expectedAttempts);
+    if (guardBatchAssociation) plan = plan.withBatchAssociationGuard();
     if (durableEnabled) plan = durable.withEvents(plan, events);
     List<AbstractJobSchedulerEvent> outboxPublication = durableEnabled ? events : null;
     PreparedDlqEvents plannedDlq = preparedDlq;
@@ -761,7 +800,7 @@ public class PostExecutionHandler {
         () -> {
           requireFailureRoutingMetadata(job);
           job.setLastError(deadLetterService.sanitizeForCompletion(ex));
-          if (!completeFailureBody(job, JobStatus.RUNNING, false, expectedAttempts)) {
+          if (!completeFailureBody(job, JobStatus.RUNNING, false, expectedAttempts, false)) {
             return false;
           }
           job.setStatus(JobStatus.FAILED);

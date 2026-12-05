@@ -468,7 +468,7 @@ final class MongoJobLifecycleOperations
         Document closed =
             ctx.jobs().find(session, eq(ID, parentId)).projection(new Document(STATUS, 1)).first();
         return ClaimRetryResult.parentClosed(
-            closed == null ? null : JobStatus.valueOf(closed.getString(STATUS)));
+            parentId, closed == null ? null : JobStatus.valueOf(closed.getString(STATUS)));
       }
       paused = "PAUSED".equals(parent.getString(STATUS));
     }

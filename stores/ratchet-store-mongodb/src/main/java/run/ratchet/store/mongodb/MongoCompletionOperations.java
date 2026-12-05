@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import run.ratchet.api.JobStatus;
@@ -70,9 +71,17 @@ final class MongoCompletionOperations {
           and(filter, MongoStoreContext.matchesCounter(VERSION, plan.expectedWaitingVersion()));
     Instant now = Instant.now();
     Document current =
-        plan.terminalStatus() == JobStatus.CANCELED && plan.expectedStatus() == JobStatus.RUNNING
+        (plan.terminalStatus() == JobStatus.CANCELED && plan.expectedStatus() == JobStatus.RUNNING)
+                || plan.guardBatchAssociation()
             ? ctx.jobs().find(session, filter).first()
             : null;
+    if (plan.guardBatchAssociation()) {
+      if (current == null) return JobCompletionResult.notCommitted();
+      plan.checkBatchAssociation(
+          "BATCH_CHILD".equals(current.getString(JOB_TYPE))
+              ? current.get(DEPENDS_ON, UUID.class)
+              : null);
+    }
     Long cancelClaim =
         plan.terminalStatus() == JobStatus.CANCELED
                 && plan.expectedStatus() == JobStatus.RUNNING

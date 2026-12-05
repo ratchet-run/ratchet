@@ -100,6 +100,17 @@ public final class SqlJobCompletion {
     if (plan.expectedAttempts() != null
         && ((Number) primary[3]).intValue() != plan.expectedAttempts())
       return JobCompletionResult.notCommitted();
+    if (plan.guardBatchAssociation()) {
+      List<?> rows =
+          NativeQueries.create(
+                  em, dialect.lockSql("scheduler_job", "job_id", "job_type, depends_on"))
+              .setParameter(1, dialect.uuid(plan.jobId()))
+              .getResultList();
+      if (rows.isEmpty()) return JobCompletionResult.notCommitted();
+      Object[] child = (Object[]) rows.get(0);
+      plan.checkBatchAssociation(
+          "BATCH_CHILD".equals(child[0]) ? RowValues.uuidOrNull(child[1]) : null);
+    }
     for (var dependency : plan.dependencies()) {
       Object[] row = locked.get(dependency.jobId());
       if (row == null

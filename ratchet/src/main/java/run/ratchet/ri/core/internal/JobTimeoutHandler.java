@@ -575,6 +575,7 @@ public class JobTimeoutHandler {
     // The exclusive timeout owner can retry this transaction, sometimes after the worker exited.
     // Keep the policy decision and deadline but recheck the parent on every transaction.
     TimeoutRetry retry = attempt == null ? new TimeoutRetry() : attempt.outcome().timeoutRetry();
+    AtomicBoolean parentClosed = new AtomicBoolean();
     Instant retryTime =
         retry.retryAt(
             job,
@@ -582,7 +583,11 @@ public class JobTimeoutHandler {
             timeoutEx,
             retryPolicy,
             shouldNotRetry,
-            () -> batchAllowsRetry(job),
+            () -> {
+              boolean ready = batchAllowsRetry(job);
+              parentClosed.set(!ready);
+              return ready;
+            },
             clock);
     if (retryTime != null) {
       ClaimRetryResult result =
@@ -611,10 +616,13 @@ public class JobTimeoutHandler {
                 : Miss.SUPERSEDED);
         return Optional.empty();
       }
+      parentClosed.set(true);
+      job.setJobType(JobExecutionType.BATCH_CHILD);
+      job.setDependsOn(result.parentId());
       log.infof(
           "Job %s not retried: batch %s is closed (parent %s)",
           jobId,
-          job.getDependsOn(),
+          result.parentId(),
           new BatchRetryGuard.ParentState(true, result.parentStatus()).description());
     }
 
@@ -626,8 +634,11 @@ public class JobTimeoutHandler {
             job, sanitizedError, newAttempts, timeoutSec, observedElapsedTime);
     prepared.accept(job);
     boolean marked =
-        lifecycleFacade.completeTimeoutFailure(
-            job, JobStatus.RUNNING, false, timeoutEx, outcome.eventsBeforeDlq());
+        parentClosed.get()
+            ? lifecycleFacade.completeTimeoutFailure(
+                job, JobStatus.RUNNING, false, timeoutEx, outcome.eventsBeforeDlq(), true)
+            : lifecycleFacade.completeTimeoutFailure(
+                job, JobStatus.RUNNING, false, timeoutEx, outcome.eventsBeforeDlq());
     if (!marked) {
       if (attempt != null) {
         attempt.markSuperseded();

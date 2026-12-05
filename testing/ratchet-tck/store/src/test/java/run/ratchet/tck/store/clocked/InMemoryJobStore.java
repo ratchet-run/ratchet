@@ -503,6 +503,9 @@ public class InMemoryJobStore implements JobStore {
             && !Objects.equals(job.getClaimSeq(), plan.expectedClaimSeq()))) {
       return JobCompletionResult.notCommitted();
     }
+    if (plan.guardBatchAssociation())
+      plan.checkBatchAssociation(
+          job.getJobType() == JobExecutionType.BATCH_CHILD ? job.getDependsOn() : null);
     // Clocked contracts exercise ordinary jobs and signals; batch state is deliberately
     // unsupported.
     if (plan.batchId() != null || plan.completedBatch() != null || !plan.outboxEvents().isEmpty()) {
@@ -1340,7 +1343,7 @@ public class InMemoryJobStore implements JobStore {
     if (job.getJobType() == JobExecutionType.BATCH_CHILD && job.getDependsOn() != null) {
       JobStatus parent = getJobStatus(job.getDependsOn());
       if (parent != JobStatus.PENDING && parent != JobStatus.PAUSED)
-        return ClaimRetryResult.parentClosed(parent);
+        return ClaimRetryResult.parentClosed(job.getDependsOn(), parent);
     }
     if (retry.failedExecution() != null) saveExecution(retry.failedExecution().toEntity());
     reschedule(job, retry.error(), retry.scheduledTime(), retry.attemptsToStore());

@@ -103,16 +103,18 @@ public interface JobRetryStore {
   }
 
   /** Parent status is present only when a closed parent still exists. */
-  record ClaimRetryResult(RetryDisposition disposition, @Nullable JobStatus parentStatus) {
+  record ClaimRetryResult(
+      RetryDisposition disposition, @Nullable UUID parentId, @Nullable JobStatus parentStatus) {
     public static final ClaimRetryResult SCHEDULED =
-        new ClaimRetryResult(RetryDisposition.SCHEDULED, null);
+        new ClaimRetryResult(RetryDisposition.SCHEDULED, null, null);
     public static final ClaimRetryResult CANCELED_UNDER_CLAIM =
-        new ClaimRetryResult(RetryDisposition.CANCELED_UNDER_CLAIM, null);
+        new ClaimRetryResult(RetryDisposition.CANCELED_UNDER_CLAIM, null, null);
     public static final ClaimRetryResult SUPERSEDED =
-        new ClaimRetryResult(RetryDisposition.SUPERSEDED, null);
+        new ClaimRetryResult(RetryDisposition.SUPERSEDED, null, null);
 
-    public static ClaimRetryResult parentClosed(@Nullable JobStatus status) {
-      return new ClaimRetryResult(RetryDisposition.PARENT_CLOSED, status);
+    public static ClaimRetryResult parentClosed(UUID parentId, @Nullable JobStatus status) {
+      return new ClaimRetryResult(
+          RetryDisposition.PARENT_CLOSED, Objects.requireNonNull(parentId), status);
     }
   }
 

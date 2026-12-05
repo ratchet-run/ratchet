@@ -79,6 +79,7 @@ import run.ratchet.spi.TracingCollector;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -1042,6 +1043,8 @@ public class JobTask implements Callable<Void> {
         callbackInvoker,
         safeError,
         failure,
+        false,
+        null,
         null);
   }
 
@@ -1054,11 +1057,17 @@ public class JobTask implements Callable<Void> {
       LifecycleCallbackInvoker callbacks,
       String safeError,
       Throwable failure,
+      boolean guardBatchAssociation,
+      @Nullable Runnable retryMiss,
       @Nullable Runnable afterCommitted) {
     ForcedFailureState state = new ForcedFailureState();
     Runnable finishMiss =
         () -> {
           try {
+            if (retryMiss != null) {
+              retryMiss.run();
+              return;
+            }
             if (control != null
                 && AttemptOutcome.classifyMiss(store, copy.getId(), control.claimSeq())
                     == Miss.CANCELED) {
@@ -1080,7 +1089,11 @@ public class JobTask implements Callable<Void> {
         return;
       }
       copy.setLastError(safeError);
-      if (lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected)) {
+      boolean committed =
+          guardBatchAssociation
+              ? lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected, true)
+              : lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected);
+      if (committed) {
         if (afterCommitted != null) {
           try {
             afterCommitted.run();
@@ -1794,13 +1807,7 @@ public class JobTask implements Callable<Void> {
     try {
       result = retry.write();
     } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure) || writes == null) throw failure;
-      retry.captureTimestamp();
-      workerOutcome().deferRetry();
-      retry.saveDeferredHistory();
-      writes.retryOutcome("failure transition for job " + job.getId(), retry::finishDeferred);
-      if (retry.confirmedFailure)
-        currentScope.failure(ex.getClass().getName(), sanitized, failedAttempt);
+      retry.defer(failure);
       return;
     }
     switch (result.disposition()) {
@@ -1814,8 +1821,19 @@ public class JobTask implements Callable<Void> {
         warnRejectedOwnerWrite();
       }
       case PARENT_CLOSED -> {
-        logClosedRetryParent(job, result.parentStatus());
-        if (completeWorkerFailure(ex, failedAttempt, sanitized)) {
+        retry.useClosedParent(result);
+        job.setJobType(JobExecutionType.BATCH_CHILD);
+        job.setDependsOn(result.parentId());
+        boolean committed;
+        try {
+          committed = completeWorkerFailure(ex, failedAttempt, sanitized, retry);
+        } catch (RuntimeException failure) {
+          retry.prepareTerminal(true);
+          retry.replanIfAssociationChanged(failure);
+          retry.defer(failure);
+          return;
+        }
+        if (committed) {
           log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), failedAttempt);
         }
         if (!workerOutcome().cancelHandled()) recordWorkerFailure(ex, failedAttempt, sanitized);
@@ -1866,7 +1884,6 @@ public class JobTask implements Callable<Void> {
     private long backoff;
     private Instant scheduledTime;
     private FailedExecution history;
-    private boolean historySaved;
     private Runnable terminal;
     private volatile boolean confirmedFailure;
 
@@ -1887,8 +1904,7 @@ public class JobTask implements Callable<Void> {
         // Preserve the policy's ordering: an already closed batch never asks for a delay.
         BatchRetryGuard.ParentState parent = BatchRetryGuard.check(jobStore, snapshot);
         if (parent.closed()) {
-          saveDeferredExecutionFailure(failure.getClass().getName(), error);
-          return ClaimRetryResult.parentClosed(parent.status());
+          return ClaimRetryResult.parentClosed(snapshot.getDependsOn(), parent.status());
         }
         backoff =
             AttemptRetryRule.delayMillis(
@@ -1902,13 +1918,7 @@ public class JobTask implements Callable<Void> {
       prepareHistory();
       ClaimRetry request =
           new ClaimRetry(
-              snapshot.getId(),
-              claimSeq,
-              baseline,
-              false,
-              error,
-              scheduledTime,
-              historySaved ? null : history);
+              snapshot.getId(), claimSeq, baseline, false, error, scheduledTime, history);
       ClaimRetryResult result = lifecycleFacade.retryClaim(jobStore, request);
       if (result.disposition() == RetryDisposition.SCHEDULED && history != null) {
         executionFinishLock.lock();
@@ -1919,8 +1929,9 @@ public class JobTask implements Callable<Void> {
         } finally {
           executionFinishLock.unlock();
         }
-      } else if (result.disposition() != RetryDisposition.CANCELED_UNDER_CLAIM) {
-        saveDeferredExecutionFailure(failure.getClass().getName(), error);
+      } else if (result.disposition() == RetryDisposition.SUPERSEDED
+          || result.disposition() == RetryDisposition.SCHEDULED) {
+        saveFailedHistory();
       }
       return result;
     }
@@ -1948,11 +1959,36 @@ public class JobTask implements Callable<Void> {
       }
     }
 
-    void saveDeferredHistory() {
+    private void saveFailedHistory() {
+      saveDeferredExecutionFailure(
+          failure.getClass().getName(), error, history == null ? null : history.endedAt());
+    }
+
+    void defer(RuntimeException writeFailure) {
+      if (!AttemptCompletions.isTransientStoreFailure(writeFailure) || writes == null)
+        throw writeFailure;
+      captureTimestamp();
+      workerOutcome().deferRetry();
       prepareHistory();
-      historySaved =
-          saveDeferredExecutionFailure(
-              failure.getClass().getName(), error, history == null ? null : history.endedAt());
+      writes.retryOutcome("failure transition for job " + job.getId(), this::finishDeferred);
+      if (confirmedFailure)
+        currentScope.failure(failure.getClass().getName(), error, attemptNumber);
+    }
+
+    private void useClosedParent(ClaimRetryResult result) {
+      snapshot.setJobType(JobExecutionType.BATCH_CHILD);
+      snapshot.setDependsOn(result.parentId());
+      logClosedRetryParent(snapshot, result.parentStatus());
+    }
+
+    private void replanIfAssociationChanged(RuntimeException failure) {
+      for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+        if (cause instanceof BatchAssociationChanged changed) {
+          snapshot.setDependsOn(changed.actualBatchId());
+          terminal = null;
+          return;
+        }
+      }
     }
 
     private void captureTimestamp() {
@@ -1987,7 +2023,7 @@ public class JobTask implements Callable<Void> {
         return;
       }
       if (terminal != null) {
-        terminal.run();
+        runTerminal();
         return;
       }
       ClaimRetryResult result;
@@ -2000,18 +2036,14 @@ public class JobTask implements Callable<Void> {
             writeFailure,
             "Job %s retry transition failed, forcing FAILED status",
             snapshot.getId());
-        finishTerminal();
+        prepareTerminal(false);
+        runTerminal();
         return;
       }
       switch (result.disposition()) {
         case CANCELED_UNDER_CLAIM -> {
           workerOutcome().recordRetryMiss(Miss.CANCELED);
-          if (attempt != null) {
-            attempt.finishCancelFoundByTimeout();
-            attempt.markSuperseded();
-          } else {
-            handleCanceledDuringExecution(cancelStart());
-          }
+          finishDeferredCancel();
         }
         case SUPERSEDED -> {
           workerOutcome().recordRetryMiss(Miss.SUPERSEDED);
@@ -2022,8 +2054,9 @@ public class JobTask implements Callable<Void> {
           recordDeferredFailure();
         }
         case PARENT_CLOSED -> {
-          logClosedRetryParent(snapshot, result.parentStatus());
-          finishTerminal();
+          useClosedParent(result);
+          prepareTerminal(true);
+          runTerminal();
         }
         case SCHEDULED -> {
           markScheduled(snapshot);
@@ -2065,7 +2098,30 @@ public class JobTask implements Callable<Void> {
       }
     }
 
-    private void finishTerminal() {
+    private void finishDeferredCancel() {
+      if (attempt != null) {
+        attempt.finishCancelFoundByTimeout();
+        attempt.markSuperseded();
+      } else {
+        try {
+          handleCanceledDuringExecution(cancelStart());
+        } finally {
+          if (Thread.currentThread() != worker && holdReleases != null && businessKey != null)
+            holdReleases.release(snapshot.getId(), claimSeq);
+        }
+      }
+    }
+
+    private void runTerminal() {
+      try {
+        terminal.run();
+      } catch (RuntimeException failure) {
+        replanIfAssociationChanged(failure);
+        throw failure;
+      }
+    }
+
+    private void prepareTerminal(boolean guardBatchAssociation) {
       terminal =
           forcedFailureFinisher(
               snapshot,
@@ -2076,8 +2132,17 @@ public class JobTask implements Callable<Void> {
               callbackInvoker,
               error,
               failure,
-              this::recordDeferredFailure);
-      terminal.run();
+              guardBatchAssociation,
+              () -> {
+                if (AttemptOutcome.classifyMiss(jobStore, snapshot.getId(), claimSeq)
+                    == Miss.CANCELED) {
+                  finishDeferredCancel();
+                } else saveFailedHistory();
+              },
+              () -> {
+                saveFailedHistory();
+                recordDeferredFailure();
+              });
     }
 
     private void recordDeferredFailure() {
@@ -2099,25 +2164,23 @@ public class JobTask implements Callable<Void> {
     saveDeferredExecutionFailure(errorClass, errorMessage, null);
   }
 
-  private boolean saveDeferredExecutionFailure(
+  private void saveDeferredExecutionFailure(
       String errorClass, String errorMessage, @Nullable Instant endedAt) {
     executionFinishLock.lock();
     try {
       if (currentExecution == null || currentExecution.getStatus() != ExecutionStatus.RUNNING) {
-        return false;
+        return;
       }
       currentExecution.markFailed(
           errorClass, errorMessage, endedAt == null ? Instant.now() : endedAt);
       try {
         observabilityFacade.saveExecution(currentExecution);
-        return true;
       } catch (RuntimeException failure) {
         log.warnf(failure, "Job %s could not save deferred execution failure", job.getId());
         if (AttemptCompletions.isTransientStoreFailure(failure) && writes != null) {
           writes.retryHistory(
               job.getId(), currentExecution, observabilityFacade, executionFinishLock);
         }
-        return false;
       }
     } finally {
       executionFinishLock.unlock();
@@ -2926,16 +2989,27 @@ public class JobTask implements Callable<Void> {
   }
 
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {
+    return completeWorkerFailure(ex, attempt, sanitized, null);
+  }
+
+  private boolean completeWorkerFailure(
+      Throwable ex, int attempt, String sanitized, @Nullable WorkerRetry retry) {
     job.setAttempts(attempt);
     job.setLastError(sanitized);
-    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
+    boolean committed =
+        retry == null
+            ? lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)
+            : lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts, true);
+    if (committed) {
       workerOutcome().recordWrite();
       job.setStatus(JobStatus.FAILED);
+      if (retry != null) retry.saveFailedHistory();
       callbackInvoker.invokeOnFailure(job, ex);
       return true;
     }
     markAttemptSuperseded();
     if (jobWasCanceled()) handleCanceledDuringExecution(cancelStart());
+    else if (retry != null) retry.saveFailedHistory();
     return false;
   }
 

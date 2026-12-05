@@ -166,7 +166,7 @@ public final class SqlTerminalTransitions {
             "Batch parent changed while rescheduling " + retry.jobId());
       }
       if (parentId != null && parent != JobStatus.PENDING && parent != JobStatus.PAUSED) {
-        return ClaimRetryResult.parentClosed(parent);
+        return ClaimRetryResult.parentClosed(parentId, parent);
       }
       boolean paused = parent == JobStatus.PAUSED;
       String sql =
