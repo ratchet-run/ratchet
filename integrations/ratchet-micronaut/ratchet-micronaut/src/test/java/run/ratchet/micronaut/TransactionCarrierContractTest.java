@@ -19,7 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
@@ -28,6 +30,7 @@ import io.micronaut.core.annotation.Creator;
 import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.TransactionDefinition.Propagation;
 import io.micronaut.transaction.TransactionOperations;
+import io.micronaut.transaction.TransactionStatus;
 import jakarta.transaction.Transactional;
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Modifier;
@@ -37,6 +40,8 @@ import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Map;
@@ -78,6 +83,9 @@ import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobStore;
 
 class TransactionCarrierContractTest {
@@ -245,6 +253,45 @@ class TransactionCarrierContractTest {
       PostExecutionHandler handler = context.getBean(PostExecutionHandler.class);
       assertFalse(handler.completeFailure(new JobEntity(), JobStatus.RUNNING, false, null));
       verify(completion).complete(any());
+    }
+  }
+
+  @Test
+  void workerRetryOpensANewTransactionAndTimeoutRetryJoinsTheCaller() {
+    try (ApplicationContext context =
+        TestContexts.engine(
+            Map.of(
+                "datasources.default.url", "jdbc:h2:mem:retry-" + System.nanoTime(),
+                "datasources.default.driver-class-name", "org.h2.Driver",
+                "datasources.default.username", "sa"))) {
+      context.registerSingleton(Poller.class, mock(Poller.class));
+      context.start();
+      TransactionOperations<?> operations = context.getBean(TransactionOperations.class);
+      PostExecutionHandler handler = context.getBean(PostExecutionHandler.class);
+      JobRetryStore store = mock(JobRetryStore.class);
+      ClaimRetry retry = new ClaimRetry(UUID.randomUUID(), 1L, 0, false, "retry", Instant.EPOCH);
+      ClaimRetryResult miss = ClaimRetryResult.parentClosed(JobStatus.CANCELED);
+      var transactions = new ArrayList<TransactionStatus<?>>();
+      when(store.retryClaim(retry))
+          .thenAnswer(
+              invocation -> {
+                var active = operations.findTransactionStatus().orElseThrow();
+                assertFalse(((Connection) active.getConnection()).getAutoCommit());
+                transactions.add(MicronautTransactions.rootStatus(active));
+                return miss;
+              });
+
+      operations.execute(
+          TransactionDefinition.of(Propagation.REQUIRED),
+          status -> {
+            var caller = MicronautTransactions.rootStatus(status);
+            assertEquals(miss, handler.retryClaim(store, retry));
+            assertEquals(miss, handler.retryClaimInCurrentTransaction(store, retry));
+            assertEquals(2, transactions.size());
+            assertNotSame(caller, transactions.get(0));
+            assertSame(caller, transactions.get(1));
+            return null;
+          });
     }
   }
 
