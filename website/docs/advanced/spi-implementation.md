@@ -884,8 +884,15 @@ history unchanged.
 Classify a miss in the same transaction. Return `CANCELED_UNDER_CLAIM` when the durable
 cancellation marker matches the claim, and `SUPERSEDED` for other lost ownership.
 Return `PARENT_CLOSED` only for a still-owned child whose parent is missing or has a status
-other than PENDING or PAUSED. Include the parent's status when it exists. A missed request
-leaves both rows unchanged.
+other than PENDING or PAUSED. Include the parent ID from the stored child and the parent's
+status when it exists. A missed request leaves both rows unchanged.
+
+A terminal completion planned after a retry finds a closed parent can set
+`JobCompletionPlan.guardBatchAssociation()`. Check that the stored child's batch parent still
+matches `plan.batchId()` after matching the primary row's ownership fences. A null batch ID
+requires that the child have no batch parent. If the association changed, throw
+`JobCompletionPlan.BatchAssociationChanged` with the current parent ID before applying any
+terminal, dependency, batch, or outbox changes. The caller can then rebuild the plan.
 
 `incrementRetryAttempt(id, expectedClaimSeq, expectedAttempts)` remains a standalone
 operation. It requires RUNNING or WAITING status, matches each supplied fence and returns
