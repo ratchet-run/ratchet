@@ -29,6 +29,7 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
 
@@ -107,7 +108,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     var tags = new OracleTagOperations(ctx);
     OracleJobReadOperations reads = new OracleJobReadOperations(ctx, mapper, tags);
     var jobs =
-        new OracleJobCrudOperations(
+        new SqlJobCrudOperations(
             reads,
             new OracleJobCountOperations(ctx),
             new OracleJobDeleteOperations(ctx, reservations),

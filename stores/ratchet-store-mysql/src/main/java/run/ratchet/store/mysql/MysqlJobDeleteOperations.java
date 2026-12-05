@@ -36,9 +36,10 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
-final class MysqlJobDeleteOperations {
+final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
@@ -48,7 +49,8 @@ final class MysqlJobDeleteOperations {
     this.reservations = reservations;
   }
 
-  void delete(UUID id) {
+  @Override
+  public void delete(UUID id) {
     try {
       lockDeleteRows(List.of(id));
       if (!reservations.heldOwners(List.of(id)).isEmpty()) {
@@ -91,7 +93,8 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  int deleteJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteJobsByIds(List<UUID> ids) {
     try {
       if (ids.isEmpty()) {
         return 0;
@@ -118,7 +121,8 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  int deleteTerminalJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteTerminalJobsByIds(List<UUID> ids) {
     try {
       if (ids.isEmpty()) {
         return 0;
@@ -138,7 +142,8 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  int deleteDlqOlderThan(Instant cutoff) {
+  @Override
+  public int deleteDlqOlderThan(Instant cutoff) {
     /*
      * Transaction contract: this method is reached through SqlJobStoreImpl's REQUIRED boundary.
      * The reservation cleanup and cold-row delete must commit or roll back together.
@@ -225,7 +230,8 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
+  @Override
+  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
     String sql =
         """
         SELECT j.job_type, j.depends_on, q.claim_seq, q.picked_by, q.attempts, j.max_retries,
@@ -257,7 +263,8 @@ final class MysqlJobDeleteOperations {
     return Optional.of(snapshot);
   }
 
-  int closeStaleExecutions(Instant cutoff, int limit) {
+  @Override
+  public int closeStaleExecutions(Instant cutoff, int limit) {
     if (limit <= 0) {
       return 0;
     }
@@ -289,7 +296,8 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -314,7 +322,8 @@ final class MysqlJobDeleteOperations {
         cutoffTimestamp);
   }
 
-  OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -489,11 +498,13 @@ final class MysqlJobDeleteOperations {
     }
   }
 
-  int releaseBusinessKeyHolds(List<String> nodeIds) {
+  @Override
+  public int releaseBusinessKeyHolds(List<String> nodeIds) {
     return reservations.releaseBusinessKeyHolds(nodeIds);
   }
 
-  int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
+  @Override
+  public int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
     return reservations.deleteExpiredBusinessKeyHolds(now, limit);
   }
 }

@@ -39,6 +39,7 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 
@@ -50,9 +51,9 @@ final class OracleJobClaimOperations implements JobClaimStore {
   private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
 
   private final OracleStoreContext ctx;
-  private final OracleJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
 
-  OracleJobClaimOperations(OracleStoreContext ctx, OracleJobCrudOperations jobs) {
+  OracleJobClaimOperations(OracleStoreContext ctx, SqlJobCrudOperations jobs) {
     this.ctx = ctx;
     this.jobs = jobs;
   }

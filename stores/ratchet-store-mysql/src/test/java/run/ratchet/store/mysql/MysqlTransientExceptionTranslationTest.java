@@ -52,6 +52,7 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 
 class MysqlTransientExceptionTranslationTest {
 
@@ -402,7 +403,7 @@ class MysqlTransientExceptionTranslationTest {
     MysqlJobRowMapper mapper = new MysqlJobRowMapper();
     MysqlTagOperations tags = new MysqlTagOperations(ctx);
     MysqlJobReadOperations reads = new MysqlJobReadOperations(ctx, mapper, tags);
-    MysqlJobCrudOperations jobs = new MysqlJobCrudOperations(reads, null, null, null, tags);
+    SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     MysqlArchiveOperations archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     JobEntity job = new JobEntity();
     job.setId(JOB_ID);

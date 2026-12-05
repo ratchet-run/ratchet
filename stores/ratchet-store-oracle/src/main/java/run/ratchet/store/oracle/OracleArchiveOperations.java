@@ -31,6 +31,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
@@ -55,13 +56,13 @@ final class OracleArchiveOperations implements ArchiveStore {
   private final OracleBusinessKeyReservations reservations;
   private final OracleJobRowMapper mapper;
   private final OracleTagOperations tags;
-  private final OracleJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
 
   OracleArchiveOperations(
       OracleStoreContext ctx,
       OracleJobRowMapper mapper,
       OracleTagOperations tags,
-      OracleJobCrudOperations jobs) {
+      SqlJobCrudOperations jobs) {
     this.ctx = ctx;
     this.reservations = new OracleBusinessKeyReservations(ctx);
     this.mapper = mapper;

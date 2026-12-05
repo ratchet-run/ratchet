@@ -29,6 +29,7 @@ import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.PartitionStore;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
 /** Native partition persistence, joining the caller's transaction. */
@@ -41,11 +42,11 @@ final class OraclePartitionOperations implements PartitionStore {
       "set_id, partition_index, range_from, range_to, generation, child_job_id, outcome,"
           + " last_error, checkpoint_json";
   private final OracleStoreContext ctx;
-  private final OracleJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
   private final OracleBatchOperations batches;
 
   OraclePartitionOperations(
-      OracleStoreContext ctx, OracleJobCrudOperations jobs, OracleBatchOperations batches) {
+      OracleStoreContext ctx, SqlJobCrudOperations jobs, OracleBatchOperations batches) {
     this.ctx = ctx;
     this.jobs = jobs;
     this.batches = batches;

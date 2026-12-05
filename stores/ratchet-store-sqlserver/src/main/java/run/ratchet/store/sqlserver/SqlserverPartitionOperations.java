@@ -28,6 +28,7 @@ import run.ratchet.store.entity.PartitionOutcome;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.PartitionStore;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -41,13 +42,11 @@ final class SqlserverPartitionOperations implements PartitionStore {
       "set_id, partition_index, range_from, range_to, generation, child_job_id, outcome,"
           + " last_error, checkpoint_json";
   private final SqlserverStoreContext ctx;
-  private final SqlserverJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
   private final SqlserverBatchOperations batches;
 
   SqlserverPartitionOperations(
-      SqlserverStoreContext ctx,
-      SqlserverJobCrudOperations jobs,
-      SqlserverBatchOperations batches) {
+      SqlserverStoreContext ctx, SqlJobCrudOperations jobs, SqlserverBatchOperations batches) {
     this.ctx = ctx;
     this.jobs = jobs;
     this.batches = batches;

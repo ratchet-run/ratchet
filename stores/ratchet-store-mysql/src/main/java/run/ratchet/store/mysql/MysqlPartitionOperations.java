@@ -29,6 +29,7 @@ import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.PartitionStore;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
 /** Native partition persistence, joining the caller's transaction. */
@@ -41,11 +42,11 @@ final class MysqlPartitionOperations implements PartitionStore {
       "set_id, partition_index, range_from, range_to, generation, child_job_id, outcome,"
           + " last_error, checkpoint_json";
   private final MysqlStoreContext ctx;
-  private final MysqlJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
   private final MysqlBatchOperations batches;
 
   MysqlPartitionOperations(
-      MysqlStoreContext ctx, MysqlJobCrudOperations jobs, MysqlBatchOperations batches) {
+      MysqlStoreContext ctx, SqlJobCrudOperations jobs, MysqlBatchOperations batches) {
     this.ctx = ctx;
     this.jobs = jobs;
     this.batches = batches;

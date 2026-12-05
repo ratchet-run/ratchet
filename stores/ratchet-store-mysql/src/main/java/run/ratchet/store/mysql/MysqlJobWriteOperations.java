@@ -37,11 +37,12 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
 
-final class MysqlJobWriteOperations {
+final class MysqlJobWriteOperations implements SqlJobCrudOperations.Writes {
 
   private static final int MAX_BULK_INSERT_ROWS = 500;
 
@@ -106,7 +107,8 @@ final class MysqlJobWriteOperations {
     this.tags = tags;
   }
 
-  JobEntity save(JobEntity job) {
+  @Override
+  public JobEntity save(JobEntity job) {
     try {
       if (job.getId() == null) {
         saveInsert(job);
@@ -119,7 +121,8 @@ final class MysqlJobWriteOperations {
     }
   }
 
-  void bulkInsert(List<JobEntity> jobs) {
+  @Override
+  public void bulkInsert(List<JobEntity> jobs) {
     try {
       if (jobs.isEmpty()) {
         return;
@@ -152,7 +155,8 @@ final class MysqlJobWriteOperations {
         });
   }
 
-  JobEntity create(JobEntity job) {
+  @Override
+  public JobEntity create(JobEntity job) {
     assignIdIfMissing(job);
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     saveInsert(job, false, now);
@@ -165,7 +169,8 @@ final class MysqlJobWriteOperations {
     saveInsert(job, false);
   }
 
-  void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
+  @Override
+  public void saveInsert(JobEntity job, boolean idempotencyKeyReserved) {
     assignIdIfMissing(job);
     saveInsert(job, idempotencyKeyReserved, Instant.now());
   }
@@ -239,7 +244,8 @@ final class MysqlJobWriteOperations {
     }
   }
 
-  boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
+  @Override
+  public boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
     if (job.getIdempotencyKey().length() > 36) {
       throw new IllegalArgumentException("Idempotency key exceeds 36 characters");
     }

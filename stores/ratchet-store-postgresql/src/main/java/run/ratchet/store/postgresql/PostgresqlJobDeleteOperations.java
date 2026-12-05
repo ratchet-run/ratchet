@@ -34,9 +34,10 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.RowValues;
 
-final class PostgresqlJobDeleteOperations {
+final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   private final PostgresqlStoreContext ctx;
   private final PostgresqlBusinessKeyReservations reservations;
@@ -47,7 +48,8 @@ final class PostgresqlJobDeleteOperations {
     this.reservations = reservations;
   }
 
-  void delete(UUID id) {
+  @Override
+  public void delete(UUID id) {
     try {
       lockDeleteRows(List.of(id));
       if (!reservations.heldOwners(List.of(id)).isEmpty()) {
@@ -88,7 +90,8 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  int deleteJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteJobsByIds(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }
@@ -115,7 +118,8 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  int deleteTerminalJobsByIds(List<UUID> ids) {
+  @Override
+  public int deleteTerminalJobsByIds(List<UUID> ids) {
     if (ids.isEmpty()) {
       return 0;
     }
@@ -135,7 +139,8 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  int deleteDlqOlderThan(Instant cutoff) {
+  @Override
+  public int deleteDlqOlderThan(Instant cutoff) {
     try {
       // language=PostgreSQL
       String deleteSql =
@@ -163,7 +168,8 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
+  @Override
+  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
     String sql =
         """
         SELECT j.job_type, j.depends_on, q.claim_seq, q.picked_by, q.attempts, j.max_retries,
@@ -192,7 +198,8 @@ final class PostgresqlJobDeleteOperations {
     return Optional.of(snapshot);
   }
 
-  int closeStaleExecutions(Instant cutoff, int limit) {
+  @Override
+  public int closeStaleExecutions(Instant cutoff, int limit) {
     if (limit <= 0) {
       return 0;
     }
@@ -227,7 +234,8 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -246,7 +254,8 @@ final class PostgresqlJobDeleteOperations {
         predicate, List.of(cutoffTimestamp, cutoffTimestamp), maxCrashRedeliveries, limit, false);
   }
 
-  OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
+  @Override
+  public OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
@@ -401,11 +410,13 @@ final class PostgresqlJobDeleteOperations {
     }
   }
 
-  int releaseBusinessKeyHolds(List<String> nodeIds) {
+  @Override
+  public int releaseBusinessKeyHolds(List<String> nodeIds) {
     return reservations.releaseBusinessKeyHolds(nodeIds);
   }
 
-  int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
+  @Override
+  public int deleteExpiredBusinessKeyHolds(Instant now, int limit) {
     return reservations.deleteExpiredBusinessKeyHolds(now, limit);
   }
 }

@@ -30,11 +30,12 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverTagOperations implements SqlOperations.Tags {
+final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
 
   private static final int MAX_TAG_HYDRATION_IDS = 250;
   private static final int INSERT_TAG_BATCH_SIZE = 250;
@@ -132,7 +133,8 @@ final class SqlserverTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
     try {
       // language=SQL Server
       String sql =
@@ -164,7 +166,8 @@ final class SqlserverTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
+  @Override
+  public Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
       String path = jsonFieldPath(paramKey);
       // Keep ordinary values grouped in SQL. JSON_VALUE returns null on overflow, so carry the
@@ -233,7 +236,8 @@ final class SqlserverTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
+  @Override
+  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
     try {
       // language=SQL Server
       String sql =

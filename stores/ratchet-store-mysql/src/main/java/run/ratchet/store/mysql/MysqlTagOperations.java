@@ -29,9 +29,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlOperations;
 
-final class MysqlTagOperations implements SqlOperations.Tags {
+final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
 
   private final MysqlStoreContext ctx;
 
@@ -112,7 +113,8 @@ final class MysqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
+  @Override
+  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
     try {
       // language=MySQL
       String sql =
@@ -144,7 +146,8 @@ final class MysqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
+  @Override
+  public Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
       String jsonPath = toJsonFieldPath(paramKey);
       // language=MySQL
@@ -171,7 +174,8 @@ final class MysqlTagOperations implements SqlOperations.Tags {
   }
 
   @SuppressWarnings("unchecked")
-  Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
+  @Override
+  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
     try {
       // language=MySQL
       String sql =

@@ -32,6 +32,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
@@ -56,13 +57,13 @@ final class MysqlArchiveOperations implements ArchiveStore {
   private final MysqlBusinessKeyReservations reservations;
   private final MysqlJobRowMapper mapper;
   private final MysqlTagOperations tags;
-  private final MysqlJobCrudOperations jobs;
+  private final SqlJobCrudOperations jobs;
 
   MysqlArchiveOperations(
       MysqlStoreContext ctx,
       MysqlJobRowMapper mapper,
       MysqlTagOperations tags,
-      MysqlJobCrudOperations jobs) {
+      SqlJobCrudOperations jobs) {
     this.ctx = ctx;
     this.reservations = new MysqlBusinessKeyReservations(ctx);
     this.mapper = mapper;
