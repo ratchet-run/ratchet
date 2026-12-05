@@ -9137,6 +9137,82 @@ class JobTaskTest {
   }
 
   @Test
+  void cooperativeTimeoutRetriesTransitionWithoutSavingDeferredHistoryAgain() throws Exception {
+    var events = mock(InternalEventPublisher.class);
+    var timeoutPolicy = mock(RetryPolicy.class);
+    when(timeoutPolicy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+    when(timeoutPolicy.getDelay(1)).thenReturn(Duration.ofSeconds(13));
+    jobTask = newJobTaskWithTimeoutHandler(realTimeoutHandler(timeoutPolicy, events));
+    cancelScenario(false);
+    Attempt attempt = cancelAttempt();
+    jobTask.attach(attempt);
+    attempt.requestCancellation();
+    failBody(() -> new CancellationRequestedException("grace stop"));
+    recordOutcomeRetries();
+    var row = storedRow(JobStatus.RUNNING);
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> row.getStatus());
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(false);
+    when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(row));
+    List<JobExecutionEntity> savedHistory = new ArrayList<>();
+    when(observabilityFacade.saveExecution(any(JobExecutionEntity.class)))
+        .thenAnswer(
+            call -> {
+              Assertions.assertFalse(attempt.claimTimeoutForWatchdog());
+              throw new RatchetTransientStoreException("execution store unavailable");
+            })
+        .thenThrow(new RatchetTransientStoreException("execution store still unavailable"))
+        .thenAnswer(
+            call -> {
+              JobExecutionEntity execution = call.getArgument(0);
+              savedHistory.add(execution);
+              return execution;
+            });
+    when(jobStore.incrementRetryAttempt(JOB_UUID, 7L, 0))
+        .thenAnswer(
+            call -> {
+              row.setAttempts(1);
+              return 1;
+            });
+    when(jobStore.scheduleJobRetry(
+            eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(13)), eq(1), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("retry write unavailable"))
+        .thenAnswer(
+            call -> {
+              row.setStatus(JobStatus.PENDING);
+              return true;
+            });
+
+    jobTask.call();
+
+    Assertions.assertTrue(savedHistory.isEmpty());
+    Assertions.assertEquals(0, row.getAttempts());
+    Assertions.assertEquals(1, outcomePending.size());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(1, savedHistory.size());
+    JobExecutionEntity execution = savedHistory.get(0);
+    Assertions.assertEquals(ExecutionStatus.FAILED, execution.getStatus());
+    Assertions.assertEquals(
+        CancellationRequestedException.class.getName(), execution.getErrorClass());
+    Assertions.assertEquals(1, row.getAttempts());
+    Assertions.assertEquals(JobStatus.RUNNING, row.getStatus());
+    verify(events, never()).publish(any());
+    Assertions.assertEquals(1, outcomePending.size());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertEquals(1, savedHistory.size());
+    Assertions.assertEquals(JobStatus.PENDING, row.getStatus());
+    verify(jobStore).incrementRetryAttempt(JOB_UUID, 7L, 0);
+    verify(jobStore, times(2))
+        .scheduleJobRetry(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(13)), eq(1), eq(7L));
+    InOrder order = inOrder(events);
+    order.verify(events).publish(any(JobExecutionTimedOutEvent.class));
+    order.verify(events).publish(any(JobRetryingEvent.class));
+    order.verifyNoMoreInteractions();
+  }
+
+  @Test
   void cooperativeTimeoutRetryThatLosesItsWriteToACancel_endsCanceled() throws Exception {
     // A cancel after the timeout handler's read makes its retry increment miss.
     // The attempt still ends canceled.
