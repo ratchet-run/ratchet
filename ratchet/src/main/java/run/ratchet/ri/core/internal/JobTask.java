@@ -177,6 +177,8 @@ public class JobTask implements Callable<Void> {
   // discarded execution to CANCELED.
   private final ReentrantLock executionFinishLock = new ReentrantLock();
   private JobExecutionEntity currentExecution;
+  // Once the worker chooses a closed-parent terminal, only this retry can finish that claim.
+  private WorkerRetry closedParentRetry;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
@@ -978,9 +980,17 @@ public class JobTask implements Callable<Void> {
 
   /** Runs onFailure once the forced FAILED transition commits if failure handling itself fails. */
   private void handleFailureSafely(Throwable t) {
+    if (closedParentRetry != null) {
+      closedParentRetry.reportUnresolved(t);
+      return;
+    }
     try {
       handleFailure(t);
     } catch (Throwable failureHandlingError) {
+      if (closedParentRetry != null) {
+        closedParentRetry.reportUnresolved(failureHandlingError);
+        return;
+      }
       if (attempt != null && attempt.isSuperseded()) {
         saveDeferredExecutionFailure(t);
         leaveUnconfirmedCancelToWatchdog();
@@ -1826,6 +1836,7 @@ public class JobTask implements Callable<Void> {
         warnRejectedOwnerWrite();
       }
       case PARENT_CLOSED -> {
+        closedParentRetry = retry;
         retry.useClosedParent(result);
         job.setJobType(JobExecutionType.BATCH_CHILD);
         job.setDependsOn(result.parentId());
@@ -1835,7 +1846,7 @@ public class JobTask implements Callable<Void> {
         } catch (RuntimeException failure) {
           retry.prepareTerminal(true);
           retry.replanIfAssociationChanged(failure);
-          retry.defer(failure);
+          retry.finishOrDefer();
           return;
         }
         if (committed) {
@@ -1890,6 +1901,7 @@ public class JobTask implements Callable<Void> {
     private Instant scheduledTime;
     private FailedExecution history;
     private Runnable terminal;
+    private boolean sawClosedParent;
     private volatile boolean confirmedFailure;
 
     WorkerRetry(Throwable failure, String error, int attemptNumber) {
@@ -1972,28 +1984,49 @@ public class JobTask implements Callable<Void> {
     void defer(RuntimeException writeFailure) {
       if (!AttemptCompletions.isTransientStoreFailure(writeFailure) || writes == null)
         throw writeFailure;
+      finishOrDefer();
+    }
+
+    private void finishOrDefer() {
       captureTimestamp();
       workerOutcome().deferRetry();
       prepareHistory();
-      writes.retryOutcome("failure transition for job " + job.getId(), this::finishDeferred);
+      if (writes != null) {
+        writes.retryOutcome("failure transition for job " + job.getId(), this::finishDeferred);
+      } else {
+        // With no drain, try the guarded write once and replan once if it rejects the association.
+        try {
+          finishDeferred();
+        } catch (RuntimeException failure) {
+          if (!replanIfAssociationChanged(failure)) throw failure;
+          finishDeferred();
+        }
+      }
       if (confirmedFailure)
         currentScope.failure(failure.getClass().getName(), error, attemptNumber);
     }
 
+    private void reportUnresolved(Throwable failure) {
+      if (failure instanceof Error fatal) throw fatal;
+      log.errorf(failure, "Job %s could not finish its guarded retry transition", snapshot.getId());
+    }
+
     private void useClosedParent(ClaimRetryResult result) {
+      sawClosedParent = true;
       snapshot.setJobType(JobExecutionType.BATCH_CHILD);
       snapshot.setDependsOn(result.parentId());
       logClosedRetryParent(snapshot, result.parentStatus());
     }
 
-    private void replanIfAssociationChanged(RuntimeException failure) {
+    private boolean replanIfAssociationChanged(RuntimeException failure) {
       for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
         if (cause instanceof BatchAssociationChanged changed) {
           snapshot.setDependsOn(changed.actualBatchId());
           terminal = null;
-          return;
+          return true;
         }
       }
+      return false;
     }
 
     private void captureTimestamp() {
@@ -2035,6 +2068,9 @@ public class JobTask implements Callable<Void> {
       try {
         result = write();
       } catch (Throwable writeFailure) {
+        // A changed association invalidates the old closure. A failed read or retry write
+        // cannot establish whether this new parent permits another attempt.
+        if (sawClosedParent) throw writeFailure;
         if (writeFailure instanceof RuntimeException runtime
             && AttemptCompletions.isTransientStoreFailure(runtime)) throw runtime;
         log.errorf(
