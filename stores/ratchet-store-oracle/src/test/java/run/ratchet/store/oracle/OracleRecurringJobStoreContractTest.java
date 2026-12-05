@@ -15,9 +15,20 @@
  */
 package run.ratchet.store.oracle;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.time.Instant;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobFilter;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.RecurringExecutionPlan;
+import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.tck.store.AbstractRecurringJobStoreContract;
@@ -26,6 +37,46 @@ import run.ratchet.tck.store.JobStoreContractFixture;
 class OracleRecurringJobStoreContractTest extends AbstractRecurringJobStoreContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
+
+  @Test
+  void recurringPropertyFiltersSeparateEmptyNullAndNonemptyValues() {
+    UUID empty = recurringWithProperty("");
+    UUID nonempty = recurringWithProperty("café");
+    recurringWithProperty(null);
+    assertRecurringMatches(
+        JobFilter.builder().propertyEquals("fixture.value", "").build(), Set.of(empty));
+    assertRecurringMatches(
+        JobFilter.builder().propertyIn("fixture.value", Set.of("", "café")).build(),
+        Set.of(empty, nonempty));
+    assertRecurringMatches(
+        JobFilter.builder().propertyEquals("fixture.value", "café").build(), Set.of(nonempty));
+  }
+
+  private UUID recurringWithProperty(String value) {
+    UUID id = UuidV7Factory.create();
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.parse("2027-01-01T00:00:00Z")));
+    // Extension properties reference scheduler_job. Seed its valid owner with the ID used
+    // by the existing recurring SQL predicate so this fixture exercises that predicate.
+    var executable = fixture.newPendingJob();
+    executable.setId(id);
+    fixture.store().create(executable);
+    fixture
+        .store()
+        .capability(JobPropertyStore.class)
+        .orElseThrow()
+        .putProperty(id, "fixture.value", value);
+    return id;
+  }
+
+  private void assertRecurringMatches(JobFilter filter, Set<UUID> expected) {
+    assertEquals(
+        expected,
+        recurringStore().searchRecurring(filter, 10, 0).stream()
+            .map(RecurringJobDefinition::id)
+            .collect(Collectors.toSet()));
+    assertEquals(expected.size(), recurringStore().countRecurring(filter));
+  }
 
   @Override
   protected RecurringJobStore recurringStore() {
