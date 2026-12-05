@@ -35,6 +35,56 @@ public class MysqlSchemaMigrationDialect implements SchemaMigrationDialect {
   }
 
   @Override
+  public void validateAdditionalSchema(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement()) {
+      try (ResultSet table =
+          statement.executeQuery(
+              """
+              SELECT engine FROM information_schema.tables
+              WHERE table_schema = DATABASE() AND table_name = 'scheduler_job_tag_guard'
+              """)) {
+        if (!table.next() || !"InnoDB".equalsIgnoreCase(table.getString(1))) {
+          throw new SchemaMigrationException("MySQL job tag guard table must use InnoDB");
+        }
+      }
+      try (ResultSet column =
+          statement.executeQuery(
+              """
+              SELECT column_name FROM information_schema.columns
+              WHERE table_schema = DATABASE() AND table_name = 'scheduler_job_tag_guard'
+                AND column_name = 'bucket_id' AND data_type = 'smallint'
+                AND column_type LIKE '%unsigned%'
+              """)) {
+        if (!column.next()) {
+          throw new SchemaMigrationException(
+              "MySQL job tag guard requires an unsigned smallint bucket");
+        }
+      }
+      try (ResultSet key =
+          statement.executeQuery(
+              "SHOW INDEX FROM scheduler_job_tag_guard WHERE Key_name = 'PRIMARY'")) {
+        if (!key.next()
+            || !"bucket_id".equalsIgnoreCase(key.getString("Column_name"))
+            || key.next()) {
+          throw new SchemaMigrationException(
+              "MySQL job tag guard requires a primary key on bucket_id");
+        }
+      }
+      try (ResultSet buckets =
+          statement.executeQuery(
+              "SELECT COUNT(*), MIN(bucket_id), MAX(bucket_id) FROM scheduler_job_tag_guard")) {
+        int expected = MysqlTagOperations.TAG_BUCKET_COUNT;
+        if (!buckets.next()
+            || buckets.getLong(1) != expected
+            || buckets.getInt(2) != 0
+            || buckets.getInt(3) != expected - 1) {
+          throw new SchemaMigrationException("MySQL job tag guard buckets are missing or invalid");
+        }
+      }
+    }
+  }
+
+  @Override
   public String createVersionTableSql() {
     return """
         CREATE TABLE IF NOT EXISTS ratchet_schema_version

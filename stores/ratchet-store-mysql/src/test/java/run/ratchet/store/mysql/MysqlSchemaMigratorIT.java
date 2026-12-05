@@ -23,18 +23,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mysql.cj.jdbc.MysqlDataSource;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HexFormat;
 import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.mysql.MySQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
@@ -308,7 +315,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
-            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025"),
+            "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025",
+            "026"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -329,6 +337,99 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   }
 
   @Test
+  void upgradesPopulatedV025ToV026(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    SchemaMigrator migrator = newMigrator();
+    var scripts = migrator.discoverMigrations();
+    var released = scripts.stream().limit(25).toList();
+    migrateReleasedV025(resources, released);
+    assertSchemaVersionRowsMatch(released);
+    assertFalse(tableExists("scheduler_job_tag_guard"));
+
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job (job_id, job_type, payload, idempotency_key, created_at)
+          VALUES (UNHEX('00112233445566778899aabbccddeeff'), 'SINGLE', '{}', 'pre-guard-key', NOW(6))
+          """);
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job_queue (job_id, job_type, scheduled_time, updated_at)
+          VALUES (UNHEX('00112233445566778899aabbccddeeff'), 'SINGLE', NOW(6), NOW(6))
+          """);
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job_tag (job_id, tag)
+          VALUES (UNHEX('00112233445566778899aabbccddeeff'), 'reporting')
+          """);
+    }
+
+    var upgrade = migrator.migrate();
+    assertEquals(List.of("026"), versions(upgrade.applied()));
+    assertEquals(versions(released), versions(upgrade.skipped()));
+    assertSchemaVersionRowsMatch(scripts);
+    assertEquals(scripts.size(), migrator.validate().validated().size());
+    assertEquals(0, migrator.migrate().appliedCount());
+
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      try (var rows = statement.executeQuery("SELECT COUNT(*) FROM scheduler_job_tag_guard")) {
+        assertTrue(rows.next());
+        assertEquals(65_536L, rows.getLong(1));
+      }
+      try (var rows =
+          statement.executeQuery(
+              """
+              SELECT j.idempotency_key, q.status, t.tag
+              FROM scheduler_job j
+              JOIN scheduler_job_queue q ON q.job_id = j.job_id
+              JOIN scheduler_job_tag t ON t.job_id = j.job_id
+              WHERE j.job_id = UNHEX('00112233445566778899aabbccddeeff')
+              """)) {
+        assertTrue(rows.next());
+        assertEquals("pre-guard-key", rows.getString(1));
+        assertEquals("PENDING", rows.getString(2));
+        assertEquals("reporting", rows.getString(3));
+        assertFalse(rows.next());
+      }
+    }
+  }
+
+  private void migrateReleasedV025(Path resources, List<SchemaMigrator.MigrationScript> released)
+      throws Exception {
+    String prefix = "mysql-v025";
+    Path directory = Files.createDirectory(resources.resolve(prefix));
+    var fileNames = new StringBuilder();
+    var manifest = new StringBuilder();
+    for (var script : released) {
+      String fileName = Path.of(script.resourceName()).getFileName().toString();
+      Files.writeString(directory.resolve(fileName), script.sql());
+      fileNames.append(fileName).append('\n');
+      manifest.append(fileName).append(' ').append(script.checksum()).append('\n');
+    }
+    // SHA-256 of the v0.6.1 index order, one "filename SHA-256" line per SQL resource.
+    assertEquals(
+        "9772348cfa7faea7c3c20260dd21fbc345e1dd15bb0428befdb66db3bed57d2f",
+        HexFormat.of()
+            .formatHex(
+                MessageDigest.getInstance("SHA-256")
+                    .digest(manifest.toString().getBytes(StandardCharsets.UTF_8))));
+
+    Files.writeString(directory.resolve("index.txt"), fileNames);
+    Thread thread = Thread.currentThread();
+    ClassLoader original = thread.getContextClassLoader();
+    try (var loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, original)) {
+      thread.setContextClassLoader(loader);
+      var baseline = new SchemaMigrator(dataSource(), dialect(), prefix).migrate();
+      assertEquals(versions(released), versions(baseline.applied()));
+      assertEquals(0, baseline.skippedCount());
+    } finally {
+      thread.setContextClassLoader(original);
+    }
+  }
+
+  @Test
   void migratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
     resetDatabase();
     installConsolidatedSchema();
@@ -343,7 +444,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
             "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
-            "025"),
+            "025", "026"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
@@ -396,7 +497,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
 
     assertEquals(
-        List.of("021", "022", "023", "024", "025"), versions(migrator.migrate().applied()));
+        List.of("021", "022", "023", "024", "025", "026"), versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
       for (String table :

@@ -43,7 +43,6 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
-import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.JobEncryption;
@@ -74,13 +73,13 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
 
-  private final TagStore tags;
+  private final MysqlTagOperations tags;
   private final Consumer<List<JobEntity>> insertChildren;
 
   MysqlRecurringJobOperations(
       MysqlStoreContext ctx,
       MysqlBusinessKeyReservations reservations,
-      TagStore tags,
+      MysqlTagOperations tags,
       Consumer<List<JobEntity>> insertChildren) {
     this.ctx = ctx;
     this.reservations = reservations;
@@ -160,12 +159,28 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
     List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
     if (!children.isEmpty()) {
       insertChildren.accept(children);
+    }
+    Set<UUID> tagOwners = new HashSet<>();
+    for (JobEntity child : children) {
+      tagOwners.add(child.getId());
+      if (child.getRecurringMasterId() != null) {
+        tagOwners.add(child.getRecurringMasterId());
+      }
+    }
+    for (RecurringExecutionPlan plan : plans) {
+      if (plan.nextFire() == null) {
+        tagOwners.add(plan.claim().definition().id());
+      }
+    }
+    // Lock the complete set before the native copy acquires any source or target tag locks.
+    tags.lockTagWrites(tagOwners);
+    if (!children.isEmpty()) {
       SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.MYSQL::uuid);
     }
     for (RecurringExecutionPlan plan : plans) {
       UUID id = plan.claim().definition().id();
       if (plan.nextFire() == null) {
-        if (!cancelRecurringAndArchive(id, RecurringJobStore.ArchiveReason.EXHAUSTED)) {
+        if (archiveAndDeleteChunk(List.of(id), ArchiveReason.EXHAUSTED) == 0) {
           throw new IllegalStateException("Claimed recurring master disappeared: " + id);
         }
       } else {
@@ -526,6 +541,7 @@ final class MysqlRecurringJobOperations implements RecurringJobStore {
     if (ids.isEmpty()) {
       return 0;
     }
+    tags.lockTagWrites(ids);
     int total = 0;
     for (int start = 0; start < ids.size(); start += CANCEL_CHUNK) {
       total +=
