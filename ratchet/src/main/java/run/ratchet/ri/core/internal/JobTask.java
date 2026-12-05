@@ -88,6 +88,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -1952,16 +1953,17 @@ public class JobTask implements Callable<Void> {
         }
       }
       prepareHistory();
+      FailedExecution atomicHistory = jobStore instanceof JobAuditStore ? history : null;
       ClaimRetry request =
           new ClaimRetry(
-              snapshot.getId(), claimSeq, baseline, false, error, scheduledTime, history);
+              snapshot.getId(), claimSeq, baseline, false, error, scheduledTime, atomicHistory);
       ClaimRetryResult result = lifecycleFacade.retryClaim(jobStore, request);
-      if (result.disposition() == RetryDisposition.SCHEDULED && history != null) {
+      if (result.disposition() == RetryDisposition.SCHEDULED && atomicHistory != null) {
         executionFinishLock.lock();
         try {
           if (currentExecution.getStatus() == ExecutionStatus.RUNNING)
             currentExecution.markFailed(
-                history.errorClass(), history.errorMessage(), history.endedAt());
+                atomicHistory.errorClass(), atomicHistory.errorMessage(), atomicHistory.endedAt());
         } finally {
           executionFinishLock.unlock();
         }
