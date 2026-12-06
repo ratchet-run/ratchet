@@ -15,11 +15,9 @@
  */
 package run.ratchet.spi.internal;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Set;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.KeyRule;
 
@@ -60,14 +58,6 @@ public final class TagNormalizer {
    * @return the filter with normalized tags
    */
   public static JobFilter normalizeFilter(JobFilter filter) {
-    Set<String> tags = filter.tags();
-    if (tags == null || tags.isEmpty()) {
-      return filter;
-    }
-    Set<String> normalized = new HashSet<>();
-    for (String tag : tags) {
-      normalized.add(normalize(tag));
-    }
-    return tags.equals(normalized) ? filter : filter.toBuilder().tags(normalized).build();
+    return filter.withNormalizedTags();
   }
 }

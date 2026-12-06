@@ -132,6 +132,23 @@ public record JobFilter(
     return new Builder();
   }
 
+  /**
+   * Returns this filter with its tags normalized for an application-facing lookup. All other
+   * criteria are preserved.
+   *
+   * @return this filter if its tags are already normalized, or a copy with normalized tags
+   */
+  public JobFilter withNormalizedTags() {
+    if (tags == null || tags.isEmpty()) {
+      return this;
+    }
+    Set<String> normalized = new HashSet<>();
+    for (String tag : tags) {
+      normalized.add(KeyRule.TAG.normalizeForLookup(tag));
+    }
+    return tags.equals(normalized) ? this : toBuilder().tags(normalized).build();
+  }
+
   private static <T> Set<T> copyOrNull(Set<T> values) {
     return values == null ? null : Collections.unmodifiableSet(new HashSet<>(values));
   }

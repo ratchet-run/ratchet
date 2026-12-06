@@ -17,6 +17,7 @@ package run.ratchet.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.HashSet;
@@ -47,6 +48,17 @@ class JobFilterTest {
     JobFilter filter = JobFilter.builder().tags("billing").tags().build();
 
     assertEquals(Set.of("billing"), filter.tags());
+  }
+
+  @Test
+  void normalizesFilterTagsWithoutChangingOtherCriteria() {
+    JobFilter filter =
+        JobFilter.builder().tags(" GPU ", "gpu", " Batch ").businessKey("job-1").build();
+    JobFilter normalized = filter.withNormalizedTags();
+
+    assertEquals(Set.of("gpu", "batch"), normalized.tags());
+    assertEquals(filter.toBuilder().tags("gpu", "batch").build(), normalized);
+    assertSame(normalized, normalized.withNormalizedTags());
   }
 
   @Test
