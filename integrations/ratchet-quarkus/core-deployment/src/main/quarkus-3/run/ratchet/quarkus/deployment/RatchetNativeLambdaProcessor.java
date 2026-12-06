@@ -21,25 +21,9 @@ import io.quarkus.deployment.builditem.ApplicationIndexBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.LambdaCapturingTypeBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import org.jboss.jandex.AnnotationInstance;
-import org.jboss.jandex.AnnotationTarget;
 import org.jboss.jandex.ClassInfo;
-import org.jboss.jandex.DotName;
-import org.jboss.jandex.FieldInfo;
-import org.jboss.jandex.MethodInfo;
-import org.jboss.jandex.Type;
-import run.ratchet.api.JobSchedulerService;
-import run.ratchet.quarkus.runtime.RegisterJobSubmitter;
 
 class RatchetNativeLambdaProcessor {
-
-  private static final DotName JOB_SCHEDULER_SERVICE =
-      DotName.createSimple(JobSchedulerService.class.getName());
-  private static final DotName REGISTER_JOB_SUBMITTER =
-      DotName.createSimple(RegisterJobSubmitter.class.getName());
 
   /**
    * Register serialization metadata and class resources together for all application classes.
@@ -52,64 +36,10 @@ class RatchetNativeLambdaProcessor {
       CombinedIndexBuildItem index,
       BuildProducer<LambdaCapturingTypeBuildItem> lambdas,
       BuildProducer<NativeImageResourceBuildItem> resources) {
-    for (ClassInfo candidate : lambdaCapturingClasses(applicationIndex, index)) {
+    for (ClassInfo candidate : RatchetLambdaCapturingClasses.find(applicationIndex, index)) {
       String name = candidate.name().toString();
       lambdas.produce(new LambdaCapturingTypeBuildItem(name));
       resources.produce(new NativeImageResourceBuildItem(name.replace('.', '/') + ".class"));
     }
-  }
-
-  /**
-   * All application classes, plus indexed dependencies declaring a {@link JobSchedulerService}
-   * injection type or opting in with {@link RegisterJobSubmitter}.
-   */
-  private static List<ClassInfo> lambdaCapturingClasses(
-      ApplicationIndexBuildItem applicationIndex, CombinedIndexBuildItem index) {
-    Map<DotName, ClassInfo> selected = new LinkedHashMap<>();
-    for (ClassInfo candidate : applicationIndex.getIndex().getKnownClasses()) {
-      selected.put(candidate.name(), candidate);
-    }
-    for (ClassInfo candidate : index.getIndex().getKnownClasses()) {
-      if (!selected.containsKey(candidate.name()) && injectsJobScheduler(candidate)) {
-        selected.put(candidate.name(), candidate);
-      }
-    }
-    for (AnnotationInstance annotation : index.getIndex().getAnnotations(REGISTER_JOB_SUBMITTER)) {
-      if (annotation.target().kind() == AnnotationTarget.Kind.CLASS) {
-        ClassInfo annotated = annotation.target().asClass();
-        selected.put(annotated.name(), annotated);
-      }
-    }
-    return selected.values().stream().sorted((a, b) -> a.name().compareTo(b.name())).toList();
-  }
-
-  private static boolean schedulerType(Type type) {
-    if (type.name().equals(JOB_SCHEDULER_SERVICE)) {
-      return true;
-    }
-    if (type.kind() != Type.Kind.PARAMETERIZED_TYPE) {
-      return false;
-    }
-    String wrapper = type.name().toString();
-    return (wrapper.equals("jakarta.enterprise.inject.Instance")
-            || wrapper.equals("jakarta.inject.Provider"))
-        && type.asParameterizedType().arguments().stream()
-            .anyMatch(RatchetNativeLambdaProcessor::schedulerType);
-  }
-
-  private static boolean injectsJobScheduler(ClassInfo candidate) {
-    for (FieldInfo field : candidate.fields()) {
-      if (schedulerType(field.type())) {
-        return true;
-      }
-    }
-    for (MethodInfo method : candidate.methods()) {
-      for (Type parameter : method.parameterTypes()) {
-        if (schedulerType(parameter)) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 }
