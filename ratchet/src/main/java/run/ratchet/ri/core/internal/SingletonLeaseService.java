@@ -96,7 +96,7 @@ public class SingletonLeaseService {
   public boolean releaseHeldBy(String leaseName, String nodeId) {
     String normalizedName = requireLeaseName(leaseName);
     Objects.requireNonNull(nodeId, "nodeId must not be null");
-    String owner = StringKeyNormalizer.required(nodeId, "node id");
+    String owner = KeyRule.NODE_ID.normalizeForLookup(nodeId);
     if (lockStore == null
         || owner.equals(
             StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"))) {

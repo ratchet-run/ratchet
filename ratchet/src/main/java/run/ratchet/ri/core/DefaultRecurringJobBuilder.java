@@ -25,7 +25,6 @@ import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.SerializableCheckedRunnable;
-import run.ratchet.spi.internal.TagNormalizer;
 
 /** {@inheritDoc} */
 public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
@@ -64,7 +63,7 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
     this.tags =
         tags == null
             ? List.of()
-            : tags.stream().filter(tag -> !tag.isBlank()).map(TagNormalizer::normalize).toList();
+            : tags.stream().filter(tag -> !tag.isBlank()).map(KeyRule.TAG::normalize).toList();
     return this;
   }
 

@@ -40,7 +40,6 @@ import run.ratchet.api.SerializablePredicate;
 import run.ratchet.api.WorkflowBranch;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.internal.JobBuilderState;
-import run.ratchet.spi.internal.TagNormalizer;
 
 /** Default {@link JobBuilder} implementation. */
 final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
@@ -254,7 +253,7 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
   public JobBuilder withTags(String... tags) {
     for (String tag : tags) {
       if (tag != null && !tag.isBlank()) {
-        this.tags.add(TagNormalizer.normalize(tag));
+        this.tags.add(KeyRule.TAG.normalize(tag));
       }
     }
     return this;
