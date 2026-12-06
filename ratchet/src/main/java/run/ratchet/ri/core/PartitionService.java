@@ -156,10 +156,6 @@ public class PartitionService {
         .orElse(null);
   }
 
-  static String normalizeKey(String value) {
-    return KeyRule.PARTITION_SET_KEY.normalize(value);
-  }
-
   private static boolean terminal(JobStatus status) {
     return status == JobStatus.SUCCEEDED
         || status == JobStatus.FAILED
@@ -308,7 +304,7 @@ public class PartitionService {
     if (store == null) return Optional.empty();
     try {
       return store
-          .findPartitionSet(normalizeKey(partitionKey))
+          .findPartitionSet(KeyRule.PARTITION_SET_KEY.normalize(partitionKey))
           .map(
               set -> {
                 if (policy != null) {
@@ -331,7 +327,9 @@ public class PartitionService {
     if (limit < 1 || limit > 1000 || offset < 0)
       throw new IllegalArgumentException("Invalid page request");
     Optional<PartitionSetEntity> found =
-        store == null ? Optional.empty() : store.findPartitionSet(normalizeKey(partitionKey));
+        store == null
+            ? Optional.empty()
+            : store.findPartitionSet(KeyRule.PARTITION_SET_KEY.normalize(partitionKey));
     if (found.isEmpty()) return new JobPage<>(List.of(), 0, limit, offset, false, null);
     var set = found.get();
     try {
@@ -373,14 +371,15 @@ public class PartitionService {
   /** The authorization policy may receive an archived latestBatchId. */
   public boolean deletePartitionSet(String partitionKey) {
     if (store == null) return false;
-    var set = store.findPartitionSet(normalizeKey(partitionKey));
+    String normalizedKey = KeyRule.PARTITION_SET_KEY.normalize(partitionKey);
+    var set = store.findPartitionSet(normalizedKey);
     if (set.isEmpty()) return false;
     if (policy != null)
       policy.checkCancel(
           set.get().getLatestBatchId(), set.get().getOwnerPrincipal(), currentPrincipal());
     if (set.get().getSealedGeneration() < set.get().getLatestGeneration()) {
       trySeal(set.get());
-      set = store.findPartitionSet(normalizeKey(partitionKey));
+      set = store.findPartitionSet(normalizedKey);
       if (set.isEmpty()) return false;
     }
     if (set.get().getSealedGeneration() < set.get().getLatestGeneration()
