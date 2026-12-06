@@ -27,11 +27,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.migration.internal.StoredOwnerReport;
+import run.ratchet.store.migration.internal.StoredOwnerReport.Field;
 
 /** Checks persisted key spellings offline on 0.5.0 and once at startup after migration. */
 public final class SqlStoredKeyCheck {
@@ -52,20 +56,39 @@ public final class SqlStoredKeyCheck {
     }
   }
 
+  private static final Field NODE =
+      new Field("scheduler_node", "node_id", KeyRule.NODE_ID, true, true);
+  private static final Field LOCK =
+      new Field("scheduler_lock", "lock_name", KeyRule.LOCK_NAME, true, true);
+  private static final Field LOCK_OWNER =
+      new Field("scheduler_lock", "owner_node", KeyRule.NODE_ID, false, true);
+  private static final Field CLAIM =
+      new Field("scheduler_job_queue", "picked_by", KeyRule.NODE_ID, false, false);
+  private static final Field EXECUTION =
+      new Field("scheduler_job_execution", "node_id", KeyRule.NODE_ID, false, true);
+  private static final Field PERMIT =
+      new Field("scheduler_resource_permit", "node_id", KeyRule.NODE_ID, false, true);
+  private static final Field HOLD =
+      new Field(
+          "scheduler_business_key_reservation", "held_by_node", KeyRule.NODE_ID, false, false);
+  private static final Field OUTBOX =
+      new Field("scheduler_event_outbox", "node_id", KeyRule.NODE_ID, false, false);
+
+  private static final List<Field> OWNER_FIELDS =
+      List.of(HOLD, OUTBOX, NODE, LOCK, LOCK_OWNER, CLAIM, EXECUTION, PERMIT);
+
   private static final List<Fields> BASELINE =
       List.of(
-          new Fields("scheduler_node", "node_id"),
-          new Fields("scheduler_lock", "lock_name", "owner_node"),
+          new Fields(NODE.source(), NODE.name()),
+          new Fields(LOCK.source(), LOCK.name(), LOCK_OWNER.name()),
           new Fields("scheduler_job", "execution_target"),
-          new Fields("scheduler_job_queue", "picked_by", "signal_key", "execution_target"),
+          new Fields(CLAIM.source(), CLAIM.name(), "signal_key", "execution_target"),
           new Fields("scheduler_recurring_job", "execution_target"),
           new Fields("scheduler_recurring_job_archive", "execution_target"),
-          new Fields("scheduler_job_execution", "node_id"),
-          new Fields("scheduler_resource_permit", "node_id"));
+          new Fields(EXECUTION.source(), EXECUTION.name()),
+          new Fields(PERMIT.source(), PERMIT.name()));
   private static final List<Fields> ADDED =
-      List.of(
-          new Fields("scheduler_business_key_reservation", "held_by_node"),
-          new Fields("scheduler_event_outbox", "node_id"));
+      List.of(new Fields(HOLD.source(), HOLD.name()), new Fields(OUTBOX.source(), OUTBOX.name()));
 
   private static final String CHECK_ROW =
       " FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1'";
@@ -74,7 +97,8 @@ public final class SqlStoredKeyCheck {
     var states = NativeQueries.create(em, "SELECT completed" + CHECK_ROW).getResultList();
     if (states.isEmpty()) {
       throw new SchemaMigrationException(
-          "Missing strip-stored-keys-v1 row in ratchet_upgrade_check. Apply the bundled migration before startup.");
+          "Missing strip-stored-keys-v1 row in ratchet_upgrade_check. Apply the bundled migration"
+              + " before startup.");
     }
     var state = ((Number) states.get(0)).intValue();
     if (state == 1) return;
@@ -99,7 +123,8 @@ public final class SqlStoredKeyCheck {
     check.requireClean();
     NativeQueries.create(
             em,
-            "UPDATE ratchet_upgrade_check SET completed = 1 WHERE check_name = 'strip-stored-keys-v1' AND completed = 0")
+            "UPDATE ratchet_upgrade_check SET completed = 1 WHERE check_name ="
+                + " 'strip-stored-keys-v1' AND completed = 0")
         .executeUpdate();
   }
 
@@ -235,10 +260,43 @@ public final class SqlStoredKeyCheck {
     }
   }
 
+  // The CLI owns this connection and closes it after the report.
+  static boolean reportOwners(Connection connection, Dialect dialect, Consumer<String> out)
+      throws SQLException {
+    if (dialect == Dialect.POSTGRESQL) {
+      // PgJDBC needs an open transaction for a forward-only fetch cursor.
+      connection.setReadOnly(true);
+      connection.setAutoCommit(false);
+    }
+    var report = new StoredOwnerReport();
+    // Do not group by value in SQL: a store collation can equate distinct Java strings.
+    for (Field field : OWNER_FIELDS) {
+      String sql = "SELECT " + field.name() + " FROM " + field.source();
+      try (var statement = connection.prepareStatement(sql)) {
+        statement.setFetchSize(512);
+        try (var rows = statement.executeQuery()) {
+          while (rows.next()) {
+            report.add(field, rows.getString(1));
+          }
+        }
+      } catch (SQLException failure) {
+        throw new SQLException(
+            "Cannot inspect "
+                + field.source()
+                + "."
+                + field.name()
+                + ". Owner reporting requires the complete 0.6.1 or later owner schema.",
+            failure);
+      }
+    }
+    return report.write(out);
+  }
+
   /** CLI for the stopped 0.5.0 database. Uses the JDBC driver on the application's classpath. */
   public static void main(String[] args) throws SQLException {
     boolean tagReport = args.length >= 2 && "--tag-report".equals(args[1]);
-    if (args.length != 1 && !tagReport)
+    boolean ownerReport = args.length == 2 && "--owner-report".equals(args[1]);
+    if (args.length != 1 && !tagReport && !ownerReport)
       throw new IllegalArgumentException("Supply mysql, oracle, postgresql, or sqlserver");
     var properties = new Properties();
     if (System.getenv("RATCHET_PREFLIGHT_USER") != null)
@@ -254,6 +312,12 @@ public final class SqlStoredKeyCheck {
             Arrays.copyOfRange(args, 2, args.length),
             TagStripReport.logRecords(log)))
           throw new IllegalStateException("Tag preflight requires operator review");
+        return;
+      }
+      if (ownerReport) {
+        if (reportOwners(c, dialect, StoredOwnerReport.logRecords(log))) {
+          throw new IllegalStateException("Owner preflight requires operator review");
+        }
         return;
       }
       validatePreviousRelease(c, dialect);

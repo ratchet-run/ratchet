@@ -41,9 +41,12 @@ import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.StoredKeyCheck;
 import run.ratchet.store.migration.TagStripReport;
+import run.ratchet.store.migration.internal.StoredOwnerReport;
+import run.ratchet.store.migration.internal.StoredOwnerReport.Field;
 
 /** Checks stored keys and records successful startup verification in the migration collection. */
 public final class MongoStoredKeyCheck {
@@ -59,6 +62,28 @@ public final class MongoStoredKeyCheck {
   private static final String CHECK = "strip-stored-keys-v1";
   private static final List<String> TAG_COLLECTIONS =
       List.of("scheduler_job", "scheduler_recurring_job");
+
+  private static final Field NODE = new Field("scheduler_node", "_id", KeyRule.NODE_ID, true, true);
+  private static final Field LOCK =
+      new Field("scheduler_lock", "_id", KeyRule.LOCK_NAME, true, true);
+  private static final Field LOCK_OWNER =
+      new Field("scheduler_lock", "owner_node", KeyRule.NODE_ID, false, true);
+  private static final Field CLAIM =
+      new Field("scheduler_job", "picked_by", KeyRule.NODE_ID, false, false);
+  private static final Field EXECUTION =
+      new Field("scheduler_job_execution", "node_id", KeyRule.NODE_ID, false, true);
+  private static final Field PERMIT =
+      new Field("scheduler_resource_permit", "node_id", KeyRule.NODE_ID, false, true);
+  private static final Field HOLD =
+      new Field(
+          "scheduler_business_key_reservation", "held_by_node", KeyRule.NODE_ID, false, false);
+  private static final Field OUTBOX =
+      new Field("scheduler_event_outbox", "node_id", KeyRule.NODE_ID, false, false);
+
+  private static final List<Field> OWNER_FIELDS =
+      List.of(OUTBOX, HOLD, NODE, LOCK, LOCK_OWNER, CLAIM, EXECUTION, PERMIT);
+  private static final List<String> OWNER_COLLECTIONS =
+      OWNER_FIELDS.stream().map(Field::source).distinct().toList();
 
   static void validateOnce(MongoDatabase database, Supplier<ClientSession> sessions) {
     verify(database, sessions, true);
@@ -119,16 +144,16 @@ public final class MongoStoredKeyCheck {
 
   private static void scan(MongoDatabase database, ClientSession session) {
     var check = new StoredKeyCheck();
-    inspect(check, database, session, "scheduler_node", "_id");
-    inspect(check, database, session, "scheduler_lock", "_id", "owner_node");
+    inspect(check, database, session, NODE.source(), NODE.name());
+    inspect(check, database, session, LOCK.source(), LOCK.name(), LOCK_OWNER.name());
     inspect(
-        check, database, session, "scheduler_job", "execution_target", "picked_by", "signal_key");
+        check, database, session, CLAIM.source(), "execution_target", CLAIM.name(), "signal_key");
     inspect(check, database, session, "scheduler_recurring_job", "execution_target");
     inspect(check, database, session, "scheduler_recurring_job_archive", "execution_target");
-    inspect(check, database, session, "scheduler_job_execution", "node_id");
-    inspect(check, database, session, "scheduler_resource_permit", "node_id");
-    inspect(check, database, session, "scheduler_business_key_reservation", "held_by_node");
-    inspect(check, database, session, "scheduler_event_outbox", "node_id");
+    inspect(check, database, session, EXECUTION.source(), EXECUTION.name());
+    inspect(check, database, session, PERMIT.source(), PERMIT.name());
+    inspect(check, database, session, HOLD.source(), HOLD.name());
+    inspect(check, database, session, OUTBOX.source(), OUTBOX.name());
     check.requireClean();
   }
 
@@ -224,6 +249,71 @@ public final class MongoStoredKeyCheck {
     }
   }
 
+  static boolean reportOwners(
+      MongoDatabase database, Supplier<ClientSession> sessions, Consumer<String> out) {
+    var primary = database.withReadPreference(ReadPreference.primary());
+    var election = requireWritablePrimary(primary);
+    var report = new StoredOwnerReport();
+    try (var session = sessions.get()) {
+      if (!session.isCausallyConsistent()) {
+        throw new IllegalStateException(
+            "MongoDB owner preflight requires a causally consistent client session");
+      }
+      var local = primary.withReadConcern(ReadConcern.LOCAL);
+      requireOwnerCollections(local, session);
+      for (String name : OWNER_COLLECTIONS) {
+        local.getCollection(name).find(session).projection(Projections.include("_id")).first();
+      }
+      if (session.getOperationTime() == null) {
+        throw new IllegalStateException(
+            "MongoDB did not return an operation time for owner preflight");
+      }
+      var durable = primary.withReadConcern(ReadConcern.MAJORITY);
+      requireOwnerCollections(durable, session);
+      for (Field field : OWNER_FIELDS) {
+        try (var cursor =
+            durable
+                .getCollection(field.source(), BsonDocument.class)
+                .find(session)
+                .projection(Projections.include(field.name()))
+                .iterator()) {
+          while (cursor.hasNext()) {
+            var value = cursor.next().get(field.name());
+            if (value == null || value.isNull()) {
+              report.add(field, null);
+            } else if (value.isString()) {
+              report.add(field, value.asString().getValue());
+            } else {
+              throw new IllegalStateException(
+                  "Expected a string owner value at "
+                      + field.source()
+                      + "."
+                      + field.name()
+                      + ", found "
+                      + value.getBsonType());
+            }
+          }
+        }
+      }
+      if (!Objects.equals(election, requireWritablePrimary(primary))) {
+        throw new IllegalStateException("MongoDB primary changed; rerun owner preflight");
+      }
+    }
+    return report.write(out);
+  }
+
+  private static void requireOwnerCollections(MongoDatabase database, ClientSession session) {
+    var collections = database.listCollectionNames(session).into(new HashSet<>());
+    for (String name : OWNER_COLLECTIONS) {
+      if (!collections.contains(name)) {
+        throw new IllegalStateException(
+            "Missing Ratchet collection "
+                + name
+                + ". Owner reporting requires the complete 0.6.1 or later owner schema.");
+      }
+    }
+  }
+
   /** CLI for the stopped database. The URI must name the Ratchet database. */
   public static void main(String[] args) {
     var uri = new ConnectionString(System.getenv("RATCHET_PREFLIGHT_MONGODB_URI"));
@@ -231,6 +321,12 @@ public final class MongoStoredKeyCheck {
       throw new IllegalArgumentException("MongoDB URI must specify the Ratchet database");
     try (var client = MongoClients.create(uri)) {
       var database = client.getDatabase(uri.getDatabase());
+      if (args.length == 1 && "--owner-report".equals(args[0])) {
+        if (reportOwners(database, client::startSession, StoredOwnerReport.logRecords(log))) {
+          throw new IllegalStateException("Owner preflight requires operator review");
+        }
+        return;
+      }
       if (args.length > 0) {
         if (!"--tag-report".equals(args[0]))
           throw new IllegalArgumentException("Expected --tag-report");

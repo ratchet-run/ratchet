@@ -111,6 +111,38 @@ verification pending. Allow time to
 scan retained history during the upgrade. The offline command always scans the 0.5.0 data
 regardless of the checkpoint. Custom stores can implement this gate in `NodeStore.validateStoredKeys()`.
 
+### Inventory stored node and lock owners
+
+Use the unreleased `--owner-report` option with a stopped database and a read-only account.
+The report requires the owner fields and collections present in Ratchet 0.6.1 and the current
+schema. Use the older stored-key check above for a 0.5.0 database. Capture INFO output
+from the CLI logger.
+
+```sh
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.migration.SqlStoredKeyCheck postgresql --owner-report
+java -cp "$RATCHET_CLASSPATH" run.ratchet.store.mongodb.MongoStoredKeyCheck --owner-report
+```
+
+The report counts exact node ID and lock name spellings separately. Each `OWNER` record
+shows the stored spelling, its proposed stripped spelling, and its definition and reference
+counts. `FIELD_COUNT` breaks the totals down by storage field. Node references include lock
+owners, job claims, retained execution history, resource permits, business-key holds and outbox
+events. Job and recurring-job archive payloads are outside this report.
+`COLLISION` lists the distinct stored spellings sharing one stripped spelling in the same
+namespace. Reference-only spellings are included even when no node row remains.
+
+A complete report ends with `CLEAN` or `REVIEW`. Padding, blank keys, controls, width violations
+and collision groups require review. A missing SQL field or MongoDB collection, a missing
+required owner, a non-string BSON value or a connection failure aborts the report. MongoDB
+reads from a primary and verifies the inventory at majority read concern in the same causal
+session. The command writes no data or checkpoint.
+
+This full scan keeps counts per distinct spelling in memory. JDBC receives a fetch size of 512.
+PostgreSQL uses a read-only transaction for cursor fetching. For large MySQL databases with
+Connector/J, set `useCursorFetch=true` in the JDBC URL. Connector/J buffers a full result by
+default. Keep adaptive response buffering enabled with the Microsoft SQL Server JDBC driver.
+The fetch size is a hint for JDBC drivers that manage buffering differently.
+
 ### Preview a proposed change to tag matching
 
 The `--tag-report` option is unreleased. For Ratchet 0.6.0 or 0.6.1, use the stored-key
