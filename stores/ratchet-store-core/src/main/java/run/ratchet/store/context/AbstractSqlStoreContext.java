@@ -17,9 +17,6 @@ package run.ratchet.store.context;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.FlushModeType;
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.internal.NativeQueries;
 
@@ -69,37 +66,6 @@ public abstract class AbstractSqlStoreContext extends AbstractStoreContext {
       return ((Number) query.getSingleResult()).longValue();
     } catch (RuntimeException e) {
       throw translateTransientStoreException("count by native SQL", e);
-    }
-  }
-
-  /** Counts running jobs whose stored microsecond pickup time precedes the cutoff. */
-  public long countRunningJobsPickedBefore(Instant threshold) {
-    Instant floor = threshold == null ? null : threshold.truncatedTo(ChronoUnit.MICROS);
-    // For a fractional cutoff, the floored microsecond itself is strictly before the cutoff.
-    // An inclusive range avoids rounding up to a value outside the database timestamp range.
-    String sql =
-        floor == null || floor.equals(threshold)
-            ? "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = 'RUNNING' AND picked_at < ?"
-            : "SELECT COUNT(*) FROM scheduler_job_queue WHERE status = 'RUNNING' AND picked_at <= ?";
-    return countByNative(sql, floor == null ? null : Timestamp.from(floor));
-  }
-
-  /**
-   * Executes a trusted, package-local SQL scalar query, returning {@code 0.0} for a SQL NULL.
-   * Callers must pass hard-coded SQL templates only; runtime values belong in {@code params}.
-   */
-  // Trusted compile-time SQL template; runtime values are bound via setParameter.
-  @SuppressWarnings("SqlSourceToSinkFlow")
-  public double doubleByNativeOrZero(String sql, Object... params) {
-    try {
-      var query = NativeQueries.create(em, sql);
-      for (int i = 0; i < params.length; i++) {
-        query.setParameter(i + 1, params[i]);
-      }
-      Object result = query.getSingleResult();
-      return result == null ? 0.0 : ((Number) result).doubleValue();
-    } catch (RuntimeException e) {
-      throw translateTransientStoreException("scalar by native SQL", e);
     }
   }
 }

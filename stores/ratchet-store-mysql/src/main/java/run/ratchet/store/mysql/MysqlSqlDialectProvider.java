@@ -28,6 +28,7 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlOperations;
@@ -87,7 +88,7 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
     var jobs =
         new SqlJobCrudOperations(
             reads,
-            new MysqlJobCountOperations(ctx),
+            new SqlJobCountOperations(new MysqlCountScalars(ctx)),
             new MysqlJobDeleteOperations(ctx, reservations),
             new MysqlJobWriteOperations(ctx, reservations, tags),
             tags);
