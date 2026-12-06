@@ -22,9 +22,11 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ReflectiveMethodBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
+import jakarta.persistence.EntityManager;
 import java.util.List;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
 
@@ -117,6 +119,19 @@ class RatchetSqlProcessor {
             .methods(true)
             .fields(true)
             .build());
+  }
+
+  @BuildStep
+  void jpaQueryFactories(BuildProducer<ReflectiveMethodBuildItem> reflective)
+      throws NoSuchMethodException {
+    reflective.produce(
+        new ReflectiveMethodBuildItem(
+            EntityManager.class.getMethod("createNativeQuery", String.class)));
+    reflective.produce(
+        new ReflectiveMethodBuildItem(
+            EntityManager.class.getMethod("createNativeQuery", String.class, Class.class)));
+    reflective.produce(
+        new ReflectiveMethodBuildItem(EntityManager.class.getMethod("createQuery", String.class)));
   }
 
   private static boolean hasDependency(CurateOutcomeBuildItem curateOutcome, String artifactId) {
