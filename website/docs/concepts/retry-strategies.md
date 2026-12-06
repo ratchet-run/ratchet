@@ -143,11 +143,22 @@ The engine consults both:
 
 This layered design means the `RetryPolicy` SPI can override both the retry decision and the delay, or defer to the per-job configuration.
 
-Hard execution timeouts and cooperative stops that honor a timeout request use this same rule.
-The retry policy receives a `TimeoutException` in both cases. With the default policy and
-`BackoffPolicy.NONE`, a timed-out job with retries remaining is eligible to run again immediately.
-If the retry policy throws a runtime exception while handling a timeout, the job follows the
-terminal timeout path.
+For a hard execution timeout or a cooperative stop that honors a timeout request, Ratchet checks
+the `TimeoutException` against its `@DoNotRetry` rules first. A match ends the job through the
+terminal timeout path without calling the policy. Otherwise, if the job has retries remaining,
+Ratchet passes the `TimeoutException` to `shouldRetry`. With the default policy and
+`BackoffPolicy.NONE`, an eligible job can retry immediately.
+
+A null return from `getDelay` sends a timed-out job down the terminal timeout path. So does a
+`RuntimeException` or an `Error` from either policy method, except that `VirtualMachineError`
+and `ThreadDeath` propagate. For an ordinary job failure, a null delay raises a
+`NullPointerException` during retry handling.
+
+Ratchet calls the timeout policy inside the new transaction that commits the managed timeout
+transition. Without a completion transaction helper, Ratchet runs the transition directly and the
+store commits its writes. On a repeated transition for a tracked attempt, Ratchet reuses the
+policy decision and retry time once computed. It rechecks the claim and batch parent before
+rescheduling. A signal-wait timeout uses the job's retry limit and configured backoff.
 
 ### Default Implementation
 
