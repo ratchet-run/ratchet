@@ -27,6 +27,7 @@ claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter) REQUIRED inhe
 claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter,ExecutionTargetFilter) REQUIRED
 claimRecurringExecutions(int,String,NodeTagFilter) REQUIRED inherited-default
 cleanupOrphanedPermits(List) REQUIRED
+cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED
 closeBatch(UUID) REQUIRED
 closeStaleExecutions(Instant,int) REQUIRED
@@ -71,6 +72,7 @@ deleteDlqOlderThan(Instant) REQUIRED
 deleteEvents(Collection) REQUIRED
 deleteExpiredBusinessKeyHolds(Instant,int) REQUIRED
 deleteInactiveNodesByIds(Collection) REQUIRES_NEW
+deleteInactiveNodesByIds(Collection,Instant) REQUIRES_NEW
 deleteInactiveNodesSince(Instant) REQUIRES_NEW
 deleteJobsByIds(List) REQUIRED
 deletePartitionSet(UUID) REQUIRED
@@ -158,6 +160,7 @@ purgeLogsOlderThan(Instant) REQUIRED
 putProperty(UUID,String,String) REQUIRED
 releaseBusinessKeyHold(UUID,long) REQUIRED
 releaseBusinessKeyHolds(List) REQUIRED
+releaseBusinessKeyHolds(List,Instant) REQUIRES_NEW
 releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
