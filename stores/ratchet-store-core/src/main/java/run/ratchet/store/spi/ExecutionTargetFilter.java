@@ -21,7 +21,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
-import run.ratchet.spi.internal.StringKeyNormalizer;
+import run.ratchet.api.KeyRule;
 
 /**
  * Predicate passed to claim queries to scope returned rows to an effective executor pool.
@@ -75,7 +75,7 @@ public final class ExecutionTargetFilter {
     Objects.requireNonNull(explicitTargets, "explicitTargets");
     LinkedHashSet<String> normalized = new LinkedHashSet<>();
     for (String target : explicitTargets) {
-      normalized.add(StringKeyNormalizer.required(target, "execution target"));
+      normalized.add(KeyRule.EXECUTION_TARGET.normalizeForLookup(target));
     }
     return new ExecutionTargetFilter(
         Collections.unmodifiableList(new ArrayList<>(normalized)), includeNull, false, false);
@@ -90,7 +90,7 @@ public final class ExecutionTargetFilter {
     Objects.requireNonNull(excludedTargets, "excludedTargets");
     LinkedHashSet<String> normalized = new LinkedHashSet<>();
     for (String target : excludedTargets) {
-      normalized.add(StringKeyNormalizer.required(target, "execution target"));
+      normalized.add(KeyRule.EXECUTION_TARGET.normalizeForLookup(target));
     }
     if (normalized.isEmpty() && includeNull) {
       return any();
