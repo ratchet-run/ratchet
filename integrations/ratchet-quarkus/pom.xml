@@ -22,6 +22,7 @@
     <maven.compiler.proc>full</maven.compiler.proc>
     <quarkus.version>3.20.6.2</quarkus.version>
     <quarkus.generation>3</quarkus.generation>
+    <quarkus.junit-internal.artifactId>quarkus-junit5-internal</quarkus.junit-internal.artifactId>
     <quarkus.asm.version>9.7.1</quarkus.asm.version>
     <quarkus.authentication.version>3.0.0</quarkus.authentication.version>
     <quarkus.awaitility.version>4.2.2</quarkus.awaitility.version>
@@ -429,6 +430,7 @@
       <properties>
         <quarkus.version>4.0.1</quarkus.version>
         <quarkus.generation>4</quarkus.generation>
+        <quarkus.junit-internal.artifactId>quarkus-junit-internal</quarkus.junit-internal.artifactId>
         <maven.compiler.release>21</maven.compiler.release>
         <maven.compiler.testRelease>21</maven.compiler.testRelease>
         <!-- The v4 preview uses the same reactor coordinates as v3. Package it in
