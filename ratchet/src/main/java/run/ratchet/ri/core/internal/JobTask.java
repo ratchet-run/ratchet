@@ -33,6 +33,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SignalDecision;
@@ -71,7 +72,6 @@ import run.ratchet.spi.ResultPersistenceStrategy;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.spi.TracingCollector;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -315,7 +315,7 @@ public class JobTask implements Callable<Void> {
 
     ResilienceTarget target = payloadInvoker.resilienceTarget(jobEntity.getPayload());
     boolean transactional = target.transactional();
-    String nodeId = StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id");
+    String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId());
     if (claim != null
         && admission().skipStaleClaim(claim, jobEntity, nodeId, transactional, loadedClaimSeq)) {
       JobMdcContext.clear();
@@ -704,7 +704,7 @@ public class JobTask implements Callable<Void> {
         "Rejected owner write for job %s, stale claimSeq %s, node %s",
         getJobId(),
         expectedClaimSeq(),
-        StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id"));
+        KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId()));
   }
 
   private UUID getJobId() {
@@ -858,7 +858,7 @@ public class JobTask implements Callable<Void> {
                 resourceName,
                 job.getId(),
                 claimSeq,
-                StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id")));
+                KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId())));
   }
 
   private <T> T retryTransientStoreOperation(Supplier<T> operation) {

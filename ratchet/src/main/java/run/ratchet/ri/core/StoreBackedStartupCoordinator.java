@@ -25,7 +25,6 @@ import run.ratchet.api.KeyRule;
 import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.StartupCoordinator;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.LockStore;
 
 /** Default {@link StartupCoordinator} backed by the store's distributed lock/lease mechanism. */
@@ -89,7 +88,9 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
       return true;
     }
     return lockStore.tryLock(
-        lockName, ttl, StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
+        lockName,
+        ttl,
+        KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()));
   }
 
   @Override
@@ -99,6 +100,6 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
     }
     lockStore.unlock(
         lockName(actionName),
-        StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
+        KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()));
   }
 }

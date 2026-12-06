@@ -27,7 +27,6 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.LockStore;
 
 /** Acquires expiring cluster-wide leases for work that must run on at most one node at a time. */
@@ -99,7 +98,7 @@ public class SingletonLeaseService {
     String owner = KeyRule.NODE_ID.normalizeForLookup(nodeId);
     if (lockStore == null
         || owner.equals(
-            StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"))) {
+            KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
       return false;
     }
     try {
@@ -117,7 +116,7 @@ public class SingletonLeaseService {
     KeyCharacters.requireWidth(normalizedName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
     requirePositiveDuration(ttl, "ttl");
 
-    String nodeId = StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id");
+    String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());
     if (lockStore == null) {
       // No distributed lock available: grant a perpetually-held no-op lease so leased work (e.g.
       // orphan recovery, which is core) still runs on this node.
