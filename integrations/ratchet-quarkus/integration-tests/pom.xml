@@ -261,6 +261,7 @@
             <configuration>
               <systemPropertyVariables>
                 <quarkus.datasource.db-kind>mysql</quarkus.datasource.db-kind>
+                <ratchet.test.quarkus.generation>${quarkus.generation}</ratchet.test.quarkus.generation>
               </systemPropertyVariables>
             </configuration>
           </plugin>
