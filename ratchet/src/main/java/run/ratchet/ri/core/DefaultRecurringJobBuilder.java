@@ -21,10 +21,10 @@ import java.util.Objects;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.SerializableCheckedRunnable;
-import run.ratchet.api.internal.BusinessKeyNormalizer;
 import run.ratchet.spi.internal.TagNormalizer;
 
 /** {@inheritDoc} */
@@ -70,7 +70,7 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
 
   @Override
   public RecurringJobBuilder withBusinessKey(String key) {
-    this.businessKey = BusinessKeyNormalizer.normalize(key);
+    this.businessKey = KeyRule.BUSINESS_KEY.normalize(key);
     return this;
   }
 

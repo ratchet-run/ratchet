@@ -39,10 +39,7 @@ import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
 import run.ratchet.api.WorkflowBranch;
 import run.ratchet.api.WorkflowCondition;
-import run.ratchet.api.internal.BusinessKeyNormalizer;
-import run.ratchet.api.internal.IdempotencyKeyNormalizer;
 import run.ratchet.api.internal.JobBuilderState;
-import run.ratchet.api.internal.ResourceLimitRules;
 import run.ratchet.spi.internal.TagNormalizer;
 
 /** Default {@link JobBuilder} implementation. */
@@ -163,7 +160,7 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
 
   @Override
   public JobBuilder withIdempotencyKey(String key) {
-    String normalized = IdempotencyKeyNormalizer.normalize(key);
+    String normalized = KeyRule.IDEMPOTENCY_KEY.normalize(key);
     if (normalized != null) {
       this.idempotencyKey = normalized;
       this.explicitIdempotencyKey = true;
@@ -174,7 +171,7 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
 
   @Override
   public JobBuilder withBusinessKey(String key) {
-    this.businessKey = BusinessKeyNormalizer.normalize(key);
+    this.businessKey = KeyRule.BUSINESS_KEY.normalize(key);
     return this;
   }
 
@@ -212,7 +209,7 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
    *     ASCII
    */
   static String normalizeResourceName(String resourceName) {
-    return ResourceLimitRules.normalizeName(resourceName);
+    return KeyRule.RESOURCE_NAME.normalize(resourceName);
   }
 
   @Override

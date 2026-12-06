@@ -16,9 +16,9 @@
 package run.ratchet.ri.cdi;
 
 import run.ratchet.api.JobPriority;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringMisfirePolicy;
-import run.ratchet.api.internal.BusinessKeyNormalizer;
 
 /**
  * Parses {@code @Recurring} annotation values: enabled flag, numeric-to-{@link JobPriority}
@@ -32,11 +32,11 @@ final class RecurringAnnotationParser {
 
   /** Returns the explicit annotation ID if set, otherwise {@code className.methodName}. */
   static String generateJobId(Recurring annotation, String className, String methodName) {
-    String explicitId = BusinessKeyNormalizer.normalize(annotation.id());
+    String explicitId = KeyRule.BUSINESS_KEY.normalize(annotation.id());
     if (explicitId != null) {
       return explicitId;
     }
-    return BusinessKeyNormalizer.normalize(className + "." + methodName);
+    return KeyRule.BUSINESS_KEY.normalize(className + "." + methodName);
   }
 
   /** Returns true if the job should be registered. */

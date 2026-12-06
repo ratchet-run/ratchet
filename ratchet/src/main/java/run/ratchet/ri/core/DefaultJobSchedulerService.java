@@ -57,8 +57,6 @@ import run.ratchet.api.event.JobSignaledEvent;
 import run.ratchet.api.event.JobsBulkCancelledEvent;
 import run.ratchet.api.event.JobsBulkRetriedEvent;
 import run.ratchet.api.event.JobsBulkSignaledEvent;
-import run.ratchet.api.internal.BusinessKeyNormalizer;
-import run.ratchet.api.internal.IdempotencyKeyNormalizer;
 import run.ratchet.api.internal.ResourceLimitRules;
 import run.ratchet.ri.core.internal.AfterCommitActions;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
@@ -72,7 +70,6 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.spi.internal.TagNormalizer;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
@@ -336,7 +333,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       value = Transactional.TxType.SUPPORTS,
       dontRollbackOn = IllegalArgumentException.class)
   public Optional<ResourceLimit> findResourceLimit(String resourceName) {
-    String name = ResourceLimitRules.normalizeName(resourceName);
+    String name = KeyRule.RESOURCE_NAME.normalize(resourceName);
     return name == null ? Optional.empty() : resourcePermitService.findResourceLimit(name);
   }
 
@@ -427,7 +424,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       dontRollbackOn = IllegalArgumentException.class)
   public Optional<BusinessKeyHolder> findBusinessKeyHolder(String businessKey) {
     // Deliberately does not consult authorizationPolicy, matching submit().
-    String key = BusinessKeyNormalizer.normalize(businessKey);
+    String key = KeyRule.BUSINESS_KEY.normalize(businessKey);
     return key == null ? Optional.empty() : jobCrudStore.findBusinessKeyHolder(key);
   }
 
@@ -437,7 +434,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       dontRollbackOn = IllegalArgumentException.class)
   public Optional<IdempotencyKeyHolder> findIdempotencyKeyHolder(String idempotencyKey) {
     // Deliberately does not consult authorizationPolicy, matching submit().
-    String key = IdempotencyKeyNormalizer.normalize(idempotencyKey);
+    String key = KeyRule.IDEMPOTENCY_KEY.normalize(idempotencyKey);
     if (key == null) {
       return Optional.empty();
     }
@@ -864,7 +861,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       return 0;
     }
     return recurringJobStore.cancelRecurringJobByBusinessKey(
-            StringKeyNormalizer.trimForLookup(businessKey))
+            KeyRule.BUSINESS_KEY.normalizeForLookup(businessKey))
         ? 1
         : 0;
   }
