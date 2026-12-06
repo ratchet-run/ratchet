@@ -77,4 +77,16 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <profile>
+      <id>quarkus4</id>
+      <properties>
+        <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <ratchet.version>0.6.2-SNAPSHOT</ratchet.version>
+        <maven.install.skip>true</maven.install.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+      </properties>
+    </profile>
+  </profiles>
 </project>

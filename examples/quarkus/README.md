@@ -32,6 +32,28 @@ curl -X POST http://localhost:8080/reports
 The log shows Dev Services starting PostgreSQL, Ratchet applying its migrations, then `report
 rebuilt` when the job runs.
 
+## Quarkus 4 preview
+
+From the repository root, use JDK 21 and Maven 3.9.16 to package the PostgreSQL example
+with the Quarkus 4.0.1 reactor artifacts.
+
+```bash
+mvn -B -ntp -Pquarkus4 -pl examples/quarkus -am -DskipTests package
+```
+
+Start the packaged application with an empty PostgreSQL 16 database. Ratchet applies its
+schema at startup. Use the PostgreSQL URL and credentials for your development database.
+
+```bash
+QUARKUS_DATASOURCE_JDBC_URL=jdbc:postgresql://localhost:5432/ratchet \
+  QUARKUS_DATASOURCE_USERNAME=ratchet QUARKUS_DATASOURCE_PASSWORD=ratchet \
+  java -jar examples/quarkus/target/quarkus-app/quarkus-run.jar
+```
+
+The JVM preview builds against reactor snapshots and skips installing or deploying the Quarkus 4
+extension artifacts. The example's default configuration continues to use the published
+Quarkus 3 extension.
+
 ## Notes
 
 - The `ratchet.version` property selects the published Ratchet release used by this example.
