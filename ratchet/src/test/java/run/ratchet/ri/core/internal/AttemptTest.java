@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -29,6 +30,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.lang.management.ManagementFactory;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -40,6 +42,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.spi.ClaimState;
@@ -59,6 +63,7 @@ class AttemptTest {
 
     Attempt fresh = newAttempt();
     fresh.revoke();
+    fresh.markSuperseded();
     assertTrue(fresh.isRevoked());
     assertTrue(fresh.isSuperseded());
   }
@@ -240,6 +245,46 @@ class AttemptTest {
   }
 
   @Test
+  void acknowledgedWriteBeforeHandbackKeepsWorkerOwnership() throws Exception {
+    Attempt attempt = newAttempt();
+    assertTrue(attempt.holdTimeoutForWorker());
+    FutureTask<Boolean> decision = new FutureTask<>(attempt::needsCancelRecheckAfterFailure);
+    Thread worker = new Thread(decision);
+    var threads = ManagementFactory.getThreadMXBean();
+    long owner = Thread.currentThread().getId();
+    try {
+      synchronized (attempt) {
+        worker.start();
+        await()
+            .atMost(5, TimeUnit.SECONDS)
+            .until(
+                () -> {
+                  var waiting = threads.getThreadInfo(worker.getId());
+                  return waiting != null && waiting.getLockOwnerId() == owner;
+                });
+        attempt.outcome().recordWrite();
+      }
+      assertFalse(decision.get(5, TimeUnit.SECONDS));
+      assertFalse(attempt.isTimeoutHandedBack());
+      assertFalse(attempt.claimTimeoutForWatchdog());
+    } finally {
+      worker.join(5000);
+    }
+  }
+
+  @Test
+  void confirmedCancelMissAfterTheWatchdogPassedNeedsNoSecondRead() {
+    Attempt attempt = newAttempt();
+    assertTrue(attempt.claimTimeoutForWorker());
+    assertFalse(attempt.claimTimeoutForWatchdog());
+    attempt.outcome().recordRetryMiss(AttemptOutcome.Miss.CANCELED);
+
+    assertFalse(attempt.needsCancelRecheckAfterFailure());
+    assertEquals(AttemptOutcome.Miss.CANCELED, attempt.outcome().retryMiss());
+    assertFalse(attempt.isTimeoutHandedBack());
+  }
+
+  @Test
   void watchdogCanClaimUnclaimedTimeoutAndExcludeWorker() {
     Attempt attempt = newAttempt();
     assertTrue(attempt.claimTimeoutForWatchdog());
@@ -308,6 +353,7 @@ class AttemptTest {
     Attempt attempt = newAttempt();
     assertFalse(attempt.isUserCancelRequested());
     attempt.requestUserCancel();
+    attempt.requestCancellation();
     assertTrue(attempt.isUserCancelRequested());
     assertTrue(attempt.isCancellationRequested());
   }
@@ -319,6 +365,65 @@ class AttemptTest {
     attempt.requestCancellation();
     assertTrue(attempt.isCancellationRequested());
     assertFalse(attempt.isUserCancelRequested());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void revocationDuringFailureCancelCheckPreservesTheDurableVerdict(boolean confirmed) {
+    Attempt attempt = newAttempt();
+    attempt.requestUserCancel();
+    AtomicInteger reads = new AtomicInteger();
+    var source =
+        attempt.classifyFailure(
+            true,
+            new InterruptedException(),
+            () -> {
+              assertFalse(Thread.holdsLock(attempt));
+              reads.incrementAndGet();
+              attempt.revoke();
+              return confirmed;
+            });
+    assertEquals(1, reads.get());
+    assertEquals(
+        confirmed ? Attempt.FailureSource.USER_CANCEL : Attempt.FailureSource.SUPERSEDED, source);
+  }
+
+  @Test
+  void timeoutRequestExaminesTheFailureOutsideTheClaimMonitor() {
+    Attempt attempt = newAttempt();
+    attempt.requestCancellation();
+    RuntimeException failure = mock(RuntimeException.class);
+    when(failure.getCause())
+        .thenAnswer(
+            call -> {
+              assertFalse(Thread.holdsLock(attempt));
+              return null;
+            });
+    assertEquals(
+        Attempt.FailureSource.WORKER,
+        attempt.classifyFailure(
+            true,
+            failure,
+            () -> {
+              throw new AssertionError("unexpected cancel read");
+            }));
+    verify(failure).getCause();
+  }
+
+  @Test
+  void shutdownRevokesBeforeCancelingTheFutureOutsideTheClaimMonitor() {
+    Attempt attempt = newAttempt();
+    assertTrue(attempt.markBodyStarted());
+    Future<?> future = mock(Future.class);
+    when(future.cancel(true))
+        .thenAnswer(
+            call -> {
+              assertFalse(Thread.holdsLock(attempt));
+              assertTrue(attempt.isRevoked());
+              return true;
+            });
+    attempt.stopForShutdown(future);
+    verify(future).cancel(true);
   }
 
   @Test
@@ -495,7 +600,15 @@ class AttemptTest {
     attempt.finishCancelFoundByTimeout();
 
     verifyNoInteractions(record, release);
-    assertTrue(attempt.workerEnded());
+    AtomicInteger deliveries = new AtomicInteger();
+    Runnable finish =
+        () -> {
+          assertFalse(Thread.holdsLock(attempt));
+          deliveries.incrementAndGet();
+        };
+    attempt.workerEnded(finish);
+    attempt.workerEnded(finish);
+    assertEquals(1, deliveries.get());
     attempt.finishCancelFoundByTimeout();
     verifyNoInteractions(record, release);
   }

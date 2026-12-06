@@ -16,25 +16,18 @@
 package run.ratchet.ri.core.internal;
 
 import jakarta.inject.Inject;
-import java.io.Serial;
 import java.io.Serializable;
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.time.Clock;
-import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
@@ -44,13 +37,10 @@ import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SignalDecision;
 import run.ratchet.api.TransactionalUnit;
-import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
 import run.ratchet.api.exception.CircuitBreakerOpenException;
-import run.ratchet.api.exception.JobTimeoutException;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.PayloadDecryptionException;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.SignalOutcomeHydrationException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.api.internal.ContinuationBindings;
@@ -60,8 +50,9 @@ import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.TransactionalCompletion;
-import run.ratchet.ri.core.internal.AttemptOutcome.FailureSource;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptRelease.ReleaseOutcome;
+import run.ratchet.ri.core.internal.AttemptSuccess.TransactionState;
 import run.ratchet.ri.core.internal.JobPayloadInvoker.ResilienceTarget;
 import run.ratchet.ri.security.JobPayloadInputValidator;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -82,27 +73,18 @@ import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.dto.JobClaimDto;
-import run.ratchet.store.dto.JobCompletionPlan;
-import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
-import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
-import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 import run.ratchet.store.spi.JobStateStore;
-import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.PartitionStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
-import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.util.EncryptionTarget;
-import run.ratchet.store.util.ExtensionValidation;
 import run.ratchet.store.util.PayloadEncryptor;
 
 /**
@@ -131,7 +113,6 @@ public class JobTask implements Callable<Void> {
   /** Delay before a batch child whose parent check failed can be claimed again. */
   private static final Duration BATCH_CHECK_RETRY_BACKOFF = Duration.ofSeconds(30);
 
-  private static final String CONTINUATION_NAMESPACE = "ratchet.continuation";
   private final int maxContinuations;
   private @Nullable JobContinuation continuation;
   private final JobStore jobStore;
@@ -182,10 +163,6 @@ public class JobTask implements Callable<Void> {
   // discarded execution to CANCELED.
   private final ReentrantLock executionFinishLock = new ReentrantLock();
   private JobExecutionEntity currentExecution;
-  // Once the worker chooses a closed-parent terminal, only this retry can finish that claim.
-  private volatile WorkerRetry closedParentRetry;
-  // The failure-handling backstop must propagate VM termination from the delay policy.
-  private volatile @Nullable Error fatalRetryDelay;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
@@ -299,7 +276,7 @@ public class JobTask implements Callable<Void> {
     try {
       return runAttempt();
     } finally {
-      if (attempt != null && attempt.workerEnded()) finishCancelLeftToWorker();
+      if (attempt != null) attempt.workerEnded(this::finishCancelLeftToWorker);
     }
   }
 
@@ -318,7 +295,7 @@ public class JobTask implements Callable<Void> {
         // wrong/retired key, or an uninstalled algorithm). This is non-retryable per the DLQ
         // contract, so dead-letter the claimed RUNNING job rather than silently returning and
         // leaving it to stall until lease recovery.
-        deadLetterPoisonedJob(jobId, e);
+        admission().undecryptableClaim(jobId, e);
       } else if (upgradePending != null) {
         // The row carries an envelope version this node cannot read yet — written by a newer
         // Ratchet during a rolling upgrade. It is valid data, not poison, so release the claim back
@@ -340,52 +317,14 @@ public class JobTask implements Callable<Void> {
     boolean transactional = target.transactional();
     String nodeId = StringKeyNormalizer.optional(nodeIdProvider.getNodeId(), "node id");
     if (claim != null
-        && (jobEntity.getStatus() != JobStatus.RUNNING
-            || (jobEntity.getPickedBy() != null && !nodeId.equals(jobEntity.getPickedBy()))
-            || (transactional && !Objects.equals(loadedClaimSeq, claim.claimSeq())))) {
-      log.infof(
-          "Job %s claim no longer owned by this node (status=%s, pickedBy=%s) - skipping execution",
-          jobId, jobEntity.getStatus(), jobEntity.getPickedBy());
-      releaseHeldBusinessKey(jobId, jobEntity.getBusinessKey(), claim.claimSeq());
+        && admission().skipStaleClaim(claim, jobEntity, nodeId, transactional, loadedClaimSeq)) {
       JobMdcContext.clear();
       return null;
     }
     try {
       BatchRetryGuard.ParentState parentState = BatchRetryGuard.check(jobStore, jobEntity);
       if (parentState.closed()) {
-        // Completion fences the worker claim and atomically releases its reservation and
-        // counts the child. An older task must not cancel a recovered RUNNING attempt.
-        Instant now = effective().instant();
-        if (jobStore
-            .commitCompletion(
-                new JobCompletionPlan(
-                    jobId,
-                    JobStatus.RUNNING,
-                    JobStatus.CANCELED,
-                    null,
-                    null,
-                    null,
-                    jobEntity.getAttempts(),
-                    now,
-                    now,
-                    0L,
-                    0L,
-                    jobEntity.getDependsOn(),
-                    null,
-                    List.of(),
-                    expectedClaimSeq(),
-                    claimAttempts,
-                    List.of(),
-                    null,
-                    null))
-            .committed()) {
-          workerOutcome().recordWrite();
-        } else {
-          warnRejectedOwnerWrite();
-        }
-        log.infof(
-            "Job %s not started: batch %s is closed (parent %s)",
-            jobId, jobEntity.getDependsOn(), parentState.description());
+        admission().closedBatch(jobId, jobEntity, parentState);
         releaseHoldIfAttemptEnded(jobId, jobEntity.getBusinessKey());
         JobMdcContext.clear();
         return null;
@@ -399,18 +338,13 @@ public class JobTask implements Callable<Void> {
           jobId,
           jobEntity.getDependsOn());
       try {
-        if (rescheduleWithoutChargingAttempt(
+        claimRelease(
                 jobId,
                 sanitizeError(e),
                 effective().instant().plus(BATCH_CHECK_RETRY_BACKOFF),
                 claimAttempts,
-                expectedClaimSeq(),
-                this::warnRejectedOwnerWrite,
-                () -> {},
-                () -> {})
-            == ReleaseOutcome.ACCEPTED) {
-          workerOutcome().recordWrite();
-        }
+                expectedClaimSeq())
+            .beforeBody();
       } catch (RuntimeException releaseFailure) {
         log.errorf(
             releaseFailure, "Job %s could not release claim after batch check failed", jobId);
@@ -535,19 +469,7 @@ public class JobTask implements Callable<Void> {
       try {
         // Gates that defer or stop the job record no execution row, start event, metric or span.
         JobStatus startStatus = jobStore.getJobStatus(jobId);
-        if (canceledUnderThisClaim(startStatus)) {
-          handleCanceledDuringExecution(effective().instant());
-          return null;
-        }
-        if (startStatus == null || startStatus == JobStatus.CANCELED) {
-          // A job whose row is gone, or whose cancel ended another claim, has nothing left to run.
-          // That is not this attempt's cancel, so the attempt records nothing.
-          log.infof(
-              "Job %s %s before execution; not running it",
-              jobId, startStatus == null ? "no longer exists" : "was canceled under another claim");
-          markAttemptSuperseded();
-          return null;
-        }
+        if (cancellation().stopBeforeStart(jobId, startStatus)) return null;
 
         if (!resilienceStrategy.isServiceAvailable(resilienceServiceName)) {
           log.infof(
@@ -608,7 +530,7 @@ public class JobTask implements Callable<Void> {
           UnsupportedOperationException failure =
               new UnsupportedOperationException(
                   "@TransactionalJob requires a store advertising TransactionalCompletionStore");
-          handleNonRetryableFailure(failure, job.getAttempts(), sanitizeError(failure));
+          failures().handleNonRetryableFailure(failure, job.getAttempts(), sanitizeError(failure));
           return null;
         }
 
@@ -620,25 +542,7 @@ public class JobTask implements Callable<Void> {
         try {
           JobPayloadInputValidator.requireBoundTaskArguments(jobEntity.getPayload());
         } catch (IllegalStateException unbound) {
-          try {
-            if (currentExecution != null) {
-              currentExecution.markFailed(unbound.getClass().getName(), sanitizeError(unbound));
-              observabilityFacade.saveExecution(currentExecution);
-            }
-            if (lifecycleFacade.moveToDlqAndHandlePermanentFailure(
-                jobEntity, unbound, claimAttempts)) {
-              workerOutcome().recordWrite();
-            } else {
-              markAttemptSuperseded();
-              if (jobWasCanceled()) handleCanceledDuringExecution(cancelStart());
-            }
-          } catch (Throwable finalizationFailure) {
-            log.errorf(
-                finalizationFailure,
-                "Job %s unbound batch callback finalization rolled back; stale-RUNNING recovery"
-                    + " will retry it",
-                jobEntity.getId());
-          }
+          admission().unboundPayload(jobEntity, unbound);
           return null;
         }
         validationFacade.validateSecurity(jobEntity.getPayload());
@@ -661,10 +565,7 @@ public class JobTask implements Callable<Void> {
                 () -> runPayload(invocationPayload));
 
         flushStateQuietly();
-        if (wasJobCanceledAfterExecution()) handleCanceledDuringExecution(start);
-        else if (continuation != null && continuation.delay() != null) {
-          handleContinuation(start, jobResult, continuation.delay());
-        } else handleSuccess(start, jobResult);
+        successes().bodyReturned(start, jobResult, continuation);
       } catch (CircuitBreakerOpenException e) {
         log.infof(
             "Job %s rescheduled - circuit breaker OPEN for service: %s",
@@ -786,18 +687,18 @@ public class JobTask implements Callable<Void> {
     return job;
   }
 
-  private Long expectedClaimSeq() {
+  Long expectedClaimSeq() {
     return claim != null ? claim.claimSeq() : job.getClaimSeq();
   }
 
   /** Records that this attempt no longer owns its claim, so isCurrentAttempt answers false. */
-  private void markAttemptSuperseded() {
+  void markAttemptSuperseded() {
     if (attempt != null) {
       attempt.markSuperseded();
     }
   }
 
-  private void warnRejectedOwnerWrite() {
+  void warnRejectedOwnerWrite() {
     markAttemptSuperseded();
     log.warnf(
         "Rejected owner write for job %s, stale claimSeq %s, node %s",
@@ -841,42 +742,7 @@ public class JobTask implements Callable<Void> {
     return null;
   }
 
-  /**
-   * Moves a job whose payload failed to decrypt during hydration to a terminal FAILED state without
-   * retry. The entity never finished hydrating, so a lightweight claim snapshot is passed to the
-   * {@link PostExecutionHandler} composite that owns the terminal transition, ordered failure/DLQ
-   * event registration, and batch/workflow bookkeeping in one {@code REQUIRES_NEW} transaction. If
-   * that transaction fails, it rolls back as a unit and stale-RUNNING recovery can reclaim the job.
-   *
-   * <p>onFailure does not run here. AbstractJobRowMapper and Mongo DocumentMapper decrypt the job
-   * payload, parameters, and both callback payloads as one unit: findById fails as a whole, and no
-   * store read returns the callback payload alone. The claim snapshot has no callback payload. A
-   * poisoned signal payload fails later in deserializeSignalPayload, after the entity loaded, and
-   * goes through normal failure handling or handleFailureSafely, which runs onFailure.
-   */
-  private void deadLetterPoisonedJob(UUID jobId, Throwable ex) {
-    log.errorf(
-        ex,
-        "Job %s carries undecryptable payload ciphertext (poison) — moving to FAILED/DLQ without"
-            + " retry",
-        jobId);
-    JobEntity poisonedJob = poisonedJobSnapshot(jobId);
-    try {
-      if (lifecycleFacade.moveToDlqAndHandlePermanentFailure(poisonedJob, ex, claimAttempts)) {
-        workerOutcome().recordWrite();
-      } else {
-        markAttemptSuperseded();
-        log.infof("Job %s already left RUNNING while poison handling was in progress", jobId);
-      }
-    } catch (Throwable t) {
-      log.errorf(
-          t,
-          "Job %s poison finalization rolled back — stale-RUNNING recovery will retry it",
-          jobId);
-    }
-  }
-
-  private JobEntity poisonedJobSnapshot(UUID jobId) {
+  JobEntity poisonedJobSnapshot(UUID jobId) {
     JobEntity snapshot = new JobEntity();
     snapshot.setId(jobId);
     snapshot.setStatus(JobStatus.RUNNING);
@@ -913,18 +779,8 @@ public class JobTask implements Callable<Void> {
     // documents.
     int attempts = claimAttempts;
     try {
-      if (rescheduleWithoutChargingAttempt(
-              jobId,
-              sanitizeError(ex),
-              newScheduledTime,
-              attempts,
-              expectedClaimSeq(),
-              this::warnRejectedOwnerWrite,
-              () -> {},
-              () -> {})
-          == ReleaseOutcome.ACCEPTED) {
-        workerOutcome().recordWrite();
-      }
+      claimRelease(jobId, sanitizeError(ex), newScheduledTime, attempts, expectedClaimSeq())
+          .beforeBody();
     } catch (Throwable t) {
       log.errorf(
           t,
@@ -986,212 +842,14 @@ public class JobTask implements Callable<Void> {
   }
 
   /** Runs onFailure once the forced FAILED transition commits if failure handling itself fails. */
-  private void handleFailureSafely(Throwable t) {
-    if (t instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
-    if (closedParentRetry != null) {
-      closedParentRetry.reportUnresolved(t);
-      return;
-    }
-    try {
-      handleFailure(t);
-    } catch (Throwable failureHandlingError) {
-      if (failureHandlingError instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
-      if (closedParentRetry != null) {
-        closedParentRetry.reportUnresolved(failureHandlingError);
-        return;
-      }
-      if (attempt != null && attempt.isSuperseded()) {
-        saveDeferredExecutionFailure(t);
-        leaveUnconfirmedCancelToWatchdog();
-        return;
-      }
-      log.errorf(
-          failureHandlingError,
-          "Job %s failure handling itself failed, forcing FAILED status",
-          job.getId());
-      String safeError;
-      try {
-        safeError = errorSanitizer.sanitize(t);
-      } catch (Throwable sanitizerError) {
-        safeError = t.getClass().getName();
-      }
-      if (attempt != null && !attempt.holdTimeoutForWorker()) {
-        log.infof(
-            "Job %s timeout owned by the watchdog — deferring forced failure to the watchdog",
-            job.getId());
-        saveDeferredExecutionFailure(t);
-        return;
-      }
-      boolean failed = false;
-      try {
-        failed = forceFailure(safeError);
-      } catch (Throwable lastResort) {
-        saveDeferredExecutionFailure(t);
-        workerOutcome().deferFailure();
-        log.warnf("Job %s forced FAILED write is retried until it lands", job.getId());
-        if (writes != null) {
-          writes.retryOutcome(
-              "forced FAILED write for job " + job.getId(), forcedFailureFinisher(safeError, t));
-        } else {
-          log.errorf(
-              "Job %s has no outcome retry helper; leaving forced failure to orphan recovery",
-              job.getId());
-        }
-      }
-      if (failed) {
-        // The forced write ended the job, so its execution ends FAILED with the body's error.
-        saveDeferredExecutionFailure(t.getClass().getName(), safeError);
-        invokeOnFailureAfterLastResort(t);
-      }
-      leaveUnconfirmedCancelToWatchdog();
-    }
-  }
-
-  private Runnable forcedFailureFinisher(String safeError, Throwable failure) {
-    // Retries may outlive the worker, so use a copy and captured collaborators.
-    JobEntity copy = PostExecutionHandler.completionSnapshot(job, job.getStatus());
-    copy.setOnFailurePayload(job.getOnFailurePayload());
-    copy.setParams(job.getParams());
-    copy.setCallerPrincipal(job.getCallerPrincipal());
-    return forcedFailureFinisher(
-        copy,
-        claimAttempts,
-        attempt,
-        lifecycleFacade,
-        jobStore,
-        callbackInvoker,
-        safeError,
-        failure,
-        null,
-        null,
-        null);
-  }
-
-  private static Runnable forcedFailureFinisher(
-      JobEntity copy,
-      int expected,
-      Attempt control,
-      PostExecutionHandler lifecycle,
-      JobStore store,
-      LifecycleCallbackInvoker callbacks,
-      String safeError,
-      Throwable failure,
-      @Nullable Predicate<JobEntity> guardedWrite,
-      @Nullable Runnable retryMiss,
-      @Nullable Runnable afterCommitted) {
-    ForcedFailureState state = new ForcedFailureState();
-    Runnable finishMiss =
-        () -> {
-          try {
-            if (retryMiss != null) {
-              retryMiss.run();
-              return;
-            }
-            if (control != null
-                && AttemptOutcome.classifyMiss(store, copy.getId(), control.claimSeq())
-                    == Miss.CANCELED) {
-              control.finishCancelFoundByTimeout();
-            }
-          } catch (RuntimeException cancelError) {
-            if (!AttemptCompletions.isTransientStoreFailure(cancelError)) {
-              log.errorf(
-                  cancelError,
-                  "Job %s could not classify a missed failure transition; retrying",
-                  copy.getId());
-            }
-            throw cancelError;
-          }
-        };
-    return () -> {
-      if (state.finished) return;
-      if (state.missed) {
-        finishMiss.run();
-        return;
-      }
-      copy.setLastError(safeError);
-      boolean committed =
-          guardedWrite != null
-              ? guardedWrite.test(copy)
-              : lifecycle.completeFailure(copy, JobStatus.RUNNING, false, expected);
-      if (committed) {
-        state.finished = true;
-        if (afterCommitted != null) {
-          try {
-            afterCommitted.run();
-          } catch (Throwable notificationFailure) {
-            log.errorf(
-                notificationFailure,
-                "Job %s forced FAILED write committed but notification failed",
-                copy.getId());
-          }
-        }
-        if (callbacks != null) {
-          try {
-            callbacks.invokeOnFailureInJobContext(copy, failure);
-          } catch (Throwable callbackError) {
-            log.errorf(
-                callbackError,
-                "Job %s onFailure callback failed after last-resort failure handling",
-                copy.getId());
-          }
-        }
-      } else {
-        state.missed = true;
-        try {
-          if (control != null) control.markSuperseded();
-        } catch (Throwable supersedeError) {
-          log.errorf(supersedeError, "Job %s could not mark its attempt superseded", copy.getId());
-        }
-        finishMiss.run();
-      }
-    };
-  }
-
-  private static final class ForcedFailureState {
-    private boolean finished;
-    private boolean missed;
-  }
-
-  private boolean forceFailure(String safeError) {
-    job.setLastError(safeError);
-    if (lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
-      workerOutcome().recordWrite();
-      job.setStatus(JobStatus.FAILED);
-      return true;
-    } else {
-      markAttemptSuperseded();
-      // A cancel that was already handled is not counted again.
-      if (!workerOutcome().cancelHandled() && jobWasCanceled())
-        handleCanceledDuringExecution(cancelStart());
-      if (!workerOutcome().cancelHandled()) {
-        saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-      }
-    }
-    return false;
-  }
-
-  private void invokeOnFailureAfterLastResort(Throwable t) {
-    if (callbackInvoker == null) {
-      return;
-    }
-    try {
-      if (JobContext.currentOrNull() != null) {
-        callbackInvoker.invokeOnFailure(job, t);
-      } else {
-        callbackInvoker.invokeOnFailureInJobContext(job, t);
-      }
-    } catch (Throwable callbackError) {
-      log.errorf(
-          callbackError,
-          "Job %s onFailure callback failed after last-resort failure handling",
-          job.getId());
-    }
+  void handleFailureSafely(Throwable t) {
+    failures().bodyThrewSafely(t);
   }
 
   // Retry transient store conflicts for permit acquisition and no-charge reschedules.
   static final int TRANSIENT_STORE_TRIES = 3;
-  private static final int TRANSIENT_BACKOFF_MIN_MS = 20;
-  private static final int TRANSIENT_BACKOFF_MAX_MS = 100;
+  static final int TRANSIENT_BACKOFF_MIN_MS = 20;
+  static final int TRANSIENT_BACKOFF_MAX_MS = 100;
 
   private AcquireResult acquireResourcePermit(String resourceName, long claimSeq) {
     return retryTransientStoreOperation(
@@ -1226,15 +884,15 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  private enum ReleaseOutcome {
-    /** The write landed on the worker. */
-    ACCEPTED,
-    /** The fenced write was rejected and the worker ran onRejected. */
-    REJECTED,
-    /** The drainer owns the write and will run exactly one completion callback. */
-    HANDED_OFF,
-    /** No write remains after revocation or interruption of the fallback loop. */
-    NOT_WRITTEN
+  private AttemptRelease claimRelease(
+      UUID jobId, String reason, Instant scheduledTime, int attempts, long claimSeq) {
+    return workerOutcome()
+        .release(
+            this,
+            attempt,
+            jobStore,
+            writes,
+            new AttemptRelease.Request(jobId, reason, scheduledTime, attempts, claimSeq));
   }
 
   private ReleaseOutcome rescheduleWithoutChargingAttempt(
@@ -1246,107 +904,29 @@ public class JobTask implements Callable<Void> {
       Runnable onRejected,
       Runnable afterAccepted,
       Runnable afterDropped) {
-    Supplier<Boolean> write =
-        () -> jobStore.releaseClaim(jobId, reason, scheduledTime, attempts, claimSeq);
-    boolean accepted;
-    try {
-      recordInterrupt(Thread.interrupted());
-      for (int retry = 1; ; retry++) {
-        if (retry > 1 && claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-        try {
-          accepted = write.get();
-          break;
-        } catch (RuntimeException failure) {
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-          if (retry == TRANSIENT_STORE_TRIES) throw failure;
-          try {
-            retrySleeper.sleep(
-                ThreadLocalRandom.current()
-                    .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
-          } catch (InterruptedException interrupted) {
-            workerInterrupted = true;
-            throw failure;
-          }
-        }
-      }
-    } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-      String businessKey =
-          job != null ? job.getBusinessKey() : claim != null ? claim.businessKey() : null;
-      Runnable afterRejected =
-          () -> {
-            // Runs on the drainer thread after the hand-off. The worker ends the attempt right
-            // after it and no longer changes the fields read here.
-            try {
-              onRejected.run();
-            } finally {
-              if (businessKey != null) {
-                holdReleases.release(jobId, claimSeq);
-              }
-            }
-          };
-      if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-      if (writes != null
-          && writes.handOffClaim(
-              jobId,
-              claimSeq,
-              reason,
-              scheduledTime,
-              attempts,
-              () -> attempt != null && attempt.isRevoked(),
-              afterAccepted,
-              afterRejected,
-              afterDropped)) return ReleaseOutcome.HANDED_OFF;
-      while (true) {
-        recordInterrupt(Thread.interrupted());
-        if (workerInterrupted) {
-          log.errorf(
-              "Job %s stays RUNNING for shutdown reset or orphan recovery after interruption",
-              jobId);
-          return ReleaseOutcome.NOT_WRITTEN;
-        }
-        if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-        try {
-          retrySleeper.sleep(5000);
-        } catch (InterruptedException interrupted) {
-          workerInterrupted = true;
-          continue;
-        }
-        recordInterrupt(Thread.interrupted());
-        if (workerInterrupted) continue;
-        if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-        try {
-          accepted = write.get();
-        } catch (RuntimeException retryFailure) {
-          if (!AttemptCompletions.isTransientStoreFailure(retryFailure)) throw retryFailure;
-          if (claimRescheduleRevoked(jobId)) return ReleaseOutcome.NOT_WRITTEN;
-          if (writes != null
-              && writes.handOffClaim(
-                  jobId,
-                  claimSeq,
-                  reason,
-                  scheduledTime,
-                  attempts,
-                  () -> attempt != null && attempt.isRevoked(),
-                  afterAccepted,
-                  afterRejected,
-                  afterDropped)) return ReleaseOutcome.HANDED_OFF;
-          continue;
-        }
-        if (!accepted) onRejected.run();
-        return accepted ? ReleaseOutcome.ACCEPTED : ReleaseOutcome.REJECTED;
-      }
-    }
-    if (!accepted) onRejected.run();
-    return accepted ? ReleaseOutcome.ACCEPTED : ReleaseOutcome.REJECTED;
+    return claimRelease(jobId, reason, scheduledTime, attempts, claimSeq)
+        .apply(onRejected, afterAccepted, afterDropped);
   }
 
-  private boolean claimRescheduleRevoked(UUID jobId) {
-    if (attempt != null && attempt.isRevoked()) {
-      log.infof("Job %s claim reschedule belongs to the timeout watchdog", jobId);
-      return true;
-    }
-    return false;
+  Runnable releaseHeldKeyOnRejection(UUID jobId, long claimSeq, Runnable onRejected) {
+    String businessKey =
+        job != null ? job.getBusinessKey() : claim != null ? claim.businessKey() : null;
+    return () -> {
+      try {
+        onRejected.run();
+      } finally {
+        if (businessKey != null) holdReleases.release(jobId, claimSeq);
+      }
+    };
+  }
+
+  void sleepForRelease(long delayMs) throws InterruptedException {
+    retrySleeper.sleep(delayMs);
+  }
+
+  boolean interruptedDuringRelease() {
+    recordInterrupt(Thread.interrupted());
+    return workerInterrupted;
   }
 
   private boolean tryAcquireResourcePermit() {
@@ -1373,18 +953,13 @@ public class JobTask implements Callable<Void> {
           throw e;
         }
         int retryDelay = permitRetryDelay(resourceName);
-        if (rescheduleWithoutChargingAttempt(
+        claimRelease(
                 job.getId(),
                 "Permit check failed transiently for resource: " + resourceName,
                 effective().instant().plusMillis(retryDelay),
                 claimAttempts,
-                claimSeq,
-                this::warnRejectedOwnerWrite,
-                () -> {},
-                () -> {})
-            == ReleaseOutcome.ACCEPTED) {
-          workerOutcome().recordWrite();
-        }
+                claimSeq)
+            .beforeBody();
         log.warnf(
             e,
             "Permit check failed transiently for job %s, resource '%s'",
@@ -1408,19 +983,13 @@ public class JobTask implements Callable<Void> {
       // The reschedule is claim-fenced. After a real supersede the store rejects it. If the store
       // misjudged a live claim, it succeeds and the job is not left RUNNING with no worker.
       int retryDelay = permitRetryDelay(resourceName);
-      if (rescheduleWithoutChargingAttempt(
+      if (!claimRelease(
               job.getId(),
               "Waiting for resource: " + resourceName,
               effective().instant().plusMillis(retryDelay),
               claimAttempts,
-              claimSeq,
-              this::warnRejectedOwnerWrite,
-              () -> {},
-              () -> {})
-          != ReleaseOutcome.ACCEPTED) {
-        return false;
-      }
-      workerOutcome().recordWrite();
+              claimSeq)
+          .beforeBody()) return false;
 
       log.warnf(
           "Store reported job %s claim %s superseded but its reschedule succeeded",
@@ -1428,7 +997,7 @@ public class JobTask implements Callable<Void> {
       return false;
     } catch (IllegalArgumentException e) {
       log.errorf(e, "Job %s references unconfigured resource: %s", job.getId(), resourceName);
-      handleFailure(e);
+      failures().bodyThrew(e);
       return false;
     }
   }
@@ -1479,56 +1048,22 @@ public class JobTask implements Callable<Void> {
       observabilityFacade.saveExecution(currentExecution);
     }
 
-    if (rescheduleWithoutChargingAttempt(
+    claimRelease(
             jobEntity.getId(),
             "Circuit breaker OPEN for service: " + serviceName,
             newScheduledTime,
             claimAttempts,
-            expectedClaimSeq(),
-            () -> {
-              if (jobWasCanceled()) {
-                markAttemptSuperseded();
-                handleCanceledDuringExecution(cancelStart());
-              } else {
-                warnRejectedOwnerWrite();
-              }
-            },
-            () -> {},
-            () -> {})
-        == ReleaseOutcome.ACCEPTED) {
-      workerOutcome().recordWrite();
-    }
+            expectedClaimSeq())
+        .forOpenCircuit();
   }
 
-  private boolean wasJobCanceledDuringExecution() {
+  boolean wasJobCanceledDuringExecution() {
     JobStatus freshStatus = jobStore.getJobStatus(job.getId());
     if (freshStatus == null) {
       log.infof("Job %s no longer exists during execution", job.getId());
       return false;
     }
-    return canceledUnderThisClaim(freshStatus);
-  }
-
-  /** True when the job is CANCELED by a cancel that ended this attempt's claim. */
-  private boolean canceledUnderThisClaim(JobStatus freshStatus) {
-    return freshStatus == JobStatus.CANCELED
-        && AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq()) == Miss.CANCELED;
-  }
-
-  private boolean wasJobCanceledAfterExecution() {
-    try {
-      return wasJobCanceledDuringExecution();
-    } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-      // The payload already succeeded. Let bounded success finalization retry the unavailable
-      // store instead of turning this read failure into a second business execution. Its atomic
-      // RUNNING-to-SUCCEEDED transition still protects a concurrent cancellation or deletion.
-      log.warnf(
-          failure,
-          "Job %s cancellation check unavailable; deferring to success finalization",
-          job.getId());
-      return false;
-    }
+    return cancellation().canceledUnderClaim(job.getId(), freshStatus);
   }
 
   /**
@@ -1536,14 +1071,12 @@ public class JobTask implements Callable<Void> {
    * child still counts toward the batch's failed items. The cancel path already handled the chain
    * and the batch.
    */
-  private void handleCanceledDuringExecution(Instant start) {
-    workerOutcome().recordCancel();
-    if (attempt != null && !attempt.claimCancelFinish()) return;
-    recordCanceledAttempt(start);
+  void handleCanceledDuringExecution(Instant start) {
+    cancellation().confirmed(start);
   }
 
   /** Ends this attempt's execution CANCELED and records the cancellation. */
-  private void recordCanceledAttempt(Instant start) {
+  void recordCanceledAttempt(Instant start) {
     log.infof("Job %s was canceled during execution - result discarded", job.getId());
 
     Instant endTime = effective().instant();
@@ -1571,7 +1104,7 @@ public class JobTask implements Callable<Void> {
    * its own. An attempt that wrote its own outcome, such as a retry, was not the one canceled.
    */
   private void recordCancelFoundByTimeout() {
-    if (job != null && !workerOutcome().outcomeWritten()) recordCanceledAttempt(cancelStart());
+    if (job != null) cancellation().foundByWatchdog();
   }
 
   /** Releases the business-key hold of the claim this attempt runs under. */
@@ -1600,38 +1133,24 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  /**
-   * The job is already CANCELED. Retry its history once inline and retain a transient failure for
-   * the history drain.
-   */
   private void saveCanceledExecution() {
-    try {
-      observabilityFacade.saveExecution(currentExecution);
-    } catch (RuntimeException failure) {
-      log.warnf(failure, "Job %s could not save its canceled execution; retrying", job.getId());
-      try {
-        observabilityFacade.saveExecution(currentExecution);
-      } catch (RuntimeException retryFailure) {
-        if (writes != null && AttemptCompletions.isTransientStoreFailure(retryFailure)) {
-          writes.retryHistory(
-              job.getId(), currentExecution, observabilityFacade, executionFinishLock);
-          return;
-        }
-        log.errorf(
-            retryFailure,
-            "Job %s could not save its canceled execution; its history keeps the earlier status",
-            job.getId());
-      }
-    }
+    AttemptCancellation.saveHistory(
+        job.getId(),
+        () -> observabilityFacade.saveExecution(currentExecution),
+        writes == null
+            ? null
+            : () ->
+                writes.retryHistory(
+                    job.getId(), currentExecution, observabilityFacade, executionFinishLock));
   }
 
-  private Instant cancelStart() {
+  Instant cancelStart() {
     return executionStart != null
         ? executionStart
         : attempt != null ? attempt.executionStartTime() : effective().instant();
   }
 
-  private boolean jobWasCanceled() {
+  boolean jobWasCanceled() {
     if (Thread.currentThread().isInterrupted()) return false;
     try {
       return AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq())
@@ -1647,710 +1166,145 @@ public class JobTask implements Callable<Void> {
    * including on the exits before the body runs.
    */
   private void releaseHoldIfAttemptEnded(UUID jobId, @Nullable String businessKey) {
-    // A cancel left to this worker is finished when the worker ends, and that releases the hold.
-    if (attempt != null && attempt.isCancelLeftToWorker()) return;
-    if (businessKey != null
-        && (workerOutcome().cancelHandled() || (attempt != null && attempt.isSuperseded()))) {
-      releaseHeldBusinessKey(jobId, businessKey, expectedClaimSeq());
-    }
+    cancellation().releaseEndedHold(jobId, businessKey);
   }
 
-  private void releaseHeldBusinessKey(UUID jobId, @Nullable String businessKey, Long claimSeq) {
+  void releaseHeldBusinessKey(UUID jobId, @Nullable String businessKey, Long claimSeq) {
     if (businessKey == null || claimSeq == null) return;
     holdReleases.release(jobId, claimSeq);
   }
 
-  private void handleFailure(Throwable ex) {
-    FailureSource source =
-        AttemptOutcome.classifyFailure(attempt, timeoutHandler != null, ex, this::jobWasCanceled);
-    if (source == FailureSource.USER_CANCEL) {
-      handleCanceledDuringExecution(cancelStart());
-      return;
-    }
-    // Watchdog ownership is claimed before the interrupt marker is published. A superseded
-    // worker must defer every failure, including checkpoint exceptions, throughout that window
-    // and after the marker is removed. The owner flushes checkpoints before changing the outcome.
-    if (source == FailureSource.SUPERSEDED) {
-      log.infof("Job %s attempt superseded — deferring failure to its owner", job.getId());
-      saveDeferredExecutionFailure(
-          isWatchdogOwnedInterrupt(ex)
-              ? JobTimeoutHandler.hardTimeoutException(attempt.timeoutSeconds())
-              : ex);
-      return;
-    }
-    boolean cooperativeStop = source == FailureSource.COOPERATIVE_TIMEOUT;
-    if (!cooperativeStop) {
-      log.errorf(
-          ex, "Job %s failed with %s: %s", job.getId(), ex.getClass().getName(), ex.getMessage());
-    }
-
-    // The hard-timeout watchdog interrupted this worker and already owns the retry/finalize for the
-    // timeout (including the attempt increment). Defer to it so a single timeout does not burn two
-    // attempts. A non-watchdog interrupt is not marked and falls through to count as normal.
-    if (isWatchdogOwnedInterrupt(ex)) {
-      log.infof(
-          "Job %s interrupted by hard-timeout watchdog — deferring retry to the watchdog",
-          job.getId());
-      logIfTimeout(ex);
-      saveDeferredExecutionFailure(
-          attempt == null ? ex : JobTimeoutHandler.hardTimeoutException(attempt.timeoutSeconds()));
-      return;
-    }
-
-    String sanitized = sanitizeError(ex);
-
-    // The job stopped itself after a cancellation request. Whoever claims the attempt first (this
-    // worker or the hard-timeout watchdog) runs the transition. On worker failure, hand it back
-    // to the watchdog, or retry here if the watchdog already passed while the worker owned it.
-    // Both paths retain the baseline so a committed increment is not repeated on a re-run.
-    if (cooperativeStop) {
-      if (attempt.claimTimeoutForWorker()) {
-        flushStateQuietly();
-        if (jobWasCanceled()) {
-          handleCanceledDuringExecution(cancelStart());
-          return;
-        }
-        log.infof("Job %s stopped cooperatively after cancellation was requested", job.getId());
-        boolean executionSaved = false;
-        try {
-          if (currentExecution != null) {
-            currentExecution.markFailed(ex.getClass().getName(), sanitized);
-            observabilityFacade.saveExecution(currentExecution);
-          }
-          executionSaved = true;
-          timeoutHandler.processCooperativeTimeout(attempt);
-        } catch (RuntimeException failure) {
-          log.warnf(
-              failure,
-              "Job %s cooperative timeout handling failed; handing the timeout back to the"
-                  + " watchdog",
-              job.getId());
-          if (attempt.handBackTimeoutToWatchdog()) {
-            return;
-          }
-          Runnable finish =
-              attempt.cooperativeTimeoutFinisher(
-                  timeoutHandler, observabilityFacade, executionSaved ? null : currentExecution);
-          if (writes != null) {
-            writes.retryOutcome("cooperative timeout for job " + job.getId(), finish);
-          } else {
-            try {
-              finish.run();
-            } catch (RuntimeException retryFailure) {
-              log.errorf(
-                  retryFailure,
-                  "Job %s cooperative timeout handling failed without a retry scheduler",
-                  job.getId());
-            }
-          }
-        }
-        // A cancel that committed after the check above made the timeout transition miss.
-        Miss miss = attempt.outcome().retryMiss();
-        if (attempt.isSuperseded()
-            && (miss == Miss.CANCELED || (miss == null && jobWasCanceled()))) {
-          handleCanceledDuringExecution(cancelStart());
-        }
-      } else {
-        log.infof(
-            "Job %s stopped after the hard-timeout watchdog claimed it — deferring to the watchdog",
-            job.getId());
-        saveDeferredExecutionFailure(ex);
-      }
-      return;
-    }
-
-    // The worker takes the timeout before it charges or decides this attempt, so the watchdog
-    // cannot decide it as well. A watchdog that claimed the timeout first owns the outcome.
-    if (attempt != null && !attempt.holdTimeoutForWorker()) {
-      log.infof(
-          "Job %s timeout claimed by the watchdog first — deferring failure to the watchdog",
-          job.getId());
-      saveDeferredExecutionFailure(ex);
-      return;
-    }
-
-    handleHeldFailure(ex, sanitized);
-    leaveUnconfirmedCancelToWatchdog();
+  private AttemptAdmission admission() {
+    return workerOutcome().admission(this, jobStore, lifecycleFacade);
   }
 
-  /**
-   * After a held failure that wrote no outcome and confirmed no cancel, for example a missed write
-   * whose cancel read failed, hands the timeout back so the watchdog checks for that cancel at the
-   * deadline. Its writes are fenced on this claim, so it cannot decide the attempt again. If the
-   * watchdog already passed, it will not check, so the worker reads the status once more itself.
-   */
-  private void leaveUnconfirmedCancelToWatchdog() {
-    if (attempt == null
-        || !workerOutcome().canHandBackTimeout()
-        || !attempt.holdTimeoutForWorker()) {
-      return;
-    }
-    if (attempt.handBackTimeoutToWatchdog()) return;
-    // The read runs with the interrupt cleared, as the watchdog's own cancel check does.
-    boolean interrupted = Thread.interrupted();
-    try {
-      if (AttemptOutcome.classifyMiss(jobStore, attempt.jobId(), attempt.claimSeq())
-          == Miss.CANCELED) {
-        handleCanceledDuringExecution(cancelStart());
-      }
-    } catch (RuntimeException e) {
-      log.warnf(
-          e, "Job %s could not check for a cancel that beat its failure write", attempt.jobId());
-    } finally {
-      if (interrupted) Thread.currentThread().interrupt();
+  int claimAttempts() {
+    return claimAttempts;
+  }
+
+  void saveUnboundExecution(IllegalStateException unbound) {
+    if (currentExecution != null) {
+      currentExecution.markFailed(unbound.getClass().getName(), sanitizeError(unbound));
+      observabilityFacade.saveExecution(currentExecution);
     }
   }
 
-  /** Retains an accepted retry across transient parent, delay and store failures. */
-  private void handleHeldFailure(Throwable ex, String sanitized) {
-    flushStateQuietly();
-
-    // Non-retryable: skip retry count increment
-    if (validationFacade.shouldNotRetry(ex)) {
-      // The stored count is not incremented, but observers get the 1-based attempt that failed.
-      int failedAttempt = job.getAttempts() + 1;
-      logIfTimeout(ex);
-      handleNonRetryableFailure(ex, job.getAttempts(), sanitized);
-      // A cancel that won the failure write counts as a cancellation only.
-      if (!workerOutcome().cancelHandled()) {
-        observabilityFacade.recordJobFailure(job, ex, failedAttempt);
-        currentScope.failure(ex.getClass().getName(), sanitized, failedAttempt);
-      }
-      return;
-    }
-
-    // The terminal write or the retry write applies this charge under the original count fence.
-    int failedAttempt = Math.addExact(claimAttempts, 1);
-    job.setAttempts(failedAttempt);
-    logIfTimeout(ex);
-    if (!AttemptRetryRule.allows(retryPolicy, job.getMaxRetries(), failedAttempt, ex)) {
-      moveToDlq(ex, failedAttempt, sanitized);
-      if (!workerOutcome().cancelHandled()) recordWorkerFailure(ex, failedAttempt, sanitized);
-      return;
-    }
-
-    WorkerRetry retry = new WorkerRetry(ex, sanitized, failedAttempt);
-    ClaimRetryResult result;
-    try {
-      result = retry.write();
-    } catch (RuntimeException failure) {
-      retry.defer(failure);
-      return;
-    }
-    switch (result.disposition()) {
-      case CANCELED_UNDER_CLAIM -> {
-        workerOutcome().recordRetryMiss(Miss.CANCELED);
-        markAttemptSuperseded();
-        handleCanceledDuringExecution(cancelStart());
-      }
-      case SUPERSEDED -> {
-        workerOutcome().recordRetryMiss(Miss.SUPERSEDED);
-        warnRejectedOwnerWrite();
-      }
-      case PARENT_CLOSED -> {
-        retry.useClosedParent(result);
-        job.setJobType(JobExecutionType.BATCH_CHILD);
-        job.setDependsOn(result.parentId());
-        boolean committed;
-        try {
-          committed = completeWorkerFailure(ex, failedAttempt, sanitized, retry);
-        } catch (RuntimeException failure) {
-          retry.prepareTerminal(true);
-          retry.replanIfAssociationChanged(failure);
-          retry.finishOrDefer();
-          return;
-        }
-        if (committed) {
-          log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), failedAttempt);
-        }
-        if (!workerOutcome().cancelHandled()) recordWorkerFailure(ex, failedAttempt, sanitized);
-      }
-      case SCHEDULED -> {
-        retry.markScheduled(job);
-        observabilityFacade.publishEvent(retry.event(job));
-        scheduleReadyJobsUpdate(retry.backoff);
-        log.warnf(
-            "Job %s retrying in %s ms (attempt %s/%s) due to: %s: %s",
-            job.getId(),
-            retry.backoff,
-            failedAttempt,
-            job.getMaxRetries(),
-            ex.getClass().getName(),
-            ex.getMessage());
-        recordWorkerFailure(ex, failedAttempt, sanitized);
-      }
-    }
+  private AttemptCancellation cancellation() {
+    return workerOutcome().cancellation(this, attempt, jobStore);
   }
 
-  private void recordWorkerFailure(Throwable failure, int attemptNumber, String sanitized) {
-    observabilityFacade.recordJobFailure(job, failure, attemptNumber);
-    currentScope.failure(failure.getClass().getName(), sanitized, attemptNumber);
+  private AttemptSuccess successes() {
+    return workerOutcome().workerSuccess(this, job, attempt, jobStore, successFinalizer);
   }
 
-  private static void logClosedRetryParent(JobEntity job, @Nullable JobStatus parentStatus) {
-    log.infof(
-        "Job %s not retried: batch %s is closed (parent %s)",
-        job.getId(),
-        job.getDependsOn(),
-        new BatchRetryGuard.ParentState(true, parentStatus).description());
+  AttemptFailure failures() {
+    return workerOutcome()
+        .workerFailure(
+            owner ->
+                new AttemptFailure(
+                    owner,
+                    attempt,
+                    job,
+                    claimAttempts,
+                    expectedClaimSeq(),
+                    claim == null ? job.getBusinessKey() : claim.businessKey(),
+                    new AttemptFailure.Services(
+                        jobStore,
+                        lifecycleFacade,
+                        validationFacade,
+                        retryPolicy,
+                        writes,
+                        observabilityFacade,
+                        callbackInvoker,
+                        holdReleases,
+                        clock,
+                        nodeIdProvider,
+                        errorSanitizer,
+                        timeoutHandler),
+                    new FailureEffects()));
   }
 
-  /** Retains the retry decision across a lost acknowledgement, including after the body exits. */
-  private final class WorkerRetry {
-    private final Throwable failure;
-    private final String error;
-    private final int attemptNumber;
-    private final long claimSeq = expectedClaimSeq();
-    private final int baseline = claimAttempts;
-    private final Thread worker = Thread.currentThread();
-    private final JobEntity snapshot =
-        PostExecutionHandler.completionSnapshot(job, job.getStatus());
-    private final String businessKey =
-        claim != null ? claim.businessKey() : snapshot.getBusinessKey();
-    private Instant timestamp;
-    private long backoff;
-    private Instant scheduledTime;
-    private FailedExecution history;
-    private Runnable terminal;
-    private volatile boolean confirmedFailure;
-    // Only the originating worker transfers a fatal guarded write to the drain.
-    private @Nullable Error guardedWriteError;
-    private boolean fatalRecoveryOffered;
-    private PostExecutionHandler.GuardedFailureProof pendingProof;
-    private volatile boolean guardedCommitConfirmed;
-
-    WorkerRetry(Throwable failure, String error, int attemptNumber) {
-      this.failure = failure;
-      this.error = error;
-      this.attemptNumber = attemptNumber;
-      snapshot.setOnFailurePayload(job.getOnFailurePayload());
-      snapshot.setParams(job.getParams());
-      snapshot.setCallerPrincipal(job.getCallerPrincipal());
-      snapshot.setMaxRetries(job.getMaxRetries());
-      snapshot.setBackoffPolicy(job.getBackoffPolicy());
-      snapshot.setBackoffParamMs(job.getBackoffParamMs());
+  private final class FailureEffects implements AttemptFailure.Effects {
+    @Override
+    public boolean workerInterrupted() {
+      return workerInterrupted || Thread.currentThread().isInterrupted();
     }
 
-    ClaimRetryResult write() {
-      if (scheduledTime == null) {
-        // Preserve the policy's ordering: an already closed batch never asks for a delay.
-        BatchRetryGuard.ParentState parent = BatchRetryGuard.check(jobStore, snapshot);
-        if (parent.closed()) {
-          return ClaimRetryResult.parentClosed(snapshot.getDependsOn(), parent.status());
-        }
-        try {
-          backoff =
-              AttemptRetryRule.delayMillis(
-                  retryPolicy,
-                  snapshot.getBackoffPolicy(),
-                  snapshot.getBackoffParamMs(),
-                  attemptNumber);
-        } catch (VirtualMachineError | ThreadDeath fatal) {
-          fatalRetryDelay = fatal;
-          throw fatal;
-        } catch (RuntimeException | Error invalid) {
-          throw delayFailure(invalid);
-        }
-        captureTimestamp();
-        try {
-          scheduledTime = timestamp.plusMillis(backoff);
-        } catch (DateTimeException | ArithmeticException invalid) {
-          throw delayFailure(invalid);
-        }
+    @Override
+    public void waitForGuardedRecovery() throws InterruptedException {
+      try {
+        retrySleeper.sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
+      } catch (InterruptedException interrupted) {
+        workerInterrupted = true;
+        Thread.currentThread().interrupt();
+        throw interrupted;
       }
-      prepareHistory();
-      FailedExecution atomicHistory = jobStore instanceof JobAuditStore ? history : null;
-      ClaimRetry request =
-          new ClaimRetry(
-              snapshot.getId(), claimSeq, baseline, false, error, scheduledTime, atomicHistory);
-      ClaimRetryResult result = lifecycleFacade.retryClaim(jobStore, request);
-      if (result.disposition() == RetryDisposition.SCHEDULED && atomicHistory != null) {
-        executionFinishLock.lock();
-        try {
-          if (currentExecution.getStatus() == ExecutionStatus.RUNNING)
-            currentExecution.markFailed(
-                atomicHistory.errorClass(), atomicHistory.errorMessage(), atomicHistory.endedAt());
-        } finally {
-          executionFinishLock.unlock();
-        }
-      } else if (result.disposition() == RetryDisposition.SUPERSEDED
-          || result.disposition() == RetryDisposition.SCHEDULED) {
-        saveFailedHistory();
-      }
-      return result;
     }
 
-    private void prepareHistory() {
+    @Override
+    public JobExecutionEntity execution() {
+      return currentExecution;
+    }
+
+    @Override
+    public void flushState() {
+      flushStateQuietly();
+    }
+
+    @Override
+    public void saveTerminalHistory(String errorClass, String error) {
+      if (currentExecution != null) {
+        currentExecution.markFailed(errorClass, error);
+        observabilityFacade.saveExecution(currentExecution);
+      }
+    }
+
+    @Override
+    public void saveDeferredHistory(String errorClass, String error, @Nullable Instant endedAt) {
+      saveDeferredExecutionFailure(errorClass, error, endedAt);
+    }
+
+    @Override
+    public @Nullable FailedExecution failedHistory(String errorClass, String error) {
       executionFinishLock.lock();
       try {
-        if (history == null
-            && currentExecution != null
-            && currentExecution.getId() != null
-            && currentExecution.getStatus() == ExecutionStatus.RUNNING) {
-          history =
-              new FailedExecution(
-                  currentExecution.getId(),
-                  currentExecution.getJobId(),
-                  currentExecution.getAttempt(),
-                  currentExecution.getNodeId(),
-                  currentExecution.getStartedAt(),
-                  Instant.now(),
-                  failure.getClass().getName(),
-                  error);
-        }
+        if (currentExecution == null
+            || currentExecution.getId() == null
+            || currentExecution.getStatus() != ExecutionStatus.RUNNING) return null;
+        return new FailedExecution(
+            currentExecution.getId(),
+            currentExecution.getJobId(),
+            currentExecution.getAttempt(),
+            currentExecution.getNodeId(),
+            currentExecution.getStartedAt(),
+            Instant.now(),
+            errorClass,
+            error);
       } finally {
         executionFinishLock.unlock();
       }
     }
 
-    private void saveFailedHistory() {
-      saveDeferredExecutionFailure(
-          failure.getClass().getName(), error, history == null ? null : history.endedAt());
-    }
-
-    void defer(RuntimeException writeFailure) {
-      if (!AttemptCompletions.isTransientStoreFailure(writeFailure) || writes == null)
-        throw writeFailure;
-      finishOrDefer();
-    }
-
-    private void finishOrDefer() {
-      captureTimestamp();
-      workerOutcome().deferRetry();
-      prepareHistory();
-      if (writes != null) {
-        String what = "failure transition for job " + job.getId();
-        var result =
-            writes.retryOutcome(what, this::finishDeferred, () -> closedParentRetry == this);
-        if (result == ReleaseRetries.Result.LIVE_REFUSED && closedParentRetry == this)
-          recoverRefusedGuardedWrite(what, null);
-      } else {
-        // With no drain, try the guarded write once and replan once if it rejects the association.
-        try {
-          finishDeferred();
-        } catch (RuntimeException failure) {
-          if (!replanIfAssociationChanged(failure)) throw failure;
-          finishDeferred();
-        }
-      }
-      if (confirmedFailure)
-        currentScope.failure(failure.getClass().getName(), error, attemptNumber);
-    }
-
-    private boolean completeGuardedFailure(JobEntity target) {
-      if (guardedCommitConfirmed) return true;
-      var proof = new PostExecutionHandler.GuardedFailureProof();
+    @Override
+    public void acknowledgeFailedHistory(FailedExecution history) {
+      executionFinishLock.lock();
       try {
-        return proof.capture(
-            target,
-            () ->
-                lifecycleFacade.completeFailure(target, JobStatus.RUNNING, false, baseline, true));
-      } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
-        if (proof.hasCandidate()) pendingProof = proof;
-        throw unknown;
-      } catch (Error fatal) {
-        pendingProof = proof;
-        if (Thread.currentThread() != worker
-            && proof.hasCandidate()
-            && !(fatal instanceof VirtualMachineError)
-            && !(fatal instanceof ThreadDeath)) {
-          // The release executor already owns this write. Retain its reservation for confirmation.
-          throw new RatchetTransientStoreException(
-              "Guarded failure acknowledgement is unknown for " + snapshot.getId(), fatal);
-        }
-        if (Thread.currentThread() == worker && !fatalRecoveryOffered) guardedWriteError = fatal;
-        throw fatal;
+        if (currentExecution.getStatus() == ExecutionStatus.RUNNING)
+          currentExecution.markFailed(
+              history.errorClass(), history.errorMessage(), history.endedAt());
+      } finally {
+        executionFinishLock.unlock();
       }
     }
 
-    private void reportUnresolved(Throwable failure) {
-      if (failure instanceof Error fatal) {
-        if (guardedWriteError == fatal && !fatalRecoveryOffered) handOffFatalWrite(fatal);
-        throw fatal;
-      }
-      log.errorf(failure, "Job %s could not finish its guarded retry transition", snapshot.getId());
+    @Override
+    public void recordCancellation() {
+      recordCanceledAttempt(cancelStart());
     }
 
-    private void handOffFatalWrite(Error fatal) {
-      // The original inline reservation has unwound. A new delayed entry owns the guarded write;
-      // an Error from that entry must not create a chain of replacement reservations.
-      fatalRecoveryOffered = true;
-      guardedWriteError = null;
-      try {
-        captureTimestamp();
-        prepareHistory();
-      } catch (Throwable preparationFailure) {
-        if (preparationFailure != fatal) fatal.addSuppressed(preparationFailure);
-      }
-      try {
-        if (terminal == null) prepareTerminal(true);
-        workerOutcome().deferRetry();
-        if (writes == null) {
-          if (pendingProof != null && pendingProof.confirm()) {
-            guardedCommitConfirmed = true;
-            pendingProof = null;
-            runTerminal();
-          } else {
-            log.errorf(
-                "Job %s has no scheduler for its guarded failure recovery", snapshot.getId());
-          }
-          return;
-        }
-        String what = "guarded failure transition for job " + snapshot.getId();
-        if (writes.deferGuardedOutcome(what, this::finishDeferred)
-            == ReleaseRetries.Result.LIVE_REFUSED) recoverRefusedGuardedWrite(what, fatal);
-      } catch (Throwable handoffFailure) {
-        if (handoffFailure != fatal) fatal.addSuppressed(handoffFailure);
-      }
-    }
-
-    private void recoverRefusedGuardedWrite(String what, @Nullable Error original) {
-      do {
-        // No executor accepted the reservation. This worker still owns the fenced recovery.
-        if (original instanceof VirtualMachineError || original instanceof ThreadDeath) {
-          log.errorf(original, "Could not schedule %s during VM or thread termination", what);
-          return;
-        }
-        if (workerInterrupted || Thread.currentThread().isInterrupted()) {
-          log.warnf("Interrupted while retaining %s after scheduler refusal", what);
-          return;
-        }
-        try {
-          retrySleeper.sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
-        } catch (InterruptedException interrupted) {
-          workerInterrupted = true;
-          Thread.currentThread().interrupt();
-          if (original != null) original.addSuppressed(interrupted);
-          return;
-        }
-        if (workerInterrupted || Thread.currentThread().isInterrupted()) return;
-        try {
-          finishDeferred();
-          return;
-        } catch (VirtualMachineError | ThreadDeath fatal) {
-          throw fatal;
-        } catch (RuntimeException | Error unresolved) {
-          if (original == null && unresolved instanceof Error fatal) throw fatal;
-          // No new owner yet. Try the drain again before another worker-side attempt.
-          log.warnf(unresolved, "Could not finish %s after scheduler refusal", what);
-        }
-      } while (writes.deferGuardedOutcome(what, this::finishDeferred)
-          == ReleaseRetries.Result.LIVE_REFUSED);
-    }
-
-    private RuntimeException delayFailure(Throwable invalid) {
-      if (closedParentRetry == this && !AttemptCompletions.isTransientStoreFailure(invalid))
-        return new InvalidGuardedDelay(invalid);
-      if (invalid instanceof RuntimeException runtime) return runtime;
-      return new IllegalStateException("Retry delay policy failed", invalid);
-    }
-
-    private void useClosedParent(ClaimRetryResult result) {
-      closedParentRetry = this;
-      snapshot.setJobType(JobExecutionType.BATCH_CHILD);
-      snapshot.setDependsOn(result.parentId());
-      logClosedRetryParent(snapshot, result.parentStatus());
-    }
-
-    private boolean replanIfAssociationChanged(RuntimeException failure) {
-      for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-        if (cause instanceof BatchAssociationChanged changed) {
-          snapshot.setDependsOn(changed.actualBatchId());
-          terminal = null;
-          return true;
-        }
-      }
-      return false;
-    }
-
-    private void captureTimestamp() {
-      if (timestamp == null) timestamp = effective().instant();
-    }
-
-    void markScheduled(JobEntity target) {
-      workerOutcome().recordWrite();
-      target.setStatus(JobStatus.PENDING);
-      target.setAttempts(attemptNumber);
-      target.setScheduledTime(scheduledTime);
-      target.setLastError(error);
-    }
-
-    JobRetryingEvent event(JobEntity target) {
-      return new JobRetryingEvent(
-          target.getId(),
-          target.getBusinessKey(),
-          target.getRecurringMasterId(),
-          target.getPublicJobType(),
-          target.getPriority(),
-          target.getPickedBy(),
-          timestamp,
-          error,
-          attemptNumber,
-          scheduledTime);
-    }
-
-    void finishDeferred() {
-      if (pendingProof != null) {
-        // A revoked worker can still owe notifications for its own earlier durable commit.
-        guardedCommitConfirmed = pendingProof.confirm();
-        pendingProof = null;
-      }
-      if (!guardedCommitConfirmed && attempt != null && attempt.isRevoked()) {
-        log.infof("Job %s failure transition dropped after attempt revocation", snapshot.getId());
-        return;
-      }
-      if (terminal != null) {
-        runTerminal();
-        return;
-      }
-      ClaimRetryResult result;
-      try {
-        result = write();
-      } catch (InvalidGuardedDelay invalid) {
-        log.errorf(
-            invalid.getCause(),
-            "Job %s retry delay failed, forcing FAILED status under its batch guard",
-            snapshot.getId());
-        prepareTerminal(true);
-        runTerminal();
-        return;
-      } catch (Throwable writeFailure) {
-        if (writeFailure instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
-        // A changed association invalidates the old closure. A failed read or retry write
-        // cannot establish whether this new parent permits another attempt.
-        if (closedParentRetry == this) throw writeFailure;
-        if (writeFailure instanceof RuntimeException runtime
-            && AttemptCompletions.isTransientStoreFailure(runtime)) throw runtime;
-        log.errorf(
-            writeFailure,
-            "Job %s retry transition failed, forcing FAILED status",
-            snapshot.getId());
-        prepareTerminal(false);
-        runTerminal();
-        return;
-      }
-      switch (result.disposition()) {
-        case CANCELED_UNDER_CLAIM -> {
-          workerOutcome().recordRetryMiss(Miss.CANCELED);
-          finishDeferredCancel();
-        }
-        case SUPERSEDED -> {
-          workerOutcome().recordRetryMiss(Miss.SUPERSEDED);
-          warnRejectedOwnerWrite();
-          if (Thread.currentThread() != worker && businessKey != null) {
-            holdReleases.release(snapshot.getId(), claimSeq);
-          }
-          recordDeferredFailure();
-        }
-        case PARENT_CLOSED -> {
-          useClosedParent(result);
-          prepareTerminal(true);
-          runTerminal();
-        }
-        case SCHEDULED -> {
-          markScheduled(snapshot);
-          try {
-            observabilityFacade.publishEvent(event(snapshot));
-          } catch (Throwable notificationFailure) {
-            log.warnf(
-                notificationFailure,
-                "Job %s retry landed but event publication failed",
-                snapshot.getId());
-          }
-          try {
-            long remaining =
-                Math.max(0, Duration.between(effective().instant(), scheduledTime).toMillis());
-            observabilityFacade.scheduleDelayedJobReadyCallback(remaining);
-          } catch (Throwable notificationFailure) {
-            log.warnf(
-                notificationFailure,
-                "Job %s retry landed but wake-up scheduling failed",
-                snapshot.getId());
-          }
-          recordDeferredFailure();
-          try {
-            log.infof(
-                "Job %s retrying at %s (attempt %s/%s) due to: %s: %s",
-                snapshot.getId(),
-                scheduledTime,
-                attemptNumber,
-                snapshot.getMaxRetries(),
-                failure.getClass().getName(),
-                failure.getMessage());
-          } catch (Throwable notificationFailure) {
-            log.warnf(
-                notificationFailure,
-                "Job %s retry landed but retry logging failed",
-                snapshot.getId());
-          }
-        }
-      }
-    }
-
-    private void finishDeferredCancel() {
-      if (attempt != null) {
-        attempt.finishCancelFoundByTimeout();
-        attempt.markSuperseded();
-      } else {
-        try {
-          handleCanceledDuringExecution(cancelStart());
-        } finally {
-          if (Thread.currentThread() != worker && holdReleases != null && businessKey != null)
-            holdReleases.release(snapshot.getId(), claimSeq);
-        }
-      }
-    }
-
-    private void runTerminal() {
-      try {
-        terminal.run();
-      } catch (RuntimeException failure) {
-        replanIfAssociationChanged(failure);
-        throw failure;
-      }
-    }
-
-    private void prepareTerminal(boolean guardBatchAssociation) {
-      terminal =
-          forcedFailureFinisher(
-              snapshot,
-              baseline,
-              attempt,
-              lifecycleFacade,
-              jobStore,
-              callbackInvoker,
-              error,
-              failure,
-              guardBatchAssociation ? this::completeGuardedFailure : null,
-              () -> {
-                if (AttemptOutcome.classifyMiss(jobStore, snapshot.getId(), claimSeq)
-                    == Miss.CANCELED) {
-                  finishDeferredCancel();
-                } else saveFailedHistory();
-              },
-              () -> {
-                saveFailedHistory();
-                recordDeferredFailure();
-              });
-    }
-
-    private void recordDeferredFailure() {
-      confirmedFailure = true;
-      try {
-        observabilityFacade.recordJobFailure(snapshot, failure, attemptNumber);
-      } catch (Throwable notificationFailure) {
-        log.warnf(
-            notificationFailure, "Job %s retry landed but failure metric failed", snapshot.getId());
-      }
-    }
-  }
-
-  /** A local delay failure after a guarded completion reported a changed batch association. */
-  private static final class InvalidGuardedDelay extends RuntimeException {
-    @Serial private static final long serialVersionUID = 1L;
-
-    InvalidGuardedDelay(Throwable cause) {
-      super(cause);
+    @Override
+    public void spanFailure(String errorClass, String error, int number) {
+      currentScope.failure(errorClass, error, number);
     }
   }
 
@@ -2371,228 +1325,46 @@ public class JobTask implements Callable<Void> {
       }
       currentExecution.markFailed(
           errorClass, errorMessage, endedAt == null ? Instant.now() : endedAt);
-      try {
-        observabilityFacade.saveExecution(currentExecution);
-      } catch (RuntimeException failure) {
-        log.warnf(failure, "Job %s could not save deferred execution failure", job.getId());
-        if (AttemptCompletions.isTransientStoreFailure(failure) && writes != null) {
-          writes.retryHistory(
-              job.getId(), currentExecution, observabilityFacade, executionFinishLock);
-        }
-      }
+      AttemptFailure.saveFailedHistory(
+          job.getId(), currentExecution, observabilityFacade, writes, executionFinishLock);
     } finally {
       executionFinishLock.unlock();
     }
   }
 
-  private boolean handleNonRetryableFailure(Throwable ex, int attempt, String sanitized) {
-    log.warnf(
-        "Job %s failed with non-retryable exception: %s - moving directly to DLQ",
-        job.getId(), ex.getClass().getName());
-
-    return transitionToDlq(ex, attempt, sanitized);
+  ReleaseOutcome releaseContinuation(
+      Instant scheduled, Runnable rejected, Runnable accepted, Runnable dropped) {
+    return rescheduleWithoutChargingAttempt(
+        job.getId(),
+        null,
+        scheduled,
+        claimAttempts,
+        expectedClaimSeq(),
+        rejected,
+        accepted,
+        dropped);
   }
 
-  private void handleContinuation(Instant start, Object jobResult, Duration delay) {
-    if (attempt.isSuperseded()) {
-      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-      return;
-    }
-    JobStateStore store = jobStore.capability(JobStateStore.class).orElseThrow();
-    long nextCount;
-    int conflicts = 0;
-    int transientFailures = 0;
-    boolean terminalRetry = false;
-    boolean interrupted = Thread.interrupted();
-    recordInterrupt(interrupted);
-    long delayMs = terminalRetryBaseDelayMs;
-    try {
-      while (true) {
-        boolean counterStoreCall = false;
-        try {
-          recordInterrupt(Thread.interrupted());
-          counterStoreCall = true;
-          var state = store.getState(job.getId(), CONTINUATION_NAMESPACE);
-          counterStoreCall = false;
-          if ((transientFailures > 0 || terminalRetry) && terminalRetryRevoked()) {
-            saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-            return;
-          }
-          long count = 0;
-          Long claimSeq = null;
-          if (state.isPresent()) {
-            try {
-              Map<?, ?> decoded = payloadSerializer.deserialize(state.get().json(), Map.class);
-              claimSeq = continuationClaimSeq(decoded);
-              Object value = decoded == null ? null : decoded.get("count");
-              if (!(value instanceof Number number)) {
-                throw new IllegalArgumentException("Counter is not a number");
-              }
-              count =
-                  number instanceof BigInteger integer
-                      ? integer.longValueExact()
-                      : number instanceof BigDecimal decimal
-                          ? decimal.longValueExact()
-                          : new BigDecimal(number.toString()).longValueExact();
-              if (count < 0) {
-                throw new IllegalArgumentException("Counter is negative");
-              }
-            } catch (RuntimeException malformed) {
-              log.warnf(
-                  "Job %s has a malformed continuation counter; treating it as 0", job.getId());
-              count = 0;
-              // A malformed count was not written by this code, so its stamp proves nothing.
-              claimSeq = null;
-            }
-          }
-          if (claimSeq != null && claimSeq.equals(expectedClaimSeq())) {
-            nextCount = count;
-            break;
-          }
-          if (count >= maxContinuations) {
-            IllegalStateException failure =
-                new IllegalStateException(
-                    "Continuation limit "
-                        + maxContinuations
-                        + " reached (ratchet.execution.max-continuations)");
-            String sanitized = sanitizeError(failure);
-            int failedAttempt = job.getAttempts() + 1;
-            boolean failed = handleNonRetryableFailure(failure, job.getAttempts(), sanitized);
-            // A cancel that won the failure write counts as a cancellation only.
-            if (!workerOutcome().cancelHandled()) {
-              observabilityFacade.recordJobFailure(job, failure, failedAttempt);
-              currentScope.failure(failure.getClass().getName(), sanitized, failedAttempt);
-            }
-            if (failed) {
-              try {
-                recordInterrupt(Thread.interrupted());
-                if (!store.updateState(
-                    job.getId(),
-                    CONTINUATION_NAMESPACE,
-                    continuationJson(0),
-                    state.orElseThrow().version())) {
-                  log.warnf("Job %s continuation counter reset lost a version race", job.getId());
-                }
-              } catch (RuntimeException resetFailure) {
-                log.warnf(resetFailure, "Job %s could not reset continuation counter", job.getId());
-              }
-            }
-            return;
-          }
-          String json = continuationJson(count + 1, expectedClaimSeq());
-          recordInterrupt(Thread.interrupted());
-          counterStoreCall = true;
-          StateWriteResult result =
-              state.isEmpty()
-                  ? store.initState(job.getId(), CONTINUATION_NAMESPACE, json, expectedClaimSeq())
-                  : store.updateState(
-                      job.getId(),
-                      CONTINUATION_NAMESPACE,
-                      json,
-                      state.get().version(),
-                      expectedClaimSeq());
-          counterStoreCall = false;
-          if (result == StateWriteResult.UPDATED) {
-            nextCount = count + 1;
-            break;
-          }
-          if (result == StateWriteResult.SUPERSEDED) {
-            markAttemptSuperseded();
-            if (jobWasCanceled()) {
-              // A cancel committed after the post-body check and superseded the counter write.
-              handleCanceledDuringExecution(start);
-            } else {
-              saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-            }
-            return;
-          }
-          if (++conflicts == 3) {
-            throw new IllegalStateException(
-                "Continuation counter write conflicted on all 3 attempts");
-          }
-        } catch (RuntimeException failure) {
-          if (!counterStoreCall) throw failure;
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) {
-            if (terminalRetryRevoked()) {
-              saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-              return;
-            }
-            throw failure;
-          }
-          boolean retryInterrupted = Thread.interrupted();
-          interrupted |= retryInterrupted;
-          // attempt is non-null: it was dereferenced at entry, so revocation stops this loop.
-          if (terminalRetryRevoked()) {
-            saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-            return;
-          }
-          if (!terminalRetry && !retryInterrupted && ++transientFailures < TRANSIENT_STORE_TRIES) {
-            try {
-              counterRetrySleeper.sleep(
-                  ThreadLocalRandom.current()
-                      .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
-              if (terminalRetryRevoked()) {
-                saveDeferredExecutionFailure(
-                    null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-                return;
-              }
-              continue;
-            } catch (InterruptedException sleepInterrupted) {
-              interrupted = true;
-              workerInterrupted = true;
-            }
-          }
-          if (!terminalRetry) {
-            terminalRetry = true;
-            log.warnf(
-                "Job %s continuation counter write keeps failing; continuing retries; body will not"
-                    + " rerun",
-                job.getId());
-          }
-          // Shutdown revokes without interrupting a worker past its body. Notice it after
-          // sleep ends, as in the success finalization loop.
-          TerminalRetryWait wait = waitForTerminalRetry(delayMs);
-          interrupted |= wait.interrupted();
-          if (wait.revoked() || terminalRetryRevoked()) {
-            saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-            return;
-          }
-          delayMs = nextTerminalRetryDelay(delayMs);
-        }
-      }
-      if ((transientFailures > 0 || terminalRetry) && terminalRetryRevoked()) {
-        saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-        return;
-      }
-    } finally {
-      recordInterrupt(interrupted);
-    }
-    final long next = nextCount;
-    Instant scheduled = effective().instant().plus(delay);
-    ReleaseOutcome outcome =
-        rescheduleWithoutChargingAttempt(
-            job.getId(),
-            null,
-            scheduled,
-            claimAttempts,
-            expectedClaimSeq(),
-            () -> continuationRejected(start),
-            () -> continuationLanded(next, scheduled, delay),
-            this::continuationDropped);
-    if (outcome == ReleaseOutcome.ACCEPTED) {
-      continuationLanded(next, scheduled, delay);
-    } else if (outcome == ReleaseOutcome.REJECTED) {
-      return;
-    } else if (outcome == ReleaseOutcome.NOT_WRITTEN) {
-      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-      return;
-    }
-    if (jobResult != null) log.debugf("Job %s continuation return value ignored", job.getId());
+  void waitForCounterRetry() throws InterruptedException {
+    counterRetrySleeper.sleep(
+        ThreadLocalRandom.current()
+            .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
+  }
+
+  void recordContinuationFailure(Throwable failure, String sanitized, int failedAttempt) {
+    observabilityFacade.recordJobFailure(job, failure, failedAttempt);
+    currentScope.failure(failure.getClass().getName(), sanitized, failedAttempt);
+  }
+
+  void discardExecution() {
+    saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+  }
+
+  void endContinuationSpan(Instant start) {
     currentScope.success(Duration.between(start, effective().instant()).toMillis());
   }
 
-  private void continuationLanded(long next, Instant scheduled, Duration delay) {
-    workerOutcome().recordWrite();
+  void publishContinuation(long next, Instant scheduled, Duration delay) {
     job.setStatus(JobStatus.PENDING);
     job.setScheduledTime(scheduled);
     job.setLastError(null);
@@ -2608,48 +1380,6 @@ public class JobTask implements Callable<Void> {
     log.infof(
         "Job %s continuing (%d/%d) in %d ms",
         job.getId(), next, maxContinuations, delay.toMillis());
-  }
-
-  private void continuationRejected(Instant start) {
-    if (jobWasCanceled()) {
-      markAttemptSuperseded();
-      handleCanceledDuringExecution(start);
-    } else {
-      warnRejectedOwnerWrite();
-      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-    }
-  }
-
-  private void continuationDropped() {
-    saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-    log.warnf(
-        "Job %s continuation claim left to the watchdog, shutdown reset or orphan recovery",
-        job.getId());
-  }
-
-  private String continuationJson(long count) {
-    return payloadSerializer.serialize(Map.of("count", count), ExtensionValidation.MAX_STATE_BYTES);
-  }
-
-  private Long continuationClaimSeq(Map<?, ?> decoded) {
-    try {
-      Object value = decoded == null ? null : decoded.get("claimSeq");
-      if (!(value instanceof Number number)) return null;
-      return number instanceof BigInteger integer
-          ? integer.longValueExact()
-          : number instanceof BigDecimal decimal
-              ? decimal.longValueExact()
-              : new BigDecimal(number.toString()).longValueExact();
-    } catch (RuntimeException malformed) {
-      return null;
-    }
-  }
-
-  private String continuationJson(long count, long claimSeq) {
-    Map<String, Long> counter = new LinkedHashMap<>();
-    counter.put("count", count);
-    counter.put("claimSeq", claimSeq);
-    return payloadSerializer.serialize(counter, ExtensionValidation.MAX_STATE_BYTES);
   }
 
   private static final JobCheckpoints TRANSACTIONAL_CHECKPOINTS =
@@ -2669,13 +1399,6 @@ public class JobTask implements Callable<Void> {
           return Optional.empty();
         }
       };
-
-  private enum TransactionState {
-    COMMITTED,
-    COMMIT_UNKNOWN,
-    FENCE_REJECTED,
-    ROLLED_BACK
-  }
 
   private static final class TransactionOutcome {
     private TransactionState state;
@@ -2701,6 +1424,7 @@ public class JobTask implements Callable<Void> {
   private void executeTransactional(Instant start, JobPayload payload, ResilienceTarget target) {
     TransactionalPoolWarning.check(connectionPoolSize, connectionPools);
     TransactionOutcome outcome = new TransactionOutcome();
+    AttemptSuccess success = successes();
     CircuitBreakerExceptionFilter filter =
         target
             .exceptionFilter()
@@ -2710,39 +1434,25 @@ public class JobTask implements Callable<Void> {
     Throwable failure = null;
     try {
       resilienceStrategy.execute(
-          target.serviceName(), filter, () -> runTransactionalPayload(start, payload, outcome));
+          target.serviceName(),
+          filter,
+          () -> runTransactionalPayload(start, payload, outcome, success));
     } catch (Throwable thrown) {
       // Unwrap before inspecting exception types, including circuit-open rejection.
       failure = thrown instanceof TransactionalOutcomeException ? thrown.getCause() : thrown;
     }
 
-    if (outcome.state == TransactionState.COMMITTED) {
-      handleTransactionalSuccess(start, outcome);
-      return;
-    }
-    if (outcome.state == TransactionState.COMMIT_UNKNOWN) {
-      resolveCommitOutcome(start, outcome);
-      return;
-    }
-    if (outcome.state == TransactionState.FENCE_REJECTED) {
-      if (AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq()) == Miss.CANCELED) {
-        handleCanceledDuringExecution(start);
-      } else {
-        handleSupersededSuccess();
-      }
-      return;
-    }
-    if (failure == null) {
-      // A custom strategy returned a fallback, but nothing committed, so the attempt still fails.
-      failure =
-          outcome.failure != null
-              ? outcome.failure
-              : new IllegalStateException(
-                  "Job "
-                      + job.getId()
-                      + " resilience strategy returned without a committed transaction, so the"
-                      + " job's work was not saved");
-    }
+    failure =
+        success.transactionFinished(
+            start,
+            new AttemptSuccess.TransactionResult(
+                outcome.state,
+                outcome.failure,
+                outcome.end,
+                outcome.serializedResult,
+                outcome.completion),
+            failure);
+    if (failure == null) return;
     if (failure instanceof CircuitBreakerOpenException rejection) {
       flushStateQuietly();
       rescheduleForCircuitBreaker(job, target.serviceName(), rejection);
@@ -2752,7 +1462,8 @@ public class JobTask implements Callable<Void> {
   }
 
   private Object runTransactionalPayload(
-      Instant start, JobPayload payload, TransactionOutcome outcome) throws Exception {
+      Instant start, JobPayload payload, TransactionOutcome outcome, AttemptSuccess success)
+      throws Exception {
     outcome.reset();
     for (int transactionAttempt = 1; ; transactionAttempt++) {
       Object result;
@@ -2769,15 +1480,14 @@ public class JobTask implements Callable<Void> {
                       resultPersistenceStrategy.serialize(job.getId(), value);
                   Instant end = effective().instant();
                   TransactionalCompletion completion =
-                      lifecycleFacade.completeSuccessInCurrentTransaction(
-                          job,
+                      success.completeInCurrentTransaction(
+                          lifecycleFacade,
                           serialized.json(),
                           serialized.type(),
                           start,
                           end,
                           Duration.between(start, end).toMillis(),
-                          queueWaitMs(start),
-                          claimAttempts);
+                          queueWaitMs(start));
                   outcome.serializedResult = serialized;
                   outcome.end = end;
                   outcome.completion = completion;
@@ -2851,7 +1561,7 @@ public class JobTask implements Callable<Void> {
             + " is a job that catches an exception from a nested transactional call.");
   }
 
-  private boolean sleepTransactionBackoff(int attempt) {
+  boolean sleepTransactionBackoff(int attempt) {
     if (Thread.interrupted()) {
       workerInterrupted = true;
       return false;
@@ -2869,7 +1579,7 @@ public class JobTask implements Callable<Void> {
    * Records a cleared interrupt for restoration when the task ends. Only ever sets the field, so
    * concurrent records cannot lose one.
    */
-  private void recordInterrupt(boolean interrupted) {
+  void recordInterrupt(boolean interrupted) {
     if (interrupted) workerInterrupted = true;
   }
 
@@ -2892,6 +1602,10 @@ public class JobTask implements Callable<Void> {
     terminalRetrySleeper = sleeper;
   }
 
+  long terminalRetryBaseDelay() {
+    return terminalRetryBaseDelayMs;
+  }
+
   void setTerminalRetryDelays(long baseDelayMs, long maxDelayMs) {
     if (baseDelayMs <= 0 || maxDelayMs < baseDelayMs) {
       throw new IllegalArgumentException("Invalid terminal retry delays");
@@ -2900,76 +1614,7 @@ public class JobTask implements Callable<Void> {
     terminalRetryMaxDelayMs = maxDelayMs;
   }
 
-  private void resolveCommitOutcome(Instant start, TransactionOutcome outcome) {
-    TransactionalCompletionStore store =
-        jobStore.capability(TransactionalCompletionStore.class).orElseThrow();
-    boolean interrupted = Thread.interrupted();
-    recordInterrupt(interrupted);
-    TerminalOutcome terminal = null;
-    try {
-      for (int readAttempt = 1; readAttempt <= 5; readAttempt++) {
-        interrupted |= Thread.interrupted();
-        try {
-          terminal = store.terminalOutcome(job.getId(), expectedClaimSeq());
-          break;
-        } catch (RuntimeException readFailure) {
-          if (!AttemptCompletions.isTransientStoreFailure(readFailure)
-              || (readAttempt == 5 && attempt == null)) {
-            log.errorf(
-                readFailure,
-                "Job %s commit outcome could not be resolved; leaving it for orphan recovery"
-                    + " or restart",
-                job.getId());
-            return;
-          }
-          if (terminalRetryRevoked()) return;
-          if (readAttempt == 5) break;
-          interrupted |= Thread.interrupted();
-          if (!sleepTransactionBackoff(readAttempt)) {
-            interrupted = true;
-            recordInterrupt(Thread.interrupted());
-            if (terminalRetryRevoked()) return;
-          }
-        }
-      }
-      if (terminal == null) {
-        log.warnf(
-            "Job %s commit outcome remains unknown; continuing outcome reads; body will not rerun",
-            job.getId());
-        long delayMs = terminalRetryBaseDelayMs;
-        while (terminal == null) {
-          TerminalRetryWait wait = waitForTerminalRetry(delayMs);
-          interrupted |= wait.interrupted();
-          if (wait.revoked()) return;
-          try {
-            terminal = store.terminalOutcome(job.getId(), expectedClaimSeq());
-          } catch (RuntimeException readFailure) {
-            interrupted |= Thread.interrupted();
-            if (terminalRetryRevoked()) return;
-            if (!AttemptCompletions.isTransientStoreFailure(readFailure)) {
-              log.errorf(
-                  readFailure,
-                  "Job %s commit outcome could not be resolved; leaving it for orphan recovery"
-                      + " or restart",
-                  job.getId());
-              return;
-            }
-          }
-          delayMs = nextTerminalRetryDelay(delayMs);
-        }
-      }
-    } finally {
-      recordInterrupt(interrupted);
-    }
-    switch (terminal) {
-      case COMMITTED -> handleTransactionalSuccess(start, outcome);
-      case ROLLED_BACK -> handleFailureSafely(outcome.failure);
-      case CANCELED -> handleCanceledDuringExecution(start);
-      case SUPERSEDED -> handleSupersededSuccess();
-    }
-  }
-
-  private boolean terminalRetryRevoked() {
+  boolean terminalRetryRevoked() {
     if (attempt == null || !attempt.isRevoked()) return false;
     log.warnf(
         "Job %s terminal retry stopped by shutdown or the watchdog; leaving it for its owner,"
@@ -2978,9 +1623,9 @@ public class JobTask implements Callable<Void> {
     return true;
   }
 
-  private record TerminalRetryWait(boolean interrupted, boolean revoked) {}
+  record TerminalRetryWait(boolean interrupted, boolean revoked) {}
 
-  private TerminalRetryWait waitForTerminalRetry(long delayMs) {
+  TerminalRetryWait waitForTerminalRetry(long delayMs) {
     boolean interrupted = Thread.interrupted();
     recordInterrupt(interrupted);
     if (terminalRetryRevoked()) return new TerminalRetryWait(interrupted, true);
@@ -2994,7 +1639,7 @@ public class JobTask implements Callable<Void> {
     return new TerminalRetryWait(interrupted, false);
   }
 
-  private long nextTerminalRetryDelay(long delayMs) {
+  long nextTerminalRetryDelay(long delayMs) {
     return delayMs >= terminalRetryMaxDelayMs / 2 ? terminalRetryMaxDelayMs : delayMs * 2;
   }
 
@@ -3002,34 +1647,31 @@ public class JobTask implements Callable<Void> {
     return job.getPickedAt() != null ? Duration.between(job.getPickedAt(), start).toMillis() : 0;
   }
 
-  private void handleSupersededSuccess() {
+  void handleSupersededSuccess() {
     markAttemptSuperseded();
     log.infof("Job %s already in terminal state, skipping success handling", job.getId());
     saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
   }
 
-  private void handleTransactionalSuccess(Instant start, TransactionOutcome outcome) {
-    workerOutcome().recordWrite();
-    lifecycleFacade.runFollowups(outcome.completion);
+  void publishTransactionalSuccess(Instant start, AttemptSuccess.TransactionResult outcome) {
+    lifecycleFacade.runFollowups(outcome.completion());
     flushStateQuietly();
-    long executionMs = Duration.between(start, outcome.end).toMillis();
-    observabilityFacade.recordJobSuccess(job, executionMs);
-    currentScope.success(executionMs);
-    if (currentExecution != null) {
-      currentExecution.markSucceeded();
-      observabilityFacade.saveExecution(currentExecution);
-    }
-    job.setStatus(JobStatus.SUCCEEDED);
-    job.setJobResult(outcome.serializedResult.json());
-    job.setResultType(outcome.serializedResult.type());
-    job.setExecutionStartTime(start);
-    job.setExecutionEndTime(outcome.end);
-    job.setExecutionDurationMs(executionMs);
-    job.setQueueWaitMs(queueWaitMs(start));
-    callbackInvoker.invokeOnSuccess(job);
+    long executionMs = Duration.between(start, outcome.end()).toMillis();
+    publishSuccess(
+        start,
+        outcome.end(),
+        executionMs,
+        () -> queueWaitMs(start),
+        outcome.result().json(),
+        outcome.result().type());
   }
 
-  private void handleSuccess(Instant start, Object jobResult) {
+  AttemptContinuation continuations() {
+    return workerOutcome()
+        .continuation(this, attempt, job, jobStore, payloadSerializer, maxContinuations);
+  }
+
+  void reportSuccess(AttemptSuccess success, Instant start, Object jobResult) {
     Instant endTime = effective().instant();
     long executionMs = Duration.between(start, endTime).toMillis();
     long queueMs =
@@ -3037,178 +1679,36 @@ public class JobTask implements Callable<Void> {
 
     SerializedJobResult serializedResult =
         resultPersistenceStrategy.serialize(job.getId(), jobResult);
-    String resultJson = serializedResult.json();
-    String resultType = serializedResult.type();
+    success.returned(start, endTime, executionMs, queueMs, serializedResult, claimAttempts);
+  }
 
-    AttemptOutcome pending = workerOutcome();
-    AttemptCompletions.Outcome finalizationState =
-        successFinalizer.finalizeSuccess(
-            job,
-            resultJson,
-            resultType,
-            start,
-            endTime,
-            executionMs,
-            queueMs,
-            claimAttempts,
-            pending);
-    if (finalizationState == AttemptCompletions.Outcome.INTERRUPTED) {
-      workerInterrupted = true;
-      finalizationState =
-          successFinalizer.finalizeMinimalSuccess(
-              job,
-              resultJson,
-              resultType,
-              start,
-              endTime,
-              executionMs,
-              queueMs,
-              true,
-              claimAttempts,
-              pending);
-    }
-    if (finalizationState == AttemptCompletions.Outcome.STUCK && attempt != null) {
-      log.warnf(
-          "Job %s success finalization remains stuck; continuing minimal writes; body will not"
-              + " rerun",
-          job.getId());
-      boolean interrupted = Thread.interrupted();
-      recordInterrupt(interrupted);
-      long delayMs = terminalRetryBaseDelayMs;
-      try {
-        while (finalizationState == AttemptCompletions.Outcome.STUCK) {
-          TerminalRetryWait wait = waitForTerminalRetry(delayMs);
-          interrupted |= wait.interrupted();
-          if (wait.revoked()) return;
-          finalizationState =
-              successFinalizer.finalizeMinimalSuccess(
-                  job,
-                  resultJson,
-                  resultType,
-                  start,
-                  endTime,
-                  executionMs,
-                  queueMs,
-                  claimAttempts,
-                  pending);
-          if (finalizationState == AttemptCompletions.Outcome.STUCK) {
-            interrupted |= Thread.interrupted();
-            if (terminalRetryRevoked()) return;
-          }
-          delayMs = nextTerminalRetryDelay(delayMs);
-        }
-      } finally {
-        recordInterrupt(interrupted);
-      }
-    }
-    if (finalizationState == AttemptCompletions.Outcome.TERMINAL_SKIPPED) {
-      if (jobWasCanceled()) {
-        handleCanceledDuringExecution(cancelStart());
-        return;
-      }
-      markAttemptSuperseded();
-      log.infof("Job %s already in terminal state, skipping success handling", job.getId());
-      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-      return;
-    }
-    if (finalizationState == AttemptCompletions.Outcome.STUCK) {
-      return;
-    }
-    workerOutcome().recordWrite();
+  void publishOrdinarySuccess(
+      Instant start, Instant end, long executionMs, long queueMs, SerializedJobResult result) {
+    publishSuccess(start, end, executionMs, () -> queueMs, result.json(), result.type());
+    log.debugf("Job %s succeeded in %s ms", job.getId(), executionMs);
+  }
 
+  private void publishSuccess(
+      Instant start,
+      Instant end,
+      long executionMs,
+      LongSupplier queueWait,
+      String resultJson,
+      String resultType) {
     observabilityFacade.recordJobSuccess(job, executionMs);
     currentScope.success(executionMs);
-
     if (currentExecution != null) {
       currentExecution.markSucceeded();
       observabilityFacade.saveExecution(currentExecution);
     }
-
     job.setStatus(JobStatus.SUCCEEDED);
-    job.setJobResult(
-        finalizationState == AttemptCompletions.Outcome.COMPLETED_FULL ? resultJson : null);
-    job.setResultType(
-        finalizationState == AttemptCompletions.Outcome.COMPLETED_FULL ? resultType : null);
+    job.setJobResult(resultJson);
+    job.setResultType(resultType);
     job.setExecutionStartTime(start);
-    job.setExecutionEndTime(endTime);
+    job.setExecutionEndTime(end);
     job.setExecutionDurationMs(executionMs);
-    job.setQueueWaitMs(queueMs);
-
+    job.setQueueWaitMs(queueWait.getAsLong());
     callbackInvoker.invokeOnSuccess(job);
-
-    log.debugf("Job %s succeeded in %s ms", job.getId(), executionMs);
-  }
-
-  /**
-   * True when this failure is the worker noticing the hard-timeout watchdog's interrupt and the
-   * watchdog has claimed the job's timeout retry/finalize. Both conditions are required: the
-   * interrupt narrows it to a cancel-driven failure, and the watchdog marker confirms this node's
-   * own watchdog (not, say, a shutdown interrupt) owns the attempt. The marker is set before the
-   * worker is interrupted, so it is already visible here.
-   */
-  private boolean isWatchdogOwnedInterrupt(Throwable ex) {
-    if (timeoutHandler == null) {
-      return false;
-    }
-    return isInterruption(ex) && timeoutHandler.isWatchdogCancelled(job.getId());
-  }
-
-  private static boolean isInterruption(Throwable ex) {
-    return ex instanceof InterruptedException || ex.getCause() instanceof InterruptedException;
-  }
-
-  // Matches JobTimeoutException, TimeoutException, and InterruptedException at top level and
-  // one cause deep — all three are produced by JobTimeoutHandler cancel paths.
-  private void logIfTimeout(Throwable ex) {
-    boolean wasTimeout =
-        ex instanceof JobTimeoutException
-            || ex instanceof TimeoutException
-            || isInterruption(ex)
-            || ex.getCause() instanceof JobTimeoutException
-            || ex.getCause() instanceof TimeoutException;
-    if (wasTimeout) {
-      log.errorf(ex, "Job %s was cancelled due to timeout", job.getId());
-    }
-  }
-
-  private void moveToDlq(Throwable ex, int attempt, String sanitized) {
-    if (transitionToDlq(ex, attempt, sanitized)) {
-      log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), attempt);
-    }
-  }
-
-  private boolean transitionToDlq(Throwable ex, int attempt, String sanitized) {
-    if (currentExecution != null) {
-      currentExecution.markFailed(ex.getClass().getName(), sanitized);
-      observabilityFacade.saveExecution(currentExecution);
-    }
-
-    return completeWorkerFailure(ex, attempt, sanitized);
-  }
-
-  private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {
-    return completeWorkerFailure(ex, attempt, sanitized, null);
-  }
-
-  private boolean completeWorkerFailure(
-      Throwable ex, int attempt, String sanitized, @Nullable WorkerRetry retry) {
-    job.setAttempts(attempt);
-    job.setLastError(sanitized);
-    boolean committed =
-        retry == null
-            ? lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)
-            : retry.completeGuardedFailure(job);
-    if (committed) {
-      workerOutcome().recordWrite();
-      job.setStatus(JobStatus.FAILED);
-      if (retry != null) retry.saveFailedHistory();
-      callbackInvoker.invokeOnFailure(job, ex);
-      return true;
-    }
-    markAttemptSuperseded();
-    if (jobWasCanceled()) handleCanceledDuringExecution(cancelStart());
-    else if (retry != null) retry.saveFailedHistory();
-    return false;
   }
 
   /**
@@ -3257,7 +1757,7 @@ public class JobTask implements Callable<Void> {
       try {
         return payloadInvoker.invoke(payload);
       } catch (Exception ex) {
-        if (isInterruption(ex)) bodyThrewInterrupt = true;
+        if (AttemptFailure.isInterruption(ex)) bodyThrewInterrupt = true;
         throw ex;
       }
     } catch (ClassNotFoundException cnfe) {
@@ -3278,25 +1778,14 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  private void scheduleReadyJobsUpdate(long backoff) {
-    if (backoff > 0) {
-      observabilityFacade.scheduleDelayedJobReadyCallback(backoff);
-    }
-  }
-
-  private Clock effective() {
+  Clock effective() {
     if (clock == null) {
       throw new IllegalStateException("JobTask clock was not initialized");
     }
     return clock;
   }
 
-  private String sanitizeError(Throwable failure) {
-    try {
-      String sanitized = errorSanitizer.sanitize(failure);
-      return sanitized != null ? sanitized : failure.getClass().getName();
-    } catch (Throwable sanitizerError) {
-      return failure.getClass().getName();
-    }
+  String sanitizeError(Throwable failure) {
+    return AttemptFailure.sanitizeError(errorSanitizer, failure);
   }
 }
