@@ -36,6 +36,8 @@ public record ResourceLimit(
     String resourceName, int maxConcurrent, Duration retryDelay, @Nullable String description) {
 
   public static final Duration DEFAULT_RETRY_DELAY = Duration.ofSeconds(5);
+  private static final int MAX_DESCRIPTION_LENGTH = 255;
+  private static final Duration MAX_RETRY_DELAY = Duration.ofMillis(Integer.MAX_VALUE);
 
   public ResourceLimit {
     Objects.requireNonNull(resourceName, "resourceName");
@@ -55,5 +57,55 @@ public record ResourceLimit(
   /** Returns a copy with the supplied description. */
   public ResourceLimit withDescription(@Nullable String description) {
     return new ResourceLimit(resourceName, maxConcurrent, retryDelay, description);
+  }
+
+  /**
+   * Normalizes and validates a resource limit before a scheduler writes it to the store.
+   *
+   * @param limit the resource limit supplied to the scheduler
+   * @return the normalized resource limit
+   * @throws IllegalArgumentException if the supplied limit is missing or violates a storage rule
+   */
+  public static ResourceLimit normalizeForStorage(@Nullable ResourceLimit limit) {
+    if (limit == null) {
+      throw new IllegalArgumentException("Resource limit must not be null");
+    }
+    String name = KeyRule.RESOURCE_NAME.normalize(limit.resourceName());
+    if (name == null) {
+      throw new IllegalArgumentException("Resource name must not be blank");
+    }
+    if (limit.maxConcurrent() < 1) {
+      throw new IllegalArgumentException(
+          "Resource limit maxConcurrent must be at least 1, got " + limit.maxConcurrent());
+    }
+    Duration retryDelay = limit.retryDelay();
+    if (retryDelay.isNegative() || retryDelay.compareTo(MAX_RETRY_DELAY) > 0) {
+      throw new IllegalArgumentException(
+          "Resource limit retryDelay must be between 0 and 2147483647 ms, got " + retryDelay);
+    }
+    String description = limit.description();
+    if (description != null) {
+      description = description.trim();
+      if (description.isEmpty()) {
+        description = null;
+      } else {
+        if (description.length() > MAX_DESCRIPTION_LENGTH) {
+          throw new IllegalArgumentException(
+              "Resource description must be at most 255 characters, got " + description.length());
+        }
+        requirePrintableAscii(description, "Resource description");
+      }
+    }
+    return new ResourceLimit(name, limit.maxConcurrent(), retryDelay, description);
+  }
+
+  private static void requirePrintableAscii(String value, String subject) {
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c < 0x20 || c > 0x7e) {
+        throw new IllegalArgumentException(
+            subject + " must contain only printable ASCII characters (U+0020-U+007E)");
+      }
+    }
   }
 }

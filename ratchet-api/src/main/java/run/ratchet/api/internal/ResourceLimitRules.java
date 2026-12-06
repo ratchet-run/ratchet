@@ -15,7 +15,6 @@
  */
 package run.ratchet.api.internal;
 
-import java.time.Duration;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.ResourceLimit;
 
@@ -30,8 +29,6 @@ public final class ResourceLimitRules {
   public static final int MAX_NAME_LENGTH = KeyRule.RESOURCE_NAME.maxLength();
   public static final int MAX_DESCRIPTION_LENGTH = 255;
 
-  private static final Duration MAX_RETRY_DELAY = Duration.ofMillis(Integer.MAX_VALUE);
-
   private ResourceLimitRules() {}
 
   public static String normalizeName(String name) {
@@ -39,45 +36,6 @@ public final class ResourceLimitRules {
   }
 
   public static ResourceLimit normalize(ResourceLimit limit) {
-    if (limit == null) {
-      throw new IllegalArgumentException("Resource limit must not be null");
-    }
-    String name = normalizeName(limit.resourceName());
-    if (name == null) {
-      throw new IllegalArgumentException("Resource name must not be blank");
-    }
-    if (limit.maxConcurrent() < 1) {
-      throw new IllegalArgumentException(
-          "Resource limit maxConcurrent must be at least 1, got " + limit.maxConcurrent());
-    }
-    Duration retryDelay = limit.retryDelay();
-    if (retryDelay.isNegative() || retryDelay.compareTo(MAX_RETRY_DELAY) > 0) {
-      throw new IllegalArgumentException(
-          "Resource limit retryDelay must be between 0 and 2147483647 ms, got " + retryDelay);
-    }
-    String description = limit.description();
-    if (description != null) {
-      description = description.trim();
-      if (description.isEmpty()) {
-        description = null;
-      } else {
-        if (description.length() > MAX_DESCRIPTION_LENGTH) {
-          throw new IllegalArgumentException(
-              "Resource description must be at most 255 characters, got " + description.length());
-        }
-        requirePrintableAscii(description, "Resource description");
-      }
-    }
-    return new ResourceLimit(name, limit.maxConcurrent(), retryDelay, description);
-  }
-
-  private static void requirePrintableAscii(String value, String subject) {
-    for (int i = 0; i < value.length(); i++) {
-      char c = value.charAt(i);
-      if (c < 0x20 || c > 0x7e) {
-        throw new IllegalArgumentException(
-            subject + " must contain only printable ASCII characters (U+0020-U+007E)");
-      }
-    }
+    return ResourceLimit.normalizeForStorage(limit);
   }
 }

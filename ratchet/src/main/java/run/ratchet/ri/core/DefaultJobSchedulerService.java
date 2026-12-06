@@ -57,7 +57,6 @@ import run.ratchet.api.event.JobSignaledEvent;
 import run.ratchet.api.event.JobsBulkCancelledEvent;
 import run.ratchet.api.event.JobsBulkRetriedEvent;
 import run.ratchet.api.event.JobsBulkSignaledEvent;
-import run.ratchet.api.internal.ResourceLimitRules;
 import run.ratchet.ri.core.internal.AfterCommitActions;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobWakeupService;
@@ -316,7 +315,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       value = Transactional.TxType.REQUIRED,
       dontRollbackOn = {IllegalArgumentException.class, UnsupportedOperationException.class})
   public void setResourceLimit(ResourceLimit limit) {
-    ResourceLimit normalized = ResourceLimitRules.normalize(limit);
+    ResourceLimit normalized = ResourceLimit.normalizeForStorage(limit);
     resourcePermitService.configureResource(
         normalized.resourceName(),
         normalized.maxConcurrent(),
