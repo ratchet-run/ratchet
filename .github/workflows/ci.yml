@@ -1270,7 +1270,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ matrix.lane == 'mn5' && format('{0}-', hashFiles('infra/ci/warm-micronaut5-mysql.sh')) || '' }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ format('{0}-', hashFiles(matrix.lane == 'mn5' && 'infra/ci/warm-micronaut5-mysql.sh' || 'infra/ci/warm-micronaut-mysql.sh')) }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
@@ -1305,7 +1305,12 @@ jobs:
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-staged-repository" jvm
       # go-offline follows the driver's declared protobuf version. The consumer lifecycle
-      # resolves the one selected by the Micronaut 5 platform's dependency management.
+      # resolves the one selected by the Micronaut platform's dependency management.
+      - name: Warm the managed Micronaut 4 MySQL consumer dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
+        run: >-
+          bash infra/ci/warm-micronaut-mysql.sh mn4
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
       - name: Warm the managed Micronaut 5 MySQL consumer dependencies
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn5'
         run: >-
