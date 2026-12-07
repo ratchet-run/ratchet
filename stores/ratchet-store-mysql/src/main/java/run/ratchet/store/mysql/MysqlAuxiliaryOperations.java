@@ -38,7 +38,6 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
-import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
@@ -48,8 +47,8 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlResourcePermitOperations;
+import run.ratchet.store.sql.SqlWorkflowConditions;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.WorkflowConditionOrdering;
 
 final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
@@ -58,24 +57,13 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   private final MysqlStoreContext ctx;
   private final SqlExecutionHistory executionHistory;
   private final SqlResourcePermitOperations permitOperations;
+  private final SqlWorkflowConditions conditions;
 
   MysqlAuxiliaryOperations(MysqlStoreContext ctx) {
     this.ctx = ctx;
     executionHistory = new SqlExecutionHistory(ctx);
     permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.MYSQL);
-  }
-
-  private static WorkflowConditionEntity mapCondition(Object[] row) {
-    WorkflowConditionEntity condition = new WorkflowConditionEntity();
-    condition.setId(MysqlJobRowMapper.uuidOrNull(row[0]));
-    condition.setParentJobId(MysqlJobRowMapper.uuidOrNull(row[1]));
-    condition.setChildJobId(MysqlJobRowMapper.uuidOrNull(row[2]));
-    condition.setConditionType(WorkflowCondition.ConditionType.valueOf(row[3].toString()));
-    condition.setConditionExpression(row[4] == null ? null : row[4].toString());
-    condition.setConditionPriority(((Number) row[5]).intValue());
-    condition.setDefinitionOrder(((Number) row[6]).intValue());
-    condition.setCreatedAt(RowValues.instantOrNull(row[7]));
-    return condition;
+    conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.MYSQL);
   }
 
   @Override
@@ -110,7 +98,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public WorkflowConditionEntity saveCondition(WorkflowConditionEntity condition) {
-    prepareCondition(condition);
+    conditions.prepareCondition(condition);
     // language=MySQL
     String sql =
         """
@@ -142,78 +130,43 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public WorkflowConditionEntity findConditionById(UUID id) {
-    List<WorkflowConditionEntity> results =
-        findConditions(
-            "WHERE id = ?",
-            List.of(UuidByteArrayConverter.toBytes(id)),
-            "ORDER BY condition_priority ASC, definition_order ASC",
-            1);
-    return results.isEmpty() ? null : results.get(0);
+    return conditions.findConditionById(id);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentJobId) {
-    return findConditionsByParentJobId(parentJobId, false);
-  }
-
-  List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentJobId, boolean sharedLock) {
-    return findConditions(
-        "WHERE parent_job_id = ?",
-        List.of(UuidByteArrayConverter.toBytes(parentJobId)),
-        "ORDER BY condition_priority ASC, definition_order ASC",
-        0,
-        sharedLock);
+    return conditions.findConditionsByParentJobId(parentJobId);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByChildJobId(UUID childJobId) {
-    return findConditions(
-        "WHERE child_job_id = ?",
-        List.of(UuidByteArrayConverter.toBytes(childJobId)),
-        "ORDER BY condition_priority ASC, definition_order ASC");
+    return conditions.findConditionsByChildJobId(childJobId);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByType(
       UUID parentJobId, WorkflowCondition.ConditionType type) {
-    return findConditions(
-        "WHERE parent_job_id = ? AND condition_type = ?",
-        List.of(UuidByteArrayConverter.toBytes(parentJobId), type.name()),
-        "ORDER BY condition_priority ASC, definition_order ASC");
+    return conditions.findConditionsByType(parentJobId, type);
   }
 
   @Override
   public void deleteConditionById(UUID id) {
-    NativeQueries.create(ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(id))
-        .executeUpdate();
+    conditions.deleteConditionById(id);
   }
 
   @Override
   public void deleteConditionsByParentJobId(UUID parentJobId) {
-    NativeQueries.create(
-            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
-        .executeUpdate();
+    conditions.deleteConditionsByParentJobId(parentJobId);
   }
 
   @Override
   public void deleteConditionsByChildJobId(UUID childJobId) {
-    NativeQueries.create(
-            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(childJobId))
-        .executeUpdate();
+    conditions.deleteConditionsByChildJobId(childJobId);
   }
 
   @Override
   public long countConditionsByParentJobId(UUID parentJobId) {
-    Object result =
-        NativeQueries.create(
-                ctx.em(),
-                "SELECT COUNT(*) FROM scheduler_workflow_condition WHERE parent_job_id = ?")
-            .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
-            .getSingleResult();
-    return ((Number) result).longValue();
+    return conditions.countConditionsByParentJobId(parentJobId);
   }
 
   @Override
@@ -827,63 +780,8 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     return deleted;
   }
 
-  private void prepareCondition(WorkflowConditionEntity condition) {
-    if (condition.getId() == null) {
-      condition.setId(UuidV7Factory.create());
-    }
-    if (condition.getCreatedAt() == null) {
-      condition.setCreatedAt(Instant.now());
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause, List<Object> params, String orderClause) {
-    return findConditions(whereClause, params, orderClause, 0);
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause, List<Object> params, String orderClause, int maxResults) {
-    return findConditions(whereClause, params, orderClause, maxResults, false);
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause,
-      List<Object> params,
-      String orderClause,
-      int maxResults,
-      boolean sharedLock) {
-    // language=MySQL
-    String sqlPrefix =
-        """
-        SELECT id, parent_job_id, child_job_id, condition_type, condition_expression,
-               condition_priority, definition_order, created_at
-        FROM scheduler_workflow_condition
-        """;
-    Query query =
-        NativeQueries.create(
-            ctx.em(),
-            sqlPrefix
-                + whereClause
-                + " "
-                + orderClause
-                + (sharedLock ? " LOCK IN SHARE MODE" : ""));
-    for (int i = 0; i < params.size(); i++) {
-      query.setParameter(i + 1, params.get(i));
-    }
-    if (maxResults > 0) {
-      query.setMaxResults(maxResults);
-    }
-    List<WorkflowConditionEntity> conditions =
-        ((List<Object[]>) query.getResultList())
-            .stream().map(MysqlAuxiliaryOperations::mapCondition).toList();
-    return WorkflowConditionOrdering.sorted(conditions);
-  }
-
   @Override
   public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
-    return findConditionsByParentJobId(parentJobId, true);
+    return conditions.findConditionsForCompletion(parentJobId);
   }
 }
