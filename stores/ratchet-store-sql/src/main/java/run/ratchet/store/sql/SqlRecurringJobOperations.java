@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -48,6 +49,7 @@ import run.ratchet.store.util.SqlRecurringTags;
  * Reads and updates recurring masters and commits their occurrences in the caller's transaction.
  */
 public abstract class SqlRecurringJobOperations implements RecurringJobStore {
+  private static final int ARCHIVE_CHUNK_SIZE = 500;
   private static final String ARCHIVED_BY_ID =
       "SELECT id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
           + " archived_at, archive_reason FROM scheduler_recurring_job_archive WHERE id = ?";
@@ -333,6 +335,35 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   /** MySQL acquires its tag guard buckets before copying tags or archiving exhausted masters. */
   protected void lockOccurrenceTagWrites(
       List<JobEntity> children, List<RecurringExecutionPlan> plans) {}
+
+  @Override
+  public final boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
+    return archiveAndDelete(List.of(id), reason) > 0;
+  }
+
+  @Override
+  public final boolean cancelRecurringJobByBusinessKey(String businessKey) {
+    return cancelRecurringJobsByBusinessKeys(Set.of(businessKey)) > 0;
+  }
+
+  protected final int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {
+    if (ids.isEmpty()) {
+      return 0;
+    }
+    lockArchiveCandidates(ids);
+    int total = 0;
+    for (int start = 0; start < ids.size(); start += ARCHIVE_CHUNK_SIZE) {
+      total +=
+          archiveAndDeleteChunk(
+              ids.subList(start, Math.min(start + ARCHIVE_CHUNK_SIZE, ids.size())), reason);
+    }
+    return total;
+  }
+
+  /** MySQL takes its tag-write guards for all candidates before archiving the first chunk. */
+  protected void lockArchiveCandidates(List<UUID> ids) {}
+
+  protected abstract int archiveAndDeleteChunk(List<UUID> ids, ArchiveReason reason);
 
   protected boolean archiveExhausted(UUID id) {
     return cancelRecurringAndArchive(id, ArchiveReason.EXHAUSTED);

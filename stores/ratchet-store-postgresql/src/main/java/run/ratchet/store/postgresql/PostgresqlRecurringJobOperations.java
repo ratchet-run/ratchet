@@ -42,8 +42,6 @@ import run.ratchet.store.util.RecurringJobRows;
  */
 final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
 
-  private static final int CANCEL_CHUNK = 500;
-
   // language=PostgreSQL
   private static final String SELECT_COLUMNS =
       "id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec, cron_expr,"
@@ -140,11 +138,6 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  public boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
-    return archiveAndDelete(List.of(id), reason) > 0;
-  }
-
-  @Override
   public int cancelOrphanedRecurringAnnotationJobs(
       Set<String> knownBusinessKeys, Instant nodeStartTime) {
     // language=PostgreSQL
@@ -186,11 +179,6 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  public boolean cancelRecurringJobByBusinessKey(String businessKey) {
-    return cancelRecurringJobsByBusinessKeys(Set.of(businessKey)) > 0;
-  }
-
-  @Override
   public int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
     if (businessKeys.isEmpty()) {
       return 0;
@@ -209,20 +197,8 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
     return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
   }
 
-  private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {
-    if (ids.isEmpty()) {
-      return 0;
-    }
-    int total = 0;
-    for (int start = 0; start < ids.size(); start += CANCEL_CHUNK) {
-      total +=
-          archiveAndDeleteChunk(
-              ids.subList(start, Math.min(start + CANCEL_CHUNK, ids.size())), reason);
-    }
-    return total;
-  }
-
-  private int archiveAndDeleteChunk(List<UUID> ids, ArchiveReason reason) {
+  @Override
+  protected int archiveAndDeleteChunk(List<UUID> ids, ArchiveReason reason) {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     // language=PostgreSQL
     // ON CONFLICT DO NOTHING keeps cancel idempotent under concurrent cancels for the same id:
