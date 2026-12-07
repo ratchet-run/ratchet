@@ -17,38 +17,32 @@ package run.ratchet.store.mysql;
 
 import jakarta.persistence.Query;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlTagOperations;
 
-final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
+final class MysqlTagOperations extends SqlTagOperations {
 
   static final int TAG_BUCKET_COUNT = 65_536;
   private static final int TAG_GUARD_CHUNK_SIZE = 500;
   private static final int MYSQL_NOWAIT_ERROR = 3572;
 
-  private final MysqlStoreContext ctx;
   // A store instance connects to one server family; MySQL and MariaDB spell shared NOWAIT
   // differently.
   private volatile String sharedGuardClause;
 
   MysqlTagOperations(MysqlStoreContext ctx) {
-    this.ctx = ctx;
+    super(ctx, SqlDialectCodec.MYSQL, MysqlJobRowMapper::uuidOrNull, Integer.MAX_VALUE);
   }
 
   void lockTagWrites(Collection<UUID> ids) {
@@ -114,18 +108,6 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
     return (int) (bits ^ (bits >>> 16) ^ (bits >>> 32) ^ (bits >>> 48)) & (TAG_BUCKET_COUNT - 1);
   }
 
-  private static Map<String, Long> toStringCountMap(List<Object[]> rows) {
-    Map<String, Long> counts = new TreeMap<>();
-    for (Object[] row : rows) {
-      String key = (String) row[0];
-      if (key == null || key.isBlank()) {
-        continue;
-      }
-      counts.put(key, ((Number) row[1]).longValue());
-    }
-    return counts;
-  }
-
   private static String toJsonFieldPath(String fieldName) {
     String escapedFieldName = fieldName.replace("\\", "\\\\").replace("\"", "\\\"");
     return "$.\"" + escapedFieldName + "\"";
@@ -169,6 +151,10 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
     }
   }
 
+  void hydrateArchivedTags(List<JobEntity> jobs) {
+    hydrateTagsBatch(jobs, " LOCK IN SHARE MODE");
+  }
+
   public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
       // ORDER BY job_id makes the "ordered" contract explicit in the query rather than relying on
@@ -185,39 +171,6 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
       return rows.stream().map(MysqlJobRowMapper::uuidOrNull).collect(Collectors.toList());
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find job ids by tag", e);
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  @Override
-  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
-    try {
-      // language=MySQL
-      String sql =
-          """
-          SELECT s, SUM(c) FROM (
-            SELECT q.status AS s, COUNT(*) AS c FROM scheduler_job_queue q
-              JOIN scheduler_job_tag t ON t.job_id = q.job_id
-              WHERE t.tag = ? GROUP BY q.status
-            UNION ALL
-            SELECT c.terminal_status AS s, COUNT(*) AS c FROM scheduler_job c
-              JOIN scheduler_job_tag t ON t.job_id = c.job_id
-              WHERE t.tag = ? AND c.terminal_status IS NOT NULL
-              GROUP BY c.terminal_status
-          ) u GROUP BY s
-          """;
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, tag)
-              .setParameter(2, tag)
-              .getResultList();
-      Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
-      for (Object[] row : rows) {
-        counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
-      }
-      return counts;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("count jobs by status for tag", e);
     }
   }
 
@@ -249,13 +202,9 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
     }
   }
 
-  @SuppressWarnings("unchecked")
   @Override
-  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
-    try {
-      // language=MySQL
-      String sql =
-          """
+  protected String executionNodeCountSql() {
+    return """
           SELECT node, SUM(c) FROM (
             SELECT q.picked_by AS node, COUNT(*) AS c
               FROM scheduler_job_queue q
@@ -276,83 +225,5 @@ final class MysqlTagOperations implements SqlOperations.Tags, SqlJobCrudOperatio
               GROUP BY e.node_id
           ) u GROUP BY node ORDER BY node
           """;
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, tag)
-              .setParameter(2, tag)
-              .getResultList();
-      return toStringCountMap(rows);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  void hydrateTagsSingle(JobEntity job) {
-    if (job == null || job.getId() == null) return;
-    try {
-      // language=MySQL
-      String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
-      List<String> tags =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(job.getId()))
-              .getResultList();
-      if (!tags.isEmpty()) {
-        job.setTags(tags);
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("hydrate job tags", e);
-    }
-  }
-
-  void hydrateTagsBatch(List<JobEntity> jobs) {
-    hydrateTagsBatch(jobs, false);
-  }
-
-  void hydrateArchivedTags(List<JobEntity> jobs) {
-    hydrateTagsBatch(jobs, true);
-  }
-
-  private void hydrateTagsBatch(List<JobEntity> jobs, boolean current) {
-    if (jobs.isEmpty()) return;
-    try {
-      List<UUID> ids = new ArrayList<>(jobs.size());
-      Map<UUID, JobEntity> byId = new HashMap<>();
-      for (JobEntity j : jobs) {
-        if (j.getId() != null) {
-          ids.add(j.getId());
-          byId.put(j.getId(), j);
-        }
-      }
-      if (ids.isEmpty()) return;
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=MySQL
-      String sql =
-          "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
-              + placeholders
-              + ") ORDER BY job_id"
-              + (current ? " LOCK IN SHARE MODE" : "");
-      Query tagQuery = NativeQueries.create(ctx.em(), sql);
-      int parameter = 1;
-      for (UUID id : ids) {
-        tagQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-      }
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = tagQuery.getResultList();
-      for (Object[] row : rows) {
-        UUID jid = MysqlJobRowMapper.uuidOrNull(row[0]);
-        String tag = (String) row[1];
-        JobEntity j = byId.get(jid);
-        if (j == null) continue;
-        List<String> tags = j.getTags();
-        if (tags == null) {
-          tags = new ArrayList<>();
-          j.setTags(tags);
-        }
-        tags.add(tag);
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("hydrate job tags batch", e);
-    }
   }
 }
