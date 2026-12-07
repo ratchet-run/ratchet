@@ -27,11 +27,15 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.SerializableCheckedRunnable;
 
 /** Exercises the lexical lambda owner independently of the scheduler injection site. */
 @Path("/native-submitters")
 @Produces(MediaType.TEXT_PLAIN)
 public class NativeSubmitterResource {
+  private static final SerializableCheckedRunnable STATIC_INITIALIZER_JOB =
+      ItJobs::recordStaticInitializer;
+
   @Inject Instance<JobSchedulerService> instances;
   @Inject Provider<JobSchedulerService> provider;
   @Inject ItJobs jobs;
@@ -46,6 +50,8 @@ public class NativeSubmitterResource {
       case "instance" -> instances.get().enqueueNow(() -> target.recordSubmitterCase(kind));
       case "provider" -> provider.get().enqueueNow(() -> target.recordSubmitterCase(kind));
       case "constructor" -> constructor.submit(kind);
+      case "instance-initializer" -> constructor.submitInitializer();
+      case "static-initializer" -> instances.get().enqueueNow(STATIC_INITIALIZER_JOB);
       case "inherited" -> inherited.submit(kind);
       case "nested" -> new NestedSubmitter().submit(target, kind);
       case "local" -> {
@@ -113,16 +119,22 @@ public class NativeSubmitterResource {
   public static class ConstructorSubmitter {
     private final Provider<JobSchedulerService> scheduler;
     private final ItJobs jobs;
+    private final SerializableCheckedRunnable initializerJob;
 
     @Inject
     public ConstructorSubmitter(Provider<JobSchedulerService> scheduler, ItJobs jobs) {
       this.scheduler = scheduler;
       this.jobs = jobs;
+      initializerJob = jobs::recordInstanceInitializer;
     }
 
     public void submit(String value) {
       ItJobs target = jobs;
       scheduler.get().enqueueNow(() -> target.recordSubmitterCase(value));
+    }
+
+    public void submitInitializer() {
+      scheduler.get().enqueueNow(initializerJob);
     }
   }
 }
