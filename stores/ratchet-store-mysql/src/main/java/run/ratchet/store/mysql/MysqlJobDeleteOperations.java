@@ -15,14 +15,10 @@
  */
 package run.ratchet.store.mysql;
 
-import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
-
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -35,6 +31,7 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.sql.SqlOrphanMaintenance;
+import run.ratchet.store.sql.SqlOrphanRecovery;
 
 final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
@@ -186,12 +183,8 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
       }
-      List<UUID> ids = new ArrayList<>(candidateRows.size());
-      for (Object row : candidateRows) {
-        ids.add(MysqlJobRowMapper.uuidOrNull(row));
-      }
+      List<UUID> ids = SqlOrphanRecovery.candidateIds(candidateRows, MysqlJobRowMapper::uuidOrNull);
       int count = 0;
-      List<ExhaustedOrphan> exhausted = new ArrayList<>();
       int released = 0;
       String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
       String ownerLive =
@@ -221,45 +214,27 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       bindUuidList(lock, ids, offset);
       bindPredicate(lock, parameters, ids.size() + offset);
       List<?> lockedRows = lock.getResultList();
-      List<UUID> confirmed = new ArrayList<>();
-      List<UUID> resettable = new ArrayList<>();
-      List<UUID> exhaustedIds = new ArrayList<>();
-      for (Object result : lockedRows) {
-        Object[] row = (Object[]) result;
-        if (((Number) row[4]).intValue() != 0) {
-          continue;
-        }
-        UUID id = MysqlJobRowMapper.uuidOrNull(row[0]);
-        int crashCount = ((Number) row[2]).intValue();
-        confirmed.add(id);
-        if (crashCount < maxCrashRedeliveries) {
-          resettable.add(id);
-        } else {
-          exhaustedIds.add(id);
-          exhausted.add(
-              new ExhaustedOrphan(
-                  id,
-                  ((Number) row[1]).longValue(),
-                  crashCount,
-                  row[3] == null ? null : row[3].toString()));
-        }
-      }
+      var claims =
+          SqlOrphanRecovery.classifyCurrentRows(
+              lockedRows, maxCrashRedeliveries, MysqlJobRowMapper::uuidOrNull);
+      List<UUID> confirmed = claims.confirmed();
+      List<UUID> resettable = claims.resettable();
+      List<UUID> exhaustedIds = claims.exhaustedIds();
+      List<ExhaustedOrphan> exhausted = claims.exhausted();
       if (confirmed.isEmpty()) {
         return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
-      Query close =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_job_execution
-              SET status = 'FAILED', ended_at = NOW(3), error_message = ?
-              WHERE status = 'RUNNING' AND job_id IN (
-              """
-                  + String.join(",", Collections.nCopies(confirmed.size(), "?"))
-                  + ")");
-      close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindUuidList(close, confirmed, 2);
-      close.executeUpdate();
+      SqlOrphanRecovery.closeConfirmedExecutions(
+          ctx,
+          """
+          UPDATE scheduler_job_execution
+          SET status = 'FAILED', ended_at = NOW(3), error_message = ?
+          WHERE status = 'RUNNING' AND job_id IN (
+          """
+              + String.join(",", Collections.nCopies(confirmed.size(), "?"))
+              + ")",
+          confirmed,
+          UuidByteArrayConverter::toBytes);
       if (!resettable.isEmpty()) {
         Query reset =
             NativeQueries.create(
@@ -308,7 +283,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
         defer.executeUpdate();
       }
       ctx.em().clear();
-      exhausted.sort(Comparator.comparingInt(row -> ids.indexOf(row.jobId())));
+      SqlOrphanRecovery.sortExhausted(exhausted, ids);
       return new OrphanRecovery(
           candidateRows.size(), count, released, releaseOwner ? List.of() : List.copyOf(exhausted));
     } catch (RuntimeException e) {

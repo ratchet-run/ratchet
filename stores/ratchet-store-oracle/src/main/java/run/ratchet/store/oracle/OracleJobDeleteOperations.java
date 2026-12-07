@@ -15,17 +15,15 @@
  */
 package run.ratchet.store.oracle;
 
-import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
-
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -35,6 +33,7 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.sql.SqlOrphanMaintenance;
+import run.ratchet.store.sql.SqlOrphanRecovery;
 
 final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
@@ -187,10 +186,8 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
       }
-      List<UUID> ids = new ArrayList<>(candidateRows.size());
-      for (Object row : candidateRows) {
-        ids.add(OracleJobRowMapper.uuidOrNull(row));
-      }
+      List<UUID> ids =
+          SqlOrphanRecovery.candidateIds(candidateRows, OracleJobRowMapper::uuidOrNull);
       Query lock =
           NativeQueries.create(
               ctx.em(),
@@ -228,18 +225,16 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       List<?> confirmedParameters = confirmedIds.stream().map(UuidRawConverter::toBytes).toList();
       String confirmedFilter = jobIdsFilter(confirmedIds.size());
       String restricted = "WHERE status = 'RUNNING' AND " + confirmedFilter;
-      Query close =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_job_execution
-              SET status = 'FAILED', ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), error_message = ?
-              WHERE status = 'RUNNING' AND
-              """
-                  + confirmedFilter);
-      close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindPredicate(close, confirmedParameters, 2);
-      close.executeUpdate();
+      SqlOrphanRecovery.closeConfirmedExecutions(
+          ctx,
+          """
+          UPDATE scheduler_job_execution
+          SET status = 'FAILED', ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP), error_message = ?
+          WHERE status = 'RUNNING' AND
+          """
+              + confirmedFilter,
+          confirmedParameters,
+          Function.identity());
       Query reset =
           NativeQueries.create(
               ctx.em(),
@@ -273,15 +268,7 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
                     + " AND crash_count >= ?");
         bindRecovery(select, confirmedParameters, maxCrashRedeliveries);
         List<?> deferredRows = select.getResultList();
-        for (Object result : deferredRows) {
-          Object[] row = (Object[]) result;
-          exhausted.add(
-              new ExhaustedOrphan(
-                  OracleJobRowMapper.uuidOrNull(row[0]),
-                  ((Number) row[1]).longValue(),
-                  ((Number) row[2]).intValue(),
-                  row[3] == null ? null : row[3].toString()));
-        }
+        SqlOrphanRecovery.addExhausted(exhausted, deferredRows, OracleJobRowMapper::uuidOrNull);
         if (!exhausted.isEmpty()) {
           Query defer =
               NativeQueries.create(
@@ -303,7 +290,7 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
           defer.executeUpdate();
         }
       }
-      exhausted.sort(Comparator.comparingInt(row -> ids.indexOf(row.jobId())));
+      SqlOrphanRecovery.sortExhausted(exhausted, ids);
       ctx.em().clear();
       return new OrphanRecovery(candidateRows.size(), count, released, List.copyOf(exhausted));
     } catch (RuntimeException e) {
