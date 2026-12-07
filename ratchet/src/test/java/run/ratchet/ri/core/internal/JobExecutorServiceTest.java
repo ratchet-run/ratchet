@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -126,11 +127,11 @@ class JobExecutorServiceTest {
     DefaultJobExecutorService wiredService = wiredReleaseService(store, permits);
     ScheduledExecutorService releases = mock(ScheduledExecutorService.class);
     when(executorProvider.getReleaseExecutor()).thenReturn(releases);
-    // Exercise the helpers installed by the real service constructor. Do not rebuild their wiring.
+    // Exercise the service's helpers with their production wiring.
     HeldKeyReleases holds = serviceField(wiredService, "holdReleases", HeldKeyReleases.class);
     PermitReleases permitReleases =
         serviceField(wiredService, "permitReleases", PermitReleases.class);
-    AttemptWrites writes = serviceField(wiredService, "writes", AttemptWrites.class);
+    AttemptWrites writes = wiredService.attemptWrites();
     try {
       Thread.currentThread().interrupt();
       holds.release(JOB_ID, 1);
@@ -165,7 +166,7 @@ class JobExecutorServiceTest {
         .schedule(any(Runnable.class), Mockito.anyLong(), any(TimeUnit.class));
     PermitReleases permitReleases =
         serviceField(wiredService, "permitReleases", PermitReleases.class);
-    AttemptWrites writes = serviceField(wiredService, "writes", AttemptWrites.class);
+    AttemptWrites writes = wiredService.attemptWrites();
     try {
       Thread.currentThread().interrupt();
       permitReleases.release("gpu", JOB_ID, 2);
@@ -201,9 +202,9 @@ class JobExecutorServiceTest {
       Thread.currentThread().interrupt();
       serviceField(service, "holdReleases", HeldKeyReleases.class).release(JOB_ID, 1);
       serviceField(service, "permitReleases", PermitReleases.class).release("gpu", JOB_ID, 1);
-      serviceField(service, "writes", AttemptWrites.class)
-          .retryOutcome("outcome", () -> outcomeWritten.set(true));
-      serviceField(service, "writes", AttemptWrites.class)
+      service.attemptWrites().retryOutcome("outcome", () -> outcomeWritten.set(true));
+      service
+          .attemptWrites()
           .handOffClaim(
               JOB_ID,
               1,
@@ -230,6 +231,74 @@ class JobExecutorServiceTest {
     assertTrue(claimRejected.get());
   }
 
+  @Test
+  void nodeWiringSharesOneWriterAcrossExecutorsWithoutResolvingProviders() {
+    var scheduler = new ManualScheduler(FIXED_NOW);
+    var store = mock(JobStore.class);
+    var permits = mock(ResourcePermitService.class);
+    var watchdog =
+        new JobTimeoutHandler(
+            store, store, store, null, 50, 30, scheduler.clock(), null, null, null, 1);
+    var timing = manualTiming(scheduler);
+    var first = wiredReleaseService(store, permits, timing, watchdog);
+    var second = wiredReleaseService(store, permits, timing, watchdog);
+
+    var writer = first.attemptWrites();
+    assertSame(writer, second.attemptWrites());
+    Mockito.verifyNoInteractions(executorProvider, store, permits);
+
+    when(executorProvider.getReleaseExecutor()).thenReturn(scheduler);
+    var wrote = new AtomicBoolean();
+    assertSame(
+        ReleaseRetries.Result.ACCEPTED,
+        writer.deferGuardedOutcome("guarded completion", () -> wrote.set(true)));
+    scheduler.advance(AttemptWrites.FIRST_RETRY_DELAY.minusNanos(1));
+    assertFalse(wrote.get());
+    scheduler.advance(Duration.ofNanos(1));
+    assertTrue(wrote.get());
+    verify(executorProvider, never()).getScheduledExecutor();
+  }
+
+  @Test
+  void sharedRecoveryRetainsWritesUntilTheLastExecutorStops() {
+    var clock = new ManualScheduler(FIXED_NOW);
+    var store = mock(JobStore.class);
+    var watchdog =
+        new JobTimeoutHandler(
+            store, store, store, null, 50, 30, clock.clock(), null, null, null, 1);
+    var permits = mock(ResourcePermitService.class);
+    var first = wiredReleaseService(store, permits, manualTiming(clock), watchdog);
+    var second = wiredReleaseService(store, permits, manualTiming(clock), watchdog);
+    var refusing = mock(ScheduledExecutorService.class);
+    when(executorProvider.getReleaseExecutor()).thenReturn(refusing);
+    when(executorProvider.getScheduledExecutor()).thenReturn(refusing);
+    Mockito.doThrow(new RejectedExecutionException("busy"))
+        .when(refusing)
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+
+    first.startGuardedOutcomeRecovery();
+    second.startGuardedOutcomeRecovery();
+    var recovered = new AtomicBoolean();
+    assertSame(
+        ReleaseRetries.Result.ACCEPTED,
+        second.attemptWrites().deferGuardedOutcome("owed write", () -> recovered.set(true)));
+    first.stopGuardedOutcomeRecovery();
+    first.stopGuardedOutcomeRecovery();
+    clock.advance(AttemptWrites.FIRST_RETRY_DELAY);
+    second.recoverGuardedOutcome();
+    assertTrue(recovered.get());
+
+    second.startGuardedOutcomeRecovery();
+    var dropped = new AtomicBoolean();
+    assertSame(
+        ReleaseRetries.Result.ACCEPTED,
+        second.attemptWrites().deferGuardedOutcome("shutdown write", () -> dropped.set(true)));
+    second.stopGuardedOutcomeRecovery();
+    clock.advance(AttemptWrites.FIRST_RETRY_DELAY);
+    second.recoverGuardedOutcome();
+    assertFalse(dropped.get());
+  }
+
   private static ExecutionTiming manualTiming(ManualScheduler scheduler) {
     return new ExecutionTiming(
         scheduler.clock(), scheduler::nanoTime, scheduler::sleep, scheduler::await);
@@ -242,11 +311,19 @@ class JobExecutorServiceTest {
 
   private DefaultJobExecutorService wiredReleaseService(
       JobStore store, ResourcePermitService permits, ExecutionTiming timing) {
+    return wiredReleaseService(store, permits, timing, timeoutHandler);
+  }
+
+  private DefaultJobExecutorService wiredReleaseService(
+      JobStore store,
+      ResourcePermitService permits,
+      ExecutionTiming timing,
+      JobTimeoutHandler watchdog) {
     return new DefaultJobExecutorService(
         timing,
         null,
         poolRegistry,
-        timeoutHandler,
+        watchdog,
         executorProvider,
         store,
         permits,
