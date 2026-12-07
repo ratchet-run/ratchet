@@ -1,4 +1,4 @@
-"""Resolve Spring consumer BOMs, the runtime source plugin, and the formatters."""
+"""Resolve Spring consumer contracts, the runtime source plugin, and formatters."""
 
 import os
 from pathlib import Path
@@ -10,10 +10,13 @@ from affected_lanes import BOOT
 if __name__ == "__main__":
     consumer = Path("integrations/ratchet-spring-boot/consumer-tests")
     maven = ["mvn", "-B", "-ntp", "-N", "-f"]
+    # The trusted warmer stages Ratchet first, so resolve the contracts POM's
+    # actual dependency graph under each BOM before project artifacts are pruned.
     for version in BOOT:
         subprocess.run(
-            [*maven, str(consumer / "pom.xml"), "-Dspring-boot.version=" + version,
-             "-Pruntime", "generate-test-sources"],
+            [*maven, str(consumer / "contracts/pom.xml"), "-Dspring-boot.version=" + version,
+             "-Pruntime", "generate-test-sources",
+             "org.apache.maven.plugins:maven-dependency-plugin:3.10.0:resolve"],
             check=True,
         )
 
