@@ -15,48 +15,22 @@
  */
 package run.ratchet.store.postgresql;
 
-import static run.ratchet.store.util.ExtensionValidation.escapeLike;
-import static run.ratchet.store.util.ExtensionValidation.requireKey;
-import static run.ratchet.store.util.ExtensionValidation.requireNamespace;
-import static run.ratchet.store.util.ExtensionValidation.requireState;
-import static run.ratchet.store.util.ExtensionValidation.requireValue;
-
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.JobPropertyStore;
-import run.ratchet.store.spi.JobStateStore;
-import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlExtensionStatements;
 import run.ratchet.store.util.JobEncryption;
-import run.ratchet.store.util.PayloadEncryptor;
-import run.ratchet.store.util.RowValues;
 
-/**
- * PostgreSQL implementation of {@link JobPropertyStore} and {@link JobStateStore}.
- *
- * <p>Property values are plaintext by design (indexed for the query layer). Extension-state blobs
- * follow the owning job's encryption opt-in or the deployment-wide switch: when active, the {@code
- * state} column holds a ciphertext frame bound to {@code (job_id, namespace)}; otherwise plaintext
- * with {@code encrypted_state = FALSE}.
- */
-final class PostgresqlExtensionOperations implements SqlOperations.Extensions {
-
-  private final PostgresqlStoreContext ctx;
-
+/** PostgreSQL statements for job properties and extension state. */
+final class PostgresqlExtensionOperations extends SqlExtensionStatements {
   PostgresqlExtensionOperations(PostgresqlStoreContext ctx) {
-    this.ctx = ctx;
+    super(ctx, SqlDialectCodec.POSTGRESQL);
   }
 
   @Override
-  public void putProperty(UUID jobId, String key, String value) {
-    requireKey(key);
-    requireValue(value);
+  protected void putProperty(UUID jobId, String key, String value) {
     // language=PostgreSQL
     String sql =
         """
@@ -72,198 +46,7 @@ final class PostgresqlExtensionOperations implements SqlOperations.Extensions {
   }
 
   @Override
-  public Optional<String> getProperty(UUID jobId, String key) {
-    requireKey(key);
-    // language=PostgreSQL
-    String sql =
-        """
-        SELECT value
-        FROM scheduler_job_properties
-        WHERE job_id = ? AND property_key = ?
-        """;
-    @SuppressWarnings("unchecked")
-    List<Object> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, jobId)
-            .setParameter(2, key)
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.ofNullable(RowValues.stringOrNull(rows.get(0)));
-  }
-
-  @Override
-  public Map<String, String> getPropertiesByPrefix(UUID jobId, String prefix) {
-    if (prefix == null) {
-      throw new IllegalArgumentException("prefix must not be null");
-    }
-    // language=PostgreSQL
-    String sql =
-        """
-        SELECT property_key, value
-        FROM scheduler_job_properties
-        WHERE job_id = ? AND property_key LIKE ? ESCAPE '\\'
-        ORDER BY property_key
-        """;
-    @SuppressWarnings("unchecked")
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, jobId)
-            .setParameter(2, escapeLike(prefix) + "%")
-            .getResultList();
-    Map<String, String> result = new LinkedHashMap<>();
-    for (Object[] row : rows) {
-      String value = RowValues.stringOrNull(row[1]);
-      if (value != null) {
-        result.put((String) row[0], value);
-      }
-    }
-    return result;
-  }
-
-  @Override
-  public Optional<VersionedState> getState(UUID jobId, String namespace) {
-    requireNamespace(namespace);
-    try {
-      // language=PostgreSQL
-      String sql =
-          """
-          SELECT state, version
-          FROM scheduler_job_extension_state
-          WHERE job_id = ? AND namespace = ?
-          """;
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, jobId)
-              .setParameter(2, namespace)
-              .getResultList();
-      if (rows.isEmpty()) {
-        return Optional.empty();
-      }
-      Object[] row = rows.get(0);
-      String stored = RowValues.stringOrNull(row[0]);
-      String json =
-          PayloadEncryptor.decryptValue(stored, EncryptionTarget.extensionState(jobId, namespace));
-      return Optional.of(new VersionedState(json, ((Number) row[1]).intValue()));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("get job state", e);
-    }
-  }
-
-  @Override
-  public void initState(UUID jobId, String namespace, String initialState) {
-    requireNamespace(namespace);
-    requireState(initialState);
-    Optional<Boolean> payload;
-    try {
-      payload = encryptedPayload(jobId);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("init job state", e);
-    }
-    boolean encryptedPayload =
-        payload.orElseThrow(
-            () -> new IllegalStateException("no job " + jobId + " for extension state"));
-    boolean active = JobEncryption.activeFor(encryptedPayload);
-    String stored = encryptState(jobId, namespace, initialState, active);
-    // language=PostgreSQL
-    String sql =
-        """
-        INSERT INTO scheduler_job_extension_state
-          (job_id, namespace, state, encrypted_state, encryption_key_id, version, updated_at)
-        VALUES (?, ?, ?, ?, ?, 0, ?)
-        """;
-    try {
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, jobId)
-          .setParameter(2, namespace)
-          .setParameter(3, stored)
-          .setParameter(4, active)
-          .setParameter(5, JobEncryption.keyId(active))
-          .setParameter(6, Timestamp.from(Instant.now()))
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      if (ctx.constraintDetector().isDuplicateKey(e)) {
-        throw new IllegalStateException(
-            "extension state already initialized for job " + jobId + " namespace " + namespace, e);
-      }
-      throw ctx.translateTransientStoreException("init job state", e);
-    }
-  }
-
-  @Override
-  public boolean updateState(UUID jobId, String namespace, String newState, int expectedVersion) {
-    requireNamespace(namespace);
-    requireState(newState);
-    if (expectedVersion < 0) {
-      throw new IllegalArgumentException(
-          "expectedVersion must be non-negative: " + expectedVersion);
-    }
-    try {
-      Optional<Boolean> encryptedPayload = encryptedPayload(jobId);
-      if (encryptedPayload.isEmpty()) {
-        return false;
-      }
-      boolean active = JobEncryption.activeFor(encryptedPayload.get());
-      String stored = encryptState(jobId, namespace, newState, active);
-      // language=PostgreSQL
-      String sql =
-          """
-          UPDATE scheduler_job_extension_state
-          SET state = ?, encrypted_state = ?, encryption_key_id = ?,
-              version = version + 1, updated_at = ?
-          WHERE job_id = ? AND namespace = ? AND version = ?
-          """;
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, stored)
-              .setParameter(2, active)
-              .setParameter(3, JobEncryption.keyId(active))
-              .setParameter(4, Timestamp.from(Instant.now()))
-              .setParameter(5, jobId)
-              .setParameter(6, namespace)
-              .setParameter(7, expectedVersion)
-              .executeUpdate();
-      return updated > 0;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("update job state", e);
-    }
-  }
-
-  public StateWriteResult writeClaimState(
-      UUID jobId, String namespace, String initialState, Integer expectedVersion) {
-    Optional<Boolean> encryptedPayload = encryptedPayload(jobId);
-    if (encryptedPayload.isEmpty()) {
-      return StateWriteResult.SUPERSEDED;
-    }
-    boolean active = JobEncryption.activeFor(encryptedPayload.get());
-    String stored = encryptState(jobId, namespace, initialState, active);
-    if (expectedVersion != null) {
-      // language=PostgreSQL
-      String sql =
-          """
-          UPDATE scheduler_job_extension_state
-          SET state = ?, encrypted_state = ?, encryption_key_id = ?,
-              version = version + 1, updated_at = ?
-          WHERE job_id = ? AND namespace = ? AND version = ?
-          """;
-      try {
-        int updated =
-            NativeQueries.create(ctx.em(), sql)
-                .setParameter(1, stored)
-                .setParameter(2, active)
-                .setParameter(3, JobEncryption.keyId(active))
-                .setParameter(4, Timestamp.from(Instant.now()))
-                .setParameter(5, jobId)
-                .setParameter(6, namespace)
-                .setParameter(7, expectedVersion)
-                .executeUpdate();
-        return updated == 1 ? StateWriteResult.UPDATED : StateWriteResult.VERSION_CONFLICT;
-      } catch (RuntimeException e) {
-        throw ctx.translateTransientStoreException("update claim state", e);
-      }
-    }
+  protected int insertClaimState(UUID jobId, String namespace, String stored, boolean active) {
     // language=PostgreSQL
     String sql =
         """
@@ -272,152 +55,38 @@ final class PostgresqlExtensionOperations implements SqlOperations.Extensions {
         VALUES (?, ?, ?, ?, ?, 0, ?)
         ON CONFLICT (job_id, namespace) DO NOTHING
         """;
-    try {
-      int inserted =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, jobId)
-              .setParameter(2, namespace)
-              .setParameter(3, stored)
-              .setParameter(4, active)
-              .setParameter(5, JobEncryption.keyId(active))
-              .setParameter(6, Timestamp.from(Instant.now()))
-              .executeUpdate();
-      if (inserted == 0) {
-        return StateWriteResult.VERSION_CONFLICT;
-      }
-      return StateWriteResult.UPDATED;
-    } catch (RuntimeException e) {
-      if (ctx.constraintDetector().isDuplicateKey(e)) {
-        return StateWriteResult.VERSION_CONFLICT;
-      }
-      throw ctx.translateTransientStoreException("insert claim state", e);
-    }
+    return NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, jobId)
+        .setParameter(2, namespace)
+        .setParameter(3, stored)
+        .setParameter(4, active)
+        .setParameter(5, JobEncryption.keyId(active))
+        .setParameter(6, Timestamp.from(Instant.now()))
+        .executeUpdate();
   }
 
   @Override
-  public StateWriteResult initState(
-      UUID jobId, String namespace, String initialState, long expectedClaimSeq) {
-    requireNamespace(namespace);
-    requireState(initialState);
-    try {
-      Optional<Boolean> encryptedPayload = encryptedPayload(jobId);
-      if (encryptedPayload.isEmpty()) {
-        return StateWriteResult.SUPERSEDED;
-      }
-      boolean active = JobEncryption.activeFor(encryptedPayload.get());
-      String stored = encryptState(jobId, namespace, initialState, active);
-      // language=PostgreSQL
-      String sql =
-          """
-          INSERT INTO scheduler_job_extension_state
-            (job_id, namespace, state, encrypted_state, encryption_key_id, version, updated_at)
-          SELECT ?, ?, ?, ?, ?, 0, ?
-          WHERE EXISTS (SELECT 1 FROM scheduler_job_queue q
-                        WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
-          ON CONFLICT (job_id, namespace) DO NOTHING
-          """;
-      try {
-        int inserted =
-            NativeQueries.create(ctx.em(), sql)
-                .setParameter(1, jobId)
-                .setParameter(2, namespace)
-                .setParameter(3, stored)
-                .setParameter(4, active)
-                .setParameter(5, JobEncryption.keyId(active))
-                .setParameter(6, Timestamp.from(Instant.now()))
-                .setParameter(7, jobId)
-                .setParameter(8, expectedClaimSeq)
-                .executeUpdate();
-        if (inserted == 0) {
-          return classifyStateWrite(jobId, expectedClaimSeq);
-        }
-        return StateWriteResult.UPDATED;
-      } catch (RuntimeException e) {
-        if (ctx.constraintDetector().isDuplicateKey(e)) {
-          return classifyStateWrite(jobId, expectedClaimSeq);
-        }
-        throw e;
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("init job state", e);
-    }
-  }
-
-  @Override
-  public StateWriteResult updateState(
-      UUID jobId, String namespace, String newState, int expectedVersion, long expectedClaimSeq) {
-    requireNamespace(namespace);
-    requireState(newState);
-    if (expectedVersion < 0) {
-      throw new IllegalArgumentException(
-          "expectedVersion must be non-negative: " + expectedVersion);
-    }
-    try {
-      Optional<Boolean> encryptedPayload = encryptedPayload(jobId);
-      if (encryptedPayload.isEmpty()) {
-        return StateWriteResult.SUPERSEDED;
-      }
-      boolean active = JobEncryption.activeFor(encryptedPayload.get());
-      String stored = encryptState(jobId, namespace, newState, active);
-      // language=PostgreSQL
-      String sql =
-          """
-          UPDATE scheduler_job_extension_state
-          SET state = ?, encrypted_state = ?, encryption_key_id = ?,
-              version = version + 1, updated_at = ?
-          WHERE job_id = ? AND namespace = ? AND version = ?
-            AND EXISTS (SELECT 1 FROM scheduler_job_queue q
-                        WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
-          """;
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, stored)
-              .setParameter(2, active)
-              .setParameter(3, JobEncryption.keyId(active))
-              .setParameter(4, Timestamp.from(Instant.now()))
-              .setParameter(5, jobId)
-              .setParameter(6, namespace)
-              .setParameter(7, expectedVersion)
-              .setParameter(8, jobId)
-              .setParameter(9, expectedClaimSeq)
-              .executeUpdate();
-      return updated > 0 ? StateWriteResult.UPDATED : classifyStateWrite(jobId, expectedClaimSeq);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("update job state", e);
-    }
-  }
-
-  private StateWriteResult classifyStateWrite(UUID jobId, long expectedClaimSeq) {
+  protected int insertFencedState(
+      UUID jobId, String namespace, String stored, boolean active, long expectedClaimSeq) {
+    // language=PostgreSQL
     String sql =
         """
-        SELECT claim_seq, status FROM scheduler_job_queue WHERE job_id = ?
+        INSERT INTO scheduler_job_extension_state
+          (job_id, namespace, state, encrypted_state, encryption_key_id, version, updated_at)
+        SELECT ?, ?, ?, ?, ?, 0, ?
+        WHERE EXISTS (SELECT 1 FROM scheduler_job_queue q
+                      WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
+        ON CONFLICT (job_id, namespace) DO NOTHING
         """;
-    @SuppressWarnings("unchecked")
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).getResultList();
-    if (rows.isEmpty()) {
-      return StateWriteResult.SUPERSEDED;
-    }
-    Object[] row = rows.get(0);
-    return ((Number) row[0]).longValue() == expectedClaimSeq && "RUNNING".equals(row[1])
-        ? StateWriteResult.VERSION_CONFLICT
-        : StateWriteResult.SUPERSEDED;
-  }
-
-  private String encryptState(UUID jobId, String namespace, String state, boolean active) {
-    return PayloadEncryptor.encryptValue(
-        state, active, EncryptionTarget.extensionState(jobId, namespace));
-  }
-
-  private Optional<Boolean> encryptedPayload(UUID jobId) {
-    String sql =
-        """
-        SELECT encrypted_payload
-        FROM scheduler_job
-        WHERE job_id = ?
-        """;
-    @SuppressWarnings("unchecked")
-    List<Object> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, jobId).getResultList();
-    return rows.isEmpty() ? Optional.empty() : Optional.of(RowValues.booleanOrFalse(rows.get(0)));
+    return NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, jobId)
+        .setParameter(2, namespace)
+        .setParameter(3, stored)
+        .setParameter(4, active)
+        .setParameter(5, JobEncryption.keyId(active))
+        .setParameter(6, Timestamp.from(Instant.now()))
+        .setParameter(7, jobId)
+        .setParameter(8, expectedClaimSeq)
+        .executeUpdate();
   }
 }

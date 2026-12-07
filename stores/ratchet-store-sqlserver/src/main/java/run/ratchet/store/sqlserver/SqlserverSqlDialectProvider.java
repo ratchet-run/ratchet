@@ -30,6 +30,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlExtensionOperations;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
@@ -164,7 +165,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var signals = SqlserverSignalOperations.create(ctx);
     var recurringJobs =
         new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlserverExtensionOperations(ctx);
+    var extensions = new SqlExtensionOperations(new SqlserverExtensionOperations(ctx));
     return new SqlOperations(
         jobs,
         query,

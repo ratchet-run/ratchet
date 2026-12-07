@@ -44,6 +44,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlExtensionOperations;
 
 class PostgresqlExceptionTranslationTest {
 
@@ -122,8 +123,7 @@ class PostgresqlExceptionTranslationTest {
         stateOperations(duplicate, true).writeClaimState(UUID.randomUUID(), "test", "{}", null));
   }
 
-  private PostgresqlExtensionOperations stateOperations(
-      RuntimeException failure, boolean duplicate) {
+  private SqlExtensionOperations stateOperations(RuntimeException failure, boolean duplicate) {
     EntityManager em =
         (EntityManager)
             Proxy.newProxyInstance(
@@ -153,7 +153,8 @@ class PostgresqlExceptionTranslationTest {
                         }
                       });
                 });
-    return new PostgresqlExtensionOperations(new PostgresqlStoreContext(em));
+    return new SqlExtensionOperations(
+        new PostgresqlExtensionOperations(new PostgresqlStoreContext(em)));
   }
 
   @Test

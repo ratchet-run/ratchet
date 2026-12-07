@@ -28,6 +28,7 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlExtensionOperations;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
@@ -119,7 +120,7 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
     var auxiliary = new MysqlAuxiliaryOperations(ctx);
     var signals = MysqlSignalOperations.create(ctx);
     var recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new MysqlExtensionOperations(ctx);
+    var extensions = new SqlExtensionOperations(new MysqlExtensionOperations(ctx));
     return new SqlOperations(
         jobs,
         query,
