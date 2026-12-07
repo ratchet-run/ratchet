@@ -1,4 +1,4 @@
-"""Resolve Spring consumer contracts, the runtime source plugin, and formatters."""
+"""Warm the Spring runtime consumer reactor and its formatters."""
 
 import os
 from pathlib import Path
@@ -9,23 +9,26 @@ from affected_lanes import BOOT
 
 if __name__ == "__main__":
     consumer = Path("integrations/ratchet-spring-boot/consumer-tests")
-    maven = ["mvn", "-B", "-ntp", "-N", "-f"]
-    # The trusted warmer stages Ratchet first, so resolve the contracts POM's
-    # actual dependency graph under each BOM before project artifacts are pruned.
+    maven = ["mvn", "-B", "-ntp"]
+    java17 = Path(os.environ["JAVA_HOME_17_X64"])
+    java17_env = {
+        **os.environ, "JAVA_HOME": str(java17), "PATH": str(java17 / "bin") + os.pathsep + os.environ["PATH"],
+    }
+
+    # The trusted warmer has installed Ratchet. Compile both independent runtime
+    # consumers so Maven resolves their fixtures, contracts, and test dependencies.
     for version in BOOT:
-        subprocess.run(
-            [*maven, str(consumer / "contracts/pom.xml"), "-Dspring-boot.version=" + version,
-             "-Pruntime", "generate-test-sources",
-             "org.apache.maven.plugins:maven-dependency-plugin:3.10.0:resolve"],
-            check=True,
-        )
+        profiles = "runtime,runtime-boot4" if version.startswith("4.") else "runtime"
+        runtime = [*maven, "-f", str(consumer / "pom.xml"),
+                   "-pl", ":sql-consumer,:mongodb-consumer", "-am",
+                   "-Dspring-boot.version=" + version, "-Dstore=postgresql", "-P", profiles,
+                   "clean", "test-compile"]
+        subprocess.run(runtime, check=True, env=java17_env)
+        subprocess.run(runtime, check=True)
 
     # Spotless resolves removeUnusedImports against the running JVM. The SQL
     # consumer has Java sources and inherits the same formatter for all Boot BOMs.
-    formatter = [*maven, str(consumer / "sql/pom.xml"),
+    formatter = [*maven, "-N", "-f", str(consumer / "sql/pom.xml"),
                  "-Dspring-boot.version=" + BOOT[-1], "spotless:check"]
-    java17 = Path(os.environ["JAVA_HOME_17_X64"])
-    subprocess.run(formatter, check=True, env={
-        **os.environ, "JAVA_HOME": str(java17), "PATH": str(java17 / "bin") + os.pathsep + os.environ["PATH"],
-    })
+    subprocess.run(formatter, check=True, env=java17_env)
     subprocess.run(formatter, check=True)

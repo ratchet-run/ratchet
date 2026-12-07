@@ -74,7 +74,17 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 # Each prefix must pin the requested Boot BOM. A different mode
                 # at the same version can still seed the Micrometer lane.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
-                expected = [prefix + '${{ matrix.mode }}-', prefix] if lane == 'micrometer' else [prefix]
+                expected = [prefix]
+                if lane == 'micrometer':
+                    expected = [
+                        "${{ startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-jvm-{2}', "
+                        "runner.os, matrix.boot, hashFiles('**/pom.xml')) || '' }}",
+                        prefix + '${{ matrix.mode }}-',
+                        prefix,
+                    ]
+                    self.assertEqual(setting(primary, 'key'),
+                                     prefix + "${{ startsWith(matrix.boot, '4.') && 'native' || matrix.mode }}-"
+                                     "${{ hashFiles('**/pom.xml') }}")
                 prefixes = re.findall(r'(?m)^ {12}(\S.*)$', primary.split('restore-keys: |')[1])
                 self.assertEqual(prefixes, expected)
                 self.assertEqual(setting(shared, 'if'), "steps.m2.outputs.cache-matched-key == ''")
@@ -106,6 +116,21 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertEqual(setting(last_resort, 'path'), setting(primary, 'path'))
                     expected_order = (primary, shared, move, last_resort, purge, stage, formatter, verify, cleanup, save)
                     order = [steps.index(s) for s in expected_order]
+                    self.assertEqual(order, sorted(order))
+                elif lane == 'micrometer':
+                    warm_guard = writer_guard + " && startsWith(matrix.boot, '4.') && matrix.mode == 'native'"
+                    writer_guard += " && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native')"
+                    verify = next(s for s in steps if s.startswith('name: Verify Micrometer scenario'))
+                    setup = next(s for s in steps if s.startswith('uses: actions/setup-java')
+                                 and setting(s, 'if') == warm_guard)
+                    formatter = next(s for s in steps if s.startswith('name: Warm Micrometer consumer formatting'))
+                    self.assertEqual(setting(setup, 'java-version'), "'17'")
+                    self.assertEqual(setting(setup, 'distribution'), "'temurin'")
+                    self.assertEqual(setting(formatter, 'if'), warm_guard)
+                    self.assertIn('-Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql', formatter)
+                    self.assertIn('-pl :sql-consumer -am -Pmicrometer spotless:check', formatter)
+                    self.assertIn('-Dmaven.repo.local="$RUNNER_TEMP/ratchet-micrometer-repository"', formatter)
+                    order = [steps.index(s) for s in (verify, setup, formatter, cleanup, save)]
                     self.assertEqual(order, sorted(order))
                 self.assertEqual(setting(save, 'if'), writer_guard)
 
@@ -261,21 +286,32 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         order = [steps.index(s) for s in (setup, stage, warm, prune, save)]
         self.assertEqual(order, sorted(order))
         self.assertEqual(setting(stage, 'if'), setting(warm, 'if'))
-        with patch.dict(os.environ, {'JAVA_HOME_17_X64': '/jdk17', 'JAVA_HOME': '/jdk21', 'PATH': '/jdk21/bin'}):
+        verify = next(s for s in job_steps('spring-boot-runtime')
+                      if s.startswith('name: Verify Spring runtime failure scenarios'))
+        self.assertIn('-Dstore=postgresql', verify)
+        self.assertEqual(setting(verify, 'SPRING_BOOT_VERSION'), '${{ matrix.boot }}')
+        self.assertIn('if [[ "$SPRING_BOOT_VERSION" == 4.* ]]; then profiles=runtime,runtime-boot4; fi', verify)
+        self.assertIn('-Dspring-boot.version="$SPRING_BOOT_VERSION"', verify)
+        self.assertIn('-P "$profiles" verify', verify)
+        versions = [*BOOT, '4.2.0']
+        with patch('affected_lanes.BOOT', versions), patch.dict(
+            os.environ, {'JAVA_HOME_17_X64': '/jdk17', 'JAVA_HOME': '/jdk21', 'PATH': '/jdk21/bin'}
+        ):
             runpy.run_module('warm_spring_models', run_name='__main__')
-            formatter = ['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/sql/pom.xml',
-                         '-Dspring-boot.version=' + BOOT[-1], 'spotless:check']
-            self.assertEqual(run.call_args_list, [
-                call(['mvn', '-B', '-ntp', '-N', '-f',
-                      'integrations/ratchet-spring-boot/consumer-tests/contracts/pom.xml',
-                      '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources',
-                      'org.apache.maven.plugins:maven-dependency-plugin:3.10.0:resolve'],
-                     check=True)
-                for version in BOOT
-            ] + [
-                call(formatter, check=True, env={**os.environ, 'JAVA_HOME': '/jdk17', 'PATH': '/jdk17/bin:/jdk21/bin'}),
-                call(formatter, check=True),
-            ])
+            java17 = {**os.environ, 'JAVA_HOME': '/jdk17', 'PATH': '/jdk17/bin:/jdk21/bin'}
+            consumer = 'integrations/ratchet-spring-boot/consumer-tests'
+            formatter = ['mvn', '-B', '-ntp', '-N', '-f', consumer + '/sql/pom.xml',
+                         '-Dspring-boot.version=' + versions[-1], 'spotless:check']
+            expected = []
+            for version, profiles in [('3.5.16', 'runtime'), ('4.1.1', 'runtime,runtime-boot4'),
+                                      ('4.2.0', 'runtime,runtime-boot4')]:
+                runtime = ['mvn', '-B', '-ntp', '-f', consumer + '/pom.xml',
+                           '-pl', ':sql-consumer,:mongodb-consumer', '-am',
+                           '-Dspring-boot.version=' + version, '-Dstore=postgresql', '-P', profiles,
+                           'clean', 'test-compile']
+                expected.extend([call(runtime, check=True, env=java17), call(runtime, check=True)])
+            expected.extend([call(formatter, check=True, env=java17), call(formatter, check=True)])
+            self.assertEqual(run.call_args_list, expected)
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
         for job, lane in (('spring-boot-consumer', 'staged'), ('spring-boot-runtime', 'runtime'),

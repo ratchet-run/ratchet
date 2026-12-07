@@ -19,7 +19,6 @@ jobs:
         with:
           java-version: '21'
           distribution: temurin
-          cache: maven
           # setup-java materializes ~/.m2/settings.xml with a <server> entry whose id
           # matches the github profile's <distributionManagement><repository><id>.
           # Without it the upload to maven.pkg.github.com fails with 401 Unauthorized.
@@ -28,6 +27,13 @@ jobs:
           server-password: GITHUB_TOKEN
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: m2-shared-
+      - uses: ./.github/actions/compatibility-baseline
 
       - name: Publish snapshot to GitHub Packages
         # Each main push starts this deployment and the full CI matrix independently.
