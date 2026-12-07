@@ -39,8 +39,8 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 
 final class OracleJobClaimOperations implements JobClaimStore {

@@ -41,8 +41,8 @@ import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 
 final class MysqlJobClaimOperations implements JobClaimStore {

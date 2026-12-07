@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
 import java.util.ArrayList;

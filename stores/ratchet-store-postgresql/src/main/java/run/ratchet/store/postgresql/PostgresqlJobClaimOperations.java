@@ -36,8 +36,8 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
