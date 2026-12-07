@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mongodb;
 
+import static com.mongodb.client.model.Aggregates.group;
+import static com.mongodb.client.model.Aggregates.match;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
@@ -22,6 +24,7 @@ import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Updates.combine;
+import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
 import static com.mongodb.client.model.Updates.setOnInsert;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXPIRES_AT;
@@ -32,10 +35,12 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.LOCKED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.OWNER_NODE;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
+import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 import static run.ratchet.store.util.LockValidation.requireLockName;
 import static run.ratchet.store.util.LockValidation.requirePositiveDuration;
 
 import com.mongodb.MongoCommandException;
+import com.mongodb.client.ClientSession;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
@@ -53,6 +58,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.LockStore;
@@ -68,6 +74,7 @@ import run.ratchet.store.spi.NodeStore;
 final class MongoNodeLockOperations implements LockStore, NodeStore {
 
   private static final Logger log = Logger.getLogger(MongoNodeLockOperations.class);
+  private static final String CLEANUP_FENCE = "cleanup_fence";
   private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
   private static final int INACTIVE_NODE_WARNING_THRESHOLD = 1000;
 
@@ -202,6 +209,55 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     }
     DeleteResult result = ctx.nodes().deleteMany(in(ID, remaining));
     return (int) result.getDeletedCount();
+  }
+
+  @Override
+  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
+    if (nodeIds.isEmpty()) return 0;
+    Bson stale = heartbeatBefore(cutoff);
+    try (ClientSession session = ctx.startSession()) {
+      return session.withTransaction(
+          () -> {
+            var remaining = new LinkedHashSet<>(nodeIds);
+            List<String> heldNodeIds =
+                ctx.businessKeyReservations()
+                    .aggregate(
+                        session,
+                        List.of(
+                            match(and(in(HELD_BY_NODE, remaining), exists(HELD_UNTIL))),
+                            group("$" + HELD_BY_NODE)))
+                    .map(hold -> hold.getString(ID))
+                    .into(new ArrayList<>());
+            remaining.removeAll(heldNodeIds);
+            if (remaining.isEmpty()) return 0;
+            return (int)
+                ctx.nodes().deleteMany(session, and(in(ID, remaining), stale)).getDeletedCount();
+          },
+          TRANSACTION_OPTIONS);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("delete inactive nodes by id", e);
+    }
+  }
+
+  List<String> fenceInactiveNodes(ClientSession session, List<String> nodeIds, Instant cutoff) {
+    Bson stale = heartbeatBefore(cutoff);
+    var inactive = new ArrayList<String>();
+    for (String nodeId : nodeIds) {
+      // A predicate read alone could use an older snapshot. A real write conflicts with a
+      // concurrent heartbeat, so the driver retries the whole transaction against fresh state.
+      if (ctx.nodes()
+              .updateOne(session, and(eq(ID, nodeId), stale), inc(CLEANUP_FENCE, 1L))
+              .getModifiedCount()
+          != 0) {
+        inactive.add(nodeId);
+      }
+    }
+    return inactive;
+  }
+
+  private static Bson heartbeatBefore(Instant cutoff) {
+    // Exclude the cutoff's entire BSON millisecond because it can contain a newer heartbeat.
+    return lt(HEARTBEAT_TS, DocumentMapper.toDate(cutoff));
   }
 
   @Override

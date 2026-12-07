@@ -724,17 +724,16 @@ final class MongoAuxiliaryOperations {
     }
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
-          () -> {
-            List<Document> candidates =
-                ctx.resourcePermits()
-                    .find(session, in(NODE_ID, staleNodeIds))
-                    .into(new ArrayList<>());
-            return deletePermitsWithoutRunningClaim(session, candidates);
-          },
-          TRANSACTION_OPTIONS);
+          () -> cleanupOrphanedPermits(session, staleNodeIds), TRANSACTION_OPTIONS);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup orphaned permits", e);
     }
+  }
+
+  int cleanupOrphanedPermits(ClientSession session, List<String> staleNodeIds) {
+    List<Document> candidates =
+        ctx.resourcePermits().find(session, in(NODE_ID, staleNodeIds)).into(new ArrayList<>());
+    return deletePermitsWithoutRunningClaim(session, candidates);
   }
 
   int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {

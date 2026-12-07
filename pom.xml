@@ -1029,6 +1029,12 @@
       </build>
     </profile>
     <profile>
+      <id>quarkus4-distribution</id>
+      <modules>
+        <module>integrations/ratchet-quarkus/v4</module>
+      </modules>
+    </profile>
+    <profile>
       <id>central</id>
       <build>
         <plugins>

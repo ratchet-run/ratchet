@@ -30,7 +30,9 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
@@ -61,13 +63,11 @@ final class SqlserverArchiveOperations implements ArchiveStore {
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
-  private final SqlserverJobReadOperations reads;
+  private final SqlJobReadOperations reads;
   private final SqlserverJobDeleteOperations deletes;
 
   SqlserverArchiveOperations(
-      SqlserverStoreContext ctx,
-      SqlserverJobReadOperations reads,
-      SqlserverJobDeleteOperations deletes) {
+      SqlserverStoreContext ctx, SqlJobReadOperations reads, SqlserverJobDeleteOperations deletes) {
     this.ctx = ctx;
     this.reservations = new SqlserverBusinessKeyReservations(ctx);
     this.reads = reads;
@@ -202,6 +202,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
   @SuppressWarnings("unchecked")
   public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=SQL Server
       String sql =
           """
@@ -217,14 +218,14 @@ final class SqlserverArchiveOperations implements ArchiveStore {
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
           ORDER BY c.terminated_at ASC
           OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
           """
-              .formatted(SqlserverJobRowMapper.hydrationSelect());
+              .formatted(SqlserverJobRowMapper.hydrationSelect(), bound.operator());
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, Timestamp.from(olderThan))
+              .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
       return reads.hydrateRowsWithTags(rows);
@@ -237,6 +238,7 @@ final class SqlserverArchiveOperations implements ArchiveStore {
 
   @Override
   public long countJobsForArchiving(Instant olderThan) {
+    var bound = new ExclusiveMicrosecondCutoff(olderThan);
     // language=SQL Server
     String sql =
         """
@@ -244,15 +246,16 @@ final class SqlserverArchiveOperations implements ArchiveStore {
         WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = 0 AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-        """;
-    return ctx.countByNative(sql, Timestamp.from(olderThan));
+        """
+            .formatted(bound.operator());
+    return ctx.countByNative(sql, Timestamp.from(bound.floor()));
   }
 
   @Override
@@ -310,10 +313,11 @@ final class SqlserverArchiveOperations implements ArchiveStore {
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=SQL Server
-      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
+      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at " + bound.operator() + " ?";
       return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, Timestamp.from(olderThan))
+          .setParameter(1, Timestamp.from(bound.floor()))
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);

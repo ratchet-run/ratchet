@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.mysql;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
 import java.util.ArrayList;
@@ -25,39 +25,62 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
-import run.ratchet.store.sql.SqlIdempotencyKeys;
-import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.BusinessKeyReservations;
+import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
-final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
+/** Reads job rows with the installed dialect projection, mapper and tag loader. */
+public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
 
   private static final int FIND_BY_IDS_CHUNK_SIZE = 500;
 
-  // language=MySQL
+  // language=SQL
   private static final String HYDRATION_FROM =
       """
       FROM scheduler_job c
       LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
       """;
 
-  private final MysqlStoreContext ctx;
-  private final MysqlJobRowMapper mapper;
-  private final MysqlTagOperations tags;
+  private final AbstractSqlStoreContext ctx;
+  private final SqlDialectCodec codec;
+  private final String selectJobs;
+  private final String selectByKey;
+  private final Function<Object[], JobEntity> mapRow;
+  private final Consumer<JobEntity> loadTags;
+  private final Consumer<List<JobEntity>> loadBatchTags;
 
-  MysqlJobReadOperations(MysqlStoreContext ctx, MysqlJobRowMapper mapper, MysqlTagOperations tags) {
+  public SqlJobReadOperations(
+      AbstractSqlStoreContext ctx,
+      SqlDialectCodec codec,
+      String projection,
+      Function<Object[], JobEntity> mapRow,
+      Consumer<JobEntity> loadTags,
+      Consumer<List<JobEntity>> loadBatchTags) {
     this.ctx = ctx;
-    this.mapper = mapper;
-    this.tags = tags;
+    this.codec = codec;
+    this.mapRow = mapRow;
+    this.loadTags = loadTags;
+    this.loadBatchTags = loadBatchTags;
+    String columnsAndFrom = projection + " " + HYDRATION_FROM;
+    selectJobs = "SELECT " + columnsAndFrom;
+    String whereKey = " WHERE c.idempotency_key = ?";
+    selectByKey =
+        switch (codec) {
+          case MYSQL, POSTGRESQL -> selectJobs + whereKey + " LIMIT 1";
+          case ORACLE -> selectJobs + whereKey + " FETCH FIRST 1 ROWS ONLY";
+          case SQLSERVER -> "SELECT TOP 1 " + columnsAndFrom + whereKey;
+        };
   }
 
   @Override
@@ -68,33 +91,27 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @SuppressWarnings("unchecked")
   @Override
   public Optional<JobEntity> findByIdForCompletion(UUID id) {
-    return findById(id, true);
+    return findById(id, codec == SqlDialectCodec.MYSQL);
   }
 
-  Optional<JobEntity> findById(UUID id, boolean sharedLock) {
+  private Optional<JobEntity> findById(UUID id, boolean sharedLock) {
     try {
-      // language=MySQL
-      String sql =
-          "SELECT "
-              + MysqlJobRowMapper.HYDRATION_SELECT
-              + " "
-              + HYDRATION_FROM
-              + " WHERE c.job_id = ?"
-              + (sharedLock ? " LOCK IN SHARE MODE" : "");
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(id))
-              .getResultList();
-      if (rows.isEmpty()) {
-        return Optional.empty();
-      }
-      JobEntity job = mapper.hydrateJobEntity(rows.get(0));
-      // Tags play no part in completion planning, so they are read without shared locks.
-      tags.hydrateTagsSingle(job);
-      return Optional.of(job);
+      // language=SQL
+      String sql = selectJobs + " WHERE c.job_id = ?" + (sharedLock ? " LOCK IN SHARE MODE" : "");
+      return singleJob(sql, codec.uuid(id));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find job by id", e);
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  private Optional<JobEntity> singleJob(String sql, Object key) {
+    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, key).getResultList();
+    if (rows.isEmpty()) return Optional.empty();
+    JobEntity job = mapRow.apply(rows.get(0));
+    // Tags do not participate in completion planning; their query always uses the ordinary read.
+    loadTags.accept(job);
+    return Optional.of(job);
   }
 
   @Override
@@ -106,15 +123,13 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @Override
   public Optional<ClaimState> currentClaim(UUID jobId) {
     try {
-      // language=MySQL
+      // language=SQL
       String sql =
           """
           SELECT status, claim_seq, attempts FROM scheduler_job_queue WHERE job_id = ?
           """;
       List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
-              .getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(jobId)).getResultList();
       if (rows.isEmpty()) {
         return Optional.empty();
       }
@@ -139,7 +154,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
               SELECT canceled_claim_seq FROM scheduler_job
               WHERE job_id = ? AND terminal_status = 'CANCELED' AND canceled_claim_seq = ?
               """)
-          .setParameter(1, UuidByteArrayConverter.toBytes(id))
+          .setParameter(1, codec.uuid(id))
           .setParameter(2, claimSeq)
           .getResultList()
           .isEmpty();
@@ -152,7 +167,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @Override
   public JobStatus getJobStatus(UUID id) {
     try {
-      // language=MySQL
+      // language=SQL
       String sql =
           """
           SELECT q.status, c.terminal_status
@@ -161,9 +176,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
           WHERE c.job_id = ?
           """;
       List<Object[]> results =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(id))
-              .getResultList();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(id)).getResultList();
       if (results.isEmpty()) {
         return null;
       }
@@ -193,7 +206,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
       return Map.of();
     }
     try {
-      // language=MySQL
+      // language=SQL
       String sql =
           """
           SELECT c.job_id, q.status, c.terminal_status
@@ -205,14 +218,14 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
       Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
       for (UUID id : uniqueIds) {
-        query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
+        query.setParameter(parameter++, codec.uuid(id));
       }
       List<Object[]> rows = query.getResultList();
       Map<UUID, JobStatus> result = new HashMap<>();
       for (Object[] row : rows) {
         String status = (String) (row[1] != null ? row[1] : row[2]);
         if (status != null) {
-          result.put(MysqlJobRowMapper.uuidOrNull(row[0]), JobStatus.valueOf(status));
+          result.put(RowValues.uuidOrNull(row[0]), JobStatus.valueOf(status));
         }
       }
       return result;
@@ -229,10 +242,10 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @SuppressWarnings("unchecked")
   @Override
   public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-    return findByIds(ids, true);
+    return findByIds(ids, codec == SqlDialectCodec.MYSQL);
   }
 
-  List<JobEntity> findByIds(List<UUID> ids, boolean sharedLock) {
+  private List<JobEntity> findByIds(List<UUID> ids, boolean sharedLock) {
     try {
       if (ids.isEmpty()) {
         return List.of();
@@ -246,7 +259,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
                     start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size())),
                 sharedLock));
       }
-      tags.hydrateTagsBatch(jobs);
+      loadBatchTags.accept(jobs);
       return jobs;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs by ids", e);
@@ -256,12 +269,9 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @SuppressWarnings("unchecked")
   private List<JobEntity> findByIdsChunk(List<UUID> ids, boolean sharedLock) {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // language=MySQL
+    // language=SQL
     String sql =
-        "SELECT "
-            + MysqlJobRowMapper.HYDRATION_SELECT
-            + " "
-            + HYDRATION_FROM
+        selectJobs
             + " WHERE c.job_id IN ("
             + placeholders
             + ")"
@@ -269,21 +279,16 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
     Query idsQuery = NativeQueries.create(ctx.em(), sql);
     int parameter = 1;
     for (UUID id : ids) {
-      idsQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
+      idsQuery.setParameter(parameter++, codec.uuid(id));
     }
-    List<Object[]> rows = idsQuery.getResultList();
-    List<JobEntity> jobs = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      jobs.add(mapper.hydrateJobEntity(row));
-    }
-    return jobs;
+    return hydrateRows(idsQuery.getResultList());
   }
 
   @SuppressWarnings("unchecked")
   @Override
   public Optional<BusinessKeyHolder> findBusinessKeyHolder(String businessKey) {
     try {
-      // language=MySQL
+      // language=SQL
       String sql =
           """
           SELECT br.owner_job_id, br.owner_table, q.status, q.job_type, r.is_paused,
@@ -303,7 +308,7 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
         return Optional.empty();
       }
       Object[] row = rows.get(0);
-      UUID id = MysqlJobRowMapper.uuidOrNull(row[0]);
+      UUID id = RowValues.uuidOrNull(row[0]);
       if (row[5] != null) {
         return row[6] == null
             ? Optional.empty()
@@ -345,23 +350,10 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @Override
   public Optional<JobEntity> findByIdempotencyKey(String idempotencyKey) {
     try {
-      // language=MySQL
-      String sql =
-          "SELECT "
-              + MysqlJobRowMapper.HYDRATION_SELECT
-              + " "
-              + HYDRATION_FROM
-              + " WHERE c.idempotency_key = ? LIMIT 1";
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql).setParameter(1, idempotencyKey).getResultList();
-      if (rows.isEmpty()) {
-        return Optional.empty();
-      }
-      JobEntity job = mapper.hydrateJobEntity(rows.get(0));
-      tags.hydrateTagsSingle(job);
-      return Optional.of(job);
+      return singleJob(selectByKey, idempotencyKey);
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find by idempotency key", e);
+      throw ctx.translateTransientStoreException(
+          usesLegacyReadLabels() ? "find by idempotency key" : "find job by idempotency key", e);
     }
   }
 
@@ -373,40 +365,52 @@ final class MysqlJobReadOperations implements SqlJobCrudOperations.Reads {
   @SuppressWarnings("unchecked")
   @Override
   public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-    return findDependants(parentJobId, limit, offset, true);
+    return findDependants(parentJobId, limit, offset, codec == SqlDialectCodec.MYSQL);
   }
 
-  List<JobEntity> findDependants(UUID parentJobId, int limit, int offset, boolean sharedLock) {
+  private List<JobEntity> findDependants(
+      UUID parentJobId, int limit, int offset, boolean sharedLock) {
     if (sharedLock && (limit < 0 || offset < 0)) {
       throw new IllegalArgumentException("limit and offset must be non-negative");
     }
     try {
-      // language=MySQL
+      // language=SQL
       String sql =
-          "SELECT "
-              + MysqlJobRowMapper.HYDRATION_SELECT
-              + " "
-              + HYDRATION_FROM
+          selectJobs
               + " WHERE c.depends_on = ? ORDER BY c.created_at ASC, c.job_id ASC"
               + (sharedLock ? " LIMIT ? OFFSET ? LOCK IN SHARE MODE" : "");
-      Query query =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId));
+      Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(parentJobId));
       if (sharedLock) {
         // Keep LIMIT/OFFSET before the lock clause instead of relying on provider SQL rewriting.
         query.setParameter(2, limit).setParameter(3, offset);
       } else {
         query.setFirstResult(offset).setMaxResults(limit);
       }
-      List<Object[]> rows = query.getResultList();
-      List<JobEntity> jobs = new ArrayList<>(rows.size());
-      for (Object[] row : rows) {
-        jobs.add(mapper.hydrateJobEntity(row));
-      }
-      tags.hydrateTagsBatch(jobs);
-      return jobs;
+      return hydrateRowsWithTags(query.getResultList());
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find dependants", e);
+      throw ctx.translateTransientStoreException(
+          usesLegacyReadLabels() ? "find dependants" : "find dependant jobs", e);
     }
+  }
+
+  private List<JobEntity> hydrateRows(List<Object[]> rows) {
+    List<JobEntity> jobs = new ArrayList<>(rows.size());
+    for (Object[] row : rows) jobs.add(mapRow.apply(row));
+    return jobs;
+  }
+
+  public List<JobEntity> hydrateRowsWithTags(List<Object[]> rows) {
+    List<JobEntity> jobs = hydrateRows(rows);
+    loadBatchTags.accept(jobs);
+    return jobs;
+  }
+
+  public JobEntity hydrateForArchive(JobEntity job) {
+    return findById(job.getId())
+        .orElseThrow(() -> new IllegalStateException("Job not found for archival: " + job.getId()));
+  }
+
+  private boolean usesLegacyReadLabels() {
+    return codec == SqlDialectCodec.MYSQL || codec == SqlDialectCodec.ORACLE;
   }
 }

@@ -23,6 +23,89 @@ def setting(step, name):
     return re.search(rf"(?m)^\s*{name}: (.+)$", step)[1]
 
 
+class MicronautJvmCacheWorkflowTest(unittest.TestCase):
+    def test_mn4_jvm_writer_warms_managed_mysql_dependencies_before_saving(self):
+        steps = job_steps("micronaut-consumer")
+        restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
+        stage = next(step for step in steps if step.startswith("name: Stage Micronaut artifacts"))
+        verify = next(step for step in steps if step.startswith("name: Verify independent"))
+        warm = next(step for step in steps if step.startswith("name: Warm the cache for every store"))
+        mn4_warmers = [step for step in steps if step.startswith("name: Warm the managed Micronaut 4")]
+        self.assertEqual(len(mn4_warmers), 1, "the MN4 JVM cache needs the managed MySQL warmer")
+        mn4, = mn4_warmers
+        mn5 = next(step for step in steps if step.startswith("name: Warm the managed Micronaut 5"))
+        prune = next(step for step in steps if step.startswith("name: Keep Ratchet artifacts out"))
+        stage_java, consumer_java = [step for step in steps if step.startswith("uses: actions/setup-java")]
+        self.assertEqual(setting(stage_java, "java-version"), "'17'")
+        self.assertEqual(setting(consumer_java, "java-version"), "${{ matrix.java }}")
+        self.assertEqual(dict(MICRONAUT_VERSIONS)["mn4"], 17)
+        order = [steps.index(step) for step in (stage_java, restore, stage, consumer_java, verify,
+                                               warm, mn4, mn5, prune, save)]
+        self.assertEqual(order, sorted(order))
+
+        prefix = "m2-micronaut-consumer-${{ runner.os }}-"
+        self.assertEqual(setting(restore, "key"), prefix + "${{ matrix.lane }}-all-stores-"
+                         "${{ format('{0}-', hashFiles(matrix.lane == 'mn5' && "
+                         "'infra/ci/warm-micronaut5-mysql.sh' || 'infra/ci/warm-micronaut-mysql.sh')) }}"
+                         "${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}")
+        fallback_keys = re.findall(r"(?m)^ {12}(\S.*)$", restore.split("restore-keys: |")[1])
+        self.assertEqual(fallback_keys, [prefix + "${{ matrix.lane }}-", prefix])
+        self.assertEqual(setting(save, "key"), "${{ steps.m2.outputs.cache-primary-key }}")
+        self.assertEqual(setting(save, "path"), setting(restore, "path"))
+
+        writer_guard = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                        "steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'")
+        for step in (warm, prune, save):
+            self.assertEqual(setting(step, "if"), writer_guard)
+        self.assertEqual(setting(mn4, "if"), writer_guard + " && matrix.lane == 'mn4'")
+        self.assertEqual(setting(mn5, "if"), writer_guard + " && matrix.lane == 'mn5'")
+        self.assertEqual(mn4.partition("run: >-")[2].split(), [
+            "bash", "infra/ci/warm-micronaut-mysql.sh", "mn4",
+            '-Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"',
+        ])
+        self.assertIn("bash infra/ci/warm-micronaut5-mysql.sh", mn5)
+
+    def test_mn4_jvm_warmer_requires_the_managed_protobuf_jar_and_pom(self):
+        script = Path(__file__).with_name("warm-micronaut-mysql.sh")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            maven = root / "mvn"
+            maven.write_text("""#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$MAVEN_LOG"
+for argument; do
+    if [[ $argument == -DoutputDirectory=* ]]; then output=${argument#*=}; fi
+done
+printf jar > "$output/protobuf-java-3.25.8.jar"
+if [[ $PROTOBUF_POM == present ]]; then
+    printf pom > "$output/protobuf-java-3.25.8.pom"
+fi
+""")
+            maven.chmod(0o755)
+            log = root / "maven.log"
+            environment = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                           "MAVEN_LOG": str(log), "TMPDIR": str(root)}
+            command = ["bash", str(script), "mn4", "-Dmaven.repo.local=jvm-repo"]
+            missing = subprocess.run(command, env={**environment, "PROTOBUF_POM": "missing"},
+                                     capture_output=True, text=True)
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            self.assertIn("and its matching POM", missing.stderr)
+            complete = subprocess.run(command, env={**environment, "PROTOBUF_POM": "present"},
+                                      check=True, capture_output=True, text=True)
+            self.assertIn("mn4 MySQL consumer resolved protobuf-java-3.25.8.jar and protobuf-java-3.25.8.pom",
+                          complete.stdout)
+            *arguments, destination = log.read_text().splitlines()
+            self.assertEqual(arguments, [
+                "-B", "-ntp", "-Dmaven.repo.local=jvm-repo", "-f",
+                "integrations/ratchet-micronaut/consumer-tests/pom.xml", "-Pmn4", "-Dstore=mysql",
+                "-pl", ":sql-consumer", "-am", "test-compile", "dependency:copy-dependencies",
+                "-DincludeGroupIds=com.google.protobuf", "-DincludeArtifactIds=protobuf-java",
+                "-Dmdep.copyPom=true",
+            ])
+            self.assertTrue(destination.startswith("-DoutputDirectory=" + str(root)))
+
+
 class MicronautNativeCacheWorkflowTest(unittest.TestCase):
     def test_each_native_writer_resolves_every_store_for_both_lanes(self):
         script = Path(__file__).with_name("warm-consumer-cache.sh").resolve()
