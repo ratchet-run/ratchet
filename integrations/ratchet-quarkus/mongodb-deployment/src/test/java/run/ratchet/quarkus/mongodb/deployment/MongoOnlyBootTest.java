@@ -48,16 +48,19 @@ class MongoOnlyBootTest {
   static final Extension unitTest =
       QuarkusMongoTestHarness.withApplicationRoot(
           jar ->
-              jar.addAsResource(
-                  new StringAsset(
-                      """
-                      quarkus.mongodb.connection-string=%s
-                      quarkus.mongodb.database=ratchet_quarkus_mongo_boot
-                      quarkus.mongodb.devservices.enabled=false
-                      ratchet.circuit-breaker.enabled=false
-                      """
-                          .formatted(MONGO.getConnectionString())),
-                  "application.properties"));
+              jar
+                  // Quarkus initializes this test again from the application archive.
+                  .addClass(QuarkusMongoTestHarness.class)
+                  .addAsResource(
+                      new StringAsset(
+                          """
+                          quarkus.mongodb.connection-string=%s
+                          quarkus.mongodb.database=ratchet_quarkus_mongo_boot
+                          quarkus.mongodb.devservices.enabled=false
+                          ratchet.circuit-breaker.enabled=false
+                          """
+                              .formatted(MONGO.getConnectionString())),
+                      "application.properties"));
 
   @Inject MongoClient client;
   @Inject MongoDatabase database;
