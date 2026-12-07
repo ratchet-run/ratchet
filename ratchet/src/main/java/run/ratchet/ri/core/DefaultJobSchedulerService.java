@@ -57,7 +57,6 @@ import run.ratchet.api.event.JobSignaledEvent;
 import run.ratchet.api.event.JobsBulkCancelledEvent;
 import run.ratchet.api.event.JobsBulkRetriedEvent;
 import run.ratchet.api.event.JobsBulkSignaledEvent;
-import run.ratchet.api.internal.ResourceLimitRules;
 import run.ratchet.ri.core.internal.AfterCommitActions;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobWakeupService;
@@ -70,7 +69,6 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
-import run.ratchet.spi.internal.TagNormalizer;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -317,7 +315,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       value = Transactional.TxType.REQUIRED,
       dontRollbackOn = {IllegalArgumentException.class, UnsupportedOperationException.class})
   public void setResourceLimit(ResourceLimit limit) {
-    ResourceLimit normalized = ResourceLimitRules.normalize(limit);
+    ResourceLimit normalized = ResourceLimit.normalizeForStorage(limit);
     resourcePermitService.configureResource(
         normalized.resourceName(),
         normalized.maxConcurrent(),
@@ -793,7 +791,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     if (limit < 1 || limit > 1000) {
       throw new IllegalArgumentException("limit must be between 1 and 1000");
     }
-    int count = jobRetryStore.resetFailedToPending(TagNormalizer.normalizeFilter(filter), limit);
+    int count = jobRetryStore.resetFailedToPending(filter.withNormalizedTags(), limit);
     if (count > 0) {
       JobsBulkRetriedEvent event =
           new JobsBulkRetriedEvent(filter, limit, count, effective().instant());

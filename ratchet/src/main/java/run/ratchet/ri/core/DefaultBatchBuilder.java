@@ -100,7 +100,7 @@ public class DefaultBatchBuilder implements BatchBuilder {
       String key, List<KeyRange> ranges, SerializableConsumer<KeyRange> action) {
     if (itemsConfigured || reducer != null || partitionKey != null)
       throw new IllegalStateException("Partition configuration must be exclusive");
-    String normalized = PartitionService.normalizeKey(key);
+    String normalized = KeyRule.PARTITION_SET_KEY.normalize(key);
     if (ranges != null && ranges.size() > submitter.maxPartitions()) {
       throw new IllegalArgumentException("Too many partitions");
     }

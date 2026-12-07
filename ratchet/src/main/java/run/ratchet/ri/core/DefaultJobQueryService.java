@@ -56,7 +56,6 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
-import run.ratchet.spi.internal.TagNormalizer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
@@ -638,12 +637,12 @@ public class DefaultJobQueryService implements JobQueryService {
   }
 
   private static JobFilter normalizeFilter(JobFilter filter) {
-    var tagged = TagNormalizer.normalizeFilter(filter);
+    var tagged = filter.withNormalizedTags();
     String businessKey = KeyRule.BUSINESS_KEY.normalizeForLookup(filter.businessKey());
     String idempotencyKey = KeyRule.IDEMPOTENCY_KEY.normalizeForLookup(filter.idempotencyKey());
     String resource = KeyRule.RESOURCE_NAME.normalizeForLookup(filter.resourceName());
     String node = filter.pickedBy();
-    if (node != null && !node.isBlank()) node = node.strip();
+    if (node != null && !node.isBlank()) node = KeyRule.NODE_ID.normalizeForLookup(node);
     if (Objects.equals(businessKey, filter.businessKey())
         && Objects.equals(idempotencyKey, filter.idempotencyKey())
         && Objects.equals(resource, filter.resourceName())
