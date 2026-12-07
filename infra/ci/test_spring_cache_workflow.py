@@ -143,15 +143,24 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         steps = job_steps('cache-warm')
         warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
         self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
+        setup = next(s for s in steps if s.startswith('uses: actions/setup-java'))
+        self.assertIn("java-version: |\n            17\n            21\n", setup)
         save = next(s for s in steps if s.startswith('uses: actions/cache/save'))
+        self.assertLess(steps.index(setup), steps.index(warm))
         self.assertLess(steps.index(warm), steps.index(save))
-        runpy.run_module('warm_spring_models', run_name='__main__')
-        self.assertEqual(run.call_args_list, [
-            call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
-                  '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources', 'spotless:check'],
-                 check=True)
-            for version in BOOT
-        ])
+        with patch.dict(os.environ, {'JAVA_HOME_17_X64': '/jdk17', 'JAVA_HOME': '/jdk21', 'PATH': '/jdk21/bin'}):
+            runpy.run_module('warm_spring_models', run_name='__main__')
+            formatter = ['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/sql/pom.xml',
+                         '-Dspring-boot.version=' + BOOT[-1], 'spotless:check']
+            self.assertEqual(run.call_args_list, [
+                call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
+                      '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources'],
+                     check=True)
+                for version in BOOT
+            ] + [
+                call(formatter, check=True, env={**os.environ, 'JAVA_HOME': '/jdk17', 'PATH': '/jdk17/bin:/jdk21/bin'}),
+                call(formatter, check=True),
+            ])
 
     def test_restored_files_and_cleanup_stay_in_the_expected_repository(self):
         for job, lane in (('spring-boot-consumer', 'staged'), ('spring-boot-runtime', 'runtime'),
