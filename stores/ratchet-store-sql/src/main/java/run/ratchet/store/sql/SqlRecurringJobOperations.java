@@ -18,6 +18,7 @@ package run.ratchet.store.sql;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -25,11 +26,13 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.query.RecurringSqlQuery;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -58,6 +61,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   private final Consumer<List<JobEntity>> insertChildren;
   private final TagStore occurrenceTags;
   private final String currentClaimSql;
+  private final String selectColumns;
+  private final RecurringSqlQuery.Dialect queryDialect;
+  private final String listAllSql;
   private final String byIdSql;
   private final String byBusinessKeySql;
   private final String earliestFireSql;
@@ -82,7 +88,16 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
     String paused = codec == SqlDialectCodec.SQLSERVER ? "1" : "TRUE";
     String unpaused = codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE";
-    byIdSql = "SELECT " + selectColumns + " FROM scheduler_recurring_job WHERE id = ?";
+    this.selectColumns = selectColumns;
+    queryDialect =
+        switch (codec) {
+          case MYSQL -> RecurringSqlQuery.Dialect.MYSQL;
+          case POSTGRESQL -> RecurringSqlQuery.Dialect.POSTGRESQL;
+          case ORACLE -> RecurringSqlQuery.Dialect.ORACLE;
+          case SQLSERVER -> RecurringSqlQuery.Dialect.SQLSERVER;
+        };
+    listAllSql = "SELECT " + selectColumns + " FROM scheduler_recurring_job";
+    byIdSql = listAllSql + " WHERE id = ?";
     String businessKeyRow = selectColumns + " FROM scheduler_recurring_job WHERE business_key = ?";
     byBusinessKeySql =
         switch (codec) {
@@ -111,6 +126,36 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             "id = ? AND next_fire = ? AND is_paused = "
                 + (codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE"),
             "id");
+  }
+
+  @Override
+  @SuppressWarnings("unchecked")
+  public final List<RecurringJobDefinition> listAll() {
+    List<Object[]> rows = NativeQueries.create(context.em(), listAllSql).getResultList();
+    List<RecurringJobDefinition> definitions = new ArrayList<>(rows.size());
+    for (Object[] row : rows) {
+      definitions.add(RecurringJobRows.hydrate(row));
+    }
+    return definitions;
+  }
+
+  @Override
+  public final List<RecurringJobDefinition> searchRecurring(
+      JobFilter filter, int limit, int offset) {
+    return RecurringSqlQuery.search(
+        context.em(),
+        selectColumns,
+        filter,
+        limit,
+        offset,
+        queryDialect,
+        codec::uuid,
+        RecurringJobRows::hydrate);
+  }
+
+  @Override
+  public final long countRecurring(JobFilter filter) {
+    return RecurringSqlQuery.count(context.em(), filter, queryDialect, codec::uuid);
   }
 
   @Override

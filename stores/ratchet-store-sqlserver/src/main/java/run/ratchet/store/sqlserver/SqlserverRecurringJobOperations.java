@@ -24,11 +24,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.query.RecurringSqlQuery;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
@@ -203,38 +201,6 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
     @SuppressWarnings("unchecked")
     List<Object> raw = q.getResultList();
     return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public List<RecurringJobDefinition> listAll() {
-    // language=SQL Server
-    String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job";
-    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-    List<RecurringJobDefinition> defs = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      defs.add(hydrate(row));
-    }
-    return defs;
-  }
-
-  @Override
-  public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
-    return RecurringSqlQuery.search(
-        ctx.em(),
-        SELECT_COLUMNS,
-        filter,
-        limit,
-        offset,
-        RecurringSqlQuery.Dialect.SQLSERVER,
-        SqlDialectCodec.SQLSERVER::uuid,
-        SqlserverRecurringJobOperations::hydrate);
-  }
-
-  @Override
-  public long countRecurring(JobFilter filter) {
-    return RecurringSqlQuery.count(
-        ctx.em(), filter, RecurringSqlQuery.Dialect.SQLSERVER, SqlDialectCodec.SQLSERVER::uuid);
   }
 
   private int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {
