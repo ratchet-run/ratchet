@@ -108,7 +108,7 @@ jobs:
         run: bash infra/ci/check-dependency-licenses.sh
       - name: Keep Ratchet artifacts out of the saved cache
         if: steps.m2.outputs.cache-hit != 'true'
-        run: rm -rf "$HOME/.m2/repository/run/ratchet"
+        run: python3 infra/ci/compatibility_baseline.py prune
       - uses: actions/cache/save@v6
         if: steps.m2.outputs.cache-hit != 'true'
         with:
