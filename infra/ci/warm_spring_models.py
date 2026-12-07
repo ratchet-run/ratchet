@@ -1,4 +1,4 @@
-"""Warm the Spring consumer BOMs and runtime source plugin before caching Maven artifacts."""
+"""Resolve Spring consumer BOMs, the runtime source plugin, and the formatter."""
 
 import subprocess
 
@@ -9,6 +9,6 @@ if __name__ == "__main__":
     for version in BOOT:
         subprocess.run(
             ["mvn", "-B", "-ntp", "-N", "-f", "integrations/ratchet-spring-boot/consumer-tests/pom.xml",
-             "-Dspring-boot.version=" + version, "-Pruntime", "generate-test-sources"],
+             "-Dspring-boot.version=" + version, "-Pruntime", "generate-test-sources", "spotless:check"],
             check=True,
         )

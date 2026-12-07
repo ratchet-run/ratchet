@@ -32,6 +32,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
 
@@ -96,6 +97,17 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         .executeUpdate();
   }
 
+  static SqlJobReadOperations reads(
+      OracleStoreContext ctx, OracleJobRowMapper mapper, OracleTagOperations tags) {
+    return new SqlJobReadOperations(
+        ctx,
+        SqlDialectCodec.ORACLE,
+        OracleJobRowMapper.HYDRATION_SELECT,
+        mapper::hydrateJobEntity,
+        tags::hydrateTagsSingle,
+        tags::hydrateTagsBatch);
+  }
+
   @Override
   public SqlOperations operations(
       EntityManager em,
@@ -108,7 +120,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     OracleJobRowMapper mapper = new OracleJobRowMapper();
     OracleBusinessKeyReservations reservations = new OracleBusinessKeyReservations(ctx);
     var tags = new OracleTagOperations(ctx);
-    OracleJobReadOperations reads = new OracleJobReadOperations(ctx, mapper, tags);
+    SqlJobReadOperations reads = reads(ctx, mapper, tags);
     var jobs =
         new SqlJobCrudOperations(
             reads,
