@@ -20,7 +20,6 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -36,9 +35,10 @@ import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.sql.SqlBatchStatements;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BatchProgressRows;
-import run.ratchet.store.util.RowValues;
 
 final class SqlserverBatchOperations implements BatchStore {
 
@@ -46,44 +46,17 @@ final class SqlserverBatchOperations implements BatchStore {
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
 
   private final SqlserverStoreContext ctx;
+  private final SqlBatchStatements statements;
 
   SqlserverBatchOperations(SqlserverStoreContext ctx) {
     this.ctx = ctx;
+    this.statements =
+        new SqlBatchStatements(ctx, SqlDialectCodec.SQLSERVER, this::parseProgressHook);
   }
 
   @Override
   public List<ChildResult> findSucceededChildResults(UUID batchId, UUID afterJobId, int limit) {
-    if (limit <= 0) throw new IllegalArgumentException("limit must be positive");
-    try {
-      String cursor = afterJobId == null ? "" : " AND job_id > ?";
-      String sql =
-          """
-          SELECT job_id, job_result, result_type FROM scheduler_job
-          WHERE depends_on = ? AND job_type = 'BATCH_CHILD' AND terminal_status = 'SUCCEEDED'
-          %s ORDER BY job_id OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
-          """
-              .formatted(cursor);
-      var query =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(batchId));
-      int parameter = 2;
-      if (afterJobId != null)
-        query.setParameter(parameter++, UuidByteArrayConverter.toBytes(afterJobId));
-      query.setParameter(parameter, limit);
-      List<?> rows = query.getResultList();
-      List<ChildResult> results = new ArrayList<>(rows.size());
-      for (Object value : rows) {
-        Object[] row = (Object[]) value;
-        results.add(
-            new ChildResult(
-                SqlserverJobRowMapper.uuidOrNull(row[0]),
-                RowValues.stringOrNull(row[1]),
-                RowValues.stringOrNull(row[2])));
-      }
-      return results;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("read batch partial results", ex);
-    }
+    return statements.findSucceededChildResults(batchId, afterJobId, limit);
   }
 
   @Override
@@ -260,19 +233,7 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public void closeBatch(UUID batchId) {
-    try {
-      NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_batch
-              SET completion_processed = 1
-              WHERE batch_id = ?
-              """)
-          .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
-          .executeUpdate();
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("close batch", ex);
-    }
+    statements.closeBatch(batchId);
   }
 
   @Override
@@ -324,7 +285,7 @@ final class SqlserverBatchOperations implements BatchStore {
                     : UuidByteArrayConverter.toBytes(batch.getPartitionSetId()))
             .setParameter(10, batch.getGeneration())
             .getSingleResult();
-    return row instanceof Object[] values ? mapBatchRow(values) : batch;
+    return row instanceof Object[] values ? statements.mapBatchRow(values) : batch;
   }
 
   @Override
@@ -335,31 +296,8 @@ final class SqlserverBatchOperations implements BatchStore {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    if (batchIds == null || batchIds.isEmpty()) {
-      return List.of();
-    }
-    String placeholders = "?,".repeat(batchIds.size());
-    // language=SQL Server
-    String sql =
-        """
-        SELECT batch_id, total_items, completed_items, failed_items,
-               completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
-        FROM scheduler_batch
-        WHERE batch_id IN (%s)
-        """
-            .formatted(placeholders.substring(0, placeholders.length() - 1));
-    var query = NativeQueries.create(ctx.em(), sql);
-    for (int i = 0; i < batchIds.size(); i++) {
-      query.setParameter(i + 1, UuidByteArrayConverter.toBytes(batchIds.get(i)));
-    }
-    List<Object[]> rows = query.getResultList();
-    List<BatchEntity> batches = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      batches.add(mapBatchRow(row));
-    }
-    return batches;
+    return statements.findBatchesByIds(batchIds);
   }
 
   @Override
@@ -436,45 +374,17 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public boolean markBatchCompleteIfReady(UUID batchId) {
-    // language=SQL Server
-    String sql =
-        """
-        UPDATE scheduler_batch SET completion_processed = 1
-        WHERE batch_id = ? AND completion_processed = 0
-          AND (completed_items + failed_items) >= total_items
-        """;
-    int updated =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
-            .executeUpdate();
-    return updated > 0;
+    return statements.markBatchCompleteIfReady(batchId);
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<UUID> findRecoverableBatchIds(int limit) {
-    // language=SQL Server
-    String sql =
-        """
-        SELECT batch_id FROM scheduler_batch
-        WHERE completion_processed = 0
-          AND (completed_items + failed_items) >= total_items
-        ORDER BY (SELECT 1) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
-        """;
-    List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
-    return results.stream().map(SqlserverJobRowMapper::uuidOrNull).toList();
+    return statements.findRecoverableBatchIds(limit);
   }
 
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
-    // language=SQL Server
-    String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
-    int updated =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, totalItems)
-            .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
-            .executeUpdate();
-    return updated > 0;
+    return statements.updateBatchTotalItems(batchId, totalItems);
   }
 
   @Override
@@ -520,23 +430,12 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return Optional.ofNullable(ctx.em().find(BatchMetricsEntity.class, batchId));
+    return statements.findBatchMetrics(batchId);
   }
 
   @Override
   public void addChildExecutionTime(UUID batchId, long durationMs) {
-    // language=SQL Server
-    String sql =
-        """
-        UPDATE scheduler_batch_metrics
-        SET child_execution_ms = COALESCE(child_execution_ms, 0) + ?,
-            success_count = success_count + 1
-        WHERE batch_id = ?
-        """;
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, durationMs)
-        .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
-        .executeUpdate();
+    statements.addChildExecutionTime(batchId, durationMs);
   }
 
   @Override
@@ -562,12 +461,7 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    // language=SQL Server
-    String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, childCount)
-        .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
-        .executeUpdate();
+    statements.updateBatchMetricsChildCount(batchId, childCount);
   }
 
   private JobPayload parseProgressHook(Object jsonValue) {
@@ -584,29 +478,6 @@ final class SqlserverBatchOperations implements BatchStore {
 
   private static Timestamp timestampOrNull(Instant instant) {
     return instant == null ? null : Timestamp.from(instant);
-  }
-
-  private BatchEntity mapBatchRow(Object[] row) {
-    BatchEntity batch = new BatchEntity();
-    batch.setId(SqlserverJobRowMapper.uuidOrNull(row[0]));
-    batch.setTotalItems(((Number) row[1]).intValue());
-    batch.setCompletedItems(((Number) row[2]).intValue());
-    batch.setFailedItems(((Number) row[3]).intValue());
-    batch.setCompletionProcessed(asBoolean(row[4]));
-    batch.setVersion(row[5] == null ? null : ((Number) row[5]).intValue());
-    batch.setProgressHook(parseProgressHook(row[6]));
-    batch.setReducer(RowValues.stringOrNull(row[7]));
-    batch.setFoldClaimedAt(RowValues.instantOrNull(row[8]));
-    batch.setPartitionSetId(RowValues.uuidOrNull(row[9]));
-    batch.setGeneration(row[10] == null ? null : ((Number) row[10]).intValue());
-    return batch;
-  }
-
-  private static boolean asBoolean(Object value) {
-    if (value instanceof Boolean bool) {
-      return bool;
-    }
-    return value != null && ((Number) value).intValue() != 0;
   }
 
   private void refreshIfManaged(BatchEntity batch) {
