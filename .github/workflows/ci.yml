@@ -1260,12 +1260,14 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micrometer-repository
-          # Both Boot 4 modes use the existing native cache. Keep the old exact JVM key as a fallback.
-          key: m2-spring-boot-micrometer-${{ runner.os }}-${{ matrix.boot }}-${{ startsWith(matrix.boot, '4.') && 'native' || matrix.mode }}-${{ hashFiles('**/pom.xml') }}
+          # The Boot 4 shared key is published only after the native job warms the Java 17 formatter.
+          # Keep the old native prefix for native jobs only. Boot 4 JVM jobs can restore old JVM archives.
+          key: m2-spring-boot-micrometer-${{ runner.os }}-${{ matrix.boot }}-${{ startsWith(matrix.boot, '4.') && 'java17-native-v1' || matrix.mode }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             ${{ startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-jvm-{2}', runner.os, matrix.boot, hashFiles('**/pom.xml')) || '' }}
+            ${{ startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-java17-native-v1-', runner.os, matrix.boot) || '' }}
             m2-spring-boot-micrometer-${{ runner.os }}-${{ matrix.boot }}-${{ matrix.mode }}-
-            m2-spring-boot-micrometer-${{ runner.os }}-${{ matrix.boot }}-
+            ${{ !startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-', runner.os, matrix.boot) || '' }}
       # Cache versions include the archived path. Restore the main warmer at its own path
       # when no lane cache for the requested Spring Boot version matched.
       - uses: actions/cache/restore@v6

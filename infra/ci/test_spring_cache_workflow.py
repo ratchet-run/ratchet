@@ -71,19 +71,23 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 restores = [s for s in steps if 'uses: actions/cache/restore' in s]
                 self.assertEqual(len(restores), 3 if lane == 'consumer' else 2)
                 primary, shared = restores[:2]
-                # Each prefix must pin the requested Boot BOM. A different mode
-                # at the same version can still seed the Micrometer lane.
+                # Each prefix must pin the requested Boot BOM.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
                 expected = [prefix]
                 if lane == 'micrometer':
+                    # Boot 4 JVM lookups can find original JVM keys or keys from
+                    # the Java 17-warmed publisher. Keep the broad fallback for Boot 3 only.
                     expected = [
                         "${{ startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-jvm-{2}', "
                         "runner.os, matrix.boot, hashFiles('**/pom.xml')) || '' }}",
+                        "${{ startsWith(matrix.boot, '4.') && "
+                        "format('m2-spring-boot-micrometer-{0}-{1}-java17-native-v1-', runner.os, matrix.boot) || '' }}",
                         prefix + '${{ matrix.mode }}-',
-                        prefix,
+                        "${{ !startsWith(matrix.boot, '4.') && "
+                        "format('m2-spring-boot-micrometer-{0}-{1}-', runner.os, matrix.boot) || '' }}",
                     ]
                     self.assertEqual(setting(primary, 'key'),
-                                     prefix + "${{ startsWith(matrix.boot, '4.') && 'native' || matrix.mode }}-"
+                                     prefix + "${{ startsWith(matrix.boot, '4.') && 'java17-native-v1' || matrix.mode }}-"
                                      "${{ hashFiles('**/pom.xml') }}")
                 prefixes = re.findall(r'(?m)^ {12}(\S.*)$', primary.split('restore-keys: |')[1])
                 self.assertEqual(prefixes, expected)
