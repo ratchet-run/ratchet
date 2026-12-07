@@ -22,7 +22,6 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
-import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
@@ -257,8 +256,8 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
   }
 
   private static Bson heartbeatBefore(Instant cutoff) {
-    Date floor = DocumentMapper.toDate(cutoff);
-    return cutoff.getNano() % 1_000_000 == 0 ? lt(HEARTBEAT_TS, floor) : lte(HEARTBEAT_TS, floor);
+    // Exclude the cutoff's entire BSON millisecond because it can contain a newer heartbeat.
+    return lt(HEARTBEAT_TS, DocumentMapper.toDate(cutoff));
   }
 
   @Override

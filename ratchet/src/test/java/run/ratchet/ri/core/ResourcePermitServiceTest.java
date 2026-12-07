@@ -108,7 +108,11 @@ class ResourcePermitServiceTest {
               service -> service.release("api", jobId, 7L),
               service -> service.configureResource("api", 10, 100, null),
               service -> service.cleanupOrphanedPermits(List.of("stale")),
-              service -> service.cleanupOrphanedPermits(List.of("stale"), Instant.EPOCH),
+              service -> {
+                service.cleanupOrphanedPermits(List.of("stale"), Instant.EPOCH);
+                verify(store).cleanupOrphanedPermits(List.of("stale"), Instant.EPOCH);
+                verify(store, never()).cleanupOrphanedPermits(any());
+              },
               service -> service.cleanupPermitsOfMissingNodes(Instant.EPOCH));
       for (var mutation : mutations) {
         reset(store, wakeup);

@@ -1394,7 +1394,10 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public int releaseBusinessKeyHolds(List<String> nodeIds, Instant cutoff) {
-    return cleanupInactiveNodes(nodeIds, cutoff, crud::releaseBusinessKeyHolds);
+    return ctx.timedStoreOperation(
+        "release_business_key_holds",
+        () -> cleanupInactiveNodes(nodeIds, cutoff, crud::releaseBusinessKeyHolds),
+        count -> count > 0 ? "deleted" : "miss");
   }
 
   private int cleanupInactiveNodes(

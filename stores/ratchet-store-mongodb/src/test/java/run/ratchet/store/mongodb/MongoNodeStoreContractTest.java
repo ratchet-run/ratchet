@@ -24,7 +24,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.tck.store.AbstractNodeStoreContract;
 
@@ -41,7 +40,7 @@ class MongoNodeStoreContractTest extends AbstractNodeStoreContract {
   @Test
   void periodicCleanupRechecksTheRefreshedHeartbeatAtMillisecondPrecision() {
     var store = fixture.store();
-    var permits = store.capability(ResourcePermitStore.class).orElseThrow();
+    var permits = resourcePermitStore();
     String node = "refreshed";
     String key = "refreshed-hold";
     String resource = "refreshed-resource";
@@ -71,11 +70,19 @@ class MongoNodeStoreContractTest extends AbstractNodeStoreContract {
     assertEquals(0, store.deleteInactiveNodesByIds(candidates, cutoff));
     assertTrue(store.findBusinessKeyHolder(key).isPresent());
 
-    Instant afterHeartbeat = cutoff.plusNanos(1);
-    assertEquals(1, permits.cleanupOrphanedPermits(candidates, afterHeartbeat));
-    assertEquals(1, store.releaseBusinessKeyHolds(candidates, afterHeartbeat));
-    assertEquals(0, store.deleteInactiveNodesByIds(candidates, cutoff));
-    assertEquals(1, store.deleteInactiveNodesByIds(candidates, afterHeartbeat));
+    // The refreshed heartbeat is after the fractional cutoff, but BSON stores both in one
+    // millisecond.
+    Instant fractionalCutoff = cutoff.plusNanos(1);
+    store.upsertHeartbeat(node, cutoff.plusNanos(2));
+    assertEquals(0, permits.cleanupOrphanedPermits(candidates, fractionalCutoff));
+    assertEquals(0, store.releaseBusinessKeyHolds(candidates, fractionalCutoff));
+    assertEquals(0, store.deleteInactiveNodesByIds(candidates, fractionalCutoff));
+    assertTrue(store.findBusinessKeyHolder(key).isPresent());
+
+    Instant nextMillisecond = cutoff.plusMillis(1);
+    assertEquals(1, permits.cleanupOrphanedPermits(candidates, nextMillisecond));
+    assertEquals(1, store.releaseBusinessKeyHolds(candidates, nextMillisecond));
+    assertEquals(1, store.deleteInactiveNodesByIds(candidates, nextMillisecond));
   }
 
   @Override

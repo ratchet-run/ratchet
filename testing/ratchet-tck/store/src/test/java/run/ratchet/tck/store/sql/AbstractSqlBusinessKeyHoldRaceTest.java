@@ -60,7 +60,6 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.NodeEntity;
-import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.tck.store.JpaContainerFixture;
 
@@ -357,7 +356,7 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
   @Test
   void refreshedNodeKeepsItsPermitHoldAndMarkerAfterStaleSelection() throws Exception {
     var store = fixture().store();
-    var permits = store.capability(ResourcePermitStore.class).orElseThrow();
+    var permits = fixture().resourcePermitStore();
     String node = "refreshed-node";
     String resource = "refreshed-node-resource";
     Instant cutoff = Instant.parse("2026-06-01T12:00:00Z");

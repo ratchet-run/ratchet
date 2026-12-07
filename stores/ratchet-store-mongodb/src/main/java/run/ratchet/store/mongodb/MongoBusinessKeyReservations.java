@@ -196,14 +196,11 @@ final class MongoBusinessKeyReservations {
   }
 
   int releaseBusinessKeyHolds(ClientSession session, List<String> nodeIds) {
-    return ctx.timedStoreOperation(
-        "release_business_key_holds",
-        () ->
-            (int)
-                ctx.businessKeyReservations()
-                    .deleteMany(session, and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL)))
-                    .getDeletedCount(),
-        count -> count > 0 ? "deleted" : "miss");
+    // withTransaction needs the original exception and its retry labels.
+    return (int)
+        ctx.businessKeyReservations()
+            .deleteMany(session, and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL)))
+            .getDeletedCount();
   }
 
   int releaseBusinessKeyHolds(List<String> nodeIds) {
