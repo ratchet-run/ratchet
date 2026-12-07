@@ -219,6 +219,28 @@ class MongoExceptionTranslationTest {
   }
 
   @Test
+  void sessionHoldReleasePreservesTheLabeledWriteConflictForMongoRetry() {
+    MongoException conflict = new MongoException(112, "hold changed after snapshot");
+    conflict.addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+    ClientSession session = clientSession((proxy, method, args) -> defaultValue(method));
+    MongoCollection<Document> reservations =
+        mongoCollection(
+            (proxy, method, args) -> {
+              if ("deleteMany".equals(method.getName())) {
+                assertSame(session, args[0]);
+                throw conflict;
+              }
+              return defaultValue(method);
+            });
+    var holds = new MongoBusinessKeyReservations(contextWithJobsAndSession(reservations, session));
+
+    assertSame(
+        conflict,
+        assertThrows(
+            MongoException.class, () -> holds.releaseBusinessKeyHolds(session, List.of("stale"))));
+  }
+
+  @Test
   void createReservesBusinessKeyBeforeIdempotencyAndJobWrites() {
     List<String> calls = new ArrayList<>();
     MongoCollection<Document> collection =

@@ -115,7 +115,10 @@ public record SqlOperations(
     boolean cancelJob(UUID id);
   }
 
-  public interface NodeLocks extends NodeStore, LockStore {}
+  public interface NodeLocks extends NodeStore, LockStore {
+    /** Locks the present stale row against heartbeat writes for the caller's transaction. */
+    boolean lockInactiveNode(String nodeId, Instant cutoff);
+  }
 
   public interface Auxiliary extends JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
     List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId);
