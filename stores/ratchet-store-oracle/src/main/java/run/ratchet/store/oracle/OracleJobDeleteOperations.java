@@ -17,7 +17,6 @@ package run.ratchet.store.oracle;
 
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_MESSAGE;
-import static run.ratchet.store.oracle.OracleBusinessKeyReservations.DELETE_RESERVATIONS_CHUNK_SIZE;
 
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
@@ -29,7 +28,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
@@ -88,80 +86,8 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   @Override
   public int deleteDlqOlderThan(Instant cutoff) {
-    /*
-     * Transaction contract: this method is reached through SqlJobStoreImpl's REQUIRED boundary.
-     * The reservation cleanup and cold-row delete must commit or roll back together.
-     */
     try {
-      // language=Oracle
-      String eligibility =
-          """
-          WHERE terminal_status = 'FAILED'
-            AND terminated_at < ?
-            AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
-              JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
-              WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
-                AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
-          """;
-      Timestamp cutoffTimestamp = OracleTimestamps.microTimestamp(cutoff);
-      List<?> idRows =
-          NativeQueries.create(ctx.em(), "SELECT job_id FROM scheduler_job " + eligibility)
-              .setParameter(1, cutoffTimestamp)
-              .getResultList();
-      if (idRows.isEmpty()) {
-        return 0;
-      }
-      List<UUID> ids =
-          idRows.stream()
-              .map(OracleJobRowMapper::uuidOrNull)
-              .sorted(Comparator.comparing(UUID::toString))
-              .toList();
-      // FAILED rows have no live queue entry. Use the same cold-row lock as retry before it
-      // inserts a queue row, and avoid locking a missing queue key.
-      List<UUID> eligible = new ArrayList<>();
-      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query recheck =
-            NativeQueries.create(
-                ctx.em(),
-                "SELECT job_id FROM scheduler_job "
-                    + eligibility
-                    + " AND job_id IN ("
-                    + placeholders
-                    + ") ORDER BY job_id FOR UPDATE");
-        recheck.setParameter(1, cutoffTimestamp);
-        bindUuidList(recheck, chunk, 2);
-        for (Object row : recheck.getResultList()) {
-          eligible.add(OracleJobRowMapper.uuidOrNull(row));
-        }
-      }
-
-      int deleted = 0;
-      for (int start = 0; start < eligible.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            eligible.subList(
-                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, eligible.size()));
-        reservations.deleteReservationsByOwners(chunk);
-        String eligiblePlaceholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query jobDelete =
-            NativeQueries.create(
-                ctx.em(),
-                "DELETE FROM scheduler_job "
-                    + eligibility
-                    + " AND job_id IN ("
-                    + eligiblePlaceholders
-                    + ")");
-        jobDelete.setParameter(1, cutoffTimestamp);
-        bindUuidList(jobDelete, chunk, 2);
-        int chunkDeleted = jobDelete.executeUpdate();
-        if (chunkDeleted != chunk.size()) {
-          throw new RatchetTransientStoreException("DLQ purge eligibility changed during deletion");
-        }
-        deleted += chunkDeleted;
-      }
-      return deleted;
+      return deletes.deleteDlqOlderThan(OracleTimestamps.microTimestamp(cutoff));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than", e);
     }

@@ -16,16 +16,30 @@
 package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
+import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.util.RowValues;
 
 /** Deletes jobs within the caller's transaction and retains held reservation owners. */
 public final class SqlJobDeletes {
   private static final int CHUNK_SIZE = SqlBusinessKeyReservations.OWNER_PAGE_SIZE;
+  private static final String DLQ_ELIGIBILITY =
+      """
+      WHERE terminal_status = 'FAILED'
+        AND terminated_at < ?
+        AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
+          JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
+          WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
+            AND (scheduler_job.job_id = pb.batch_id OR (scheduler_job.job_type = 'BATCH_CHILD' AND scheduler_job.depends_on = pb.batch_id)))
+      """;
+
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
   private final SqlBusinessKeyReservations reservations;
@@ -69,6 +83,64 @@ public final class SqlJobDeletes {
     return bind(deleteSql(ids.size()) + " AND terminal_status IS NOT NULL", ids).executeUpdate();
   }
 
+  public int deleteDlqOlderThan(Timestamp cutoff) {
+    if (codec == SqlDialectCodec.POSTGRESQL || codec == SqlDialectCodec.SQLSERVER) {
+      return NativeQueries.create(ctx.em(), "DELETE FROM scheduler_job\n" + DLQ_ELIGIBILITY)
+          .setParameter(1, cutoff)
+          .executeUpdate();
+    }
+    return deleteLockedDlqJobs(cutoff);
+  }
+
+  private int deleteLockedDlqJobs(Timestamp cutoff) {
+    List<?> rows =
+        NativeQueries.create(ctx.em(), "SELECT job_id FROM scheduler_job " + DLQ_ELIGIBILITY)
+            .setParameter(1, cutoff)
+            .getResultList();
+    List<UUID> ids =
+        rows.stream()
+            .map(RowValues::uuidOrNull)
+            .sorted(Comparator.comparing(UUID::toString))
+            .toList();
+
+    // FAILED rows have no live queue entry. Match the cold-row lock used by resurrection.
+    String source =
+        codec == SqlDialectCodec.MYSQL ? "scheduler_job FORCE INDEX (PRIMARY) " : "scheduler_job ";
+    List<UUID> eligible = new ArrayList<>();
+    for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+      List<UUID> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+      String sql =
+          "SELECT job_id FROM " + source + dlqIds(chunk.size()) + " ORDER BY job_id FOR UPDATE";
+      for (Object row : bindDlqIds(sql, cutoff, chunk).getResultList()) {
+        eligible.add(RowValues.uuidOrNull(row));
+      }
+    }
+
+    int deleted = 0;
+    for (int start = 0; start < eligible.size(); start += CHUNK_SIZE) {
+      List<UUID> chunk = eligible.subList(start, Math.min(start + CHUNK_SIZE, eligible.size()));
+      reservations.deleteReservationsByOwners(chunk);
+      int chunkDeleted =
+          bindDlqIds("DELETE FROM scheduler_job " + dlqIds(chunk.size()), cutoff, chunk)
+              .executeUpdate();
+      if (chunkDeleted != chunk.size()) {
+        throw new RatchetTransientStoreException("DLQ purge eligibility changed during deletion");
+      }
+      deleted += chunkDeleted;
+    }
+    return deleted;
+  }
+
+  private static String dlqIds(int count) {
+    return DLQ_ELIGIBILITY + " AND job_id IN (" + placeholders(count) + ")";
+  }
+
+  private Query bindDlqIds(String sql, Timestamp cutoff, List<UUID> ids) {
+    Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, cutoff);
+    bindIds(query, ids, 2);
+    return query;
+  }
+
   private void lockDeleteRows(List<UUID> ids) {
     List<UUID> ordered =
         ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
@@ -106,10 +178,13 @@ public final class SqlJobDeletes {
 
   private Query bind(String sql, List<UUID> ids) {
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
+    bindIds(query, ids, 1);
+    return query;
+  }
+
+  private void bindIds(Query query, List<UUID> ids, int parameter) {
     for (UUID id : ids) {
       query.setParameter(parameter++, codec.uuid(id));
     }
-    return query;
   }
 }
