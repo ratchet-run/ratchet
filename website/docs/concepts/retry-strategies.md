@@ -144,10 +144,13 @@ The engine consults both:
 This layered design means the `RetryPolicy` SPI can override both the retry decision and the delay, or defer to the per-job configuration.
 
 For a hard execution timeout or a cooperative stop that honors a timeout request, Ratchet creates
-a new `TimeoutException` with no cause. The built-in `@DoNotRetry` check cannot match it, even if
-the worker threw an annotated exception. If the job has retries remaining, Ratchet passes the
-`TimeoutException` to `RetryPolicy.shouldRetry`, which can veto the retry. With the default policy
-and `BackoffPolicy.NONE`, an eligible job can retry immediately.
+a new `TimeoutException` with no cause. The timeout handler evaluates its injected non-retryable
+predicate first. If the predicate returns `true`, it vetoes the retry even when retries remain,
+and Ratchet skips `RetryPolicy.shouldRetry`. The built-in `@DoNotRetry` check cannot match the
+fresh timeout exception, even if the worker threw an annotated exception. If the predicate
+returns `false` and retries remain, `RetryPolicy.shouldRetry` receives the `TimeoutException` and
+can decline the retry. With the default policy and `BackoffPolicy.NONE`, an eligible job can
+retry immediately.
 
 A null return from `getDelay` sends a timed-out job down the terminal timeout path. So does a
 `RuntimeException` or an `Error` from either policy method, except that `VirtualMachineError`
