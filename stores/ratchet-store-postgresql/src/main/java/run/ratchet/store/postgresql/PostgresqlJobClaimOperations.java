@@ -36,6 +36,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
@@ -48,9 +49,9 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
   private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
 
   private final PostgresqlStoreContext ctx;
-  private final PostgresqlJobReadOperations reads;
+  private final SqlJobReadOperations reads;
 
-  PostgresqlJobClaimOperations(PostgresqlStoreContext ctx, PostgresqlJobReadOperations reads) {
+  PostgresqlJobClaimOperations(PostgresqlStoreContext ctx, SqlJobReadOperations reads) {
     this.ctx = ctx;
     this.reads = reads;
   }

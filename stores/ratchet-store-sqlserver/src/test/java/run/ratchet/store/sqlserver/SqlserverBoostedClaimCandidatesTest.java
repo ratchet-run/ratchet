@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 class SqlserverBoostedClaimCandidatesTest {
@@ -144,7 +145,7 @@ class SqlserverBoostedClaimCandidatesTest {
   @Test
   void missingHydrationRowsFailBeforeAnyRunningUpdate() {
     RecordingQueries queries = new RecordingQueries(1);
-    SqlserverJobReadOperations reads = mock(SqlserverJobReadOperations.class);
+    SqlJobReadOperations reads = mock(SqlJobReadOperations.class);
     when(reads.hydrateRowsWithTags(List.of())).thenReturn(List.of());
     var operations = new SqlserverJobClaimOperations(queries.context(), reads);
 

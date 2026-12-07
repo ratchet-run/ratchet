@@ -1073,7 +1073,7 @@ class RetryDrainTest {
       boolean primaryStopped) {
     long firstRetryDue = TimeUnit.SECONDS.toNanos(5);
     long secondRetryDue = TimeUnit.SECONDS.toNanos(10);
-    drain.startRecovery();
+    drain.startRecovery(this);
     AtomicBoolean guarded = new AtomicBoolean();
     AtomicInteger writes = new AtomicInteger();
     Runnable guardedDrop = mock(Runnable.class);
@@ -1120,7 +1120,7 @@ class RetryDrainTest {
     assertNull(drain.reserve("guarded", () -> {}));
     verifyNoInteractions(guardedDrop);
 
-    drain.stopRecovery();
+    drain.stopRecovery(this);
     clock.set(secondRetryDue);
     drain.recoverOne();
     assertEquals(2, writes.get());
