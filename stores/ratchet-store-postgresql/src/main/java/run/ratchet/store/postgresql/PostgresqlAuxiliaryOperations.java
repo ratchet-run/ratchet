@@ -49,8 +49,6 @@ import run.ratchet.store.util.RowValues;
 
 final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
-  private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
-
   private final PostgresqlStoreContext ctx;
   private final SqlExecutionHistory executionHistory;
   private final SqlResourcePermitOperations permitOperations;
@@ -568,62 +566,17 @@ final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public int cleanupOrphanedPermits(List<String> staleNodeIds) {
-    if (staleNodeIds.isEmpty()) {
-      return 0;
-    }
-    try {
-      int deleted = 0;
-      for (int start = 0; start < staleNodeIds.size(); start += PERMIT_CLEANUP_CHUNK_SIZE) {
-        deleted +=
-            cleanupOrphanedPermitsChunk(
-                staleNodeIds.subList(
-                    start, Math.min(start + PERMIT_CLEANUP_CHUNK_SIZE, staleNodeIds.size())));
-      }
-      return deleted;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("cleanup orphaned permits", e);
-    }
+    return permitOperations.cleanupOrphanedPermits(staleNodeIds);
   }
 
   @Override
   public int cleanupPermitsOfMissingNodes(Instant acquiredBefore) {
     try {
-      var bound = new ExclusiveMicrosecondCutoff(Objects.requireNonNull(acquiredBefore));
-      return NativeQueries.create(
-              ctx.em(),
-              """
-              DELETE FROM scheduler_resource_permit p
-              WHERE p.acquired_at %s ? AND NOT EXISTS (
-                SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
-              AND NOT EXISTS (
-                SELECT 1 FROM scheduler_job_queue q
-                WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-              """
-                  .formatted(bound.operator()))
-          .setParameter(1, bound.timestamp())
-          .executeUpdate();
+      return permitOperations.cleanupPermitsOfMissingNodes(
+          new ExclusiveMicrosecondCutoff(Objects.requireNonNull(acquiredBefore)));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
     }
-  }
-
-  private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
-    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
-    // language=PostgreSQL
-    String sql =
-        """
-        DELETE FROM scheduler_resource_permit p
-        WHERE p.node_id IN (%s) AND NOT EXISTS (
-          SELECT 1 FROM scheduler_job_queue q
-          WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
-        """
-            .formatted(placeholders);
-    Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (String nodeId : staleNodeIds) {
-      query.setParameter(parameter++, nodeId);
-    }
-    return query.executeUpdate();
   }
 
   @Override

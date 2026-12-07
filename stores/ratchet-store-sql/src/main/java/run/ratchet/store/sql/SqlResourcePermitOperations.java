@@ -19,6 +19,7 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,6 +34,8 @@ import run.ratchet.store.spi.ResourcePermitStore.PermitSweepPage;
 
 /** Shared permit sweep and resource configuration reads. */
 public final class SqlResourcePermitOperations {
+  private static final int CLEANUP_CHUNK_SIZE = 500;
+
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
 
@@ -132,6 +135,61 @@ public final class SqlResourcePermitOperations {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("release resource permit", e);
     }
+  }
+
+  public int cleanupOrphanedPermits(List<String> staleNodeIds) {
+    if (staleNodeIds.isEmpty()) {
+      return 0;
+    }
+    try {
+      int deleted = 0;
+      for (int start = 0; start < staleNodeIds.size(); start += CLEANUP_CHUNK_SIZE) {
+        List<String> chunk =
+            staleNodeIds.subList(start, Math.min(start + CLEANUP_CHUNK_SIZE, staleNodeIds.size()));
+        deleted += cleanupOrphanedPermitsChunk(chunk);
+      }
+      return deleted;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("cleanup orphaned permits", e);
+    }
+  }
+
+  private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
+    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
+    String sql =
+        permitDeletePrefix()
+            + """
+            WHERE p.node_id IN (%s) AND NOT EXISTS (
+              SELECT 1 FROM scheduler_job_queue q
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+            """
+                .formatted(placeholders);
+    Query query = NativeQueries.create(ctx.em(), sql);
+    int parameter = 1;
+    for (String nodeId : staleNodeIds) {
+      query.setParameter(parameter++, nodeId);
+    }
+    return query.executeUpdate();
+  }
+
+  public int cleanupPermitsOfMissingNodes(ExclusiveMicrosecondCutoff bound) {
+    String sql =
+        permitDeletePrefix()
+            + """
+            WHERE p.acquired_at %s ? AND NOT EXISTS (
+              SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
+            AND NOT EXISTS (
+              SELECT 1 FROM scheduler_job_queue q
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+            """
+                .formatted(bound.operator());
+    return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
+  }
+
+  private String permitDeletePrefix() {
+    return codec == SqlDialectCodec.SQLSERVER
+        ? "DELETE p FROM scheduler_resource_permit p\n"
+        : "DELETE FROM scheduler_resource_permit p\n";
   }
 
   public int getPermitRetryDelay(String resource) {
