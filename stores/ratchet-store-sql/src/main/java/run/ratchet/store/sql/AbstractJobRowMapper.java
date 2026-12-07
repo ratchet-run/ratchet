@@ -13,9 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.context;
+package run.ratchet.store.sql;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
@@ -109,6 +111,14 @@ public abstract class AbstractJobRowMapper {
 
   protected AbstractJobRowMapper(String dialectLabel) {
     this.hydration = new JobHydrationSupport(dialectLabel);
+  }
+
+  protected final List<JobEntity> hydrateJobRows(List<Object[]> rows) {
+    List<JobEntity> jobs = new ArrayList<>(rows.size());
+    for (Object[] row : rows) {
+      jobs.add(hydrateRow(row));
+    }
+    return jobs;
   }
 
   /**
