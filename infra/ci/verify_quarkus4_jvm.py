@@ -29,6 +29,9 @@ POSTGRES_TESTS = {
     ("integration-tests", "RatchetQuarkusSmokeTest"): (
         "applicationDefaultPersistenceUnitCoexistsWithRatchet",
     ),
+    ("integration-tests", "PostgresqlReturningMutationTest"): (
+        "flushesBatchChangesBeforeReturningAndRollsBackMutation",
+    ),
 }
 
 
