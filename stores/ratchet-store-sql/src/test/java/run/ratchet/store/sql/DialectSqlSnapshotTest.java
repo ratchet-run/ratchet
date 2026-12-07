@@ -39,7 +39,6 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.store.sql.AbstractSqlStoreContext;
 import run.ratchet.store.util.RowValues;
 
 class DialectSqlSnapshotTest {
