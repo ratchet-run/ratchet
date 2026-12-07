@@ -514,7 +514,7 @@ class PostgresqlExceptionTranslationTest {
   @Test
   void nodeLockOperationsTranslateDeadlock() {
     var locks =
-        new PostgresqlNodeLockOperations(
+        PostgresqlNodeLockOperations.create(
             new PostgresqlStoreContext(entityManager(queryThrowingOnExecute())));
 
     assertThrows(

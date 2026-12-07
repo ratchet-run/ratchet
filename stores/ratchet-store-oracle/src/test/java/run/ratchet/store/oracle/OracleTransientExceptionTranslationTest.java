@@ -48,6 +48,7 @@ import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class OracleTransientExceptionTranslationTest {
 
@@ -475,7 +476,7 @@ class OracleTransientExceptionTranslationTest {
 
   @Test
   void tryLockTranslatesTransientWriteFailure() {
-    OracleNodeLockOperations locks = new OracleNodeLockOperations(throwingContext("executeUpdate"));
+    SqlNodeLockOperations locks = OracleNodeLockOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

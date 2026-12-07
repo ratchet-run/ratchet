@@ -114,7 +114,7 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
             new MysqlJobTerminalOperations(ctx, reservations, batches),
             new MysqlJobRecurringAndResetOperations(ctx, reservations),
             query);
-    var nodeLocks = new MysqlNodeLockOperations(ctx);
+    var nodeLocks = MysqlNodeLockOperations.create(ctx);
     var archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     var auxiliary = new MysqlAuxiliaryOperations(ctx);
     var signals = MysqlSignalOperations.create(ctx);

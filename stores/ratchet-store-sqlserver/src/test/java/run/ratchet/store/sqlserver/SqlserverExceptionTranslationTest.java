@@ -509,7 +509,7 @@ class SqlserverExceptionTranslationTest {
   @Test
   void nodeLockOperationsTranslateDeadlock() {
     var locks =
-        new SqlserverNodeLockOperations(
+        SqlserverNodeLockOperations.create(
             new SqlserverStoreContext(entityManager(queryThrowingOnExecute())));
 
     assertThrows(
