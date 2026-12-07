@@ -484,7 +484,7 @@ class OracleTransientExceptionTranslationTest {
 
   @Test
   void deliverSignalTranslatesTransientWriteFailure() {
-    OracleSignalOperations signals = new OracleSignalOperations(throwingContext("executeUpdate"));
+    var signals = OracleSignalOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

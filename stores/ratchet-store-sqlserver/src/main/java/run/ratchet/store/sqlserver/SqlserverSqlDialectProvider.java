@@ -161,7 +161,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var nodeLocks = new SqlserverNodeLockOperations(ctx);
     var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     var auxiliary = new SqlserverAuxiliaryOperations(ctx);
-    var signals = new SqlserverSignalOperations(ctx);
+    var signals = SqlserverSignalOperations.create(ctx);
     var recurringJobs =
         new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren);
     var extensions = new SqlserverExtensionOperations(ctx);

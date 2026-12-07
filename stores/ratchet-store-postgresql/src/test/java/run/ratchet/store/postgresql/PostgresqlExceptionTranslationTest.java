@@ -525,7 +525,7 @@ class PostgresqlExceptionTranslationTest {
   @Test
   void signalOperationsTranslateDeadlock() {
     var signals =
-        new PostgresqlSignalOperations(
+        PostgresqlSignalOperations.create(
             new PostgresqlStoreContext(entityManager(queryThrowingOnExecute())));
 
     assertThrows(

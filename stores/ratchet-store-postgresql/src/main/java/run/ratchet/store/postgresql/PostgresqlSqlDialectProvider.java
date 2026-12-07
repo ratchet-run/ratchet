@@ -120,7 +120,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     var nodeLocks = new PostgresqlNodeLockOperations(ctx);
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
     var auxiliary = new PostgresqlAuxiliaryOperations(ctx);
-    var signals = new PostgresqlSignalOperations(ctx);
+    var signals = PostgresqlSignalOperations.create(ctx);
     var recurringJobs =
         new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
     var extensions = new PostgresqlExtensionOperations(ctx);
