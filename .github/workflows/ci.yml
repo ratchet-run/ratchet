@@ -1424,16 +1424,17 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      # Cache third-party dependencies only. A fresh repository per cell downloads the whole
-      # tree from Maven Central on every run, and Central now answers that load with HTTP 429.
+      # Both native lanes warm the same third-party dependencies. Keep the existing
+      # MN4 key so both lanes can use the archive already published on main.
       - uses: actions/cache/restore@v6
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+          key: m2-micronaut-native-v3-${{ runner.os }}-mn4-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-v3-${{ runner.os }}-
+            m2-micronaut-native-v3-${{ runner.os }}-mn5-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+            m2-micronaut-native-v3-${{ runner.os }}-mn4-
+            m2-micronaut-native-v3-${{ runner.os }}-mn5-
       # Cache versions include the archived path. On a complete native cache miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
@@ -1470,25 +1471,24 @@ jobs:
             -Dgoogle-java-format.version=1.35.0 \
             -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee micronaut-native-build.log
       - name: Warm the cache for every store in both Micronaut lanes
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         env:
           CONSUMER_VERSION: ${{ matrix.lane }}
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-micronaut-native-repository" native
-      # Either native lane's cache can serve as the other lane's fallback.
-      # Resolve the versions managed by the MN5 MySQL consumer before saving either one.
+      # Also require the MN5 MySQL protobuf JAR and POM before publishing the shared key.
       - name: Warm managed dependencies for the Micronaut 5 native MySQL consumer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         run: >-
           bash infra/ci/warm-micronaut5-mysql.sh
           -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository"
           -Pnative -Dgoogle-java-format.version=1.35.0
       - name: Keep Ratchet artifacts out of the saved cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}

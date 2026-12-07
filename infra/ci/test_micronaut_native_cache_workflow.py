@@ -154,11 +154,15 @@ class MicronautNativeCacheWorkflowTest(unittest.TestCase):
         warmer = next(step for step in job_steps("cache-warm")
                       if step.startswith("uses: actions/cache/restore"))
         lane_prefix = "m2-micronaut-native-v3-${{ runner.os }}-"
-        self.assertEqual(setting(native, "key"),
-                         lane_prefix + "${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', "
-                         "'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}")
+        fingerprint = ("${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', "
+                       "'infra/ci/warm-micronaut5-mysql.sh') }}")
+        self.assertEqual(setting(native, "key"), lane_prefix + "mn4-all-stores-" + fingerprint)
         prefixes = re.findall(r"(?m)^ {12}(\S.*)$", native.split("restore-keys: |")[1])
-        self.assertEqual(prefixes, [lane_prefix + "${{ matrix.lane }}-", lane_prefix])
+        self.assertEqual(prefixes, [
+            lane_prefix + "mn5-all-stores-" + fingerprint,
+            lane_prefix + "mn4-",
+            lane_prefix + "mn5-",
+        ])
         self.assertEqual(setting(shared, "if"), "steps.m2.outputs.cache-matched-key == ''")
         self.assertEqual(setting(shared, "path"), setting(warmer, "path"))
         self.assertEqual(setting(warmer, "key"), "${{ needs.changes.outputs.m2_shared_key }}")
@@ -173,14 +177,21 @@ class MicronautNativeCacheWorkflowTest(unittest.TestCase):
         before_stage = [steps.index(step) for step in (native, shared, seed, cleanup, stage)]
         self.assertEqual(before_stage, sorted(before_stage))
 
+    def test_main_mn4_postgresql_publishes_canonical_key_on_exact_miss(self):
+        steps = job_steps("micronaut-native")
+        native = next(step for step in steps if step.startswith("uses: actions/cache/restore"))
+        stage = next(step for step in steps if step.startswith("name: Stage Micronaut artifacts"))
+        verify = next(step for step in steps if step.startswith("name: Build and verify native"))
         warm = next(step for step in steps if step.startswith("name: Warm the cache for every store"))
         managed = next(step for step in steps if step.startswith("name: Warm managed dependencies"))
         prune = next(step for step in steps if step.startswith("name: Keep Ratchet artifacts out"))
         save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
-        before_save = [steps.index(step) for step in (stage, warm, managed, prune, save)]
+        before_save = [steps.index(step) for step in (stage, verify, warm, managed, prune, save)]
         self.assertEqual(before_save, sorted(before_save))
         writer_guard = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                        "steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'")
+                        "steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' "
+                        "&& matrix.lane == 'mn4'")
+        # A legacy cache match suppresses the shared seed, yet the exact miss still republishes.
         for step in (warm, managed, prune, save):
             self.assertEqual(setting(step, "if"), writer_guard)
         self.assertIn("bash infra/ci/warm-micronaut5-mysql.sh", managed)
