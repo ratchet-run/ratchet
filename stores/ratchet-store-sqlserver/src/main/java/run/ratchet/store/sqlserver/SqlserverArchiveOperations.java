@@ -32,6 +32,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
@@ -62,13 +63,11 @@ final class SqlserverArchiveOperations implements ArchiveStore {
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
-  private final SqlserverJobReadOperations reads;
+  private final SqlJobReadOperations reads;
   private final SqlserverJobDeleteOperations deletes;
 
   SqlserverArchiveOperations(
-      SqlserverStoreContext ctx,
-      SqlserverJobReadOperations reads,
-      SqlserverJobDeleteOperations deletes) {
+      SqlserverStoreContext ctx, SqlJobReadOperations reads, SqlserverJobDeleteOperations deletes) {
     this.ctx = ctx;
     this.reservations = new SqlserverBusinessKeyReservations(ctx);
     this.reads = reads;

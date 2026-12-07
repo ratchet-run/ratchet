@@ -42,6 +42,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.PropertyValueSupport;
 import run.ratchet.store.util.RowValues;
@@ -49,7 +50,7 @@ import run.ratchet.store.util.RowValues;
 /**
  * Dashboard-oriented search and count queries over the Oracle hot/cold store.
  *
- * <p>Uses the same LEFT JOIN projection as {@link OracleJobReadOperations} so that {@link
+ * <p>Uses the same LEFT JOIN projection as {@link SqlJobReadOperations} so that {@link
  * OracleJobRowMapper#hydrateJobEntity} can reconstruct both live and terminal jobs from a single
  * result set. WHERE clause conditions are built with a parameterized {@link StringBuilder}; no
  * user-supplied values are concatenated into SQL strings.

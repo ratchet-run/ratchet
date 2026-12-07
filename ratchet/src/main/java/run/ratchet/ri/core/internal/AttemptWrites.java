@@ -150,12 +150,12 @@ class AttemptWrites {
     return outcomes.deferGuarded(outcomeWrite(what, write));
   }
 
-  void startGuardedRecovery() {
-    outcomes.startGuardedRecovery();
+  void startGuardedRecovery(Object owner) {
+    outcomes.startGuardedRecovery(owner);
   }
 
-  void stopGuardedRecovery() {
-    outcomes.stopGuardedRecovery();
+  void stopGuardedRecovery(Object owner) {
+    outcomes.stopGuardedRecovery(owner);
   }
 
   void recoverGuardedOutcome() {

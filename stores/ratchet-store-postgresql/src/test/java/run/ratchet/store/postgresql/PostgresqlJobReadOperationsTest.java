@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import run.ratchet.store.sql.SqlJobReadOperations;
 
 class PostgresqlJobReadOperationsTest {
 
@@ -35,8 +36,8 @@ class PostgresqlJobReadOperationsTest {
     PostgresqlStoreContext ctx =
         new PostgresqlStoreContext(
             entityManagerReturningRows(Collections.singletonList(new Object[] {null, null})));
-    PostgresqlJobReadOperations operations =
-        new PostgresqlJobReadOperations(ctx, new PostgresqlTagOperations(ctx));
+    SqlJobReadOperations operations =
+        PostgresqlSqlDialectProvider.reads(ctx, new PostgresqlTagOperations(ctx));
 
     IllegalStateException thrown =
         assertThrows(IllegalStateException.class, () -> operations.getJobStatus(JOB_ID));
