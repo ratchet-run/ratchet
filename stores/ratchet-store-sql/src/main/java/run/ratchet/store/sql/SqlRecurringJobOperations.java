@@ -20,14 +20,17 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
@@ -35,10 +38,17 @@ import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
+import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlRecurringTags;
 
-/** Writes recurring definitions and commits their occurrences in the caller's transaction. */
+/**
+ * Reads and updates recurring masters and commits their occurrences in the caller's transaction.
+ */
 public abstract class SqlRecurringJobOperations implements RecurringJobStore {
+  private static final String ARCHIVED_BY_ID =
+      "SELECT id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
+          + " archived_at, archive_reason FROM scheduler_recurring_job_archive WHERE id = ?";
+
   private final AbstractSqlStoreContext context;
   private final SqlDialectCodec codec;
   private final String insertSql;
@@ -48,10 +58,16 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   private final Consumer<List<JobEntity>> insertChildren;
   private final TagStore occurrenceTags;
   private final String currentClaimSql;
+  private final String byIdSql;
+  private final String byBusinessKeySql;
+  private final String earliestFireSql;
+  private final String pauseSql;
+  private final String resumeSql;
 
   protected SqlRecurringJobOperations(
       AbstractSqlStoreContext context,
       SqlDialectCodec codec,
+      String selectColumns,
       String insertSql,
       String updateSql,
       BiConsumer<String, UUID> reserveBusinessKey,
@@ -64,12 +80,87 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     this.reserveBusinessKey = reserveBusinessKey;
     this.occurrenceTags = occurrenceTags;
     this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
+    String paused = codec == SqlDialectCodec.SQLSERVER ? "1" : "TRUE";
+    String unpaused = codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE";
+    byIdSql = "SELECT " + selectColumns + " FROM scheduler_recurring_job WHERE id = ?";
+    String businessKeyRow = selectColumns + " FROM scheduler_recurring_job WHERE business_key = ?";
+    byBusinessKeySql =
+        switch (codec) {
+          case MYSQL, POSTGRESQL -> "SELECT " + businessKeyRow + " LIMIT 1";
+          case ORACLE -> "SELECT " + businessKeyRow + " FETCH FIRST 1 ROWS ONLY";
+          case SQLSERVER -> "SELECT TOP 1 " + businessKeyRow;
+        };
+    earliestFireSql =
+        "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = " + unpaused;
+    pauseSql =
+        "UPDATE scheduler_recurring_job SET is_paused = "
+            + paused
+            + ", paused_at = "
+            + codec.currentTimeSql()
+            + " WHERE id = ? AND is_paused = "
+            + unpaused;
+    resumeSql =
+        "UPDATE scheduler_recurring_job SET is_paused = "
+            + unpaused
+            + ", paused_at = NULL"
+            + " WHERE id = ? AND is_paused = "
+            + paused;
     this.currentClaimSql =
         codec.lockSqlWhere(
             "scheduler_recurring_job",
             "id = ? AND next_fire = ? AND is_paused = "
                 + (codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE"),
             "id");
+  }
+
+  @Override
+  public final Optional<RecurringJobDefinition> getRecurring(UUID id) {
+    return findFirst(byIdSql, codec.uuid(id), RecurringJobRows::hydrate);
+  }
+
+  @Override
+  public final Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
+    return findFirst(byBusinessKeySql, businessKey, RecurringJobRows::hydrate);
+  }
+
+  @Override
+  public final Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id) {
+    return findFirst(ARCHIVED_BY_ID, codec.uuid(id), RecurringJobRows::hydrateArchived);
+  }
+
+  @SuppressWarnings("unchecked")
+  private <T> Optional<T> findFirst(String sql, Object key, Function<Object[], T> hydrate) {
+    List<Object[]> rows =
+        NativeQueries.create(context.em(), sql).setParameter(1, key).getResultList();
+    return rows.isEmpty() ? Optional.empty() : Optional.of(hydrate.apply(rows.get(0)));
+  }
+
+  @Override
+  public final Optional<Instant> findEarliestRecurringNextFire() {
+    List<?> rows = NativeQueries.create(context.em(), earliestFireSql).getResultList();
+    if (rows.isEmpty() || rows.get(0) == null) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(earliestFireInstant(rows.get(0)));
+  }
+
+  protected Instant earliestFireInstant(Object value) {
+    return RowValues.instantOrNull(value);
+  }
+
+  @Override
+  public final boolean pauseRecurring(UUID id) {
+    return updatePauseState(pauseSql, id);
+  }
+
+  @Override
+  public final boolean resumeRecurring(UUID id) {
+    return updatePauseState(resumeSql, id);
+  }
+
+  private boolean updatePauseState(String sql, UUID id) {
+    return NativeQueries.create(context.em(), sql).setParameter(1, codec.uuid(id)).executeUpdate()
+        > 0;
   }
 
   @Override

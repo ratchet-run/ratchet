@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -34,7 +33,6 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.query.RecurringSqlQuery;
-import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -43,7 +41,6 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlRecurringJobOperations;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RecurringJobRows;
-import run.ratchet.store.util.RowValues;
 
 /**
  * MySQL implementation of {@link RecurringJobStore} against the dedicated {@code
@@ -59,11 +56,6 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
           + " zone_id, next_fire, is_paused, paused_at, payload, on_success_payload,"
           + " on_failure_payload, business_key, resource_name, execution_target, created_at,"
           + " caller_principal, encrypted_payload, misfire_policy, max_catch_up_executions";
-
-  // language=MySQL
-  private static final String ARCHIVE_SELECT_COLUMNS =
-      "id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
-          + " archived_at, archive_reason";
 
   // language=MySQL
   private static final String INSERT_DEFINITION =
@@ -100,6 +92,7 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
     super(
         ctx,
         SqlDialectCodec.MYSQL,
+        SELECT_COLUMNS,
         INSERT_DEFINITION,
         UPDATE_DEFINITION,
         (key, id) ->
@@ -201,61 +194,8 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public Optional<Instant> findEarliestRecurringNextFire() {
-    // language=MySQL
-    String sql = "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = FALSE";
-    List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-    if (rows.isEmpty() || rows.get(0) == null) {
-      return Optional.empty();
-    }
-    Instant nf = RowValues.instantOrNull(rows.get(0));
-    return Optional.ofNullable(nf);
-  }
-
-  @Override
-  public boolean pauseRecurring(UUID id) {
-    // language=MySQL
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = TRUE, paused_at = NOW(3)"
-            + " WHERE id = ? AND is_paused = FALSE";
-    return NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .executeUpdate()
-        > 0;
-  }
-
-  @Override
-  public boolean resumeRecurring(UUID id) {
-    // language=MySQL
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = FALSE, paused_at = NULL"
-            + " WHERE id = ? AND is_paused = TRUE";
-    return NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .executeUpdate()
-        > 0;
-  }
-
-  @Override
   public boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
     return archiveAndDelete(List.of(id), reason) > 0;
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id) {
-    // language=MySQL
-    String sql =
-        "SELECT " + ARCHIVE_SELECT_COLUMNS + " FROM scheduler_recurring_job_archive WHERE id = ?";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(RecurringJobRows.hydrateArchived(rows.get(0)));
   }
 
   @Override
@@ -355,35 +295,6 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
       ids.add(MysqlJobRowMapper.uuidOrNull(id));
     }
     return archiveAndDelete(ids, ArchiveReason.CANCELED);
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> getRecurring(UUID id) {
-    // language=MySQL
-    String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE id = ?";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
-    // language=MySQL
-    String sql =
-        "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE business_key = ? LIMIT 1";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
   }
 
   @Override

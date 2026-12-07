@@ -21,7 +21,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -30,7 +29,6 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.RecurringSqlQuery;
-import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
@@ -57,11 +55,6 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
           + " on_success_payload, on_failure_payload, business_key, resource_name,"
           + " execution_target, created_at, caller_principal, encrypted_payload,"
           + " misfire_policy, max_catch_up_executions";
-
-  // language=SQL Server
-  private static final String ARCHIVE_SELECT_COLUMNS =
-      "id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
-          + " archived_at, archive_reason";
 
   // language=SQL Server
   private static final String INSERT_DEFINITION =
@@ -96,6 +89,7 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
     super(
         ctx,
         SqlDialectCodec.SQLSERVER,
+        SELECT_COLUMNS,
         INSERT_DEFINITION,
         UPDATE_DEFINITION,
         (key, id) ->
@@ -142,60 +136,8 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public Optional<Instant> findEarliestRecurringNextFire() {
-    // language=SQL Server
-    String sql = "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = 0";
-    List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-    if (rows.isEmpty() || rows.get(0) == null) {
-      return Optional.empty();
-    }
-    return Optional.ofNullable(RowValues.instantOrNull(rows.get(0)));
-  }
-
-  @Override
-  public boolean pauseRecurring(UUID id) {
-    // language=SQL Server
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = 1, paused_at = SYSUTCDATETIME()"
-            + " WHERE id = ? AND is_paused = 0";
-    return NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .executeUpdate()
-        > 0;
-  }
-
-  @Override
-  public boolean resumeRecurring(UUID id) {
-    // language=SQL Server
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = 0, paused_at = NULL"
-            + " WHERE id = ? AND is_paused = 1";
-    return NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .executeUpdate()
-        > 0;
-  }
-
-  @Override
   public boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
     return archiveAndDelete(List.of(id), reason) > 0;
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id) {
-    // language=SQL Server
-    String sql =
-        "SELECT " + ARCHIVE_SELECT_COLUMNS + " FROM scheduler_recurring_job_archive WHERE id = ?";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(RecurringJobRows.hydrateArchived(rows.get(0)));
   }
 
   @Override
@@ -261,35 +203,6 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
     @SuppressWarnings("unchecked")
     List<Object> raw = q.getResultList();
     return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> getRecurring(UUID id) {
-    // language=SQL Server
-    String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE id = ?";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidByteArrayConverter.toBytes(id))
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
-    // language=SQL Server
-    String sql =
-        "SELECT TOP 1 " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE business_key = ?";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
   }
 
   @Override

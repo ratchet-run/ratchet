@@ -21,7 +21,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -30,7 +29,6 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.RecurringSqlQuery;
-import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
@@ -55,11 +53,6 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
           + " on_success_payload::text, on_failure_payload::text, business_key, resource_name,"
           + " execution_target, created_at, caller_principal, encrypted_payload,"
           + " misfire_policy, max_catch_up_executions";
-
-  // language=PostgreSQL
-  private static final String ARCHIVE_SELECT_COLUMNS =
-      "id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
-          + " archived_at, archive_reason";
 
   // language=PostgreSQL
   private static final String INSERT_DEFINITION =
@@ -94,6 +87,7 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
     super(
         ctx,
         SqlDialectCodec.POSTGRESQL,
+        SELECT_COLUMNS,
         INSERT_DEFINITION,
         UPDATE_DEFINITION,
         (key, id) ->
@@ -140,58 +134,16 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public Optional<Instant> findEarliestRecurringNextFire() {
-    // language=PostgreSQL
-    String sql = "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = FALSE";
-    List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-    if (rows.isEmpty() || rows.get(0) == null) {
-      return Optional.empty();
+  protected Instant earliestFireInstant(Object value) {
+    if (value instanceof Timestamp timestamp) {
+      return timestamp.toInstant();
     }
-    Object v = rows.get(0);
-    if (v instanceof Timestamp ts) {
-      return Optional.of(ts.toInstant());
-    }
-    if (v instanceof Instant inst) {
-      return Optional.of(inst);
-    }
-    return Optional.empty();
-  }
-
-  @Override
-  public boolean pauseRecurring(UUID id) {
-    // language=PostgreSQL
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = TRUE, paused_at = statement_timestamp()"
-            + " WHERE id = ? AND is_paused = FALSE";
-    return NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate() > 0;
-  }
-
-  @Override
-  public boolean resumeRecurring(UUID id) {
-    // language=PostgreSQL
-    String sql =
-        "UPDATE scheduler_recurring_job SET is_paused = FALSE, paused_at = NULL"
-            + " WHERE id = ? AND is_paused = TRUE";
-    return NativeQueries.create(ctx.em(), sql).setParameter(1, id).executeUpdate() > 0;
+    return value instanceof Instant instant ? instant : null;
   }
 
   @Override
   public boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
     return archiveAndDelete(List.of(id), reason) > 0;
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id) {
-    // language=PostgreSQL
-    String sql =
-        "SELECT " + ARCHIVE_SELECT_COLUMNS + " FROM scheduler_recurring_job_archive WHERE id = ?";
-    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, id).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(RecurringJobRows.hydrateArchived(rows.get(0)));
   }
 
   @Override
@@ -257,32 +209,6 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
     @SuppressWarnings("unchecked")
     List<Object> raw = q.getResultList();
     return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> getRecurring(UUID id) {
-    // language=PostgreSQL
-    String sql = "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE id = ?";
-    List<Object[]> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, id).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
-  }
-
-  @Override
-  @SuppressWarnings("unchecked")
-  public Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
-    // language=PostgreSQL
-    String sql =
-        "SELECT " + SELECT_COLUMNS + " FROM scheduler_recurring_job WHERE business_key = ? LIMIT 1";
-    List<Object[]> rows =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, businessKey).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(hydrate(rows.get(0)));
   }
 
   @Override
