@@ -52,6 +52,7 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.sql.SqlExtensionOperations;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
@@ -136,7 +137,7 @@ class MysqlTransientExceptionTranslationTest {
         stateOperations(duplicate, true).writeClaimState(UUID.randomUUID(), "test", "{}", null));
   }
 
-  private MysqlExtensionOperations stateOperations(RuntimeException failure, boolean duplicate) {
+  private SqlExtensionOperations stateOperations(RuntimeException failure, boolean duplicate) {
     EntityManager em =
         (EntityManager)
             Proxy.newProxyInstance(
@@ -166,7 +167,8 @@ class MysqlTransientExceptionTranslationTest {
                         }
                       });
                 });
-    return new MysqlExtensionOperations(new MysqlStoreContext(em, null));
+    return new SqlExtensionOperations(
+        new MysqlExtensionOperations(new MysqlStoreContext(em, null)));
   }
 
   @Test

@@ -27,6 +27,7 @@ import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlExtensionOperations;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
@@ -123,7 +124,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     var signals = PostgresqlSignalOperations.create(ctx);
     var recurringJobs =
         new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new PostgresqlExtensionOperations(ctx);
+    var extensions = new SqlExtensionOperations(new PostgresqlExtensionOperations(ctx));
     return new SqlOperations(
         jobs,
         query,
