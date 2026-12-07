@@ -39,15 +39,23 @@ public final class RatchetHibernateOrmDefaults implements SmallRyeConfigBuilderC
 
   private static final Map<String, String> DEFAULTS =
       Map.of(
-          "quarkus.hibernate-orm.\"ratchet\".packages", RATCHET_PACKAGES,
-          "quarkus.hibernate-orm.\"ratchet\".datasource", "<default>",
-          "quarkus.hibernate-orm.\"ratchet\".database.generation", "none",
-          "quarkus.hibernate-orm.\"ratchet\".validate-in-dev-mode", "false",
-          "quarkus.hibernate-orm.\"ratchet\".jdbc.timezone", "UTC",
-          "quarkus.hibernate-orm.\"ratchet\".mapping-files", "no-file");
+          "quarkus.hibernate-orm.\"ratchet\".packages",
+          RATCHET_PACKAGES,
+          "quarkus.hibernate-orm.\"ratchet\".datasource",
+          "<default>",
+          "quarkus.hibernate-orm.\"ratchet\"." + RatchetJpaModelProcessor.SCHEMA_STRATEGY_PROPERTY,
+          "none",
+          "quarkus.hibernate-orm.\"ratchet\".validate-in-dev-mode",
+          "false",
+          "quarkus.hibernate-orm.\"ratchet\".jdbc.timezone",
+          "UTC",
+          "quarkus.hibernate-orm.\"ratchet\".mapping-files",
+          "no-file");
 
   @Override
   public void configBuilder(SmallRyeConfigBuilder builder) {
-    builder.withDefaultValues(DEFAULTS);
+    builder
+        .withDefaultValues(DEFAULTS)
+        .withDefaultValues(RatchetJpaModelProcessor.DATA_MANAGEMENT_DEFAULTS);
   }
 }

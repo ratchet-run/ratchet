@@ -29,6 +29,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINAL_STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
+import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
@@ -50,6 +51,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bson.BsonBinaryWriter;
@@ -799,6 +801,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    return nodeLocks.deleteInactiveNodesByIds(nodeIds, cutoff);
+  }
+
+  @Override
   public void validateStoredKeys() {
     MongoStoredKeyCheck.validateOnce(database, ctx::startSession);
   }
@@ -1039,6 +1048,11 @@ class MongoJobStoreImpl implements MongoJobStore {
     staleNodeIds =
         staleNodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return auxiliary.cleanupOrphanedPermits(staleNodeIds);
+  }
+
+  @Override
+  public int cleanupOrphanedPermits(List<String> staleNodeIds, Instant cutoff) {
+    return cleanupInactiveNodes(staleNodeIds, cutoff, auxiliary::cleanupOrphanedPermits);
   }
 
   @Override
@@ -1376,6 +1390,38 @@ class MongoJobStoreImpl implements MongoJobStore {
   public int releaseBusinessKeyHolds(List<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return crud.releaseBusinessKeyHolds(nodeIds);
+  }
+
+  @Override
+  public int releaseBusinessKeyHolds(List<String> nodeIds, Instant cutoff) {
+    return ctx.timedStoreOperation(
+        "release_business_key_holds",
+        () -> cleanupInactiveNodes(nodeIds, cutoff, crud::releaseBusinessKeyHolds),
+        count -> count > 0 ? "deleted" : "miss");
+  }
+
+  private int cleanupInactiveNodes(
+      List<String> nodeIds,
+      Instant cutoff,
+      BiFunction<ClientSession, List<String>, Integer> cleanup) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    List<String> candidates =
+        nodeIds.stream()
+            .map(id -> StringKeyNormalizer.required(id, "node id"))
+            .distinct()
+            .sorted()
+            .toList();
+    if (candidates.isEmpty()) return 0;
+    try (ClientSession session = ctx.startSession()) {
+      return session.withTransaction(
+          () -> {
+            List<String> inactive = nodeLocks.fenceInactiveNodes(session, candidates, cutoff);
+            return inactive.isEmpty() ? 0 : cleanup.apply(session, inactive);
+          },
+          TRANSACTION_OPTIONS);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("cleanup inactive nodes", e);
+    }
   }
 
   @Override

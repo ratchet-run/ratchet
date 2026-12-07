@@ -48,7 +48,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
-          java-version: '21'
+          java-version: |
+            17
+            21
           distribution: 'temurin'
       - uses: actions/cache/restore@v6
         id: m2
@@ -72,7 +74,7 @@ jobs:
       - name: Warm managed server adapters and test plugins
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_jakarta_profiles.py
-      - name: Warm Spring consumer BOMs and runtime test plugin
+      - name: Warm Spring consumer BOMs, runtime test plugin and formatter
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_spring_models.py
       - name: Warm Micronaut consumer BOMs
@@ -158,6 +160,8 @@ jobs:
       has_integration: ${{ steps.select.outputs.has_integration }}
       quarkus_jvm: ${{ steps.select.outputs.quarkus_jvm }}
       has_quarkus_jvm: ${{ steps.select.outputs.has_quarkus_jvm }}
+      quarkus_jvm_v4: ${{ steps.select.outputs.quarkus_jvm_v4 }}
+      has_quarkus_jvm_v4: ${{ steps.select.outputs.has_quarkus_jvm_v4 }}
       quarkus_native: ${{ steps.select.outputs.quarkus_native }}
       has_quarkus_native: ${{ steps.select.outputs.has_quarkus_native }}
       spring_consumer: ${{ steps.select.outputs.spring_consumer }}
@@ -695,10 +699,60 @@ jobs:
             **/target/failsafe-reports/
             **/target/*.log
 
+  # Exercise the Quarkus 4 extension with a real application and store. The focused
+  # tests cover augmentation, scheduling, and transaction wiring without repeating
+  # the Quarkus 3 store TCK matrix.
+  quarkus4-extension-verify:
+    needs: changes
+    if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_jvm_v4 == 'true' }}
+    runs-on: ubuntu-latest
+    name: quarkus4-extension-verify (${{ matrix.db }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.quarkus_jvm_v4) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        id: m2
+        with:
+          path: ~/.m2/repository
+          key: m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            m2-quarkus-ext-v4-
+            m2-quarkus-ext-
+            m2-
+      - name: Build and test the Quarkus 4 extension
+        env:
+          QUARKUS_PROFILES: ${{ matrix.profile }}
+        run: python3 infra/ci/verify_quarkus4_jvm.py "$QUARKUS_PROFILES"
+      - name: Keep Ratchet artifacts out of the saved cache
+        # PostgreSQL alone warms the common Quarkus 4 dependencies on main.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        run: rm -rf "$HOME/.m2/repository/run/ratchet"
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
+      - name: Retain Quarkus 4 test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quarkus4-extension-${{ matrix.db }}-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+            **/target/*.log
+
   # Native smoke gates for MongoDB and the DEFAULT SQL (PostgreSQL/Hibernate) flavor. The SQL cell
   # exercises the Hibernate/JPA-native reflection surface (entities, UuidV7EntityListener,
   # InstantAttributeConverter, Agroal) that the Mongo native build never loads, and it is the flavor
-  # most users run.
+  # most users run. Quarkus 4 adds a MongoDB smoke cell on Mandrel/JDK 25.
   quarkus-extension-native:
     needs: changes
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_native == 'true' }}
@@ -713,8 +767,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: graalvm/setup-graalvm@v1
         with:
-          java-version: '21'
-          distribution: 'graalvm'
+          java-version: ${{ matrix.mandrel && '25' || '21' }}
+          distribution: ${{ matrix.mandrel && 'mandrel' || 'graalvm' }}
+          version: ${{ matrix.mandrel }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/cache/restore@v6
         id: m2
@@ -726,11 +781,26 @@ jobs:
             m2-quarkus-ext-
             m2-
       - name: Native smoke test (${{ matrix.db }})
+        env:
+          MANDREL_VERSION: ${{ matrix.mandrel }}
+          QUARKUS_PROFILES: ${{ matrix.profile }}
         run: |
           set -o pipefail
+          options=()
+          if [[ -n "$MANDREL_VERSION" ]]; then
+            native-image --version | grep -F "Mandrel-${MANDREL_VERSION#mandrel-}"
+            # The JVM matrix checks application wiring. Build the native executable and
+            # exercise the Mongo Failsafe suite without repeating the upstream Surefire suites.
+            options+=(-Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+              -Dit.test=RatchetQuarkusMongoNativeIT -Dfailsafe.failIfNoSpecifiedTests=false
+              -Dquarkus.native.container-build=false -Dquarkus.native.enable-reports=true)
+          fi
           mvn -B -ntp -Dspotbugs.skip=true \
             -pl integrations/ratchet-quarkus/integration-tests -am \
-            verify -P${{ matrix.profile }} 2>&1 | tee quarkus-native-build.log
+            verify "-P$QUARKUS_PROFILES" "${options[@]}" 2>&1 | tee quarkus-native-build.log
+      - name: Verify the Quarkus 4 MongoDB native report
+        if: matrix.mandrel
+        run: python3 infra/ci/verify_quarkus4_native_mongo.py
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
@@ -1270,7 +1340,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ matrix.lane == 'mn5' && format('{0}-', hashFiles('infra/ci/warm-micronaut5-mysql.sh')) || '' }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ format('{0}-', hashFiles(matrix.lane == 'mn5' && 'infra/ci/warm-micronaut5-mysql.sh' || 'infra/ci/warm-micronaut-mysql.sh')) }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
@@ -1305,7 +1375,12 @@ jobs:
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-staged-repository" jvm
       # go-offline follows the driver's declared protobuf version. The consumer lifecycle
-      # resolves the one selected by the Micronaut 5 platform's dependency management.
+      # resolves the one selected by the Micronaut platform's dependency management.
+      - name: Warm the managed Micronaut 4 MySQL consumer dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
+        run: >-
+          bash infra/ci/warm-micronaut-mysql.sh mn4
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
       - name: Warm the managed Micronaut 5 MySQL consumer dependencies
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn5'
         run: >-
@@ -1476,7 +1551,7 @@ jobs:
   ci-required:
     name: CI required
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

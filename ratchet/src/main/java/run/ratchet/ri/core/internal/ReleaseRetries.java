@@ -180,12 +180,12 @@ final class ReleaseRetries {
     return schedule(release, entry, retry);
   }
 
-  void startGuardedRecovery() {
-    drain.startRecovery();
+  void startGuardedRecovery(Object owner) {
+    drain.startRecovery(owner);
   }
 
-  void stopGuardedRecovery() {
-    drain.stopRecovery();
+  void stopGuardedRecovery(Object owner) {
+    drain.stopRecovery(owner);
   }
 
   void recoverGuardedOutcome() {

@@ -95,7 +95,7 @@ class RatchetProcessorTest {
     var item = new CombinedIndexBuildItem(combined, combined);
     List<LambdaCapturingTypeBuildItem> lambdas = new ArrayList<>();
     List<NativeImageResourceBuildItem> resources = new ArrayList<>();
-    var processor = new RatchetProcessor();
+    var processor = new RatchetNativeLambdaProcessor();
     processor.lambdaCapturingTypes(
         new ApplicationIndexBuildItem(application), item, lambdas::add, resources::add);
     return new Metadata(

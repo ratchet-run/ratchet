@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>run.ratchet</groupId>
+    <artifactId>ratchet-quarkus-parent</artifactId>
+    <version>0.6.2-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>ratchet-quarkus4-parent</artifactId>
+  <packaging>pom</packaging>
+  <name>Ratchet :: Quarkus 4 Extension :: Parent</name>
+
+  <properties>
+    <quarkus.version>${quarkus4.version}</quarkus.version>
+    <quarkus.generation>4</quarkus.generation>
+    <quarkus.junit-internal.artifactId>${quarkus4.junit-internal.artifactId}</quarkus.junit-internal.artifactId>
+    <quarkus.test.app-schema-strategy>${quarkus4.test.app-schema-strategy}</quarkus.test.app-schema-strategy>
+    <maven.compiler.release>21</maven.compiler.release>
+    <maven.compiler.testRelease>21</maven.compiler.testRelease>
+    <brotli4j.version>${quarkus4.brotli4j.version}</brotli4j.version>
+    <netty.version>${quarkus4.netty.version}</netty.version>
+    <vertx.version>${quarkus4.vertx.version}</vertx.version>
+    <micrometer.version>${quarkus4.micrometer.version}</micrometer.version>
+    <quarkus.asm.version>${quarkus4.asm.version}</quarkus.asm.version>
+    <quarkus.authentication.version>${quarkus4.authentication.version}</quarkus.authentication.version>
+    <quarkus.awaitility.version>${quarkus4.awaitility.version}</quarkus.awaitility.version>
+    <quarkus.cdi.version>${quarkus4.cdi.version}</quarkus.cdi.version>
+    <quarkus.hibernate.version>${quarkus4.hibernate.version}</quarkus.hibernate.version>
+    <quarkus.jboss-logging.version>${quarkus4.jboss-logging.version}</quarkus.jboss-logging.version>
+    <quarkus.json-bind.version>${quarkus4.json-bind.version}</quarkus.json-bind.version>
+    <quarkus.junit-platform.version>${quarkus4.junit-platform.version}</quarkus.junit-platform.version>
+    <quarkus.junit.version>${quarkus4.junit.version}</quarkus.junit.version>
+    <quarkus.mockito.version>${quarkus4.mockito.version}</quarkus.mockito.version>
+    <quarkus.mssql.version>${quarkus4.mssql.version}</quarkus.mssql.version>
+    <quarkus.mysql.version>${quarkus4.mysql.version}</quarkus.mysql.version>
+    <quarkus.oracle.version>${quarkus4.oracle.version}</quarkus.oracle.version>
+    <quarkus.persistence.version>${quarkus4.persistence.version}</quarkus.persistence.version>
+    <quarkus.postgresql.version>${quarkus4.postgresql.version}</quarkus.postgresql.version>
+    <quarkus.protobuf.version>${quarkus4.protobuf.version}</quarkus.protobuf.version>
+    <quarkus.sources>${project.basedir}/../../${quarkus.source-module}/src</quarkus.sources>
+    <requiresQuarkusCore>[4.0.1]</requiresQuarkusCore>
+  </properties>
+
+  <modules>
+    <module>core</module>
+    <module>core-deployment</module>
+    <module>runtime</module>
+    <module>deployment</module>
+    <module>mongodb</module>
+    <module>mongodb-deployment</module>
+  </modules>
+
+  <build>
+    <sourceDirectory>${quarkus.sources}/main/java</sourceDirectory>
+    <testSourceDirectory>${quarkus.sources}/test/java</testSourceDirectory>
+    <resources>
+      <resource>
+        <directory>${quarkus.sources}/main/resources</directory>
+      </resource>
+    </resources>
+    <testResources>
+      <testResource>
+        <directory>${quarkus.sources}/test/resources</directory>
+      </testResource>
+    </testResources>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-extension-maven-plugin</artifactId>
+          <version>${quarkus.version}</version>
+          <executions>
+            <execution>
+              <phase>process-resources</phase>
+              <goals>
+                <goal>extension-descriptor</goal>
+              </goals>
+              <configuration>
+                <deployment>${project.groupId}:${project.artifactId}-deployment:${project.version}</deployment>
+              </configuration>
+            </execution>
+          </executions>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <!-- The Quarkus processor generates the build-step index and config metadata. -->
+          <annotationProcessorPaths>
+            <path>
+              <groupId>io.quarkus</groupId>
+              <artifactId>quarkus-extension-processor</artifactId>
+              <version>${quarkus.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
