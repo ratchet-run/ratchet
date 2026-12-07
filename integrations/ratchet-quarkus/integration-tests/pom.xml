@@ -354,6 +354,8 @@
                 <native.image.path>${project.build.directory}/${project.build.finalName}-runner</native.image.path>
                 <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                 <quarkus.datasource.db-kind>mongodb</quarkus.datasource.db-kind>
+                <!-- Use the Mongo profile when Quarkus augments the test JVM before launching the runner. -->
+                <quarkus.test.profile>mongo</quarkus.test.profile>
                 <quarkus.test.integration-test-profile>mongo</quarkus.test.integration-test-profile>
               </systemPropertyVariables>
             </configuration>
