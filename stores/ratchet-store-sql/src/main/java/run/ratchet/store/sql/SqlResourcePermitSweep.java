@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -27,12 +27,13 @@ import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.PermitSweepPage;
+import run.ratchet.store.util.RowValues;
 
 /** Scans persisted permit identities without taking job or resource-limit locks. */
-public final class SqlResourcePermitSweep {
+final class SqlResourcePermitSweep {
   private SqlResourcePermitSweep() {}
 
-  public static PermitSweepPage sweep(
+  static PermitSweepPage sweep(
       EntityManager em,
       String nodeId,
       @Nullable UUID after,

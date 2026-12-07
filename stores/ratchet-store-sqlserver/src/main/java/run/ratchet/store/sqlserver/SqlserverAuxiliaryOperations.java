@@ -15,10 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
-import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,7 +33,6 @@ import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
-import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
@@ -46,9 +43,9 @@ import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlResourcePermitOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlResourcePermitSweep;
 import run.ratchet.store.util.WorkflowConditionOrdering;
 
 final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
@@ -57,10 +54,12 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private final SqlserverStoreContext ctx;
   private final SqlExecutionHistory executionHistory;
+  private final SqlResourcePermitOperations permitOperations;
 
   SqlserverAuxiliaryOperations(SqlserverStoreContext ctx) {
     this.ctx = ctx;
     executionHistory = new SqlExecutionHistory(ctx);
+    permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.SQLSERVER);
   }
 
   private static WorkflowConditionEntity mapCondition(Object[] row) {
@@ -581,12 +580,7 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
   @Override
   public PermitSweepPage sweepUnownedPermits(
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
-    try {
-      return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.SQLSERVER::uuid);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
-    }
+    return permitOperations.sweepUnownedPermits(nodeId, after, limit, workerUsesPermit);
   }
 
   @Override
@@ -647,64 +641,17 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public int getPermitRetryDelay(String resource) {
-    try {
-      // language=SQL Server
-      String sql = "SELECT retry_delay_ms FROM scheduler_resource_limit WHERE resource_name = ?";
-      Object result =
-          NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult();
-      return ((Number) result).intValue();
-    } catch (NoResultException e) {
-      return ResourceLimitEntity.DEFAULT_RETRY_DELAY_MS;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("get permit retry delay", e);
-    }
+    return permitOperations.getPermitRetryDelay(resource);
   }
 
   @Override
   public Optional<ResourceLimit> findResourceLimit(String name) {
-    try {
-      // language=SQL Server
-      String sql =
-          """
-          SELECT resource_name, max_concurrent, retry_delay_ms, description
-          FROM scheduler_resource_limit WHERE resource_name = ?
-          """;
-      Object[] row =
-          (Object[]) NativeQueries.create(ctx.em(), sql).setParameter(1, name).getSingleResult();
-      return Optional.of(mapResourceLimit(row));
-    } catch (NoResultException e) {
-      return Optional.empty();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find resource limit", e);
-    }
+    return permitOperations.findResourceLimit(name);
   }
 
   @Override
   public List<ResourceLimit> listResourceLimits() {
-    try {
-      // language=SQL Server
-      String sql =
-          """
-          SELECT resource_name, max_concurrent, retry_delay_ms, description
-          FROM scheduler_resource_limit
-          """;
-      List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-      List<ResourceLimit> limits = new ArrayList<>(rows.size());
-      for (Object row : rows) {
-        limits.add(mapResourceLimit((Object[]) row));
-      }
-      return limits;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("list resource limits", e);
-    }
-  }
-
-  private static ResourceLimit mapResourceLimit(Object[] row) {
-    return new ResourceLimit(
-        (String) row[0],
-        ((Number) row[1]).intValue(),
-        Duration.ofMillis(((Number) row[2]).intValue()),
-        (String) row[3]);
+    return permitOperations.listResourceLimits();
   }
 
   @Override
