@@ -16,7 +16,6 @@
 package run.ratchet.store.oracle;
 
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
-import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_MESSAGE;
 
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
@@ -27,9 +26,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
@@ -37,7 +34,7 @@ import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobDeletes;
-import run.ratchet.store.util.RowValues;
+import run.ratchet.store.sql.SqlOrphanMaintenance;
 
 final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
@@ -102,72 +99,29 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   @Override
   public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    String sql =
-        """
-        SELECT j.job_type, j.depends_on, q.claim_seq, q.picked_by, q.attempts, j.max_retries,
-               j.priority, j.business_key, j.recurring_master_id, j.row_version
-        FROM scheduler_job j JOIN scheduler_job_queue q ON q.job_id = j.job_id
-        WHERE j.job_id = ?
-        """;
-    List<?> rows =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, UuidRawConverter.toBytes(jobId))
-            .getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    Object[] row = (Object[]) rows.get(0);
-    JobEntity snapshot = new JobEntity();
-    snapshot.setId(jobId);
-    snapshot.setStatus(JobStatus.RUNNING);
-    snapshot.setJobType(JobExecutionType.valueOf(row[0].toString()));
-    snapshot.setDependsOn(OracleJobRowMapper.uuidOrNull(row[1]));
-    snapshot.setClaimSeq(((Number) row[2]).longValue());
-    snapshot.setPickedBy(row[3] == null ? null : row[3].toString());
-    snapshot.setAttempts(((Number) row[4]).intValue());
-    snapshot.setMaxRetries(((Number) row[5]).intValue());
-    snapshot.setPriority(RowValues.safeJobPriority(((Number) row[6]).intValue()));
-    snapshot.setBusinessKey(RowValues.stringOrNull(row[7]));
-    snapshot.setRecurringMasterId(OracleJobRowMapper.uuidOrNull(row[8]));
-    snapshot.setRowVersion(((Number) row[9]).intValue());
-    return Optional.of(snapshot);
+    return SqlOrphanMaintenance.findCompletionSnapshot(
+        ctx, SqlDialectCodec.ORACLE, jobId, OracleJobRowMapper::uuidOrNull);
   }
 
   @Override
   public int closeStaleExecutions(Instant cutoff, int limit) {
-    if (limit <= 0) {
-      return 0;
-    }
-    try {
-      String sql =
-          """
-          UPDATE scheduler_job_execution
-          SET status = 'FAILED', ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP),
-              error_message = ?
-          WHERE status = 'RUNNING' AND id IN (
-            SELECT e.id FROM scheduler_job_execution e
-            WHERE e.status = 'RUNNING' AND e.started_at < ?
-              AND NOT EXISTS (SELECT 1 FROM scheduler_job_queue q
-                WHERE q.job_id = e.job_id AND (q.status = 'RUNNING' OR q.updated_at >= ?))
-              AND NOT EXISTS (SELECT 1 FROM scheduler_job j
-                WHERE j.job_id = e.job_id AND j.terminated_at >= ?)
-            ORDER BY e.started_at FETCH FIRST ? ROWS ONLY
-          )
-          """;
-      Timestamp cutoffTimestamp = OracleTimestamps.microTimestamp(cutoff);
-      Query query = NativeQueries.create(ctx.em(), sql);
-      query.setParameter(1, STALE_EXECUTION_ERROR_MESSAGE);
-      query.setParameter(2, cutoffTimestamp);
-      query.setParameter(3, cutoffTimestamp);
-      query.setParameter(4, cutoffTimestamp);
-      query.setParameter(5, limit);
-      ctx.flushBeforeNativeClear();
-      int closed = query.executeUpdate();
-      ctx.em().clear();
-      return closed;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("close stale executions", e);
-    }
+    String sql =
+        """
+        UPDATE scheduler_job_execution
+        SET status = 'FAILED', ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP),
+            error_message = ?
+        WHERE status = 'RUNNING' AND id IN (
+          SELECT e.id FROM scheduler_job_execution e
+          WHERE e.status = 'RUNNING' AND e.started_at < ?
+            AND NOT EXISTS (SELECT 1 FROM scheduler_job_queue q
+              WHERE q.job_id = e.job_id AND (q.status = 'RUNNING' OR q.updated_at >= ?))
+            AND NOT EXISTS (SELECT 1 FROM scheduler_job j
+              WHERE j.job_id = e.job_id AND j.terminated_at >= ?)
+          ORDER BY e.started_at FETCH FIRST ? ROWS ONLY
+        )
+        """;
+    return SqlOrphanMaintenance.closeStaleExecutions(
+        ctx, SqlDialectCodec.ORACLE, sql, OracleTimestamps::microTimestamp, cutoff, limit);
   }
 
   @Override
