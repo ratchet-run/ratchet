@@ -18,36 +18,58 @@ package run.ratchet.store.sql;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.context.AbstractSqlStoreContext;
+import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
+import run.ratchet.store.util.SqlRecurringTags;
 
-/** Writes recurring definitions within the store caller's transaction. */
-public abstract class SqlRecurringDefinitionWrites implements RecurringJobStore {
+/** Writes recurring definitions and commits their occurrences in the caller's transaction. */
+public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   private final AbstractSqlStoreContext context;
   private final SqlDialectCodec codec;
   private final String insertSql;
   private final String updateSql;
   private final BiConsumer<String, UUID> reserveBusinessKey;
 
-  protected SqlRecurringDefinitionWrites(
+  private final Consumer<List<JobEntity>> insertChildren;
+  private final TagStore occurrenceTags;
+  private final String currentClaimSql;
+
+  protected SqlRecurringJobOperations(
       AbstractSqlStoreContext context,
       SqlDialectCodec codec,
       String insertSql,
       String updateSql,
-      BiConsumer<String, UUID> reserveBusinessKey) {
+      BiConsumer<String, UUID> reserveBusinessKey,
+      TagStore occurrenceTags,
+      Consumer<List<JobEntity>> insertChildren) {
     this.context = context;
     this.codec = codec;
     this.insertSql = insertSql;
     this.updateSql = updateSql;
     this.reserveBusinessKey = reserveBusinessKey;
+    this.occurrenceTags = occurrenceTags;
+    this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
+    this.currentClaimSql =
+        codec.lockSqlWhere(
+            "scheduler_recurring_job",
+            "id = ? AND next_fire = ? AND is_paused = "
+                + (codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE"),
+            "id");
   }
 
   @Override
@@ -145,5 +167,58 @@ public abstract class SqlRecurringDefinitionWrites implements RecurringJobStore 
     query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
     query.setParameter(parameter, codec.uuid(id));
     return query.executeUpdate() > 0;
+  }
+
+  @Override
+  public final void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+    for (RecurringExecutionPlan plan : plans) {
+      assertClaimCurrent(plan.claim());
+    }
+    List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
+    if (!children.isEmpty()) {
+      insertChildren.accept(children);
+    }
+    lockOccurrenceTagWrites(children, plans);
+    if (!children.isEmpty()) {
+      SqlRecurringTags.insertForChildren(context.em(), children, occurrenceTags, codec::uuid);
+    }
+    for (RecurringExecutionPlan plan : plans) {
+      UUID id = plan.claim().definition().id();
+      if (plan.nextFire() == null) {
+        if (!archiveExhausted(id)) {
+          throw new IllegalStateException("Claimed recurring master disappeared: " + id);
+        }
+      } else {
+        advanceNextFire(id, plan.nextFire());
+      }
+    }
+  }
+
+  /** MySQL acquires its tag guard buckets before copying tags or archiving exhausted masters. */
+  protected void lockOccurrenceTagWrites(
+      List<JobEntity> children, List<RecurringExecutionPlan> plans) {}
+
+  protected boolean archiveExhausted(UUID id) {
+    return cancelRecurringAndArchive(id, ArchiveReason.EXHAUSTED);
+  }
+
+  private void assertClaimCurrent(RecurringClaim claim) {
+    if (claim.token() != null
+        || NativeQueries.create(context.em(), currentClaimSql)
+            .setParameter(1, codec.uuid(claim.definition().id()))
+            .setParameter(2, Timestamp.from(claim.definition().nextFire()))
+            .getResultList()
+            .isEmpty()) {
+      throw new RatchetTransientStoreException("Recurring claim is stale");
+    }
+  }
+
+  @Override
+  public final void advanceNextFire(UUID id, Instant nextFire) {
+    String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
+    NativeQueries.create(context.em(), sql)
+        .setParameter(1, Timestamp.from(nextFire))
+        .setParameter(2, codec.uuid(id))
+        .executeUpdate();
   }
 }

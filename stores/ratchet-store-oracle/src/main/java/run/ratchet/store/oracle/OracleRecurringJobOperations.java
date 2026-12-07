@@ -16,43 +16,37 @@
 package run.ratchet.store.oracle;
 
 import jakarta.persistence.Query;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.RecurringSqlQuery;
 import run.ratchet.store.spi.ArchivedRecurringJob;
-import run.ratchet.store.spi.RecurringClaim;
-import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlRecurringDefinitionWrites;
+import run.ratchet.store.sql.SqlRecurringJobOperations;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RecurringJobRows;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlRecurringTags;
 
 /**
  * Oracle implementation of {@link RecurringJobStore} against the dedicated {@code
  * scheduler_recurring_job} table.
  */
-final class OracleRecurringJobOperations extends SqlRecurringDefinitionWrites {
+final class OracleRecurringJobOperations extends SqlRecurringJobOperations {
 
   private static final int CANCEL_CHUNK = 500;
 
@@ -93,9 +87,6 @@ final class OracleRecurringJobOperations extends SqlRecurringDefinitionWrites {
   private final OracleStoreContext ctx;
   private final OracleBusinessKeyReservations reservations;
 
-  private final TagStore tags;
-  private final Consumer<List<JobEntity>> insertChildren;
-
   OracleRecurringJobOperations(
       OracleStoreContext ctx,
       OracleBusinessKeyReservations reservations,
@@ -108,11 +99,11 @@ final class OracleRecurringJobOperations extends SqlRecurringDefinitionWrites {
         UPDATE_DEFINITION,
         (key, id) ->
             reservations.insertReservation(
-                key, id, OracleBusinessKeyReservations.OWNER_TABLE_RECURRING));
+                key, id, OracleBusinessKeyReservations.OWNER_TABLE_RECURRING),
+        tags,
+        insertChildren);
     this.ctx = ctx;
     this.reservations = reservations;
-    this.tags = tags;
-    this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
   }
 
   @Override
@@ -184,51 +175,6 @@ final class OracleRecurringJobOperations extends SqlRecurringDefinitionWrites {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("claim recurring (new)", e);
     }
-  }
-
-  @Override
-  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
-    for (RecurringExecutionPlan plan : plans) {
-      assertClaimCurrent(plan.claim());
-    }
-    List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
-    if (!children.isEmpty()) {
-      insertChildren.accept(children);
-      SqlRecurringTags.insertForChildren(ctx.em(), children, tags, SqlDialectCodec.ORACLE::uuid);
-    }
-    for (RecurringExecutionPlan plan : plans) {
-      UUID id = plan.claim().definition().id();
-      if (plan.nextFire() == null) {
-        if (!cancelRecurringAndArchive(id, RecurringJobStore.ArchiveReason.EXHAUSTED)) {
-          throw new IllegalStateException("Claimed recurring master disappeared: " + id);
-        }
-      } else {
-        advanceNextFire(id, plan.nextFire());
-      }
-    }
-  }
-
-  private void assertClaimCurrent(RecurringClaim claim) {
-    if (claim.token() != null
-        || NativeQueries.create(
-                ctx.em(),
-                "SELECT id FROM scheduler_recurring_job WHERE id = ? AND next_fire = ? AND is_paused = FALSE FOR UPDATE")
-            .setParameter(1, UuidRawConverter.toBytes(claim.definition().id()))
-            .setParameter(2, Timestamp.from(claim.definition().nextFire()))
-            .getResultList()
-            .isEmpty()) {
-      throw new RatchetTransientStoreException("Recurring claim is stale");
-    }
-  }
-
-  @Override
-  public void advanceNextFire(UUID id, Instant nextFire) {
-    // language=Oracle
-    String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, Timestamp.from(nextFire))
-        .setParameter(2, UuidRawConverter.toBytes(id))
-        .executeUpdate();
   }
 
   @Override
