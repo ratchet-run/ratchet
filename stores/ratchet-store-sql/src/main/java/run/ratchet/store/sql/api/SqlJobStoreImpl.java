@@ -73,11 +73,11 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlDialects;
 import run.ratchet.store.sql.SqlEventOutbox;
 import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 import run.ratchet.store.sql.SqlStoredKeyValidation;
 import run.ratchet.store.util.ExtensionValidation;
 
@@ -1100,11 +1100,12 @@ public class SqlJobStoreImpl implements SqlJobStore {
     initialize(SqlDialects.requireSingle(SqlJobStoreImpl.class));
   }
 
-  private void initialize(SqlDialectProvider installed) {
+  private void initialize(SqlStoreBootstrap installed) {
     em = entityManagerProvider.getEntityManager();
     installed.checkIsolation(em, options);
-    operations = installed.operations(em, options, metricsCollector, this::bulkInsert);
-    dialect = installed.codec();
+    var binding = installed.bind(em, options, metricsCollector, this::bulkInsert);
+    operations = binding.assemble();
+    dialect = binding.codec();
   }
 
   @Override

@@ -22,13 +22,11 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 
-/** Bootstraps the SQL store with the operations supplied by its installed dialect. */
-public interface SqlDialectProvider {
-  SqlDialectCodec codec();
-
+/** Installed dialect's startup check and strategy bindings for the shared SQL store. */
+public interface SqlStoreBootstrap {
   void checkIsolation(EntityManager em, RatchetOptions options);
 
-  SqlOperations operations(
+  SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,

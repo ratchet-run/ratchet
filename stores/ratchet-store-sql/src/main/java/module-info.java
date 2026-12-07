@@ -28,7 +28,7 @@ module run.ratchet.store.sql {
   // CDI implementations instantiate and proxy these beans from their own module.
   opens run.ratchet.store.sql.api;
 
-  uses run.ratchet.store.sql.SqlDialectProvider;
+  uses run.ratchet.store.sql.SqlStoreBootstrap;
 
   exports run.ratchet.store.sql to
       run.ratchet.store.mysql,

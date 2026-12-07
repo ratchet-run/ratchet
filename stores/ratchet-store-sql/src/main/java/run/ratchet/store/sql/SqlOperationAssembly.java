@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.sql;
 
+import java.util.function.Function;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobClaimStore;
@@ -27,6 +28,7 @@ public final class SqlOperationAssembly {
   private final SqlDialectCodec codec;
   private final SqlTagOperations tags;
   private final SqlJobCrudOperations jobs;
+  private final Function<SqlJobCrudOperations, Strategies> strategies;
 
   public SqlOperationAssembly(
       AbstractSqlStoreContext context,
@@ -35,7 +37,9 @@ public final class SqlOperationAssembly {
       SqlCountScalars counts,
       SqlJobCrudOperations.Deletes deletes,
       SqlJobCrudOperations.Writes writes,
-      SqlTagOperations tags) {
+      SqlTagOperations tags,
+      Function<SqlJobCrudOperations, Strategies> strategies) {
+    this.strategies = strategies;
     this.context = context;
     this.codec = codec;
     this.tags = tags;
@@ -43,12 +47,12 @@ public final class SqlOperationAssembly {
         new SqlJobCrudOperations(reads, new SqlJobCountOperations(counts), deletes, writes, tags);
   }
 
-  /** MySQL and Oracle use the same job operations for claims, archives and partitions. */
-  public SqlJobCrudOperations jobs() {
-    return jobs;
+  public SqlDialectCodec codec() {
+    return codec;
   }
 
-  public SqlOperations assemble(
+  /** Dialect-specific parts used to assemble the runtime operations. */
+  public record Strategies(
       SqlOperations.Queries query,
       BatchStore batches,
       JobClaimStore claims,
@@ -60,20 +64,24 @@ public final class SqlOperationAssembly {
       SqlOperations.Auxiliary auxiliary,
       SignalStore signals,
       RecurringJobStore recurring,
-      SqlExtensionStatements extensionStatements) {
+      SqlExtensionStatements extensionStatements) {}
+
+  public SqlOperations assemble() {
+    Strategies bound = strategies.apply(jobs);
     return new SqlOperations(
         jobs,
-        query,
-        claims,
-        new SqlJobLifecycleOperations(transitions, terminal, resetAndCancel, query),
-        new SqlPartitionOperations(context, codec, jobs, batches),
-        batches,
-        locks,
-        archives,
-        auxiliary,
+        bound.query(),
+        bound.claims(),
+        new SqlJobLifecycleOperations(
+            bound.transitions(), bound.terminal(), bound.resetAndCancel(), bound.query()),
+        new SqlPartitionOperations(context, codec, jobs, bound.batches()),
+        bound.batches(),
+        bound.locks(),
+        bound.archives(),
+        bound.auxiliary(),
         tags,
-        signals,
-        recurring,
-        new SqlExtensionOperations(extensionStatements));
+        bound.signals(),
+        bound.recurring(),
+        new SqlExtensionOperations(bound.extensionStatements()));
   }
 }

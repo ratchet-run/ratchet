@@ -23,18 +23,12 @@ import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperationAssembly;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates PostgreSQL store operations and runs its database-specific startup checks. */
-public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
-  @Override
-  public SqlDialectCodec codec() {
-    return SqlDialectCodec.POSTGRESQL;
-  }
-
+public final class PostgresqlSqlDialectProvider implements SqlStoreBootstrap {
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
     IsolationCheck.verifyReadCommitted(
@@ -59,7 +53,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
   }
 
   @Override
-  public SqlOperations operations(
+  public SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,
@@ -71,29 +65,30 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     var tags = new PostgresqlTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, tags);
     PostgresqlJobDeleteOperations deletes = new PostgresqlJobDeleteOperations(ctx, reservations);
-    var assembly =
-        new SqlOperationAssembly(
-            ctx,
-            codec(),
-            reads,
-            new PostgresqlCountScalars(ctx),
-            deletes,
-            new PostgresqlJobWriteOperations(ctx, reservations, tags),
-            tags);
-    var query = new PostgresqlJobQueryOperations(ctx, tags);
-    var batches = new PostgresqlBatchOperations(ctx);
-    return assembly.assemble(
-        query,
-        batches,
-        new PostgresqlJobClaimOperations(ctx, reads),
-        new PostgresqlJobStatusTransitions(ctx),
-        new PostgresqlJobTerminalOperations(ctx, reservations, batches),
-        PostgresqlCancelJobsByTag.create(ctx),
-        PostgresqlNodeLockOperations.create(ctx),
-        new PostgresqlArchiveOperations(ctx, reads, deletes),
-        new PostgresqlAuxiliaryOperations(ctx),
-        PostgresqlSignalOperations.create(ctx),
-        new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren),
-        new PostgresqlExtensionOperations(ctx));
+    return new SqlOperationAssembly(
+        ctx,
+        SqlDialectCodec.POSTGRESQL,
+        reads,
+        new PostgresqlCountScalars(ctx),
+        deletes,
+        new PostgresqlJobWriteOperations(ctx, reservations, tags),
+        tags,
+        ignored -> {
+          var query = new PostgresqlJobQueryOperations(ctx, tags);
+          var batches = new PostgresqlBatchOperations(ctx);
+          return new SqlOperationAssembly.Strategies(
+              query,
+              batches,
+              new PostgresqlJobClaimOperations(ctx, reads),
+              new PostgresqlJobStatusTransitions(ctx),
+              new PostgresqlJobTerminalOperations(ctx, reservations, batches),
+              PostgresqlCancelJobsByTag.create(ctx),
+              PostgresqlNodeLockOperations.create(ctx),
+              new PostgresqlArchiveOperations(ctx, reads, deletes),
+              new PostgresqlAuxiliaryOperations(ctx),
+              PostgresqlSignalOperations.create(ctx),
+              new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren),
+              new PostgresqlExtensionOperations(ctx));
+        });
   }
 }

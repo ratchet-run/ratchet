@@ -60,7 +60,7 @@ import run.ratchet.store.postgresql.PostgresqlSqlDialectProvider;
 import run.ratchet.store.schema.RatchetJpaModel;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
-import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
 
 /**
@@ -77,7 +77,7 @@ class RatchetJpaBootTest {
   void mapsMigratesAndHonorsStoreTransactions(String datasource) throws Exception {
     assertEquals(
         List.of(PostgresqlSqlDialectProvider.class),
-        ServiceLoader.load(SqlDialectProvider.class).stream()
+        ServiceLoader.load(SqlStoreBootstrap.class).stream()
             .map(ServiceLoader.Provider::type)
             .toList());
     var options =

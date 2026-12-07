@@ -27,13 +27,12 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperationAssembly;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates SQL Server store operations and runs its database-specific startup checks. */
-public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
+public final class SqlserverSqlDialectProvider implements SqlStoreBootstrap {
   static final String STARTUP_PROBE_SQL =
       """
       SELECT CASE transaction_isolation_level
@@ -47,11 +46,6 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
 
   private static final Logger log =
       Logger.getLogger("run.ratchet.store.sqlserver.SqlserverJobStoreImpl");
-
-  @Override
-  public SqlDialectCodec codec() {
-    return SqlDialectCodec.SQLSERVER;
-  }
 
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
@@ -100,7 +94,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
   }
 
   @Override
-  public SqlOperations operations(
+  public SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,
@@ -112,29 +106,30 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var tags = new SqlserverTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, tags);
     SqlserverJobDeleteOperations deletes = new SqlserverJobDeleteOperations(ctx, reservations);
-    var assembly =
-        new SqlOperationAssembly(
-            ctx,
-            codec(),
-            reads,
-            new SqlserverCountScalars(ctx),
-            deletes,
-            new SqlserverJobWriteOperations(ctx, reservations, tags),
-            tags);
-    var query = new SqlserverJobQueryOperations(ctx, tags);
-    var batches = new SqlserverBatchOperations(ctx);
-    return assembly.assemble(
-        query,
-        batches,
-        new SqlserverJobClaimOperations(ctx, reads),
-        new SqlserverJobStatusTransitions(ctx),
-        new SqlserverJobTerminalOperations(ctx, reservations, batches),
-        SqlserverCancelJobsByTag.create(ctx, reservations),
-        SqlserverNodeLockOperations.create(ctx),
-        new SqlserverArchiveOperations(ctx, reads, deletes),
-        new SqlserverAuxiliaryOperations(ctx),
-        SqlserverSignalOperations.create(ctx),
-        new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren),
-        new SqlserverExtensionOperations(ctx));
+    return new SqlOperationAssembly(
+        ctx,
+        SqlDialectCodec.SQLSERVER,
+        reads,
+        new SqlserverCountScalars(ctx),
+        deletes,
+        new SqlserverJobWriteOperations(ctx, reservations, tags),
+        tags,
+        ignored -> {
+          var query = new SqlserverJobQueryOperations(ctx, tags);
+          var batches = new SqlserverBatchOperations(ctx);
+          return new SqlOperationAssembly.Strategies(
+              query,
+              batches,
+              new SqlserverJobClaimOperations(ctx, reads),
+              new SqlserverJobStatusTransitions(ctx),
+              new SqlserverJobTerminalOperations(ctx, reservations, batches),
+              SqlserverCancelJobsByTag.create(ctx, reservations),
+              SqlserverNodeLockOperations.create(ctx),
+              new SqlserverArchiveOperations(ctx, reads, deletes),
+              new SqlserverAuxiliaryOperations(ctx),
+              SqlserverSignalOperations.create(ctx),
+              new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren),
+              new SqlserverExtensionOperations(ctx));
+        });
   }
 }
