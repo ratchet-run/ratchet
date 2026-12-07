@@ -35,10 +35,13 @@ rebuilt` when the job runs.
 ## Quarkus 4 preview
 
 From the repository root, use JDK 21 and Maven 3.9.16 to package the PostgreSQL example
-with the Quarkus 4.0.1 reactor artifacts.
+with Quarkus 4.0.1. Select both the example and the extension deployment module so that
+Quarkus can load the extension's build steps from the Maven reactor.
 
 ```bash
-mvn -B -ntp -Pquarkus4 -pl examples/quarkus -am -DskipTests package
+mvn -B -ntp -Pquarkus4 \
+  -pl examples/quarkus,integrations/ratchet-quarkus/deployment -am \
+  -Dmaven.test.skip=true clean package
 ```
 
 Start the packaged application with an empty PostgreSQL 16 database. Ratchet applies its
@@ -50,9 +53,9 @@ QUARKUS_DATASOURCE_JDBC_URL=jdbc:postgresql://localhost:5432/ratchet \
   java -jar examples/quarkus/target/quarkus-app/quarkus-run.jar
 ```
 
-The JVM preview builds against reactor snapshots and skips installing or deploying the Quarkus 4
-extension artifacts. The example's default configuration continues to use the published
-Quarkus 3 extension.
+The preview uses reactor snapshots and disables Maven install and deploy for the Quarkus 4
+extension artifacts. The default example uses the published Quarkus 3 extension and runs
+with JDK 21. Ratchet's shared core artifacts target Java 17.
 
 ## Notes
 
