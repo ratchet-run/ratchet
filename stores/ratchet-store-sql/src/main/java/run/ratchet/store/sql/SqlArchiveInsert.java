@@ -22,7 +22,6 @@ import java.util.UUID;
 import java.util.function.Function;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.util.ArchiveParameterBinder;
 
 /** Executes one dialect-prepared archive insert in the caller's transaction. */
 public final class SqlArchiveInsert {

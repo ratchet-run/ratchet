@@ -24,9 +24,6 @@ import java.util.UUID;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.util.ArchiveParameterBinder;
-import run.ratchet.store.util.ArchiveQuerySupport;
-import run.ratchet.store.util.ArchiveRowMapper;
 import run.ratchet.store.util.RowValues;
 
 /** Reads archived job snapshots using the dialect's row-limit clauses. */

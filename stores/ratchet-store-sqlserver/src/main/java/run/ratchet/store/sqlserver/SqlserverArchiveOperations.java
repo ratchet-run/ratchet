@@ -29,6 +29,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ArchiveParameterBinder;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
@@ -37,7 +38,6 @@ import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
-import run.ratchet.store.util.ArchiveParameterBinder;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
