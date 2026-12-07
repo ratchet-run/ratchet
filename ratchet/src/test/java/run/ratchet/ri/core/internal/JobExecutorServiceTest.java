@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -256,6 +257,46 @@ class JobExecutorServiceTest {
     scheduler.advance(Duration.ofNanos(1));
     assertTrue(wrote.get());
     verify(executorProvider, never()).getScheduledExecutor();
+  }
+
+  @Test
+  void sharedRecoveryRetainsWritesUntilTheLastExecutorStops() {
+    var clock = new ManualScheduler(FIXED_NOW);
+    var store = mock(JobStore.class);
+    var watchdog =
+        new JobTimeoutHandler(
+            store, store, store, null, 50, 30, clock.clock(), null, null, null, 1);
+    var permits = mock(ResourcePermitService.class);
+    var first = wiredReleaseService(store, permits, manualTiming(clock), watchdog);
+    var second = wiredReleaseService(store, permits, manualTiming(clock), watchdog);
+    var refusing = mock(ScheduledExecutorService.class);
+    when(executorProvider.getReleaseExecutor()).thenReturn(refusing);
+    when(executorProvider.getScheduledExecutor()).thenReturn(refusing);
+    Mockito.doThrow(new RejectedExecutionException("busy"))
+        .when(refusing)
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+
+    first.startGuardedOutcomeRecovery();
+    second.startGuardedOutcomeRecovery();
+    var recovered = new AtomicBoolean();
+    assertSame(
+        ReleaseRetries.Result.ACCEPTED,
+        second.attemptWrites().deferGuardedOutcome("owed write", () -> recovered.set(true)));
+    first.stopGuardedOutcomeRecovery();
+    first.stopGuardedOutcomeRecovery();
+    clock.advance(AttemptWrites.FIRST_RETRY_DELAY);
+    second.recoverGuardedOutcome();
+    assertTrue(recovered.get());
+
+    second.startGuardedOutcomeRecovery();
+    var dropped = new AtomicBoolean();
+    assertSame(
+        ReleaseRetries.Result.ACCEPTED,
+        second.attemptWrites().deferGuardedOutcome("shutdown write", () -> dropped.set(true)));
+    second.stopGuardedOutcomeRecovery();
+    clock.advance(AttemptWrites.FIRST_RETRY_DELAY);
+    second.recoverGuardedOutcome();
+    assertFalse(dropped.get());
   }
 
   private static ExecutionTiming manualTiming(ManualScheduler scheduler) {
