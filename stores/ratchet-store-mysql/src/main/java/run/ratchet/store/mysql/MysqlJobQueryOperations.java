@@ -42,13 +42,14 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 
 /**
  * Dashboard-oriented search and count queries over the MySQL hot/cold store.
  *
- * <p>Uses the same LEFT JOIN projection as {@link MysqlJobReadOperations} so that {@link
+ * <p>Uses the same LEFT JOIN projection as {@link SqlJobReadOperations} so that {@link
  * MysqlJobRowMapper#hydrateJobEntity} can reconstruct both live and terminal jobs from a single
  * result set. WHERE clause conditions are built with a parameterized {@link StringBuilder}; no
  * user-supplied values are concatenated into SQL strings.
