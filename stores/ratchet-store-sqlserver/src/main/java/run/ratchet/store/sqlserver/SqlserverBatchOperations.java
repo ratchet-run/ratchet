@@ -16,10 +16,8 @@
 package run.ratchet.store.sqlserver;
 
 import jakarta.persistence.NoResultException;
-import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -36,9 +34,9 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.sql.SqlBatchStatements;
+import run.ratchet.store.sql.SqlBatchStatements.BatchCounter;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
-import run.ratchet.store.util.BatchProgressRows;
 
 final class SqlserverBatchOperations implements BatchStore {
 
@@ -61,26 +59,7 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
-    try {
-      // Stored claims use milliseconds. A fractional cutoff is strictly after its floor.
-      Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MILLIS);
-      String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
-      return NativeQueries.create(
-                  ctx.em(),
-                  """
-                  UPDATE scheduler_batch SET fold_claimed_at = ?
-                  WHERE batch_id = ? AND completion_processed = 0
-                    AND (fold_claimed_at IS NULL OR fold_claimed_at %s ?)
-                  """
-                      .formatted(comparison))
-              .setParameter(1, Timestamp.from(now))
-              .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
-              .setParameter(3, Timestamp.from(cutoff))
-              .executeUpdate()
-          == 1;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("claim batch fold", ex);
-    }
+    return statements.claimFold(batchId, now, staleBefore);
   }
 
   @Override
@@ -290,9 +269,7 @@ final class SqlserverBatchOperations implements BatchStore {
 
   @Override
   public Optional<BatchEntity> findBatchById(UUID batchId) {
-    BatchEntity batch = ctx.em().find(BatchEntity.class, batchId);
-    refreshIfManaged(batch);
-    return Optional.ofNullable(batch);
+    return statements.findManagedBatchById(batchId);
   }
 
   @Override
@@ -320,7 +297,7 @@ final class SqlserverBatchOperations implements BatchStore {
                    inserted.progress_hook
             WHERE batch_id = ?
             """,
-            counter.columnName);
+            counter.columnName());
     try {
       Object result =
           NativeQueries.create(ctx.em(), sql)
@@ -330,46 +307,13 @@ final class SqlserverBatchOperations implements BatchStore {
     } catch (NoResultException e) {
       throw new IllegalStateException("Batch not found: " + batchId, e);
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("increment batch " + counter.operationName, e);
+      throw ctx.translateTransientStoreException("increment batch " + counter.operationName(), e);
     }
   }
 
   static BatchProgress mapIncrementResult(
       UUID batchId, Object result, Function<Object, JobPayload> progressHookParser) {
-    if (!(result instanceof Object[] row)) {
-      throw new IllegalStateException(
-          "Expected batch progress row for batch "
-              + batchId
-              + " to be Object[] but was "
-              + typeName(result));
-    }
-    if (row.length < 4) {
-      throw new IllegalStateException(
-          "Expected batch progress row for batch "
-              + batchId
-              + " to contain at least 4 columns but found "
-              + row.length);
-    }
-    requireNumber(batchId, row, 0, "completed_items");
-    requireNumber(batchId, row, 1, "failed_items");
-    requireNumber(batchId, row, 2, "total_items");
-    return BatchProgressRows.fromCurrentRow(batchId, row, progressHookParser);
-  }
-
-  private static void requireNumber(UUID batchId, Object[] row, int index, String columnName) {
-    if (!(row[index] instanceof Number)) {
-      throw new IllegalStateException(
-          "Expected batch progress column "
-              + columnName
-              + " for batch "
-              + batchId
-              + " to be numeric but was "
-              + typeName(row[index]));
-    }
-  }
-
-  private static String typeName(Object value) {
-    return value == null ? "null" : value.getClass().getName();
+    return SqlBatchStatements.mapCounterResult(batchId, result, progressHookParser);
   }
 
   @Override
@@ -414,18 +358,7 @@ final class SqlserverBatchOperations implements BatchStore {
                   src.child_count, src.success_count, src.failure_count, src.started_at,
                   src.completed_at);
         """;
-    Query query = NativeQueries.create(ctx.em(), sql);
-    query.setParameter(1, UuidByteArrayConverter.toBytes(metrics.getBatchId()));
-    query.setParameter(2, metrics.getTotalDurationMs());
-    query.setParameter(3, metrics.getChildExecutionMs());
-    query.setParameter(4, metrics.getOverheadMs());
-    query.setParameter(5, metrics.getChildCount());
-    query.setParameter(6, metrics.getSuccessCount());
-    query.setParameter(7, metrics.getFailureCount());
-    query.setParameter(8, timestampOrNull(metrics.getStartedAt()));
-    query.setParameter(9, timestampOrNull(metrics.getCompletedAt()));
-    query.executeUpdate();
-    return metrics;
+    return statements.saveNativeBatchMetrics(sql, metrics);
   }
 
   @Override
@@ -454,9 +387,7 @@ final class SqlserverBatchOperations implements BatchStore {
               ELSE NULL END
         WHERE batch_id = ? AND completed_at IS NULL
         """;
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
-        .executeUpdate();
+    statements.finalizeBatchMetrics(sql, batchId);
   }
 
   @Override
@@ -476,30 +407,7 @@ final class SqlserverBatchOperations implements BatchStore {
     }
   }
 
-  private static Timestamp timestampOrNull(Instant instant) {
-    return instant == null ? null : Timestamp.from(instant);
-  }
-
-  private void refreshIfManaged(BatchEntity batch) {
-    if (batch != null && ctx.em().contains(batch)) {
-      ctx.em().refresh(batch);
-    }
-  }
-
   private String progressHookJson(JobPayload progressHook) {
     return JOB_PAYLOAD_CONVERTER.convertToDatabaseColumn(progressHook);
-  }
-
-  private enum BatchCounter {
-    COMPLETED("completed_items", "completed counter"),
-    FAILED("failed_items", "failed counter");
-
-    private final String columnName;
-    private final String operationName;
-
-    BatchCounter(String columnName, String operationName) {
-      this.columnName = columnName;
-      this.operationName = operationName;
-    }
   }
 }
