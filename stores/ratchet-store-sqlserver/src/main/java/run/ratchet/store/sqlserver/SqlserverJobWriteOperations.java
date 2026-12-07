@@ -27,24 +27,21 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
-import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
-import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sql.SqlJobBulkInsert;
-import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobInsert;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
+final class SqlserverJobWriteOperations extends SqlJobInsert {
 
   // SQL Server caps a single statement at 2100 bound parameters. The widest insert here
   // (scheduler_job) binds 25 columns per row, so 80 rows * 25 = 2000 stays safely under the limit.
@@ -114,17 +111,15 @@ final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
   private static final int IDX_HOT_TERMINAL_STATUS = 8;
   private static final int IDX_HOT_ROW_VERSION = 9;
 
-  private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
-  private final SqlserverTagOperations tags;
 
   SqlserverJobWriteOperations(
       SqlserverStoreContext ctx,
       SqlserverBusinessKeyReservations reservations,
       SqlserverTagOperations tags) {
-    this.ctx = ctx;
+    super(
+        ctx, reservations, tags, COLD_INSERT_SQL, HOT_INSERT_SQL, TagErrors.TRANSLATE_WITH_CREATE);
     this.reservations = reservations;
-    this.tags = tags;
   }
 
   @Override
@@ -236,74 +231,6 @@ final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
     saveInsert(job, idempotencyKeyReserved, Instant.now());
   }
 
-  private void saveInsert(JobEntity job, boolean idempotencyKeyReserved, Instant now) {
-    Timestamp nowTs = Timestamp.from(now);
-    if (job.getCreatedAt() == null) {
-      job.setCreatedAt(now);
-    }
-    if (job.getUpdatedAt() == null) {
-      job.setUpdatedAt(now);
-    }
-
-    boolean recurring = job.getJobType() == JobExecutionType.RECURRING;
-    boolean hasBkey = job.getBusinessKey() != null;
-    boolean bornTerminal =
-        job.getStatus() != null && SqlserverJobRowMapper.isTerminalStatus(job.getStatus());
-
-    try {
-      Query coldInsert = NativeQueries.create(ctx.em(), COLD_INSERT_SQL);
-      bindColdInsert(coldInsert, job, nowTs);
-      Query hotInsert = null;
-      if (!bornTerminal && !recurring) {
-        hotInsert = NativeQueries.create(ctx.em(), HOT_INSERT_SQL);
-        bindHotInsert(hotInsert, job, nowTs);
-      }
-      if (hasBkey && !bornTerminal) {
-        String ownerTable =
-            recurring
-                ? SqlserverBusinessKeyReservations.OWNER_TABLE_RECURRING
-                : SqlserverBusinessKeyReservations.OWNER_TABLE_QUEUE;
-        if (!reservations.tryReserve(job.getBusinessKey(), job.getId(), ownerTable)) {
-          throw new BusinessKeyReservationConflictException(job.getBusinessKey());
-        }
-      }
-      // Ordinary creation: business-key reservation, idempotency key, cold row, hot row.
-      // Partition creation has already reserved the ledger key before partition metadata.
-      if (!idempotencyKeyReserved && !tryReserveIdempotencyKey(job, nowTs)) {
-        if (hasBkey && !bornTerminal) {
-          reservations.deleteReservationByOwner(job.getId());
-        }
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey());
-      }
-      coldInsert.executeUpdate();
-      job.setRowVersion(0);
-      if (bornTerminal) {
-        executeColdTerminalBackfill(job, nowTs);
-        job.setRowVersion(1);
-        job.setTerminalStatus(job.getStatus());
-      } else {
-        if (!recurring) {
-          hotInsert.executeUpdate();
-          if (job.getVersion() == null) {
-            job.setVersion(0);
-          }
-        }
-      }
-      if (job.getTags() != null && !job.getTags().isEmpty()) {
-        tags.insertTags(job.getId(), job.getTags());
-      }
-    } catch (RuntimeException e) {
-      if (e instanceof BusinessKeyReservationConflictException
-          || e instanceof DuplicateIdempotencyKeyException) {
-        throw e;
-      }
-      if (ctx.constraintDetector().isDuplicateIdempotencyKey(e)) {
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey(), e);
-      }
-      throw ctx.translateTransientStoreException("create job", e);
-    }
-  }
-
   @Override
   public boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
     // NOCOUNT and XACT_ABORT are scoped to sp_executesql/sp_prepexec. A session with
@@ -333,7 +260,8 @@ final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
     return inserted.intValue() == 1;
   }
 
-  private void executeColdTerminalBackfill(JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void executeColdTerminalBackfill(JobEntity job, Timestamp nowTs) {
     // language=SQL Server
     String sql =
         """
@@ -351,7 +279,8 @@ final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
         .executeUpdate();
   }
 
-  private void bindColdInsert(Query q, JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void bindColdInsert(Query q, JobEntity job, Timestamp nowTs) {
     bindColdInsert(q, job, nowTs, 1);
   }
 
@@ -392,7 +321,8 @@ final class SqlserverJobWriteOperations implements SqlJobCrudOperations.Writes {
     return i + 1;
   }
 
-  private void bindHotInsert(Query q, JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void bindHotInsert(Query q, JobEntity job, Timestamp nowTs) {
     bindHotInsert(q, job, nowTs, 1);
   }
 
