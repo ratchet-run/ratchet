@@ -20,9 +20,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -35,10 +33,7 @@ import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
 
-/**
- * Creates the Postgresql operations and supplies its database-specific startup and payload
- * statements.
- */
+/** Creates PostgreSQL store operations and runs its database-specific startup checks. */
 public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
   @Override
   public SqlDialectCodec codec() {
@@ -62,20 +57,6 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void validateStoredKeys(EntityManager em) {
     SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.POSTGRESQL);
-  }
-
-  @Override
-  public void writeDependencyPayload(
-      EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    NativeQueries.create(
-            em,
-            """
-            UPDATE scheduler_job SET row_version = row_version + 1, payload = CAST(? AS jsonb), encryption_key_id = ? WHERE job_id = ?
-            """)
-        .setParameter(1, dependency.payload())
-        .setParameter(2, dependency.encryptionKeyId())
-        .setParameter(3, dependency.jobId())
-        .executeUpdate();
   }
 
   static SqlJobReadOperations reads(PostgresqlStoreContext ctx, PostgresqlTagOperations tags) {

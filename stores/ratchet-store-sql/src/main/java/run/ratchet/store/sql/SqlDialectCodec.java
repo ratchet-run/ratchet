@@ -21,18 +21,25 @@ import java.util.UUID;
 
 /** Native parameter representations and SQL fragments used by the bundled SQL stores. */
 public enum SqlDialectCodec {
-  MYSQL("NOW(3)", SqlPartitionSetInsert.MYSQL),
-  POSTGRESQL("statement_timestamp()", SqlPartitionSetInsert.POSTGRESQL),
-  ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)", SqlPartitionSetInsert.ORACLE),
-  SQLSERVER("SYSUTCDATETIME()", SqlPartitionSetInsert.SQLSERVER);
+  MYSQL("NOW(3)", "CAST(? AS JSON)", SqlPartitionSetInsert.MYSQL),
+  POSTGRESQL("statement_timestamp()", "CAST(? AS jsonb)", SqlPartitionSetInsert.POSTGRESQL),
+  ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)", "?", SqlPartitionSetInsert.ORACLE),
+  SQLSERVER("SYSUTCDATETIME()", "?", SqlPartitionSetInsert.SQLSERVER);
 
   private final String currentTimeSql;
+  private final String dependencyPayloadUpdateSql;
 
   private final SqlPartitionSetInsert partitionSetInsert;
 
-  SqlDialectCodec(String currentTimeSql, SqlPartitionSetInsert partitionSetInsert) {
+  SqlDialectCodec(
+      String currentTimeSql, String payloadParameter, SqlPartitionSetInsert partitionSetInsert) {
     this.partitionSetInsert = partitionSetInsert;
     this.currentTimeSql = currentTimeSql;
+    this.dependencyPayloadUpdateSql =
+        """
+        UPDATE scheduler_job SET row_version = row_version + 1, payload = %s, encryption_key_id = ? WHERE job_id = ?
+        """
+            .formatted(payloadParameter);
   }
 
   SqlPartitionSetInsert partitionSetInsert() {
@@ -41,6 +48,10 @@ public enum SqlDialectCodec {
 
   String currentTimeSql() {
     return currentTimeSql;
+  }
+
+  String dependencyPayloadUpdateSql() {
+    return dependencyPayloadUpdateSql;
   }
 
   public Object uuid(UUID id) {

@@ -39,6 +39,17 @@ import run.ratchet.store.util.RowValues;
 public final class SqlJobCompletion {
   private SqlJobCompletion() {}
 
+  static void writeDependencyPayload(
+      EntityManager em,
+      JobCompletionPlan.DependencyTransition dependency,
+      SqlDialectCodec dialect) {
+    NativeQueries.create(em, dialect.dependencyPayloadUpdateSql())
+        .setParameter(1, dependency.payload())
+        .setParameter(2, dependency.encryptionKeyId())
+        .setParameter(3, dialect.uuid(dependency.jobId()))
+        .executeUpdate();
+  }
+
   public static JobCompletionResult commit(
       EntityManager em,
       JobStore store,
