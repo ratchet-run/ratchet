@@ -30,13 +30,14 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class MysqlNodeLockOperationsTest {
 
   @Test
   void tryLock_returnsFalseFromMutationCountsWithoutOwnerSelect() {
     List<String> sqlStatements = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocks(sqlStatements, 0, 0);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 0, 0);
 
     assertFalse(locks.tryLock("held-lock", Duration.ofMinutes(5), "node-B"));
 
@@ -48,7 +49,7 @@ class MysqlNodeLockOperationsTest {
   @Test
   void tryLock_returnsTrueFromSuccessfulMutationWithoutOwnerSelect() {
     List<String> sqlStatements = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocks(sqlStatements, 1, 1);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 1, 1);
 
     assertTrue(locks.tryLock("new-lock", Duration.ofMinutes(5), "node-A"));
 
@@ -60,7 +61,7 @@ class MysqlNodeLockOperationsTest {
   @Test
   void tryLock_ignoresMatchedRowCountFromNoOpUpsert() {
     List<String> sqlStatements = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocks(sqlStatements, 1, 0);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 1, 0);
 
     assertFalse(locks.tryLock("held-lock", Duration.ofMinutes(5), "node-B"));
   }
@@ -69,7 +70,7 @@ class MysqlNodeLockOperationsTest {
   void tryLock_preservesSubSecondTtl() {
     List<String> sqlStatements = new ArrayList<>();
     List<Object> parameters = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocksCapturingParams(sqlStatements, parameters, 1, 1);
+    SqlNodeLockOperations locks = newLocksCapturingParams(sqlStatements, parameters, 1, 1);
 
     assertTrue(locks.tryLock("short-lock", Duration.ofMillis(500), "node-A"));
 
@@ -81,7 +82,7 @@ class MysqlNodeLockOperationsTest {
   void findInactiveNodesSince_usesNativeSchedulerNodeQuery() {
     List<String> sqlStatements = new ArrayList<>();
     NodeEntity inactive = new NodeEntity();
-    MysqlNodeLockOperations locks = newLocksReturningRows(sqlStatements, List.of(inactive));
+    SqlNodeLockOperations locks = newLocksReturningRows(sqlStatements, List.of(inactive));
 
     List<NodeEntity> result = locks.findInactiveNodesSince(Instant.parse("2026-05-09T12:00:00Z"));
 
@@ -93,7 +94,7 @@ class MysqlNodeLockOperationsTest {
   @Test
   void deleteInactiveNodesSince_usesNativeSchedulerNodeQuery() {
     List<String> sqlStatements = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocks(sqlStatements, 7);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 7);
 
     int deleted = locks.deleteInactiveNodesSince(Instant.parse("2026-05-09T12:00:00Z"));
 
@@ -104,7 +105,7 @@ class MysqlNodeLockOperationsTest {
   @Test
   void renewLock_usesMicrosecondTimestampPrecision() {
     List<String> sqlStatements = new ArrayList<>();
-    MysqlNodeLockOperations locks = newLocks(sqlStatements, 1);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 1);
 
     assertTrue(locks.renewLock("held-lock", Duration.ofSeconds(30), "node-A"));
 
@@ -113,7 +114,7 @@ class MysqlNodeLockOperationsTest {
     assertFalse(sqlStatements.get(0).contains("NOW(3)"));
   }
 
-  private static MysqlNodeLockOperations newLocks(List<String> sqlStatements, int... updateCounts) {
+  private static SqlNodeLockOperations newLocks(List<String> sqlStatements, int... updateCounts) {
     EntityManager em =
         (EntityManager)
             Proxy.newProxyInstance(
@@ -128,10 +129,10 @@ class MysqlNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new MysqlNodeLockOperations(new MysqlStoreContext(em, noopMetrics()));
+    return MysqlNodeLockOperations.create(new MysqlStoreContext(em, noopMetrics()));
   }
 
-  private static MysqlNodeLockOperations newLocksCapturingParams(
+  private static SqlNodeLockOperations newLocksCapturingParams(
       List<String> sqlStatements, List<Object> parameters, int... updateCounts) {
     EntityManager em =
         (EntityManager)
@@ -147,10 +148,10 @@ class MysqlNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new MysqlNodeLockOperations(new MysqlStoreContext(em, noopMetrics()));
+    return MysqlNodeLockOperations.create(new MysqlStoreContext(em, noopMetrics()));
   }
 
-  private static MysqlNodeLockOperations newLocksReturningRows(
+  private static SqlNodeLockOperations newLocksReturningRows(
       List<String> sqlStatements, List<NodeEntity> rows) {
     EntityManager em =
         (EntityManager)
@@ -165,7 +166,7 @@ class MysqlNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new MysqlNodeLockOperations(new MysqlStoreContext(em, noopMetrics()));
+    return MysqlNodeLockOperations.create(new MysqlStoreContext(em, noopMetrics()));
   }
 
   private static Query queryReturning(int updateCount) {

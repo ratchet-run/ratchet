@@ -68,6 +68,13 @@ public enum SqlDialectCodec {
     return "INSERT " + into + String.join(",", Collections.nCopies(rows, "(?, ?, ?)"));
   }
 
+  String limitOffsetClause(int limit, int offset) {
+    return switch (this) {
+      case MYSQL, POSTGRESQL -> " LIMIT " + limit + " OFFSET " + offset;
+      case ORACLE, SQLSERVER -> " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+    };
+  }
+
   String lockSql(String table, String id, String columns) {
     return lockSqlWhere(table, id + " = ?", columns);
   }

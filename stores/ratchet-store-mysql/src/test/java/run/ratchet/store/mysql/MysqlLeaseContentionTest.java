@@ -35,6 +35,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 /** Exercises production lease SQL and driver counts without the shared fixture's retry wrapper. */
 class MysqlLeaseContentionTest {
@@ -197,8 +198,8 @@ class MysqlLeaseContentionTest {
                     .getSingleResult());
   }
 
-  private static MysqlNodeLockOperations locks(EntityManager em) {
-    return new MysqlNodeLockOperations(new MysqlStoreContext(em, METRICS));
+  private static SqlNodeLockOperations locks(EntityManager em) {
+    return MysqlNodeLockOperations.create(new MysqlStoreContext(em, METRICS));
   }
 
   private static <T> T tx(EntityManagerFactory emf, Function<EntityManager, T> work) {

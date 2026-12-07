@@ -18,6 +18,7 @@ package run.ratchet.store.util;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -57,12 +58,14 @@ public final class ArchiveQuerySupport {
       parameters.add(businessKey);
     }
     if (from != null) {
-      sql.append(" AND archived_at >= ?");
-      parameters.add(Timestamp.from(from));
+      Instant floor = from.truncatedTo(ChronoUnit.MICROS);
+      // A fractional lower bound excludes its floor. Keep the bind on the stored grid.
+      sql.append(from.equals(floor) ? " AND archived_at >= ?" : " AND archived_at > ?");
+      parameters.add(Timestamp.from(floor));
     }
     if (to != null) {
       sql.append(" AND archived_at <= ?");
-      parameters.add(Timestamp.from(to));
+      parameters.add(Timestamp.from(to.truncatedTo(ChronoUnit.MICROS)));
     }
     sql.append(" ORDER BY archived_at DESC LIMIT ?");
     parameters.add(limit);

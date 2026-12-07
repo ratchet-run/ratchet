@@ -54,6 +54,8 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class MysqlTransientExceptionTranslationTest {
 
@@ -403,7 +405,7 @@ class MysqlTransientExceptionTranslationTest {
     MysqlStoreContext ctx = throwingContext("getResultList");
     MysqlJobRowMapper mapper = new MysqlJobRowMapper();
     MysqlTagOperations tags = new MysqlTagOperations(ctx);
-    MysqlJobReadOperations reads = new MysqlJobReadOperations(ctx, mapper, tags);
+    SqlJobReadOperations reads = MysqlSqlDialectProvider.reads(ctx, mapper, tags);
     SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     MysqlArchiveOperations archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
     JobEntity job = new JobEntity();
@@ -454,7 +456,7 @@ class MysqlTransientExceptionTranslationTest {
   void findByIdTranslatesTransientReadFailure() {
     MysqlStoreContext ctx = throwingContext("getResultList");
     MysqlTagOperations tags = new MysqlTagOperations(ctx);
-    MysqlJobReadOperations reads = new MysqlJobReadOperations(ctx, new MysqlJobRowMapper(), tags);
+    SqlJobReadOperations reads = MysqlSqlDialectProvider.reads(ctx, new MysqlJobRowMapper(), tags);
 
     assertThrows(RatchetTransientStoreException.class, () -> reads.findById(JOB_ID));
   }
@@ -483,7 +485,7 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void tryLockTranslatesTransientWriteFailure() {
-    MysqlNodeLockOperations locks = new MysqlNodeLockOperations(throwingContext("executeUpdate"));
+    SqlNodeLockOperations locks = MysqlNodeLockOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,
@@ -492,7 +494,7 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void deliverSignalTranslatesTransientWriteFailure() {
-    MysqlSignalOperations signals = new MysqlSignalOperations(throwingContext("executeUpdate"));
+    var signals = MysqlSignalOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

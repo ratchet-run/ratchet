@@ -28,6 +28,7 @@ import java.util.UUID;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.util.BusinessKeyReservations;
 
 final class MysqlBusinessKeyReservations {
@@ -294,21 +295,27 @@ final class MysqlBusinessKeyReservations {
         "delete_expired_business_key_holds",
         () -> {
           try {
+            var cutoff = new ExclusiveMicrosecondCutoff(now);
+            Timestamp timestamp = Timestamp.from(cutoff.floor());
+            String expiry = "held_until " + cutoff.operator() + " ?";
+            String eligible = "held_until IS NOT NULL AND " + expiry;
             // language=MySQL
             String selectSql =
                 """
                 SELECT business_key, owner_job_id, held_claim_seq
                 FROM scheduler_business_key_reservation
-                WHERE held_until IS NOT NULL AND held_until < ?
+                WHERE %s
                 ORDER BY held_until, business_key LIMIT ? OFFSET ?
-                """;
+                """
+                    .formatted(eligible);
             // language=MySQL
             String deleteSql =
                 """
                 DELETE FROM scheduler_business_key_reservation
                 WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
-                  AND held_until IS NOT NULL AND held_until < ?
-                """;
+                  AND %s
+                """
+                    .formatted(eligible);
             int deleted = 0;
             int skipped = 0;
             // Read the candidates in expiry order, one page at a time. A hold this call did not
@@ -318,15 +325,11 @@ final class MysqlBusinessKeyReservations {
               int size = limit - deleted;
               List<?> keys =
                   NativeQueries.create(ctx.em(), selectSql)
-                      .setParameter(1, Timestamp.from(now))
+                      .setParameter(1, timestamp)
                       .setParameter(2, size)
                       .setParameter(3, skipped)
                       .getResultList();
-              Map<String, Hold> locked =
-                  lockHolds(
-                      keys,
-                      "held_until IS NOT NULL AND held_until < ?",
-                      List.of(Timestamp.from(now)));
+              Map<String, Hold> locked = lockHolds(keys, eligible, List.of(timestamp));
               int pageDeleted = 0;
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
@@ -336,7 +339,7 @@ final class MysqlBusinessKeyReservations {
                         .setParameter(
                             2, UuidByteArrayConverter.toBytes(locked.get(key).ownerJobId()))
                         .setParameter(3, locked.get(key).claimSeq())
-                        .setParameter(4, Timestamp.from(now))
+                        .setParameter(4, timestamp)
                         .executeUpdate();
               }
               deleted += pageDeleted;

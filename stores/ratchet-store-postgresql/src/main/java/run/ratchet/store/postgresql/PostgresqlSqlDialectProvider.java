@@ -30,6 +30,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
 
@@ -76,6 +77,16 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
         .executeUpdate();
   }
 
+  static SqlJobReadOperations reads(PostgresqlStoreContext ctx, PostgresqlTagOperations tags) {
+    return new SqlJobReadOperations(
+        ctx,
+        SqlDialectCodec.POSTGRESQL,
+        PostgresqlJobRowMapper.hydrationSelect(),
+        PostgresqlJobRowMapper::hydrate,
+        tags::hydrateTagsSingle,
+        tags::hydrateTagsBatch);
+  }
+
   @Override
   public SqlOperations operations(
       EntityManager em,
@@ -87,7 +98,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
             em, metricsCollector, options.store().priorityBoostIntervalMinutes());
     var reservations = new PostgresqlBusinessKeyReservations(ctx);
     var tags = new PostgresqlTagOperations(ctx);
-    PostgresqlJobReadOperations reads = new PostgresqlJobReadOperations(ctx, tags);
+    SqlJobReadOperations reads = reads(ctx, tags);
     PostgresqlJobDeleteOperations deletes = new PostgresqlJobDeleteOperations(ctx, reservations);
     var jobs =
         new SqlJobCrudOperations(
@@ -106,10 +117,10 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
             new PostgresqlJobTerminalOperations(ctx, reservations, batches),
             new PostgresqlJobRecurringAndResetOperations(ctx),
             query);
-    var nodeLocks = new PostgresqlNodeLockOperations(ctx);
+    var nodeLocks = PostgresqlNodeLockOperations.create(ctx);
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
     var auxiliary = new PostgresqlAuxiliaryOperations(ctx);
-    var signals = new PostgresqlSignalOperations(ctx);
+    var signals = PostgresqlSignalOperations.create(ctx);
     var recurringJobs =
         new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
     var extensions = new PostgresqlExtensionOperations(ctx);

@@ -33,6 +33,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -117,6 +118,16 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
         .executeUpdate();
   }
 
+  static SqlJobReadOperations reads(SqlserverStoreContext ctx, SqlserverTagOperations tags) {
+    return new SqlJobReadOperations(
+        ctx,
+        SqlDialectCodec.SQLSERVER,
+        SqlserverJobRowMapper.hydrationSelect(),
+        SqlserverJobRowMapper::hydrate,
+        tags::hydrateTagsSingle,
+        tags::hydrateTagsBatch);
+  }
+
   @Override
   public SqlOperations operations(
       EntityManager em,
@@ -128,7 +139,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
             em, metricsCollector, options.store().priorityBoostIntervalMinutes());
     var reservations = new SqlserverBusinessKeyReservations(ctx);
     var tags = new SqlserverTagOperations(ctx);
-    SqlserverJobReadOperations reads = new SqlserverJobReadOperations(ctx, tags);
+    SqlJobReadOperations reads = reads(ctx, tags);
     SqlserverJobDeleteOperations deletes = new SqlserverJobDeleteOperations(ctx, reservations);
     var jobs =
         new SqlJobCrudOperations(
@@ -147,10 +158,10 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
             new SqlserverJobTerminalOperations(ctx, reservations, batches),
             new SqlserverJobRecurringAndResetOperations(ctx, reservations),
             query);
-    var nodeLocks = new SqlserverNodeLockOperations(ctx);
+    var nodeLocks = SqlserverNodeLockOperations.create(ctx);
     var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
     var auxiliary = new SqlserverAuxiliaryOperations(ctx);
-    var signals = new SqlserverSignalOperations(ctx);
+    var signals = SqlserverSignalOperations.create(ctx);
     var recurringJobs =
         new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren);
     var extensions = new SqlserverExtensionOperations(ctx);

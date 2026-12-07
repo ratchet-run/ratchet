@@ -767,6 +767,14 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    return operations.nodeLocks().deleteInactiveNodesByIds(nodeIds, cutoff);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void validateStoredKeys() {
     dialect.validateStoredKeys(em);
   }
@@ -988,6 +996,12 @@ public class SqlJobStoreImpl implements SqlJobStore {
     staleNodeIds =
         staleNodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return operations.auxiliary().cleanupOrphanedPermits(staleNodeIds);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public int cleanupOrphanedPermits(List<String> staleNodeIds, Instant cutoff) {
+    return operations.auxiliary().cleanupOrphanedPermits(lockInactiveNodes(staleNodeIds, cutoff));
   }
 
   @Override
@@ -1296,6 +1310,22 @@ public class SqlJobStoreImpl implements SqlJobStore {
   public int releaseBusinessKeyHolds(List<String> nodeIds) {
     nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
     return operations.jobs().releaseBusinessKeyHolds(nodeIds);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public int releaseBusinessKeyHolds(List<String> nodeIds, Instant cutoff) {
+    return operations.jobs().releaseBusinessKeyHolds(lockInactiveNodes(nodeIds, cutoff));
+  }
+
+  private List<String> lockInactiveNodes(List<String> nodeIds, Instant cutoff) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    return nodeIds.stream()
+        .map(id -> StringKeyNormalizer.required(id, "node id"))
+        .distinct()
+        .sorted()
+        .filter(id -> operations.nodeLocks().lockInactiveNode(id, cutoff))
+        .toList();
   }
 
   @Override
