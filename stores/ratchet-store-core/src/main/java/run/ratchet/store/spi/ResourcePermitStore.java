@@ -209,6 +209,15 @@ public interface ResourcePermitStore {
   int cleanupOrphanedPermits(List<String> staleNodeIds);
 
   /**
+   * Performs periodic cleanup for the given IDs if their current heartbeat is strictly before
+   * cutoff. Built-in stores bind the check to the write. The default preserves the legacy cleanup
+   * behavior for existing implementations.
+   */
+  default int cleanupOrphanedPermits(List<String> staleNodeIds, Instant cutoff) {
+    return cleanupOrphanedPermits(staleNodeIds);
+  }
+
+  /**
    * Removes permits whose node has no node row and whose acquisition is strictly before the cutoff.
    * Transaction attribute: {@code REQUIRED}.
    *

@@ -129,6 +129,17 @@ public enum KeyRule {
     };
   }
 
+  /**
+   * Normalizes a supplied lookup key when the caller permits the key to be absent. Supplied values
+   * follow the same rules as {@link #normalizeForLookup(String)}.
+   *
+   * @param value the supplied key, or null when absent
+   * @return the lookup spelling, or null for an absent key
+   */
+  public @Nullable String normalizeOptionalForLookup(@Nullable String value) {
+    return value == null ? null : normalizeForLookup(value);
+  }
+
   void rejectControls(@Nullable String value) {
     KeyCharacters.rejectControls(value, label);
   }

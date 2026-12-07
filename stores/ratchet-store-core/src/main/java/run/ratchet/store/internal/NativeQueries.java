@@ -109,7 +109,7 @@ public final class NativeQueries {
    * @return the native query
    */
   public static Query create(EntityManager em, String sql) {
-    return synchronize(em, em.createNativeQuery(sql));
+    return synchronize(em, JpaQueryFactories.createNative(em, sql));
   }
 
   /**
@@ -121,7 +121,7 @@ public final class NativeQueries {
    * @return the native query
    */
   public static Query create(EntityManager em, String sql, Class<?> resultClass) {
-    return synchronize(em, em.createNativeQuery(sql, resultClass));
+    return synchronize(em, JpaQueryFactories.createNative(em, sql, resultClass));
   }
 
   private static Query synchronize(EntityManager em, Query query) {
@@ -190,7 +190,8 @@ public final class NativeQueries {
     // and distinguishes a table from a same-named relation in another schema.
     String values = String.join(", ", Collections.nCopies(candidates.size(), "(CAST(? AS text))"));
     Query lookup =
-        em.createNativeQuery(
+        JpaQueryFactories.createNative(
+                em,
                 "SELECT space FROM (VALUES "
                     + values
                     + ") AS mapped(space) WHERE pg_catalog.to_regclass(space)"

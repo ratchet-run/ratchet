@@ -21,13 +21,15 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import org.jboss.logging.Logger;
+import java.util.function.LongSupplier;
 import run.ratchet.api.Nullable;
+import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.store.spi.JobRetryStore;
 
 /** The claims tracked by the executor and watchdog on one node. */
 final class Attempts {
-  private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
   private final long defaultTimeoutSeconds;
+  private @Nullable AttemptWrites writes;
   private final Set<UUID> watchdogCancelledJobIds = ConcurrentHashMap.newKeySet();
 
   /** Attempts running on this node, by job id, so a user cancel can reach them. */
@@ -35,6 +37,13 @@ final class Attempts {
 
   Attempts(long defaultTimeoutSeconds) {
     this.defaultTimeoutSeconds = defaultTimeoutSeconds;
+  }
+
+  synchronized AttemptWrites bindWrites(
+      int parallelism, JobRetryStore store, ExecutorProvider executors, LongSupplier ticker) {
+    // Construction captures the executor suppliers. Their lookups run when a write is submitted.
+    if (writes == null) writes = AttemptWrites.forNode(parallelism, store, executors, ticker);
+    return writes;
   }
 
   Attempt open(
@@ -92,35 +101,6 @@ final class Attempts {
           attempts.remove(attempt);
           return attempts.isEmpty() ? null : attempts;
         });
-  }
-
-  void finishWatchdogTimeout(Attempt attempt, Runnable transition, @Nullable AttemptWrites writes) {
-    UUID jobId = attempt.jobId();
-    String what = "hard-timeout transition for job " + jobId;
-    Runnable finish =
-        () -> {
-          attempt.flushStateQuietly();
-          try {
-            if (writes != null) {
-              writes.retryOutcome(what, transition);
-            } else {
-              transition.run();
-            }
-          } catch (Exception e) {
-            timeoutLog.errorf(e, "Timeout post-processing error for job %s", jobId);
-          } finally {
-            clearWatchdogCancelled(jobId);
-          }
-        };
-    if (writes == null) {
-      finish.run();
-    } else if (!writes.executeTimeout(what, finish)) {
-      clearWatchdogCancelled(jobId);
-      timeoutLog.infof(
-          "This node is stopping; hard-timeout transition for job %s left to shutdown reset or"
-              + " orphan recovery",
-          jobId);
-    }
   }
 
   void markWatchdogCancelled(UUID jobId) {

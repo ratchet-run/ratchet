@@ -113,6 +113,14 @@ class KeyRuleTest {
   }
 
   @Test
+  void optionalNodeLookupDistinguishesAbsenceFromABlankKey() {
+    assertNull(KeyRule.NODE_ID.normalizeOptionalForLookup(null));
+    assertEquals("older\tid", KeyRule.NODE_ID.normalizeOptionalForLookup("  older\tid  "));
+    assertThrows(
+        IllegalArgumentException.class, () -> KeyRule.NODE_ID.normalizeOptionalForLookup("  "));
+  }
+
+  @Test
   void signalWidthCountsStrippedUtf16UnitsOnlyForNewWaits() {
     String maximum = "😀".repeat(127) + "x";
     String historical = "😀".repeat(128);

@@ -21,9 +21,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jboss.logging.Logger;
 import run.ratchet.api.ExecutorTargets;
+import run.ratchet.api.KeyRule;
 import run.ratchet.spi.ExecutionTuningProvider;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * Resolves a job's requested execution target to an effective pool name, exactly once, before a
@@ -70,7 +70,7 @@ public class ExecutionTargetRouter {
   public String resolve(String requestedTarget) {
     String requested =
         requestedTarget != null
-            ? StringKeyNormalizer.required(requestedTarget, "execution target")
+            ? KeyRule.EXECUTION_TARGET.normalizeForLookup(requestedTarget)
             : executionTuningProvider.defaultThreadingMode().target();
 
     if (poolRegistry.hasPool(requested)) {

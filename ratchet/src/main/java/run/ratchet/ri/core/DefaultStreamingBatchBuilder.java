@@ -30,6 +30,7 @@ import run.ratchet.api.BatchContext;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.ReducingStreamingBatchBuilder;
 import run.ratchet.api.SerializableBinaryOperator;
 import run.ratchet.api.SerializableCheckedConsumer;
@@ -42,7 +43,6 @@ import run.ratchet.api.TypeRef;
 import run.ratchet.api.WorkflowBranch;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.WorkflowCondition.ConditionType;
-import run.ratchet.api.internal.IdempotencyKeyNormalizer;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.spi.JobInvocation;
@@ -162,7 +162,7 @@ public class DefaultStreamingBatchBuilder<T extends Serializable>
 
   @Override
   public StreamingBatchBuilder<T> withIdempotencyKey(String key) {
-    this.idempotencyKey = IdempotencyKeyNormalizer.normalize(key);
+    this.idempotencyKey = KeyRule.IDEMPOTENCY_KEY.normalize(key);
     return this;
   }
 

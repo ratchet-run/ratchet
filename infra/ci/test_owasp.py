@@ -2,8 +2,10 @@
 
 import json
 import datetime as dt
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -11,6 +13,7 @@ from pathlib import Path
 
 from check_owasp_reports import check
 from stage_owasp import InventoryError, NS, artifact, read_json, stage
+from test_spring_cache_workflow import job_steps, setting, shared_cache_key
 
 
 def node(name, scope="compile", children=None, kind="jar", classifier=""):
@@ -19,6 +22,49 @@ def node(name, scope="compile", children=None, kind="jar", classifier=""):
     if children:
         result["children"] = children
     return result
+
+
+class OwaspCacheWorkflowTest(unittest.TestCase):
+    def test_shared_cache_warms_the_goal_used_by_the_scan(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        command = "bash infra/ci/owasp-effective-pom.sh"
+        steps = job_steps("cache-warm")
+        warm, = [step for step in steps if f"run: {command}" in step]
+        restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
+        purge, = [step for step in steps if "name: Keep Ratchet artifacts out" in step]
+        self.assertEqual(setting(warm, "if"), "steps.m2.outputs.cache-hit != 'true'")
+        self.assertNotIn("continue-on-error:", warm)
+        order = [steps.index(step) for step in (restore, warm, purge, save)]
+        self.assertEqual(order, sorted(order))
+
+        scanner = (workflows / "owasp-depcheck.yml").read_text()
+        scanner_restore, = re.findall(r"(?m)^ +key: (m2-shared-.+)$", scanner)
+        self.assertEqual(scanner_restore, shared_cache_key())
+        self.assertIn(f"\n          {command}\n", scanner)
+        for step in re.split(r"(?m)^      - ", scanner):
+            if "uses: actions/cache/save" in step:
+                self.assertNotEqual(setting(step, "path"), "~/.m2/repository")
+
+        self.assertIn("'infra/ci/owasp-effective-pom.sh'", shared_cache_key())
+        for workflow in workflows.glob("*.yml"):
+            keys = re.findall(r"(?m)^ +(?:key|M2_SHARED_KEY): (m2-shared-.+)$", workflow.read_text())
+            for key in keys:
+                self.assertEqual(key, shared_cache_key(), workflow.name)
+
+    def test_effective_pom_helper_runs_the_pinned_goal_and_preserves_failure(self):
+        script = Path(__file__).with_name("owasp-effective-pom.sh").resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            maven = Path(temp) / "mvn"
+            maven.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nexit 19\n')
+            maven.chmod(0o755)
+            result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                                    env={**os.environ, "PATH": temp + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(result.returncode, 19)
+        self.assertEqual(result.stdout.splitlines(), [
+            "-B", "-ntp", "-DskipTests", "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom",
+            "-Doutput=target/owasp-effective-pom.xml",
+        ])
 
 
 class OwaspTest(unittest.TestCase):

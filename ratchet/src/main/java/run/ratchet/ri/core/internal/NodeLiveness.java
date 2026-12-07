@@ -28,9 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -175,7 +175,7 @@ public class NodeLiveness {
     }
 
     String resolvedNodeId =
-        StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id");
+        KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());
     nodeId = resolvedNodeId;
     log.infof("Scheduler nodeId=%s", resolvedNodeId);
 

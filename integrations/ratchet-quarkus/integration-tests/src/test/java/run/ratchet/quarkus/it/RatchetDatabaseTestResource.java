@@ -51,6 +51,10 @@ public class RatchetDatabaseTestResource implements QuarkusTestResourceLifecycle
   private static final String DB_KIND =
       System.getProperty("quarkus.datasource.db-kind", "postgresql");
 
+  // Quarkus 4 targets MySQL 8.4 by default.
+  private static final String MYSQL_IMAGE =
+      "4".equals(System.getProperty("ratchet.test.quarkus.generation")) ? "mysql:8.4" : "mysql:8.0";
+
   // Quarkus recreates test resources across profile restarts. Each instance must own
   // and stop its container rather than leaving databases alive until the JVM exits.
   private final DatabaseFixture fixture = createFixture(DB_KIND);
@@ -68,7 +72,7 @@ public class RatchetDatabaseTestResource implements QuarkusTestResourceLifecycle
     return switch (dbKind) {
       case "postgresql" -> new PostgreSQLContainer("postgres:16");
       case "mysql" ->
-          new MySQLContainer("mysql:8.0")
+          new MySQLContainer(MYSQL_IMAGE)
               .withDatabaseName("ratchet_test")
               .withUsername("ratchet")
               .withPassword("ratchet")

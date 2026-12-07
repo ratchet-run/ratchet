@@ -41,6 +41,7 @@ import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSummary;
 import run.ratchet.api.JobType;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.PartitionSetSummary;
 import run.ratchet.api.QueueHealthSnapshot;
@@ -55,7 +56,6 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.spi.internal.TagNormalizer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
@@ -639,9 +639,9 @@ public class DefaultJobQueryService implements JobQueryService {
 
   private static JobFilter normalizeFilter(JobFilter filter) {
     var tagged = TagNormalizer.normalizeFilter(filter);
-    String businessKey = StringKeyNormalizer.trimForLookup(filter.businessKey());
-    String idempotencyKey = StringKeyNormalizer.trimForLookup(filter.idempotencyKey());
-    String resource = StringKeyNormalizer.trimForLookup(filter.resourceName());
+    String businessKey = KeyRule.BUSINESS_KEY.normalizeForLookup(filter.businessKey());
+    String idempotencyKey = KeyRule.IDEMPOTENCY_KEY.normalizeForLookup(filter.idempotencyKey());
+    String resource = KeyRule.RESOURCE_NAME.normalizeForLookup(filter.resourceName());
     String node = filter.pickedBy();
     if (node != null && !node.isBlank()) node = node.strip();
     if (Objects.equals(businessKey, filter.businessKey())
