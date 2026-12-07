@@ -15,7 +15,6 @@
  */
 package run.ratchet.store.mysql;
 
-import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
 import static run.ratchet.store.mysql.MysqlBusinessKeyReservations.DELETE_RESERVATIONS_CHUNK_SIZE;
 
 import jakarta.persistence.Query;
@@ -25,7 +24,9 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
+import run.ratchet.store.sql.SqlRunningJobReset;
 
 // Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
 // pause / resume / cancel / orphan-cleanup live on MysqlRecurringJobOperations against
@@ -33,67 +34,54 @@ import run.ratchet.store.sql.SqlJobLifecycleOperations;
 final class MysqlJobRecurringAndResetOperations
     implements SqlJobLifecycleOperations.RecurringAndReset {
 
+  private static final String RESET_ONE_SQL =
+      """
+      UPDATE scheduler_job_queue
+      SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
+          version = version + 1
+      WHERE job_id = ? AND status = 'RUNNING' AND picked_by = ? AND claim_seq = ?
+      """;
+
+  private static final String RESET_ALL_SQL =
+      """
+      UPDATE scheduler_job_queue
+      SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
+          version = version + 1
+      WHERE status = 'RUNNING' AND picked_by = ?
+      """;
+
+  private static final String CLOSE_EXECUTIONS_SQL =
+      """
+      UPDATE scheduler_job_execution
+      SET status = 'FAILED', ended_at = NOW(3),
+          error_message = ?
+      WHERE status = 'RUNNING' AND job_id IN (
+        SELECT job_id FROM scheduler_job_queue
+        WHERE status = 'RUNNING' AND picked_by = ?
+      )
+      """;
+
+  private final SqlRunningJobReset reset;
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
 
   MysqlJobRecurringAndResetOperations(
       MysqlStoreContext ctx, MysqlBusinessKeyReservations reservations) {
     this.ctx = ctx;
+    reset =
+        new SqlRunningJobReset(
+            ctx, SqlDialectCodec.MYSQL, RESET_ONE_SQL, RESET_ALL_SQL, CLOSE_EXECUTIONS_SQL);
     this.reservations = reservations;
   }
 
   @Override
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    // language=MySQL
-    String sql =
-        """
-        UPDATE scheduler_job_queue
-        SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
-            version = version + 1
-        WHERE job_id = ? AND status = 'RUNNING' AND picked_by = ? AND claim_seq = ?
-        """;
-    return ctx.timedStoreOperation(
-            "reset_running_job",
-            () ->
-                NativeQueries.create(ctx.em(), sql)
-                    .setParameter(1, UuidByteArrayConverter.toBytes(id))
-                    .setParameter(2, nodeId)
-                    .setParameter(3, expectedClaimSeq)
-                    .executeUpdate(),
-            updated -> updated > 0 ? "updated" : "miss")
-        > 0;
+    return reset.resetRunningJob(id, nodeId, expectedClaimSeq);
   }
 
   @Override
   public int resetRunningJobs(String nodeId) {
-    // language=MySQL
-    String sql =
-        """
-        UPDATE scheduler_job_queue
-        SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
-            version = version + 1
-        WHERE status = 'RUNNING' AND picked_by = ?
-        """;
-    return ctx.timedStoreOperation(
-        "reset_running_jobs",
-        () -> {
-          NativeQueries.create(
-                  ctx.em(),
-                  """
-                  UPDATE scheduler_job_execution
-                  SET status = 'FAILED', ended_at = NOW(3),
-                      error_message = ?
-                  WHERE status = 'RUNNING' AND job_id IN (
-                    SELECT job_id FROM scheduler_job_queue
-                    WHERE status = 'RUNNING' AND picked_by = ?
-                  )
-                  """)
-              .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE)
-              .setParameter(2, nodeId)
-              .executeUpdate();
-          return NativeQueries.create(ctx.em(), sql).setParameter(1, nodeId).executeUpdate();
-        },
-        updated -> updated > 0 ? "updated" : "miss");
+    return reset.resetRunningJobs(nodeId);
   }
 
   @Override
