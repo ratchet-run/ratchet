@@ -725,6 +725,56 @@ public class ExecutorOutcomeContractTest {
   }
 
   @Test
+  void observerSavesFailedHistoryAfterTheRetriedWorkerExits() {
+    submit(
+        2,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    var available = new AtomicBoolean(false);
+    var firstEnd = new AtomicReference<Instant>();
+    var successfulSaves = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              JobExecutionEntity execution = invocation.getArgument(0);
+              firstEnd.compareAndSet(null, execution.getEndedAt());
+              if (!available.get()) throw new RatchetTransientStoreException("audit unavailable");
+              successfulSaves.incrementAndGet();
+              return invocation.callRealMethod();
+            })
+        .when(store)
+        .saveExecution(
+            argThat(
+                execution -> execution.getStatus() == JobExecutionEntity.ExecutionStatus.FAILED));
+
+    runWorker();
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.RUNNING,
+        null,
+        JobStartedEvent.class,
+        JobRetryingEvent.class);
+    UUID executionId = store.findLatestExecution(id).orElseThrow().getId();
+    assertNotNull(firstEnd.get());
+    available.set(true);
+    scheduler.advance(AttemptWrites.FIRST_RETRY_DELAY);
+
+    assertOutcome(
+        JobStatus.PENDING,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.IllegalStateException: fixture failure",
+        JobStartedEvent.class,
+        JobRetryingEvent.class);
+    var saved = store.findLatestExecution(id).orElseThrow();
+    assertEquals(executionId, saved.getId());
+    assertEquals(firstEnd.get(), saved.getEndedAt());
+    assertEquals(1, successfulSaves.get());
+    verify(store).retryClaim(firstClaimRetry());
+  }
+
+  @Test
   void shutdownRevokesWorkerAfterResettingItsClaim() throws Exception {
     var manager = new JobStateManager(store, () -> "node-a");
     var coordinator =

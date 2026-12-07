@@ -15,15 +15,22 @@
  */
 package run.ratchet.ri.core.internal;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.CancellationRequestedException;
+import run.ratchet.api.internal.CancellationIdentities;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
@@ -37,6 +44,7 @@ import run.ratchet.store.spi.JobClaimStore;
  */
 final class Attempt {
   private static final Logger log = Logger.getLogger(Attempt.class);
+  private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
   private volatile @Nullable Runnable stateFlush;
 
   void attachStateFlush(Runnable hook) {
@@ -93,6 +101,10 @@ final class Attempt {
   /** Returns true while a cancel the watchdog found waits for the running worker to finish it. */
   synchronized boolean isCancelLeftToWorker() {
     return cancelFinish == CancelFinish.LEFT_TO_WORKER;
+  }
+
+  void workerEnded(Runnable finishPendingCancel) {
+    if (workerEnded()) finishPendingCancel.run();
   }
 
   /**
@@ -155,6 +167,11 @@ final class Attempt {
   private boolean bodyRunning;
   private boolean executionCancelled;
 
+  void stopForShutdown(Future<?> future) {
+    revoke();
+    cancelExecution(future);
+  }
+
   /** Cancels execution permanently, interrupting the worker only while the job body runs. */
   boolean cancelExecution(Future<?> future) {
     synchronized (interruptLock) {
@@ -192,7 +209,7 @@ final class Attempt {
   private final long timeoutSeconds;
   private final int baselineAttempts;
 
-  private final AttemptOutcome outcome = new AttemptOutcome();
+  private final AttemptOutcome outcome = new AttemptOutcome(this);
 
   AttemptOutcome outcome() {
     return outcome;
@@ -222,20 +239,21 @@ final class Attempt {
   private final long claimSeq;
 
   private final @Nullable String nodeId;
-  private boolean superseded;
-  private boolean userCancelRequested;
-  private boolean revoked;
-  private boolean cancellationRequested;
 
-  private enum TimeoutOwner {
-    UNCLAIMED,
-    WORKER,
-    WATCHDOG,
-    HANDED_BACK,
-    WORKER_WATCHDOG_PASSED
+  private enum ClaimAuthority {
+    CURRENT,
+    SUPERSEDED,
+    REVOKED
   }
 
-  private TimeoutOwner timeoutOwner = TimeoutOwner.UNCLAIMED;
+  private enum StopRequest {
+    NONE,
+    TIMEOUT,
+    USER_CANCEL
+  }
+
+  private ClaimAuthority authority = ClaimAuthority.CURRENT;
+  private StopRequest stopRequest = StopRequest.NONE;
 
   Attempt(
       UUID jobId,
@@ -272,11 +290,11 @@ final class Attempt {
    * claim-fenced write returns SUPERSEDED.
    */
   synchronized void markSuperseded() {
-    superseded = true;
+    if (authority == ClaimAuthority.CURRENT) authority = ClaimAuthority.SUPERSEDED;
   }
 
   synchronized boolean isSuperseded() {
-    return superseded;
+    return authority != ClaimAuthority.CURRENT;
   }
 
   /**
@@ -284,12 +302,11 @@ final class Attempt {
    * only supersedes it.
    */
   synchronized void revoke() {
-    revoked = true;
-    superseded = true;
+    authority = ClaimAuthority.REVOKED;
   }
 
   synchronized boolean isRevoked() {
-    return revoked;
+    return authority == ClaimAuthority.REVOKED;
   }
 
   /** Reads whether this attempt still owns the live RUNNING claim. Store errors propagate. */
@@ -338,27 +355,64 @@ final class Attempt {
   }
 
   synchronized void requestUserCancel() {
-    userCancelRequested = true;
-    cancellationRequested = true;
+    stopRequest = StopRequest.USER_CANCEL;
   }
 
   synchronized boolean isUserCancelRequested() {
-    return userCancelRequested;
+    return stopRequest == StopRequest.USER_CANCEL;
   }
 
   synchronized void requestCancellation() {
-    cancellationRequested = true;
+    if (stopRequest == StopRequest.NONE) stopRequest = StopRequest.TIMEOUT;
   }
 
   synchronized boolean isCancellationRequested() {
-    return cancellationRequested;
+    return stopRequest != StopRequest.NONE;
+  }
+
+  enum FailureSource {
+    USER_CANCEL,
+    SUPERSEDED,
+    COOPERATIVE_TIMEOUT,
+    WORKER
+  }
+
+  FailureSource classifyFailure(
+      boolean hasWatchdog, Throwable failure, BooleanSupplier cancelConfirmed) {
+    boolean checkCancel;
+    synchronized (this) {
+      checkCancel = stopRequest == StopRequest.USER_CANCEL || authority != ClaimAuthority.CURRENT;
+    }
+    if (checkCancel && cancelConfirmed.getAsBoolean()) return FailureSource.USER_CANCEL;
+    synchronized (this) {
+      // The claim may have been revoked while the worker was reading the durable cancel marker.
+      if (authority != ClaimAuthority.CURRENT) return FailureSource.SUPERSEDED;
+      if (!hasWatchdog || stopRequest == StopRequest.NONE) return FailureSource.WORKER;
+    }
+    return hasRequestedCancellationCause(failure)
+        ? FailureSource.COOPERATIVE_TIMEOUT
+        : FailureSource.WORKER;
+  }
+
+  /**
+   * Classifies by the state and attempt each exception recorded when it was created. One created
+   * before the request, or kept from an earlier attempt and rethrown in this one, is an ordinary
+   * failure.
+   */
+  private boolean hasRequestedCancellationCause(Throwable ex) {
+    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (int depth = 0; ex != null && depth < 256 && seen.add(ex); depth++, ex = ex.getCause()) {
+      if (ex instanceof CancellationRequestedException cancellation
+          && CancellationIdentities.isCooperativeStop(cancellation, cancellationIdentity)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Claims the timeout transition for the cooperative worker. */
-  synchronized boolean claimTimeoutForWorker() {
-    if (timeoutOwner != TimeoutOwner.UNCLAIMED) return false;
-    timeoutOwner = TimeoutOwner.WORKER;
-    return true;
+  boolean claimTimeoutForWorker() {
+    return outcome.claimTimeoutForWorker();
   }
 
   /**
@@ -366,37 +420,82 @@ final class Attempt {
    * keeps it if the worker already owns it. Returns false once the watchdog has claimed it or it
    * was handed back.
    */
-  synchronized boolean holdTimeoutForWorker() {
-    if (timeoutOwner == TimeoutOwner.UNCLAIMED) timeoutOwner = TimeoutOwner.WORKER;
-    return timeoutOwner == TimeoutOwner.WORKER
-        || timeoutOwner == TimeoutOwner.WORKER_WATCHDOG_PASSED;
+  boolean holdTimeoutForWorker() {
+    return outcome.holdTimeoutForWorker();
+  }
+
+  void hardDeadlineReached(
+      Future<?> future,
+      Attempts registry,
+      @Nullable AttemptWrites writes,
+      AttemptTimeout.Services services,
+      JobTimeoutHandler effects) {
+    if (future.isDone() && !isTimeoutHandedBack()) return;
+    if (!claimTimeoutForWatchdog()) {
+      timeoutLog.debugf("Job %s already stopped cooperatively; the worker owns the timeout", jobId);
+      return;
+    }
+
+    requestCancellation();
+    Duration elapsed = effects.reportHardTimeout(this);
+    // The worker can observe its interrupt as soon as the future is canceled.
+    registry.markWatchdogCancelled(jobId);
+    cancelExecution(future);
+    finishWatchdogTimeout(
+        registry, () -> outcome.timeout(this).settle(services, effects, elapsed, false), writes);
+  }
+
+  private void finishWatchdogTimeout(
+      Attempts registry, Runnable transition, @Nullable AttemptWrites writes) {
+    String what = "hard-timeout transition for job " + jobId;
+    Runnable finish =
+        () -> {
+          flushStateQuietly();
+          try {
+            if (writes != null) {
+              writes.retryOutcome(what, transition);
+            } else {
+              transition.run();
+            }
+          } catch (Exception e) {
+            timeoutLog.errorf(e, "Timeout post-processing error for job %s", jobId);
+          } finally {
+            registry.clearWatchdogCancelled(jobId);
+          }
+        };
+    if (writes == null) {
+      finish.run();
+    } else if (!writes.executeTimeout(what, finish)) {
+      registry.clearWatchdogCancelled(jobId);
+      timeoutLog.infof(
+          "This node is stopping; hard-timeout transition for job %s left to shutdown reset or"
+              + " orphan recovery",
+          jobId);
+    }
   }
 
   /** Claims the timeout for the watchdog, or records that it passed a worker-owned timeout. */
-  synchronized boolean claimTimeoutForWatchdog() {
-    switch (timeoutOwner) {
-      case UNCLAIMED, HANDED_BACK -> {
-        timeoutOwner = TimeoutOwner.WATCHDOG;
-        revoke();
-        return true;
-      }
-      case WORKER -> timeoutOwner = TimeoutOwner.WORKER_WATCHDOG_PASSED;
-      default -> {}
-    }
-    return false;
+  boolean claimTimeoutForWatchdog() {
+    return outcome.claimTimeoutForWatchdog();
   }
 
   /**
    * Hands the timeout back, returning false if the watchdog already passed or ownership changed.
    */
-  synchronized boolean handBackTimeoutToWatchdog() {
-    if (timeoutOwner != TimeoutOwner.WORKER) return false;
-    timeoutOwner = TimeoutOwner.HANDED_BACK;
-    return true;
+  boolean handBackTimeoutToWatchdog() {
+    return outcome.handBackTimeoutToWatchdog();
+  }
+
+  /**
+   * Hands back an unresolved failure, or asks the worker to check the durable cancel marker if the
+   * watchdog has already passed its timeout.
+   */
+  boolean needsCancelRecheckAfterFailure() {
+    return outcome.needsCancelRecheckAfterFailure();
   }
 
   /** Reports whether a failed cooperative transition is waiting for the watchdog. */
-  synchronized boolean isTimeoutHandedBack() {
-    return timeoutOwner == TimeoutOwner.HANDED_BACK;
+  boolean isTimeoutHandedBack() {
+    return outcome.isTimeoutHandedBack();
   }
 }

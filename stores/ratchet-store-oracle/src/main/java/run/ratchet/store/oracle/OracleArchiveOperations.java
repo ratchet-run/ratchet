@@ -30,6 +30,7 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
@@ -175,6 +176,7 @@ final class OracleArchiveOperations implements ArchiveStore {
   @SuppressWarnings("unchecked")
   public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
       String sql =
           """
@@ -189,14 +191,14 @@ final class OracleArchiveOperations implements ArchiveStore {
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
-                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at < ?
+                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at %s ?
           ORDER BY c.terminated_at ASC
           FETCH FIRST ? ROWS ONLY
           """
-              .formatted(OracleJobRowMapper.HYDRATION_SELECT);
+              .formatted(OracleJobRowMapper.HYDRATION_SELECT, bound.operator());
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
+              .setParameter(1, bound.timestamp())
               .setParameter(2, limit)
               .getResultList();
       List<JobEntity> jobs = new ArrayList<>(rows.size());
@@ -215,6 +217,7 @@ final class OracleArchiveOperations implements ArchiveStore {
   @Override
   public long countJobsForArchiving(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
       String sql =
           """
@@ -222,18 +225,17 @@ final class OracleArchiveOperations implements ArchiveStore {
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = FALSE AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-          """;
+          """
+              .formatted(bound.operator());
       Object result =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
-              .getSingleResult();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).getSingleResult();
       return ((Number) result).longValue();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs for archiving", e);
@@ -271,18 +273,9 @@ final class OracleArchiveOperations implements ArchiveStore {
   public List<ArchivedJobEntity> findArchivedJobs(
       String targetClass, String businessKey, Instant from, Instant to, int limit) {
     try {
-      // archived_at >= ? is an inclusive-lower bound; floor the cutoff to the TIMESTAMP(6) column
-      // precision so Oracle's nanosecond bind matches a stored (floored) value at the boundary.
-      // The shared builder is store-agnostic, so floor here rather than in store-core. The `to`
-      // bound uses <= and is correct unfloored.
       var searchQuery =
           ArchiveQuerySupport.buildFindArchivedJobsQuery(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS,
-              targetClass,
-              businessKey,
-              OracleTimestamps.floorMicros(from),
-              to,
-              limit);
+              ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
       // The shared builder emits MySQL/PostgreSQL "LIMIT ?"; Oracle uses the row-limiting clause.
       // The limit bind stays the trailing parameter, so bindParameters' ordering is unaffected.
       String sql = searchQuery.sql().replace("LIMIT ?", "FETCH FIRST ? ROWS ONLY");
@@ -299,11 +292,10 @@ final class OracleArchiveOperations implements ArchiveStore {
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
-      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
-          .executeUpdate();
+      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at " + bound.operator() + " ?";
+      return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);
     }

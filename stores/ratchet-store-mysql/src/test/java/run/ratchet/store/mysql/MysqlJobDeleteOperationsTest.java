@@ -57,7 +57,7 @@ class MysqlJobDeleteOperationsTest {
     when(em.createNativeQuery(anyString()))
         .thenAnswer(
             invocation -> {
-              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              String sql = invocation.<String>getArgument(0).replaceAll("\\s+", " ").trim();
               Map<Integer, Object> parameters = new HashMap<>();
               Query query = mock(Query.class, Answers.RETURNS_SELF);
               statements.add(new Statement(sql, query, parameters));
@@ -143,6 +143,17 @@ class MysqlJobDeleteOperationsTest {
             });
     MysqlStoreContext ctx = new MysqlStoreContext(em, null);
     return new MysqlJobDeleteOperations(ctx, new MysqlBusinessKeyReservations(ctx));
+  }
+
+  @Test
+  void lockQueryRecognizesMultilineWhitespace() {
+    seed(1, 0, "dead");
+    rejectedIds.add(new UUID(0, 1));
+    operations();
+
+    var query = em.createNativeQuery("SELECT job_id FROM scheduler_job_queue\nFOR\tUPDATE");
+
+    assertTrue(query.getResultList().isEmpty(), "The locking read must exclude rejected IDs");
   }
 
   @Test
@@ -455,7 +466,7 @@ class MysqlJobDeleteOperationsTest {
     when(em.createNativeQuery(anyString()))
         .thenAnswer(
             invocation -> {
-              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              String sql = invocation.<String>getArgument(0).replaceAll("\\s+", " ").trim();
               assertFalse(
                   sql.contains("scheduler_job_queue"), "DLQ must not lock absent queue keys");
               if (sql.endsWith("ORDER BY job_id FOR UPDATE")) {

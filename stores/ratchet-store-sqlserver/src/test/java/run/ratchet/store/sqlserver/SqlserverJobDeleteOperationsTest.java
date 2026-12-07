@@ -58,7 +58,7 @@ class SqlserverJobDeleteOperationsTest {
     when(em.createNativeQuery(anyString()))
         .thenAnswer(
             invocation -> {
-              String sql = invocation.<String>getArgument(0).replaceAll("\s+", " ").trim();
+              String sql = invocation.<String>getArgument(0).replaceAll("\\s+", " ").trim();
               Map<Integer, Object> parameters = new HashMap<>();
               Query query = mock(Query.class, Answers.RETURNS_SELF);
               statements.add(new Statement(sql, query, parameters));

@@ -25,6 +25,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobRetryStore;
@@ -47,6 +48,16 @@ class AttemptWrites {
   private final JobRetryStore store;
   private final LongSupplier clock;
   private final RetryDrain claims;
+
+  static AttemptWrites forNode(
+      int parallelism, JobRetryStore store, ExecutorProvider executors, LongSupplier ticker) {
+    return new AttemptWrites(
+        parallelism,
+        store,
+        () -> executors.getReleaseExecutor(),
+        () -> executors.getScheduledExecutor(),
+        ticker);
+  }
 
   AttemptWrites(
       int parallelism,
@@ -139,12 +150,12 @@ class AttemptWrites {
     return outcomes.deferGuarded(outcomeWrite(what, write));
   }
 
-  void startGuardedRecovery() {
-    outcomes.startGuardedRecovery();
+  void startGuardedRecovery(Object owner) {
+    outcomes.startGuardedRecovery(owner);
   }
 
-  void stopGuardedRecovery() {
-    outcomes.stopGuardedRecovery();
+  void stopGuardedRecovery(Object owner) {
+    outcomes.stopGuardedRecovery(owner);
   }
 
   void recoverGuardedOutcome() {

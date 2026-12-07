@@ -97,6 +97,15 @@ public interface NodeStore {
   int deleteInactiveNodesByIds(Collection<String> nodeIds);
 
   /**
+   * Performs periodic cleanup for the given IDs if their current heartbeat is strictly before
+   * cutoff. Built-in stores bind the check to the write. The default preserves the legacy cleanup
+   * behavior for existing implementations.
+   */
+  default int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
+    return deleteInactiveNodesByIds(nodeIds);
+  }
+
+  /**
    * Returns the current database server time for clock skew detection. Transaction attribute:
    * {@code SUPPORTS}.
    *

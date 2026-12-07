@@ -119,9 +119,9 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
   void cancelBeforeTheWorkerReadsTheStatus_endsCanceledAndFreesTheKey() {
     String key = "timeout-worker-read-cancel-" + UUID.randomUUID();
     StoreCallGate.Pause watchdog = StoreCallGate.pauseNext("findById", JobTimeoutHandler.class);
-    // The post-body read runs inside handleFailure; the read before the body does not.
+    // Park the failure handler's read after the body exits.
     StoreCallGate.Pause worker =
-        StoreCallGate.pauseNext("wasCanceledUnderClaim", JobTask.class, "handleFailure");
+        StoreCallGate.pauseNext("wasCanceledUnderClaim", JobTask.class, "handleFailureSafely");
     JobHandle job = submitTimingOut(key);
 
     awaitWorkerAndWatchdogParked(worker, watchdog, job);

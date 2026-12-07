@@ -1096,6 +1096,10 @@ final class MongoJobCrudOperations {
         && StatusClassifier.isLiveStatus(StatusClassifier.effectiveStatus(job.getStatus()));
   }
 
+  int releaseBusinessKeyHolds(ClientSession session, List<String> nodeIds) {
+    return reservations.releaseBusinessKeyHolds(session, nodeIds);
+  }
+
   int releaseBusinessKeyHolds(List<String> nodeIds) {
     return reservations.releaseBusinessKeyHolds(nodeIds);
   }

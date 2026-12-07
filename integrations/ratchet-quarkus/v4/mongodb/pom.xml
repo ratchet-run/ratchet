@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>run.ratchet</groupId>
+    <artifactId>ratchet-quarkus4-parent</artifactId>
+    <version>0.6.2-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>ratchet-quarkus4-mongodb</artifactId>
+  <name>Ratchet :: Quarkus 4 Extension :: MongoDB Runtime</name>
+  <description>Run the Ratchet job scheduler on Quarkus with the MongoDB store flavor.</description>
+
+  <properties>
+    <quarkus.source-module>mongodb</quarkus.source-module>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-quarkus4-core</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <!--
+      Pulls in Quarkus MongoDB client runtime and native-image metadata. Ratchet still forces UUID
+      representation through a customizer instead of the quarkus.mongodb.uuid-representation config.
+    -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-mongodb-client</artifactId>
+    </dependency>
+    <!--
+      Driver 5.11 references Observation types in reachable method signatures even when tracing is
+      disabled. Quarkus native linking therefore needs this API; no registry or tracing is enabled.
+    -->
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-observation</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-store-mongodb</artifactId>
+      <version>${ratchet.version}</version>
+    </dependency>
+    <!-- API-only dependency for shared store converters used by the Mongo mapper; this does not add Hibernate ORM. -->
+    <dependency>
+      <groupId>jakarta.persistence</groupId>
+      <artifactId>jakarta.persistence-api</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.quarkus</groupId>
+        <artifactId>quarkus-extension-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>
