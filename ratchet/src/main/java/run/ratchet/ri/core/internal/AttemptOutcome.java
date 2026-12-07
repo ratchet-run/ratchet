@@ -18,77 +18,215 @@ package run.ratchet.ri.core.internal;
 import static run.ratchet.ri.core.internal.AttemptCompletions.SUCCESS_LOG;
 
 import java.io.Serial;
-import java.time.Clock;
-import java.time.Instant;
-import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.EnumSet;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
-import run.ratchet.api.exception.CancellationRequestedException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.api.internal.CancellationIdentities;
 import run.ratchet.ri.core.internal.AttemptCompletions.Outcome;
 import run.ratchet.ri.core.internal.AttemptCompletions.Success;
-import run.ratchet.spi.RetryPolicy;
+import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.JobTerminalStore;
 
 /** Decisions and completion evidence for one claim, including writes that outlive its worker. */
 final class AttemptOutcome {
   private static final int MAX_ATTEMPTS = 5;
   private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
 
-  private volatile boolean cancelHandled;
-  private volatile boolean outcomeWritten;
-  private volatile boolean forcedWritePending;
-  private volatile boolean retryTransitionPending;
-  private volatile Miss retryMiss;
+  private final @Nullable Attempt attempt;
+  private final Object claimMonitor;
+
+  private enum Evidence {
+    CANCEL_HANDLED,
+    WRITE_ACKNOWLEDGED,
+    FORCED_WRITE_DEFERRED,
+    RETRY_DEFERRED
+  }
+
+  // A deferred write can be acknowledged later. New evidence never clears earlier evidence.
+  private final EnumSet<Evidence> evidence = EnumSet.noneOf(Evidence.class);
+  private @Nullable Miss retryMiss;
+
+  private enum TimeoutOwner {
+    UNCLAIMED,
+    WORKER,
+    WATCHDOG,
+    HANDED_BACK,
+    WORKER_WATCHDOG_PASSED
+  }
+
+  private TimeoutOwner timeoutOwner = TimeoutOwner.UNCLAIMED;
+
+  // Only the worker binds these effects. An owed write retains the binding when it leaves that
+  // thread.
+  private AttemptFailure workerFailure;
+
+  AttemptOutcome() {
+    this(null);
+  }
+
+  AttemptOutcome(@Nullable Attempt attempt) {
+    this.attempt = attempt;
+    claimMonitor = attempt == null ? new Object() : attempt;
+  }
+
+  AttemptFailure workerFailure(Function<AttemptOutcome, AttemptFailure> bind) {
+    if (workerFailure == null) workerFailure = bind.apply(this);
+    return workerFailure;
+  }
+
+  AttemptSuccess workerSuccess(
+      JobTask worker,
+      JobEntity job,
+      @Nullable Attempt attempt,
+      JobStore store,
+      AttemptCompletions writes) {
+    return new AttemptSuccess(this, worker, job, attempt, store, writes);
+  }
+
+  AttemptContinuation continuation(
+      JobTask worker,
+      Attempt attempt,
+      JobEntity job,
+      JobStore store,
+      PayloadSerializer serializer,
+      int maxContinuations) {
+    return new AttemptContinuation(this, worker, attempt, job, store, serializer, maxContinuations);
+  }
+
+  AttemptRelease release(
+      JobTask worker,
+      @Nullable Attempt attempt,
+      JobRetryStore store,
+      @Nullable AttemptWrites writes,
+      AttemptRelease.Request request) {
+    return new AttemptRelease(this, worker, attempt, store, writes, request);
+  }
+
+  AttemptAdmission admission(
+      JobTask worker, JobTerminalStore store, PostExecutionHandler lifecycle) {
+    return new AttemptAdmission(this, worker, store, lifecycle);
+  }
+
+  AttemptCancellation cancellation(JobTask worker, @Nullable Attempt attempt, JobCrudStore store) {
+    return new AttemptCancellation(this, worker, attempt, store);
+  }
+
+  boolean claimWorkerCancel() {
+    synchronized (claimMonitor) {
+      evidence.add(Evidence.CANCEL_HANDLED);
+      return attempt == null || attempt.claimCancelFinish();
+    }
+  }
 
   void recordRetryMiss(Miss miss) {
-    retryMiss = miss;
+    synchronized (claimMonitor) {
+      retryMiss = miss;
+    }
   }
 
   @Nullable Miss retryMiss() {
-    return retryMiss;
-  }
-
-  void recordCancel() {
-    cancelHandled = true;
+    synchronized (claimMonitor) {
+      return retryMiss;
+    }
   }
 
   boolean cancelHandled() {
-    return cancelHandled;
+    synchronized (claimMonitor) {
+      return evidence.contains(Evidence.CANCEL_HANDLED);
+    }
   }
 
   void recordWrite() {
-    outcomeWritten = true;
+    synchronized (claimMonitor) {
+      evidence.add(Evidence.WRITE_ACKNOWLEDGED);
+    }
   }
 
   boolean outcomeWritten() {
-    return outcomeWritten;
+    synchronized (claimMonitor) {
+      return evidence.contains(Evidence.WRITE_ACKNOWLEDGED);
+    }
   }
 
   void deferFailure() {
-    forcedWritePending = true;
+    synchronized (claimMonitor) {
+      evidence.add(Evidence.FORCED_WRITE_DEFERRED);
+    }
   }
 
   void deferRetry() {
-    retryTransitionPending = true;
+    synchronized (claimMonitor) {
+      evidence.add(Evidence.RETRY_DEFERRED);
+    }
   }
 
-  boolean canHandBackTimeout() {
-    return retryMiss == null
-        && !forcedWritePending
-        && !retryTransitionPending
-        && !outcomeWritten
-        && !cancelHandled;
+  boolean claimTimeoutForWorker() {
+    synchronized (claimMonitor) {
+      if (timeoutOwner != TimeoutOwner.UNCLAIMED) return false;
+      timeoutOwner = TimeoutOwner.WORKER;
+      return true;
+    }
+  }
+
+  boolean holdTimeoutForWorker() {
+    synchronized (claimMonitor) {
+      if (timeoutOwner == TimeoutOwner.UNCLAIMED) timeoutOwner = TimeoutOwner.WORKER;
+      return timeoutOwner == TimeoutOwner.WORKER
+          || timeoutOwner == TimeoutOwner.WORKER_WATCHDOG_PASSED;
+    }
+  }
+
+  boolean claimTimeoutForWatchdog() {
+    if (attempt == null) return false;
+    synchronized (claimMonitor) {
+      switch (timeoutOwner) {
+        case UNCLAIMED, HANDED_BACK -> {
+          timeoutOwner = TimeoutOwner.WATCHDOG;
+          attempt.revoke();
+          return true;
+        }
+        case WORKER -> timeoutOwner = TimeoutOwner.WORKER_WATCHDOG_PASSED;
+        default -> {}
+      }
+      return false;
+    }
+  }
+
+  boolean handBackTimeoutToWatchdog() {
+    synchronized (claimMonitor) {
+      if (timeoutOwner != TimeoutOwner.WORKER) return false;
+      timeoutOwner = TimeoutOwner.HANDED_BACK;
+      return true;
+    }
+  }
+
+  boolean needsCancelRecheckAfterFailure() {
+    synchronized (claimMonitor) {
+      if (retryMiss != null || !evidence.isEmpty()) return false;
+      return switch (timeoutOwner) {
+        case UNCLAIMED, WORKER -> {
+          timeoutOwner = TimeoutOwner.HANDED_BACK;
+          yield false;
+        }
+        case WORKER_WATCHDOG_PASSED -> true;
+        case WATCHDOG, HANDED_BACK -> false;
+      };
+    }
+  }
+
+  boolean isTimeoutHandedBack() {
+    synchronized (claimMonitor) {
+      return timeoutOwner == TimeoutOwner.HANDED_BACK;
+    }
   }
 
   // The worker retains the write's identity and its deferred notifications through full and minimal
@@ -177,48 +315,6 @@ final class AttemptOutcome {
     }
   }
 
-  enum FailureSource {
-    USER_CANCEL,
-    SUPERSEDED,
-    COOPERATIVE_TIMEOUT,
-    WORKER
-  }
-
-  static FailureSource classifyFailure(
-      @Nullable Attempt attempt,
-      boolean hasWatchdog,
-      Throwable failure,
-      BooleanSupplier cancelConfirmed) {
-    if (attempt == null) return FailureSource.WORKER;
-    if ((attempt.isUserCancelRequested() || attempt.isSuperseded())
-        && cancelConfirmed.getAsBoolean()) {
-      return FailureSource.USER_CANCEL;
-    }
-    if (attempt.isSuperseded()) return FailureSource.SUPERSEDED;
-    if (hasWatchdog
-        && attempt.isCancellationRequested()
-        && hasRequestedCancellationCause(failure, attempt.cancellationIdentity())) {
-      return FailureSource.COOPERATIVE_TIMEOUT;
-    }
-    return FailureSource.WORKER;
-  }
-
-  /**
-   * Classifies by the state and attempt each exception recorded when it was created. One created
-   * before the request, or kept from an earlier attempt and rethrown in this one, is an ordinary
-   * failure.
-   */
-  private static boolean hasRequestedCancellationCause(Throwable ex, Object cancellationIdentity) {
-    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    for (int depth = 0; ex != null && depth < 256 && seen.add(ex); depth++, ex = ex.getCause()) {
-      if (ex instanceof CancellationRequestedException cancellation
-          && CancellationIdentities.isCooperativeStop(cancellation, cancellationIdentity)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   enum Miss {
     CANCELED,
     SUPERSEDED,
@@ -290,63 +386,11 @@ final class AttemptOutcome {
         "Rejected owner write for job %s, stale claimSeq %s, node %s", jobId, claimSeq, nodeId);
   }
 
-  // Accessed by the sole owner of the timeout transition, including its deferred writes.
-  private TimeoutRetry timeoutRetry;
+  // Only the worker or watchdog that won the timeout can bind or replay this decision.
+  private AttemptTimeout timeout;
 
-  TimeoutRetry timeoutRetry() {
-    if (timeoutRetry == null) timeoutRetry = new TimeoutRetry();
-    return timeoutRetry;
-  }
-
-  /** The timeout owner keeps its policy decision and deadline across transition retries. */
-  static final class TimeoutRetry {
-    private Boolean allowed;
-    private Instant scheduled;
-
-    @Nullable Instant retryAt(
-        JobEntity job,
-        int chargedAttempt,
-        TimeoutException failure,
-        RetryPolicy policy,
-        Predicate<Throwable> shouldNotRetry,
-        BooleanSupplier parentReady,
-        Clock clock) {
-      if (allowed == null) {
-        try {
-          allowed =
-              !shouldNotRetry.test(failure)
-                  && AttemptRetryRule.allows(policy, job.getMaxRetries(), chargedAttempt, failure);
-        } catch (RuntimeException | Error policyFailure) {
-          decline(job.getId(), policyFailure);
-        }
-      }
-      if (!allowed || chargedAttempt > job.getMaxRetries() || !parentReady.getAsBoolean())
-        return null;
-      if (scheduled == null) {
-        long delay;
-        try {
-          delay =
-              AttemptRetryRule.delayMillis(
-                  policy, job.getBackoffPolicy(), job.getBackoffParamMs(), chargedAttempt);
-        } catch (RuntimeException | Error policyFailure) {
-          decline(job.getId(), policyFailure);
-          return null;
-        }
-        try {
-          scheduled = clock.instant().plusMillis(delay);
-        } catch (RuntimeException clockFailure) {
-          decline(job.getId(), clockFailure);
-        }
-      }
-      return scheduled;
-    }
-
-    private void decline(UUID jobId, Throwable failure) {
-      if (failure instanceof VirtualMachineError fatal) throw fatal;
-      if (failure instanceof ThreadDeath terminated) throw terminated;
-      timeoutLog.warnf(
-          failure, "Retry policy failed for timed-out job %s; finalizing the timeout", jobId);
-      allowed = false;
-    }
+  AttemptTimeout timeout(Attempt attempt) {
+    if (timeout == null) timeout = new AttemptTimeout(attempt);
+    return timeout;
   }
 }

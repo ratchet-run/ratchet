@@ -248,7 +248,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             return result, [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
 
     @patch('subprocess.run')
-    def test_shared_writer_warms_each_runtime_profile_before_saving(self, run):
+    def test_shared_writer_warms_each_runtime_profile_and_formatter_before_saving(self, run):
         steps = job_steps('cache-warm')
         warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
         self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
@@ -257,7 +257,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
         runpy.run_module('warm_spring_models', run_name='__main__')
         self.assertEqual(run.call_args_list, [
             call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
-                  '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources'], check=True)
+                  '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources', 'spotless:check'],
+                 check=True)
             for version in BOOT
         ])
 

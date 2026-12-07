@@ -78,7 +78,7 @@ jobs:
       - name: Warm managed server adapters and test plugins
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_jakarta_profiles.py
-      - name: Warm Spring consumer BOMs and runtime test plugin
+      - name: Warm Spring consumer BOMs, runtime test plugin and formatter
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_spring_models.py
       - name: Warm Micronaut consumer BOMs

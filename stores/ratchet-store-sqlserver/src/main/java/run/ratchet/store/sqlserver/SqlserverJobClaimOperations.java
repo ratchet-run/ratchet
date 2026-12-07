@@ -36,6 +36,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
@@ -46,9 +47,9 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
   private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
 
   private final SqlserverStoreContext ctx;
-  private final SqlserverJobReadOperations reads;
+  private final SqlJobReadOperations reads;
 
-  SqlserverJobClaimOperations(SqlserverStoreContext ctx, SqlserverJobReadOperations reads) {
+  SqlserverJobClaimOperations(SqlserverStoreContext ctx, SqlJobReadOperations reads) {
     this.ctx = ctx;
     this.reads = reads;
   }
