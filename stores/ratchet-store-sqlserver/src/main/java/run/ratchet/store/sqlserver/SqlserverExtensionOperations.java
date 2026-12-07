@@ -115,7 +115,7 @@ final class SqlserverExtensionOperations implements SqlOperations.Extensions {
     List<Object[]> rows =
         NativeQueries.create(ctx.em(), sql)
             .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
-            .setParameter(2, escapeLike(prefix) + "%")
+            .setParameter(2, escapeLike(prefix).replace("[", "\\[") + "%")
             .getResultList();
     Map<String, String> result = new LinkedHashMap<>();
     for (Object[] row : rows) {
