@@ -32,12 +32,15 @@ MICRONAUT_VERSIONS = [("mn4", 17), ("mn5", 25)]
 TESTSUITE = "testing/ratchet-testsuite"
 COVERAGE = "testing/ratchet-coverage"
 QUARKUS = "integrations/ratchet-quarkus/integration-tests"
+QUARKUS_DATABASE_PROFILES = {"postgres": "db-postgres", "mysql": "db-mysql", "oracle": "db-oracle",
+                             "sqlserver": "db-sqlserver", "mongodb": "db-mongo"}
 SHOWCASE = "testing/ratchet-showcase"
 LANES = {
     "integration": [{"server": server, "database": db} for server in SERVERS for db in DATABASES],
-    "quarkus_jvm": [{"db": db, "profile": profile} for db, profile in
-                    [("postgres", "db-postgres"), ("mysql", "db-mysql"), ("oracle", "db-oracle"),
-                     ("sqlserver", "db-sqlserver"), ("mongodb", "db-mongo")]],
+    "quarkus_jvm": [{"db": db, "profile": profile}
+                    for db, profile in QUARKUS_DATABASE_PROFILES.items()],
+    "quarkus_jvm_v4": [{"db": db, "profile": f"quarkus4,{profile}"}
+                       for db, profile in QUARKUS_DATABASE_PROFILES.items()],
     "quarkus_native": [{"db": "mongodb", "cache": "mongo", "profile": "db-mongo,native-mongo"},
                        {"db": "sql", "cache": "sql", "profile": "db-postgres,native-sql"}],
     "spring_consumer": [{"java": java, "boot": boot, "store": store, "provider": "default"}
@@ -139,6 +142,8 @@ def classify(graph, paths):
             triggers.update({"micronaut_consumer", "micronaut_native"})
         elif path in {"infra/ci/check_runtime_consumer_reports.py", "infra/ci/runtime-consumer-expected.json"}:
             triggers.add("spring_runtime")
+        elif path == "infra/ci/verify_quarkus4_jvm.py":
+            triggers.add("quarkus_jvm_v4")
         else:
             matches = [m for m in graph.poms if path == m or path.startswith(m + "/")]
             if matches:

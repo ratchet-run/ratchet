@@ -158,6 +158,8 @@ jobs:
       has_integration: ${{ steps.select.outputs.has_integration }}
       quarkus_jvm: ${{ steps.select.outputs.quarkus_jvm }}
       has_quarkus_jvm: ${{ steps.select.outputs.has_quarkus_jvm }}
+      quarkus_jvm_v4: ${{ steps.select.outputs.quarkus_jvm_v4 }}
+      has_quarkus_jvm_v4: ${{ steps.select.outputs.has_quarkus_jvm_v4 }}
       quarkus_native: ${{ steps.select.outputs.quarkus_native }}
       has_quarkus_native: ${{ steps.select.outputs.has_quarkus_native }}
       spring_consumer: ${{ steps.select.outputs.spring_consumer }}
@@ -690,6 +692,56 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: quarkus-extension-${{ matrix.db }}-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+            **/target/*.log
+
+  # Exercise the Quarkus 4 extension with a real application and store. The focused
+  # tests cover augmentation, scheduling, and transaction wiring without repeating
+  # the Quarkus 3 store TCK matrix.
+  quarkus4-extension-verify:
+    needs: changes
+    if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_jvm_v4 == 'true' }}
+    runs-on: ubuntu-latest
+    name: quarkus4-extension-verify (${{ matrix.db }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.quarkus_jvm_v4) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        id: m2
+        with:
+          path: ~/.m2/repository
+          key: m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            m2-quarkus-ext-v4-
+            m2-quarkus-ext-
+            m2-
+      - name: Build and test the Quarkus 4 extension
+        env:
+          QUARKUS_PROFILES: ${{ matrix.profile }}
+        run: python3 infra/ci/verify_quarkus4_jvm.py "$QUARKUS_PROFILES"
+      - name: Keep Ratchet artifacts out of the saved cache
+        # PostgreSQL alone warms the common Quarkus 4 dependencies on main.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        run: rm -rf "$HOME/.m2/repository/run/ratchet"
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
+      - name: Retain Quarkus 4 test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quarkus4-extension-${{ matrix.db }}-reports
           path: |
             **/target/surefire-reports/
             **/target/failsafe-reports/
@@ -1476,7 +1528,7 @@ jobs:
   ci-required:
     name: CI required
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed
