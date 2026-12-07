@@ -21,9 +21,6 @@ import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.migration.SchemaMigrationException;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
@@ -63,22 +60,6 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         "Set transaction-isolation=TRANSACTION_READ_COMMITTED on the datasource (Oracle's default)"
             + " or configure the connection pool to use JDBC TRANSACTION_READ_COMMITTED.",
         options.store().isolationCheckMode());
-  }
-
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    String charset =
-        (String)
-            NativeQueries.create(
-                    em,
-                    "SELECT value FROM nls_database_parameters WHERE parameter ="
-                        + " 'NLS_CHARACTERSET'")
-                .getSingleResult();
-    if (!"AL32UTF8".equals(charset)) {
-      throw new SchemaMigrationException(
-          "Ratchet scheduler keys require AL32UTF8. Current database character set: " + charset);
-    }
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
   }
 
   static SqlJobReadOperations reads(

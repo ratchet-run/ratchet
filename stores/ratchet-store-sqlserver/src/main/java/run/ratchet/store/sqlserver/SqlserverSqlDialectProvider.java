@@ -25,7 +25,6 @@ import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
@@ -93,11 +92,6 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
             + " to disconnect other sessions and roll back their transactions. See the SQL Server"
             + " deployment guide section 'Row-versioning is required'.",
         mode);
-  }
-
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.SQLSERVER);
   }
 
   static SqlJobReadOperations reads(SqlserverStoreContext ctx, SqlserverTagOperations tags) {

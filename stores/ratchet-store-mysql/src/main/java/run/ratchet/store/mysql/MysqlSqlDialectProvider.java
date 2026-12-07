@@ -21,7 +21,6 @@ import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
@@ -49,11 +48,6 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
         List.of("READ-COMMITTED", "REPEATABLE-READ"),
         "Use MySQL default REPEATABLE READ or READ COMMITTED for Ratchet transactions.",
         options.store().isolationCheckMode());
-  }
-
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.MYSQL);
   }
 
   static SqlJobReadOperations reads(
