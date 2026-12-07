@@ -248,22 +248,28 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             return result, [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
 
     @patch('subprocess.run')
-    def test_shared_writer_warms_each_runtime_profile_and_formatter_before_saving(self, run):
+    def test_shared_writer_warms_each_runtime_dependency_graph_and_formatter(self, run):
         steps = job_steps('cache-warm')
         warm = next(s for s in steps if 'run: python3 infra/ci/warm_spring_models.py' in s)
         self.assertEqual(setting(warm, 'if'), "steps.m2.outputs.cache-hit != 'true'")
         setup = next(s for s in steps if s.startswith('uses: actions/setup-java'))
         self.assertIn("java-version: |\n            17\n            21\n", setup)
+        stage = next(s for s in steps if s.startswith('name: Resolve full reactor dependencies'))
+        prune = next(s for s in steps if s.startswith('name: Keep Ratchet artifacts out'))
         save = next(s for s in steps if s.startswith('uses: actions/cache/save'))
-        self.assertLess(steps.index(setup), steps.index(warm))
-        self.assertLess(steps.index(warm), steps.index(save))
+        self.assertIn('run: mvn -B -ntp install', stage)
+        order = [steps.index(s) for s in (setup, stage, warm, prune, save)]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(setting(stage, 'if'), setting(warm, 'if'))
         with patch.dict(os.environ, {'JAVA_HOME_17_X64': '/jdk17', 'JAVA_HOME': '/jdk21', 'PATH': '/jdk21/bin'}):
             runpy.run_module('warm_spring_models', run_name='__main__')
             formatter = ['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/sql/pom.xml',
                          '-Dspring-boot.version=' + BOOT[-1], 'spotless:check']
             self.assertEqual(run.call_args_list, [
-                call(['mvn', '-B', '-ntp', '-N', '-f', 'integrations/ratchet-spring-boot/consumer-tests/pom.xml',
-                      '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources'],
+                call(['mvn', '-B', '-ntp', '-N', '-f',
+                      'integrations/ratchet-spring-boot/consumer-tests/contracts/pom.xml',
+                      '-Dspring-boot.version=' + version, '-Pruntime', 'generate-test-sources',
+                      'org.apache.maven.plugins:maven-dependency-plugin:3.10.0:resolve'],
                      check=True)
                 for version in BOOT
             ] + [
