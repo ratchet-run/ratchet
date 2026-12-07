@@ -23,10 +23,10 @@ import java.util.List;
 import java.util.Objects;
 import run.ratchet.api.ClusterQueryService;
 import run.ratchet.api.JobPage;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.NodeStore;
 
@@ -72,7 +72,7 @@ public class DefaultClusterQueryService implements ClusterQueryService {
   @Override
   public JobPage<NodeStatus> getNodes() {
     Instant cutoff = effective().instant().minusSeconds(options.node().orphanGraceSeconds());
-    String localId = StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id");
+    String localId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());
     List<NodeEntity> rows = nodeStore.findAllNodes(NODE_ROSTER_LIMIT);
     List<NodeStatus> items =
         rows.stream()

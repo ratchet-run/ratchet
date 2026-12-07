@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.RecurringJobExecutor;
@@ -37,7 +38,6 @@ import run.ratchet.ri.core.SchedulerUtils;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /**
@@ -222,7 +222,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         int processedCount =
             recurringJobExecutor.process(
                 config.batchLimit(),
-                StringKeyNormalizer.optional(nodeIdentityProvider.getNodeId(), "node id"));
+                KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()));
 
         if (!leaseValid.get()) {
           // A renewal failed mid-scan (e.g. a transient lock-store error): abandon this lease but

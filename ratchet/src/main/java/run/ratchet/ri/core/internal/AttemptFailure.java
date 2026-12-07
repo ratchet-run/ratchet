@@ -27,6 +27,7 @@ import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.exception.JobTimeoutException;
@@ -36,7 +37,6 @@ import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.RetryPolicy;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -1048,7 +1048,9 @@ final class AttemptFailure {
     markAttemptSuperseded();
     log.warnf(
         "Rejected owner write for job %s, stale claimSeq %s, node %s",
-        job.getId(), claimSeq, StringKeyNormalizer.optional(services.nodes.getNodeId(), "node id"));
+        job.getId(),
+        claimSeq,
+        KeyRule.NODE_ID.normalizeOptionalForLookup(services.nodes.getNodeId()));
   }
 
   private boolean jobWasCanceled() {
