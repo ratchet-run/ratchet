@@ -37,7 +37,7 @@ class PostgresqlSignalOperationsTest {
   @Test
   void findTimedOutSignalJobsMapsOffsetDateTimeTimeouts() {
     OffsetDateTime timeout = OffsetDateTime.of(2026, 5, 12, 14, 30, 0, 0, ZoneOffset.UTC);
-    var operations = new PostgresqlSignalOperations(contextReturning(row(timeout, 2)));
+    var operations = PostgresqlSignalOperations.create(contextReturning(row(timeout, 2)));
 
     var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10);
 
@@ -49,7 +49,7 @@ class PostgresqlSignalOperationsTest {
   @Test
   void findTimedOutSignalJobsDefaultsInvalidPriorityPersistedCode() {
     var operations =
-        new PostgresqlSignalOperations(
+        PostgresqlSignalOperations.create(
             contextReturning(row(OffsetDateTime.now(ZoneOffset.UTC), 99)));
 
     var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10);

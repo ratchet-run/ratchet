@@ -607,6 +607,7 @@ class AttemptTest {
           deliveries.incrementAndGet();
         };
     attempt.workerEnded(finish);
+    assertEquals(1, deliveries.get());
     attempt.workerEnded(finish);
     assertEquals(1, deliveries.get());
     attempt.finishCancelFoundByTimeout();

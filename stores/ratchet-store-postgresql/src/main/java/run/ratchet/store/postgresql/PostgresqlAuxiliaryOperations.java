@@ -40,6 +40,7 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
@@ -130,7 +131,9 @@ final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   public int purgeLogsOlderThan(Instant cutoff) {
     var bound = new ExclusiveMicrosecondCutoff(cutoff);
     String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
-    return ctx.em().createQuery(jpql).setParameter("cutoff", bound.floor()).executeUpdate();
+    return JpaQueryFactories.createJpqlMutation(ctx.em(), jpql)
+        .setParameter("cutoff", bound.floor())
+        .executeUpdate();
   }
 
   @Override

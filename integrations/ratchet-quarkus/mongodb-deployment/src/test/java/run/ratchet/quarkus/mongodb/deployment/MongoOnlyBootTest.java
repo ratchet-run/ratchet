@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoDatabase;
-import io.quarkus.test.QuarkusUnitTest;
 import jakarta.inject.Inject;
 import java.time.Duration;
 import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.mongodb.MongoDBContainer;
@@ -45,11 +45,13 @@ class MongoOnlyBootTest {
   }
 
   @RegisterExtension
-  static final QuarkusUnitTest unitTest =
-      new QuarkusUnitTest()
-          .withApplicationRoot(
-              jar ->
-                  jar.addAsResource(
+  static final Extension unitTest =
+      QuarkusMongoTestHarness.withApplicationRoot(
+          jar ->
+              jar
+                  // Quarkus initializes this test again from the application archive.
+                  .addClass(QuarkusMongoTestHarness.class)
+                  .addAsResource(
                       new StringAsset(
                           """
                           quarkus.mongodb.connection-string=%s

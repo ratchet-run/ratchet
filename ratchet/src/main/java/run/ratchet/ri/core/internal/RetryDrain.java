@@ -17,11 +17,14 @@ package run.ratchet.ri.core.internal;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -100,6 +103,7 @@ final class RetryDrain {
   private final Map<Object, Entry> pending = new HashMap<>();
   private final PriorityQueue<Entry> queue = new PriorityQueue<>(DUE_ORDER);
   private final PriorityQueue<Entry> retained = new PriorityQueue<>(DUE_ORDER);
+  private final Set<Object> recoveryOwners = Collections.newSetFromMap(new IdentityHashMap<>());
 
   private enum Recovery {
     STANDALONE,
@@ -355,15 +359,18 @@ final class RetryDrain {
     if (stopping && count > 0) stoppingLogged = true;
   }
 
-  void startRecovery() {
+  void startRecovery(Object owner) {
     synchronized (lock) {
+      recoveryOwners.add(owner);
       recovery = Recovery.RUNNING;
     }
   }
 
-  void stopRecovery() {
+  void stopRecovery(Object owner) {
     List<Entry> dropped = new ArrayList<>();
     synchronized (lock) {
+      recoveryOwners.remove(owner);
+      if (!recoveryOwners.isEmpty()) return;
       recovery = Recovery.STOPPED;
       while (!retained.isEmpty()) {
         Entry entry = retained.remove();

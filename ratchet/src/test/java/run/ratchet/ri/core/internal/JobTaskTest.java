@@ -1415,8 +1415,8 @@ class JobTaskTest {
             });
     List<Long> sleeps = new ArrayList<>();
     jobTask.setRetrySleeper(sleeps::add);
-    if (runtime) writes.startGuardedRecovery();
-    if (recoveryStopped) writes.stopGuardedRecovery();
+    if (runtime) writes.startGuardedRecovery(this);
+    if (recoveryStopped) writes.stopGuardedRecovery(this);
     try {
       jobTask.call();
       Assertions.assertEquals(runtime || stopping ? 2 : 3, writesAttempted.get());
@@ -1440,7 +1440,7 @@ class JobTaskTest {
       verify(jobStore).retryClaim(retryRequest(7L, 2));
       verifyNoUnguardedCompletion();
     } finally {
-      if (runtime) writes.stopGuardedRecovery();
+      if (runtime) writes.stopGuardedRecovery(this);
     }
   }
 
@@ -1465,7 +1465,7 @@ class JobTaskTest {
             mock(DrainController.class),
             RatchetOptions.defaults(),
             null);
-    writes.startGuardedRecovery();
+    writes.startGuardedRecovery(this);
     drainer.startWithGuardedOutcomeRecovery(writes::recoverGuardedOutcome);
     try {
       verify(timer)
@@ -1554,7 +1554,7 @@ class JobTaskTest {
       verifyNoUnguardedCompletion();
     } finally {
       drainer.shutdown();
-      writes.stopGuardedRecovery();
+      writes.stopGuardedRecovery(this);
     }
   }
 

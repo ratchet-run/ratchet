@@ -18,44 +18,26 @@ package run.ratchet.store.sqlserver;
 import jakarta.persistence.Query;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Stream;
-import run.ratchet.api.JobStatus;
 import run.ratchet.store.converter.JsonMapColumns;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlTagOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
-final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOperations.TagCounts {
+final class SqlserverTagOperations extends SqlTagOperations {
 
   private static final int MAX_TAG_HYDRATION_IDS = 250;
   private static final int INSERT_TAG_BATCH_SIZE = 250;
 
-  private final SqlserverStoreContext ctx;
-
   SqlserverTagOperations(SqlserverStoreContext ctx) {
-    this.ctx = ctx;
-  }
-
-  private static Map<String, Long> toStringCountMap(List<Object[]> rows) {
-    Map<String, Long> counts = new TreeMap<>();
-    for (Object[] row : rows) {
-      String key = (String) row[0];
-      if (key == null || key.isBlank()) {
-        continue;
-      }
-      counts.put(key, ((Number) row[1]).longValue());
-    }
-    return counts;
+    super(ctx, SqlDialectCodec.SQLSERVER, SqlserverJobRowMapper::uuidOrNull, MAX_TAG_HYDRATION_IDS);
   }
 
   @Override
@@ -98,19 +80,6 @@ final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOper
     query.executeUpdate();
   }
 
-  @Override
-  public int deleteTagsByJobId(UUID jobId) {
-    try {
-      // language=SQL Server
-      String sql = "DELETE FROM scheduler_job_tag WHERE job_id = ?";
-      return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete job tags", e);
-    }
-  }
-
   @SuppressWarnings("unchecked")
   public List<UUID> findJobIdsByTag(String tag, int limit, int offset) {
     try {
@@ -129,39 +98,6 @@ final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOper
       return results.stream().map(SqlserverJobRowMapper::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find job ids by tag", e);
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  @Override
-  public Map<JobStatus, Long> countJobsByStatusForTag(String tag) {
-    try {
-      // language=SQL Server
-      String sql =
-          """
-          SELECT s, SUM(c) FROM (
-            SELECT q.status AS s, COUNT(*) AS c FROM scheduler_job_queue q
-              JOIN scheduler_job_tag t ON t.job_id = q.job_id
-              WHERE t.tag = ? GROUP BY q.status
-            UNION ALL
-            SELECT c.terminal_status AS s, COUNT(*) AS c FROM scheduler_job c
-              JOIN scheduler_job_tag t ON t.job_id = c.job_id
-              WHERE t.tag = ? AND c.terminal_status IS NOT NULL
-              GROUP BY c.terminal_status
-          ) u GROUP BY s
-          """;
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, tag)
-              .setParameter(2, tag)
-              .getResultList();
-      Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
-      for (Object[] row : rows) {
-        counts.put(JobStatus.valueOf((String) row[0]), ((Number) row[1]).longValue());
-      }
-      return counts;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("count jobs by status for tag", e);
     }
   }
 
@@ -235,13 +171,9 @@ final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOper
     return path.append('"').toString();
   }
 
-  @SuppressWarnings("unchecked")
   @Override
-  public Map<String, Long> countJobsByExecutionNodeForTag(String tag) {
-    try {
-      // language=SQL Server
-      String sql =
-          """
+  protected String executionNodeCountSql() {
+    return """
           SELECT node, SUM(c) FROM (
             SELECT q.picked_by AS node, COUNT(*) AS c
               FROM scheduler_job_queue q
@@ -261,81 +193,5 @@ final class SqlserverTagOperations implements SqlOperations.Tags, SqlJobCrudOper
               GROUP BY e.node_id
           ) u GROUP BY node ORDER BY node
           """;
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, tag)
-              .setParameter(2, tag)
-              .getResultList();
-      return toStringCountMap(rows);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("count jobs by execution node for tag", e);
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  void hydrateTagsSingle(JobEntity job) {
-    if (job == null || job.getId() == null) return;
-    try {
-      // language=SQL Server
-      String sql = "SELECT tag FROM scheduler_job_tag WHERE job_id = ?";
-      List<String> tags =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(job.getId()))
-              .getResultList();
-      if (!tags.isEmpty()) {
-        job.setTags(tags);
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("hydrate job tags", e);
-    }
-  }
-
-  void hydrateTagsBatch(List<JobEntity> jobs) {
-    if (jobs.isEmpty()) return;
-    try {
-      List<UUID> ids = new ArrayList<>(jobs.size());
-      Map<UUID, JobEntity> byId = new HashMap<>();
-      for (JobEntity job : jobs) {
-        if (job.getId() != null) {
-          ids.add(job.getId());
-          byId.put(job.getId(), job);
-        }
-      }
-      if (ids.isEmpty()) return;
-      for (int start = 0; start < ids.size(); start += MAX_TAG_HYDRATION_IDS) {
-        List<UUID> chunk = ids.subList(start, Math.min(start + MAX_TAG_HYDRATION_IDS, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        // language=SQL Server
-        String sql =
-            "SELECT job_id, tag FROM scheduler_job_tag WHERE job_id IN ("
-                + placeholders
-                + ") ORDER BY job_id";
-        Query tagQuery = NativeQueries.create(ctx.em(), sql);
-        int parameter = 1;
-        for (UUID id : chunk) {
-          tagQuery.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-        }
-        @SuppressWarnings("unchecked")
-        List<Object[]> rows = tagQuery.getResultList();
-        applyHydratedTagRows(rows, byId);
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("hydrate job tags batch", e);
-    }
-  }
-
-  private static void applyHydratedTagRows(List<Object[]> rows, Map<UUID, JobEntity> byId) {
-    for (Object[] row : rows) {
-      UUID jobId = SqlserverJobRowMapper.uuidOrNull(row[0]);
-      String tag = (String) row[1];
-      JobEntity job = byId.get(jobId);
-      if (job == null) continue;
-      List<String> tags = job.getTags();
-      if (tags == null) {
-        tags = new ArrayList<>();
-        job.setTags(tags);
-      }
-      tags.add(tag);
-    }
   }
 }

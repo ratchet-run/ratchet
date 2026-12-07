@@ -136,6 +136,15 @@ public interface JobBulkStore {
   int releaseBusinessKeyHolds(List<String> nodeIds);
 
   /**
+   * Performs periodic cleanup for the given IDs if their current heartbeat is strictly before
+   * cutoff. Built-in stores bind the check to the write. The default preserves the legacy cleanup
+   * behavior for existing implementations.
+   */
+  default int releaseBusinessKeyHolds(List<String> nodeIds, Instant cutoff) {
+    return releaseBusinessKeyHolds(nodeIds);
+  }
+
+  /**
    * Deletes up to {@code limit} business-key holds whose expiry is before {@code now}. Normal
    * reservations are never touched.
    *

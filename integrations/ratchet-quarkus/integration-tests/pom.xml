@@ -148,6 +148,21 @@
   </dependencies>
 
   <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <includes>
+          <include>application.properties</include>
+        </includes>
+        <filtering>true</filtering>
+      </resource>
+      <resource>
+        <directory>src/main/resources</directory>
+        <excludes>
+          <exclude>application.properties</exclude>
+        </excludes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>io.quarkus</groupId>
@@ -193,12 +208,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -219,12 +234,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -246,6 +261,7 @@
             <configuration>
               <systemPropertyVariables>
                 <quarkus.datasource.db-kind>mysql</quarkus.datasource.db-kind>
+                <ratchet.test.quarkus.generation>${quarkus.generation}</ratchet.test.quarkus.generation>
               </systemPropertyVariables>
             </configuration>
           </plugin>
@@ -258,12 +274,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-mongodb</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-mongodb</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-mongodb-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-mongodb-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -338,6 +354,8 @@
                 <native.image.path>${project.build.directory}/${project.build.finalName}-runner</native.image.path>
                 <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                 <quarkus.datasource.db-kind>mongodb</quarkus.datasource.db-kind>
+                <!-- Use the Mongo profile when Quarkus augments the test JVM before launching the runner. -->
+                <quarkus.test.profile>mongo</quarkus.test.profile>
                 <quarkus.test.integration-test-profile>mongo</quarkus.test.integration-test-profile>
               </systemPropertyVariables>
             </configuration>
@@ -412,12 +430,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -456,12 +474,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
