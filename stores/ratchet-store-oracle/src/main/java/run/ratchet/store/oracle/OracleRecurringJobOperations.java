@@ -30,7 +30,6 @@ import java.util.function.Consumer;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -43,8 +42,8 @@ import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlRecurringDefinitionWrites;
 import run.ratchet.store.util.JobClaimSqlSupport;
-import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlRecurringTags;
@@ -53,7 +52,7 @@ import run.ratchet.store.util.SqlRecurringTags;
  * Oracle implementation of {@link RecurringJobStore} against the dedicated {@code
  * scheduler_recurring_job} table.
  */
-final class OracleRecurringJobOperations implements RecurringJobStore {
+final class OracleRecurringJobOperations extends SqlRecurringDefinitionWrites {
 
   private static final int CANCEL_CHUNK = 500;
 
@@ -69,6 +68,28 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
       "id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
           + " archived_at, archive_reason";
 
+  // language=Oracle
+  private static final String INSERT_DEFINITION =
+      "INSERT INTO scheduler_recurring_job ("
+          + "id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec,"
+          + " cron_expr, zone_id, next_fire, is_paused, paused_at, payload,"
+          + " on_success_payload, on_failure_payload, business_key, resource_name,"
+          + " execution_target, created_at, caller_principal, encrypted_payload,"
+          + " misfire_policy, max_catch_up_executions)"
+          + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+          + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+  // language=Oracle
+  private static final String UPDATE_DEFINITION =
+      "UPDATE scheduler_recurring_job SET"
+          + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
+          + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
+          + " payload = ?,"
+          + " on_success_payload = ?, on_failure_payload = ?,"
+          + " resource_name = ?, execution_target = ?, encrypted_payload = ?,"
+          + " misfire_policy = ?, max_catch_up_executions = ?"
+          + " WHERE id = ?";
+
   private final OracleStoreContext ctx;
   private final OracleBusinessKeyReservations reservations;
 
@@ -80,6 +101,14 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
       OracleBusinessKeyReservations reservations,
       TagStore tags,
       Consumer<List<JobEntity>> insertChildren) {
+    super(
+        ctx,
+        SqlDialectCodec.ORACLE,
+        INSERT_DEFINITION,
+        UPDATE_DEFINITION,
+        (key, id) ->
+            reservations.insertReservation(
+                key, id, OracleBusinessKeyReservations.OWNER_TABLE_RECURRING));
     this.ctx = ctx;
     this.reservations = reservations;
     this.tags = tags;
@@ -334,113 +363,6 @@ final class OracleRecurringJobOperations implements RecurringJobStore {
       ids.add(OracleJobRowMapper.uuidOrNull(id));
     }
     return archiveAndDelete(ids, ArchiveReason.CANCELED);
-  }
-
-  @Override
-  public UUID createRecurring(RecurringJobDefinition d) {
-    // language=Oracle
-    String sql =
-        "INSERT INTO scheduler_recurring_job ("
-            + "id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec,"
-            + " cron_expr, zone_id, next_fire, is_paused, paused_at, payload,"
-            + " on_success_payload, on_failure_payload, business_key, resource_name,"
-            + " execution_target, created_at, caller_principal, encrypted_payload,"
-            + " misfire_policy, max_catch_up_executions)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-    Instant created = d.createdAt() != null ? d.createdAt() : Instant.now();
-    boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = NativeQueries.create(ctx.em(), sql);
-    int i = 1;
-    q.setParameter(i++, UuidRawConverter.toBytes(d.id()));
-    q.setParameter(i++, d.priority());
-    q.setParameter(i++, d.maxRetries());
-    q.setParameter(i++, d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE");
-    q.setParameter(i++, d.backoffParamMs());
-    q.setParameter(i++, d.timeoutSec());
-    q.setParameter(i++, d.cronExpr());
-    q.setParameter(i++, d.zoneId() != null ? d.zoneId() : "UTC");
-    q.setParameter(i++, Timestamp.from(d.nextFire()));
-    q.setParameter(i++, d.paused());
-    q.setParameter(i++, d.pausedAt() != null ? Timestamp.from(d.pausedAt()) : null);
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.payload(), active, ProtectedSurface.PAYLOAD_ARGS, d.id()));
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.onSuccessPayload(), active, ProtectedSurface.ON_SUCCESS_PAYLOAD, d.id()));
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, d.id()));
-    q.setParameter(i++, d.businessKey());
-    q.setParameter(i++, d.resourceName());
-    q.setParameter(i++, d.executionTarget());
-    q.setParameter(i++, Timestamp.from(created));
-    q.setParameter(i++, d.callerPrincipal());
-    q.setParameter(i++, active);
-    q.setParameter(i++, d.misfirePolicy().action().name());
-    q.setParameter(i, d.misfirePolicy().maxCatchUpExecutions());
-    try {
-      q.executeUpdate();
-      if (d.businessKey() != null) {
-        reservations.insertReservation(
-            d.businessKey(), d.id(), OracleBusinessKeyReservations.OWNER_TABLE_RECURRING);
-      }
-    } catch (RuntimeException e) {
-      if (ctx.constraintDetector().isDuplicateBusinessKey(e)) {
-        throw new RatchetTransientStoreException(
-            "Active business key in use for recurring master " + d.id(), e);
-      }
-      throw e;
-    }
-    return d.id();
-  }
-
-  @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition d) {
-    // language=Oracle
-    String sql =
-        "UPDATE scheduler_recurring_job SET"
-            + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
-            + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
-            + " payload = ?,"
-            + " on_success_payload = ?, on_failure_payload = ?,"
-            + " resource_name = ?, execution_target = ?, encrypted_payload = ?,"
-            + " misfire_policy = ?, max_catch_up_executions = ?"
-            + " WHERE id = ?";
-    boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    Query q = NativeQueries.create(ctx.em(), sql);
-    int i = 1;
-    q.setParameter(i++, d.priority());
-    q.setParameter(i++, d.maxRetries());
-    q.setParameter(i++, d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE");
-    q.setParameter(i++, d.backoffParamMs());
-    q.setParameter(i++, d.timeoutSec());
-    q.setParameter(i++, d.cronExpr());
-    q.setParameter(i++, d.zoneId() != null ? d.zoneId() : "UTC");
-    q.setParameter(i++, Timestamp.from(d.nextFire()));
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.payload(), active, ProtectedSurface.PAYLOAD_ARGS, id));
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.onSuccessPayload(), active, ProtectedSurface.ON_SUCCESS_PAYLOAD, id));
-    q.setParameter(
-        i++,
-        RecurringJobRows.encryptPayloadColumn(
-            d.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id));
-    q.setParameter(i++, d.resourceName());
-    q.setParameter(i++, d.executionTarget());
-    q.setParameter(i++, active);
-    q.setParameter(i++, d.misfirePolicy().action().name());
-    q.setParameter(i++, d.misfirePolicy().maxCatchUpExecutions());
-    q.setParameter(i, UuidRawConverter.toBytes(id));
-    return q.executeUpdate() > 0;
   }
 
   @Override
