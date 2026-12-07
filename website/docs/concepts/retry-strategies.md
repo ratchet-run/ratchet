@@ -143,11 +143,11 @@ The engine consults both:
 
 This layered design means the `RetryPolicy` SPI can override both the retry decision and the delay, or defer to the per-job configuration.
 
-For a hard execution timeout or a cooperative stop that honors a timeout request, Ratchet checks
-the `TimeoutException` against its `@DoNotRetry` rules first. A match ends the job through the
-terminal timeout path without calling the policy. Otherwise, if the job has retries remaining,
-Ratchet passes the `TimeoutException` to `shouldRetry`. With the default policy and
-`BackoffPolicy.NONE`, an eligible job can retry immediately.
+For a hard execution timeout or a cooperative stop that honors a timeout request, Ratchet creates
+a new `TimeoutException` with no cause. The built-in `@DoNotRetry` check cannot match it, even if
+the worker threw an annotated exception. If the job has retries remaining, Ratchet passes the
+`TimeoutException` to `RetryPolicy.shouldRetry`, which can veto the retry. With the default policy
+and `BackoffPolicy.NONE`, an eligible job can retry immediately.
 
 A null return from `getDelay` sends a timed-out job down the terminal timeout path. So does a
 `RuntimeException` or an `Error` from either policy method, except that `VirtualMachineError`
@@ -158,7 +158,8 @@ Ratchet calls the timeout policy inside the new transaction that commits the man
 transition. Without a completion transaction helper, Ratchet runs the transition directly and the
 store commits its writes. On a repeated transition for a tracked attempt, Ratchet reuses the
 policy decision and retry time once computed. It rechecks the claim and batch parent before
-rescheduling. A signal-wait timeout uses the job's retry limit and configured backoff.
+rescheduling. A signal-wait timeout bypasses `RetryPolicy` and uses the job's retry limit and
+configured backoff.
 
 ### Default Implementation
 
@@ -261,7 +262,9 @@ var outcome = jobStore.retryClaim(retry);
 
 ## Combining with @DoNotRetry
 
-The `@DoNotRetry` annotation is checked **before** the `RetryPolicy` SPI. If the exception class is annotated with `@DoNotRetry`, the job moves directly to the DLQ regardless of retry configuration or policy:
+For ordinary job failures, Ratchet checks `@DoNotRetry` **before** the `RetryPolicy` SPI. If the
+exception class or the class of one of its causes carries the annotation, the job moves directly
+to the DLQ regardless of retry configuration or policy.
 
 <div class="docs-diagram docs-decision-grid" role="img" aria-label="Retry decision order: DoNotRetry first, maxRetries second, RetryPolicy third, then calculate delay and reschedule.">
   <div class="docs-decision-row">
