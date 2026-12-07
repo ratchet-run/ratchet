@@ -2,6 +2,7 @@
 
 import json
 import datetime as dt
+import hashlib
 import os
 import re
 import shutil
@@ -10,9 +11,12 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
 
 from check_owasp_reports import check
-from stage_owasp import InventoryError, NS, artifact, read_json, stage
+from compatibility_baseline import MANIFEST
+from stage_owasp import InventoryError, NS, artifact, fetch_copied_poms, main, read_json, stage
 from test_spring_cache_workflow import job_steps, setting, shared_cache_key
 
 
@@ -241,25 +245,86 @@ class OwaspTest(unittest.TestCase):
         self.assertEqual(fixture["file"], "example/fixture/1.0/fixture-1.0-tests.jar")
         self.assertEqual(fixture["pom"], "example/fixture/1.0/fixture-1.0.pom")
 
-    def copy_fixture(self):
+    def copy_fixture(self, group="example"):
         tree = node("legacy", kind="jar")
-        tree["version"] = "0.9"
+        tree.update(groupId=group, version="0.9")
         self.write_artifacts(tree)
         _, relative, _ = artifact(tree)
         copied = self.root / "it/target/legacy" / relative.name
         copied.parent.mkdir()
         copied.write_bytes((self.repository / relative).read_bytes())
         pom = self.root / "it/pom.xml"
-        pom.write_text(pom.read_text().replace("</project>", """
+        pom.write_text(pom.read_text().replace("</project>", f"""
           <properties><baseline>0.9</baseline></properties>
           <build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId>
             <executions><execution><id>legacy-fixture</id><goals><goal>copy</goal></goals>
-              <configuration><outputDirectory>${project.build.directory}/legacy</outputDirectory>
-                <artifactItems><artifactItem><groupId>example</groupId><artifactId>legacy</artifactId>
-                  <version>${baseline}</version></artifactItem></artifactItems>
+              <configuration><outputDirectory>${{project.build.directory}}/legacy</outputDirectory>
+                <artifactItems><artifactItem><groupId>{group}</groupId><artifactId>legacy</artifactId>
+                  <version>${{baseline}}</version></artifactItem></artifactItems>
               </configuration></execution></executions></plugin></plugins></build></project>
         """))
         return copied
+
+    def pinned_copy_fixture(self, descriptor):
+        copied = self.copy_fixture(group="run.ratchet")
+        jar = Path("run/ratchet/legacy/0.9/legacy-0.9.jar")
+        pom = jar.with_suffix(".pom")
+        with ZipFile(copied, "w") as archive:
+            archive.writestr("META-INF/maven/run.ratchet/legacy/pom.xml", descriptor)
+        (self.repository / jar).write_bytes(copied.read_bytes())
+        (self.repository / pom).unlink()
+        manifest = self.root / MANIFEST
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(f"{hashlib.sha256(copied.read_bytes()).hexdigest()}  {jar}\n")
+        manifest.with_name("published-poms.sha256").write_text(f"{hashlib.sha256(descriptor).hexdigest()}  {pom}\n")
+        self.write_models()
+        return jar, pom
+
+    def test_stage_command_uses_the_pinned_pom_from_the_verified_archive(self):
+        descriptor = b"<project><artifactId>legacy</artifactId></project>"
+        jar, pom = self.pinned_copy_fixture(descriptor)
+        policy = self.root / "infra/ci/owasp-module-roles.json"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(json.dumps(self.policy))
+        with patch("sys.argv", ["stage_owasp.py", "--repository", str(self.repository),
+                                "--fetch-copied-poms", "--root", str(self.root)]), \
+                patch("stage_owasp.subprocess.run") as maven:
+            self.assertEqual(main(), 0)
+        maven.assert_not_called()
+        self.assertFalse((self.repository / pom).exists())
+        self.assertEqual((self.output / "inputs/tests" / pom).read_bytes(), descriptor)
+        self.assertEqual((self.output / "inputs/tests" / jar).read_bytes(), (self.repository / jar).read_bytes())
+        report = read_json(self.output / "manifest.json")
+        copied = next(row for row in report["roles"]["tests"] if row["file"] == str(jar))
+        self.assertEqual(copied["pomSha256"], hashlib.sha256(descriptor).hexdigest())
+        self.assertEqual(copied["origins"], [{"module": "it", "scope": "plugin-copy:legacy-fixture"}])
+
+    def test_wrong_published_descriptor_fails_without_a_maven_fallback(self):
+        _, pom = self.pinned_copy_fixture(b"<project/>")
+        (self.root / MANIFEST.with_name("published-poms.sha256")).write_text(f"{'0' * 64}  {pom}\n")
+        with patch("stage_owasp.subprocess.run") as maven:
+            with self.assertRaisesRegex(InventoryError, "Published compatibility POM digest mismatch"):
+                fetch_copied_poms(self.root, self.repository)
+        maven.assert_not_called()
+
+    def test_unverified_archive_cannot_supply_published_metadata(self):
+        jar, _ = self.pinned_copy_fixture(b"<project/>")
+        (self.repository / jar).write_bytes(b"changed after baseline verification")
+        with patch("stage_owasp.subprocess.run") as maven:
+            with self.assertRaisesRegex(ValueError, "Compatibility JAR digest mismatch"):
+                fetch_copied_poms(self.root, self.repository)
+        maven.assert_not_called()
+
+    def test_a_missing_unpinned_descriptor_still_uses_maven(self):
+        self.pinned_copy_fixture(b"<project/>")
+        model = self.root / "target/owasp-effective-pom.xml"
+        model.write_text(model.read_text().replace("run.ratchet", "example"))
+        with patch("stage_owasp.subprocess.run") as maven:
+            self.assertEqual(fetch_copied_poms(self.root, self.repository), {})
+        maven.assert_called_once_with([
+            "mvn", "-B", "-ntp", "-N", f"-Dmaven.repo.local={self.repository}",
+            "dependency:get", "-Dartifact=example:legacy:0.9:pom", "-Dtransitive=false",
+        ], cwd=self.root, check=True)
 
     def test_plugin_copied_fixture_outside_dependency_tree_included(self):
         self.copy_fixture()

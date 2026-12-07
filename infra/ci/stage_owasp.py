@@ -10,6 +10,9 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from compatibility_baseline import MANIFEST, read_manifest, verify
 
 ROLES = ("runtime", "tooling", "tests")
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
@@ -115,8 +118,38 @@ def copied_artifacts(directory, pom):
                 yield node, copied, execution.findtext("m:id", namespaces=NS)
 
 
-def stage(root, repository, policy, output):
+def fetch_copied_poms(root, repository):
+    jar_pins = read_manifest(root / MANIFEST)
+    pom_pins = read_manifest(root / MANIFEST.with_name("published-poms.sha256"), extension="pom")
+    embedded_poms = {}
+    for directory, model in effective_models(root).items():
+        for node, _, _ in copied_artifacts(directory, model):
+            _, relative, pom = artifact(node)
+            repo_pom = repository / pom
+            if relative in jar_pins and pom in pom_pins:
+                # Maven's flattened releases embed the same descriptor published to Central.
+                if repo_pom.is_file():
+                    actual = digest(repo_pom)
+                else:
+                    verify(repository, {relative: jar_pins[relative]}, require_all=True)
+                    with ZipFile(repository / relative) as archive:
+                        data = archive.read(f"META-INF/maven/{node['groupId']}/{node['artifactId']}/pom.xml")
+                    actual = hashlib.sha256(data).hexdigest()
+                    embedded_poms[pom] = data
+                if actual != pom_pins[pom]:
+                    raise InventoryError(f"Published compatibility POM digest mismatch: {pom}")
+            elif not repo_pom.is_file():
+                coordinate = ":".join(node[key] for key in ("groupId", "artifactId", "version"))
+                subprocess.run([
+                    "mvn", "-B", "-ntp", "-N", f"-Dmaven.repo.local={repository}",
+                    "dependency:get", f"-Dartifact={coordinate}:pom", "-Dtransitive=false",
+                ], cwd=root, check=True)
+    return embedded_poms
+
+
+def stage(root, repository, policy, output, *, embedded_poms=None):
     root, repository = root.resolve(), repository.resolve()
+    embedded_poms = {} if embedded_poms is None else embedded_poms
     reactor = effective_models(root)
     expected = {str(path.relative_to(root)) for path in reactor}
     if set(policy) != expected:
@@ -138,9 +171,12 @@ def stage(root, repository, policy, output):
     def add(node, role, module, scope):
         coordinate, relative, pom = artifact(node)
         source = repository / relative
-        for path in (source, repository / pom):
+        required_files = (source,) if pom in embedded_poms else (source, repository / pom)
+        for path in required_files:
             if not path.is_file() or not path.resolve().is_relative_to(repository):
                 raise InventoryError(f"Missing or external resolved artifact: {path}")
+        pom_sha256 = (hashlib.sha256(embedded_poms[pom]).hexdigest() if pom in embedded_poms
+                      else digest(repository / pom))
         record = inventory[role].setdefault(
             coordinate,
             {
@@ -148,7 +184,7 @@ def stage(root, repository, policy, output):
                 "file": str(relative),
                 "sha256": digest(source),
                 "pom": str(pom),
-                "pomSha256": digest(repository / pom),
+                "pomSha256": pom_sha256,
                 "origins": [],
             },
         )
@@ -213,11 +249,15 @@ def stage(root, repository, policy, output):
     for role, records in inventory.items():
         for record in records.values():
             for key, hash_key in (("file", "sha256"), ("pom", "pomSha256")):
-                source = repository / record[key]
-                destination = output / "inputs" / role / record[key]
+                relative = Path(record[key])
+                source = repository / relative
+                destination = output / "inputs" / role / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if not destination.exists():
-                    shutil.copyfile(source, destination)
+                    if key == "pom" and relative in embedded_poms:
+                        destination.write_bytes(embedded_poms[relative])
+                    else:
+                        shutil.copyfile(source, destination)
                 if digest(destination) != record[hash_key]:
                     raise InventoryError(f"Artifact changed during staging: {source}")
     manifest = {
@@ -237,29 +277,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--fetch-copied-poms", action="store_true",
-                        help="Resolve missing POMs for dependency:copy fixtures using Maven")
+                        help="Resolve missing POMs for dependency:copy fixtures")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     try:
+        embedded_poms = None
         if args.fetch_copied_poms:
-            root, repository = args.root.resolve(), args.repository.resolve()
-            for directory, model in effective_models(root).items():
-                for node, _, _ in copied_artifacts(directory, model):
-                    _, _, pom = artifact(node)
-                    if not (repository / pom).is_file():
-                        coordinate = ":".join(node[key] for key in ("groupId", "artifactId", "version"))
-                        subprocess.run([
-                            "mvn", "-B", "-ntp", "-N", f"-Dmaven.repo.local={repository}",
-                            "dependency:get", f"-Dartifact={coordinate}:pom", "-Dtransitive=false",
-                        ], cwd=root, check=True)
+            embedded_poms = fetch_copied_poms(args.root.resolve(), args.repository.resolve())
         result = stage(
             args.root,
             args.repository,
             read_json(args.root / "infra/ci/owasp-module-roles.json"),
             args.root / "target/owasp",
+            embedded_poms=embedded_poms,
         )
         print(json.dumps({role: len(rows) for role, rows in result["roles"].items()}))
-    except (InventoryError, OSError, ValueError, KeyError, TypeError,
+    except (InventoryError, OSError, ValueError, KeyError, TypeError, BadZipFile,
             ET.ParseError, subprocess.CalledProcessError) as error:
         print(f"OWASP staging failed: {error}", file=sys.stderr)
         return 1

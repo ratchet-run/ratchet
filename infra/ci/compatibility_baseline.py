@@ -10,23 +10,23 @@ import tempfile
 
 
 MANIFEST = Path("testing/ratchet-version-compatibility/published.sha256")
-RELEASE_JAR = re.compile(
-    r"run/ratchet/([a-z0-9-]+)/([0-9]+(?:\.[0-9]+)+)/\1-\2\.jar"
-)
 
 
-def read_manifest(manifest):
+def read_manifest(manifest, *, extension="jar"):
+    release_file = re.compile(
+        r"run/ratchet/([a-z0-9-]+)/([0-9]+(?:\.[0-9]+)+)/\1-\2\." + re.escape(extension)
+    )
     entries = {}
     for line in manifest.read_text().splitlines():
         fields = line.split()
         if len(fields) != 2:
             raise ValueError(f"Invalid compatibility digest entry: {line}")
         digest, relative = fields
-        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not RELEASE_JAR.fullmatch(relative):
-            raise ValueError(f"Invalid compatibility JAR pin: {line}")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not release_file.fullmatch(relative):
+            raise ValueError(f"Invalid compatibility {extension.upper()} pin: {line}")
         path = Path(relative)
         if path in entries:
-            raise ValueError(f"Duplicate compatibility JAR pin: {path}")
+            raise ValueError(f"Duplicate compatibility {extension.upper()} pin: {path}")
         entries[path] = digest
     if not entries:
         raise ValueError("The compatibility digest manifest is empty")
