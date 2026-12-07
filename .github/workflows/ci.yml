@@ -718,8 +718,9 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
+          key: m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}
           restore-keys: |
+            m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
             m2-quarkus-ext-v4-
             m2-quarkus-ext-
             m2-
@@ -727,8 +728,11 @@ jobs:
         env:
           QUARKUS_PROFILES: ${{ matrix.profile }}
         run: python3 infra/ci/verify_quarkus4_jvm.py "$QUARKUS_PROFILES"
+      - name: Warm Quarkus 4 MySQL dependencies before saving
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_quarkus4_mysql.py
       - name: Keep Ratchet artifacts out of the saved cache
-        # PostgreSQL alone warms the common Quarkus 4 dependencies on main.
+        # Only the protected PostgreSQL lane publishes this cache.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
         run: rm -rf "$HOME/.m2/repository/run/ratchet"
       - uses: actions/cache/save@v6
