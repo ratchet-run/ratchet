@@ -31,6 +31,7 @@ import run.ratchet.store.sql.SqlDialectProvider;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobLifecycleOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
 
@@ -73,6 +74,17 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
         .executeUpdate();
   }
 
+  static SqlJobReadOperations reads(
+      MysqlStoreContext ctx, MysqlJobRowMapper mapper, MysqlTagOperations tags) {
+    return new SqlJobReadOperations(
+        ctx,
+        SqlDialectCodec.MYSQL,
+        MysqlJobRowMapper.HYDRATION_SELECT,
+        mapper::hydrateJobEntity,
+        tags::hydrateTagsSingle,
+        tags::hydrateTagsBatch);
+  }
+
   @Override
   public SqlOperations operations(
       EntityManager em,
@@ -84,7 +96,7 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
     MysqlJobRowMapper mapper = new MysqlJobRowMapper();
     MysqlBusinessKeyReservations reservations = new MysqlBusinessKeyReservations(ctx);
     var tags = new MysqlTagOperations(ctx);
-    MysqlJobReadOperations reads = new MysqlJobReadOperations(ctx, mapper, tags);
+    SqlJobReadOperations reads = reads(ctx, mapper, tags);
     var jobs =
         new SqlJobCrudOperations(
             reads,

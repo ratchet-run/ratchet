@@ -59,6 +59,25 @@ PostgreSQL coordinator is the lowest-friction option for a PostgreSQL store: it
 needs no broker, no cache grid, and no extra ports: just the database you are
 already connected to.
 
+If polling latency fits your deployment, omit the coordinator module and use
+[Ratchet's default polling](#fallback-semantics-the-polling-floor). For push
+wakeups without the Hazelcast coordinator, use PostgreSQL `LISTEN`/`NOTIFY`
+with the PostgreSQL store, Jakarta Messaging with a broker, or Infinispan with
+JGroups.
+
+### Hazelcast dependency scope
+
+The optional `ratchet-coordinator-hazelcast` module brings in Hazelcast Community
+5.7.0, whose JAR embeds Jackson Databind 2.21.2 and 3.1.2. Ratchet sends string
+wakeup messages over Hazelcast topics and decodes their envelopes with JSON-P.
+Omitting this coordinator removes its Hazelcast dependency path.
+
+If your application or server supplies Hazelcast separately, check the deployed
+Hazelcast JAR and any Hazelcast JSON features your application enables. Updates
+to the embedded Jackson versions come from the Hazelcast artifact. Follow the
+[upstream Hazelcast issue](https://github.com/hazelcast/hazelcast/issues/26597)
+for changes to those embedded dependencies.
+
 ## Enabling a coordinator
 
 Add **exactly one** coordinator module to your deployment. With the

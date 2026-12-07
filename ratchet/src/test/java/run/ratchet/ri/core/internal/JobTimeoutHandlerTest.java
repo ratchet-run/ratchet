@@ -106,6 +106,7 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.RetryPolicy;
+import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -398,6 +399,81 @@ class JobTimeoutHandlerTest {
     assertEquals(JobStatus.FAILED, job.getStatus());
     assertEquals(1, job.getAttempts());
     assertSame(job, terminalTimeoutTransition.job());
+  }
+
+  @Test
+  void watchdogReplansAChangedBatchWithoutReevaluatingTheRetryPolicy() throws Exception {
+    UUID original = UUID.randomUUID();
+    UUID closed = UUID.randomUUID();
+    UUID current = UUID.randomUUID();
+    JobEntity first = jobWithMaxRetries(3, 7L);
+    first.setJobType(JobExecutionType.BATCH_CHILD);
+    first.setDependsOn(original);
+    JobEntity fresh = jobWithMaxRetries(3, 7L);
+    fresh.setJobType(JobExecutionType.BATCH_CHILD);
+    fresh.setDependsOn(current);
+
+    RetryPolicy policy = mock(RetryPolicy.class);
+    when(policy.shouldRetry(eq(1), any(TimeoutException.class))).thenReturn(true);
+    when(policy.getDelay(1)).thenReturn(Duration.ofSeconds(3));
+    List<Runnable> afterCommit = new ArrayList<>();
+    handler =
+        timeoutHandlerWithPolicy(
+            policy,
+            Instant.EPOCH,
+            action -> {
+              afterCommit.add(action);
+              return AfterCommitRegistrar.Result.REGISTERED;
+            });
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(first), Optional.of(fresh));
+    when(jobCrudStore.getJobStatus(original)).thenReturn(JobStatus.PENDING);
+    when(jobCrudStore.getJobStatus(current)).thenReturn(JobStatus.PENDING);
+    when(jobRetryStore.retryClaim(retryRequest(7L, 0)))
+        .thenReturn(
+            ClaimRetryResult.parentClosed(closed, JobStatus.CANCELED), ClaimRetryResult.SCHEDULED);
+    when(lifecycleFacade.completeTimeoutFailure(
+            eq(first),
+            eq(JobStatus.RUNNING),
+            eq(false),
+            any(TimeoutException.class),
+            any(),
+            eq(true)))
+        .thenAnswer(
+            call -> {
+              assertEquals(closed, first.getDependsOn());
+              throw new BatchAssociationChanged(JOB_ID, current);
+            });
+
+    Attempt attempt = handler.newAttempt(JOB_ID, 30, Instant.EPOCH, 0, 7L, "node-1");
+    AttemptWrites writes = mock(AttemptWrites.class);
+    when(writes.executeTimeout(anyString(), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(1, Runnable.class).run();
+              return true;
+            });
+    invokeHardTimeout(attempt, mock(Future.class), writes);
+    var owed = ArgumentCaptor.forClass(Runnable.class);
+    verify(writes).retryOutcome(anyString(), owed.capture());
+    assertThrows(BatchAssociationChanged.class, owed.getValue()::run);
+    assertTrue(afterCommit.isEmpty());
+
+    owed.getValue().run();
+    Mockito.verifyNoInteractions(eventPublisher);
+    assertEquals(1, afterCommit.size());
+    afterCommit.get(0).run();
+
+    verify(jobCrudStore).getJobStatus(current);
+    verify(policy).shouldRetry(eq(1), any(TimeoutException.class));
+    verify(policy).getDelay(1);
+    var requests = ArgumentCaptor.forClass(ClaimRetry.class);
+    verify(jobRetryStore, times(2)).retryClaim(requests.capture());
+    assertEquals(requests.getAllValues().get(0), requests.getValue());
+    assertEquals(Instant.EPOCH.plusSeconds(3), requests.getValue().scheduledTime());
+    var events = ArgumentCaptor.forClass(Object.class);
+    verify(eventPublisher, times(2)).publish(events.capture());
+    assertInstanceOf(JobExecutionTimedOutEvent.class, events.getAllValues().get(0));
+    assertInstanceOf(JobRetryingEvent.class, events.getAllValues().get(1));
   }
 
   @Test
@@ -1916,8 +1992,13 @@ class JobTimeoutHandlerTest {
   }
 
   private JobTimeoutHandler timeoutHandlerWithPolicy(RetryPolicy policy, Instant now) {
+    return timeoutHandlerWithPolicy(policy, now, null);
+  }
+
+  private JobTimeoutHandler timeoutHandlerWithPolicy(
+      RetryPolicy policy, Instant now, AfterCommitRegistrar registrar) {
     return new JobTimeoutHandler(
-        null,
+        registrar,
         jobCrudStore,
         jobRetryStore,
         jobBatchStatusStore,
