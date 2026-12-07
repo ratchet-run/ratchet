@@ -16,6 +16,7 @@
 package run.ratchet.store.oracle;
 
 import jakarta.persistence.Query;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -167,74 +168,8 @@ final class OracleRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  public int cancelOrphanedRecurringAnnotationJobs(
-      Set<String> knownBusinessKeys, Instant nodeStartTime) {
-    // language=Oracle
-    String baseSql =
-        """
-        SELECT r.id FROM scheduler_recurring_job r
-        WHERE r.business_key IS NOT NULL AND r.created_at < ?
-          AND EXISTS (SELECT 1 FROM scheduler_job_tag t WHERE t.job_id = r.id AND t.tag = ?)
-        """;
-    String suffix =
-        knownBusinessKeys.isEmpty()
-            ? ""
-            : " AND r.business_key NOT IN ("
-                + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
-                + ")";
-    Query q = NativeQueries.create(ctx.em(), baseSql + suffix);
-    int p = 1;
-    q.setParameter(p++, OracleTimestamps.microTimestamp(nodeStartTime));
-    q.setParameter(p++, RecurringJobStore.ANNOTATION_TAG);
-    for (String key : knownBusinessKeys) {
-      q.setParameter(p++, key);
-    }
-    @SuppressWarnings("unchecked")
-    List<Object> raw = q.getResultList();
-    List<UUID> ids = new ArrayList<>(raw.size());
-    for (Object id : raw) {
-      ids.add(OracleJobRowMapper.uuidOrNull(id));
-    }
-    return archiveAndDelete(ids, ArchiveReason.CANCELED);
-  }
-
-  @Override
-  public int cancelRecurringJobsByTag(String tag) {
-    // language=Oracle
-    String sql =
-        "SELECT r.id FROM scheduler_recurring_job r"
-            + " JOIN scheduler_job_tag t ON t.job_id = r.id"
-            + " WHERE t.tag = ?";
-    @SuppressWarnings("unchecked")
-    List<Object> raw = NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultList();
-    List<UUID> ids = new ArrayList<>(raw.size());
-    for (Object id : raw) {
-      ids.add(OracleJobRowMapper.uuidOrNull(id));
-    }
-    return archiveAndDelete(ids, ArchiveReason.CANCELED);
-  }
-
-  @Override
-  public int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
-    if (businessKeys.isEmpty()) {
-      return 0;
-    }
-    String placeholders = String.join(",", Collections.nCopies(businessKeys.size(), "?"));
-    // language=Oracle
-    String sql =
-        "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
-    Query q = NativeQueries.create(ctx.em(), sql);
-    int p = 1;
-    for (String key : businessKeys) {
-      q.setParameter(p++, key);
-    }
-    @SuppressWarnings("unchecked")
-    List<Object> raw = q.getResultList();
-    List<UUID> ids = new ArrayList<>(raw.size());
-    for (Object id : raw) {
-      ids.add(OracleJobRowMapper.uuidOrNull(id));
-    }
-    return archiveAndDelete(ids, ArchiveReason.CANCELED);
+  protected Timestamp orphanCutoff(Instant nodeStartTime) {
+    return OracleTimestamps.microTimestamp(nodeStartTime);
   }
 
   @Override
