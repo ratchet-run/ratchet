@@ -21,7 +21,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -31,14 +30,13 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
-import run.ratchet.store.util.ArchiveQuerySupport;
-import run.ratchet.store.util.ArchiveRowMapper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
@@ -61,7 +59,16 @@ final class SqlserverArchiveOperations implements ArchiveStore {
       """
           .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS);
 
+  private static final String FIND_ARCHIVED_JOB_SQL =
+      """
+      SELECT %s FROM scheduler_job_archive
+      WHERE original_job_id = ? ORDER BY archived_at DESC
+      OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY
+      """
+          .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
+
   private final SqlserverStoreContext ctx;
+  private final SqlArchiveReadOperations archiveReads;
   private final SqlserverBusinessKeyReservations reservations;
   private final SqlJobReadOperations reads;
   private final SqlserverJobDeleteOperations deletes;
@@ -69,6 +76,12 @@ final class SqlserverArchiveOperations implements ArchiveStore {
   SqlserverArchiveOperations(
       SqlserverStoreContext ctx, SqlJobReadOperations reads, SqlserverJobDeleteOperations deletes) {
     this.ctx = ctx;
+    this.archiveReads =
+        new SqlArchiveReadOperations(
+            ctx,
+            SqlDialectCodec.SQLSERVER,
+            FIND_ARCHIVED_JOB_SQL,
+            "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY");
     this.reservations = new SqlserverBusinessKeyReservations(ctx);
     this.reads = reads;
     this.deletes = deletes;
@@ -259,55 +272,14 @@ final class SqlserverArchiveOperations implements ArchiveStore {
   }
 
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public Optional<ArchivedJobEntity> findArchivedJob(UUID originalJobId) {
-    Objects.requireNonNull(originalJobId, "originalJobId");
-    try {
-      String sql =
-          """
-          SELECT %s FROM scheduler_job_archive
-          WHERE original_job_id = ? ORDER BY archived_at DESC
-          OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = NativeQueries.create(ctx.em(), sql);
-      query.setParameter(1, UuidByteArrayConverter.toBytes(originalJobId));
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream()
-          .findFirst()
-          .map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived job", e);
-    }
+    return archiveReads.findArchivedJob(originalJobId);
   }
 
-  // SQL template is assembled from a compile-time-constant column list and AND-clauses defined in
-  // this package; runtime values are bound as JDBC parameters via setParameter.
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public List<ArchivedJobEntity> findArchivedJobs(
       String targetClass, String businessKey, Instant from, Instant to, int limit) {
-    try {
-      var searchQuery =
-          ArchiveQuerySupport.buildFindArchivedJobsQuery(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
-      // ArchiveQuerySupport emits the portable-majority "... ORDER BY archived_at DESC LIMIT ?"
-      // tail; SQL Server expresses the row cap as OFFSET/FETCH. The bound limit stays last.
-      String sql =
-          searchQuery
-              .sql()
-              .replace(
-                  "ORDER BY archived_at DESC LIMIT ?",
-                  "ORDER BY archived_at DESC OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY");
-      Query query = NativeQueries.create(ctx.em(), sql);
-      ArchiveQuerySupport.bindParameters(query, searchQuery);
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream().map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull)).toList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived jobs", e);
-    }
+    return archiveReads.findArchivedJobs(targetClass, businessKey, from, to, limit);
   }
 
   @Override

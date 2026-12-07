@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -33,13 +32,12 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ArchiveParameterBinder;
-import run.ratchet.store.util.ArchiveQuerySupport;
-import run.ratchet.store.util.ArchiveRowMapper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
@@ -56,7 +54,16 @@ final class MysqlArchiveOperations implements ArchiveStore {
               ArchiveParameterBinder.ARCHIVE_COLUMNS,
               ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
+  private static final String FIND_ARCHIVED_JOB_SQL =
+      """
+      SELECT %s FROM scheduler_job_archive
+      WHERE original_job_id = ? ORDER BY archived_at DESC
+      LIMIT 1
+      """
+          .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
+
   private final MysqlStoreContext ctx;
+  private final SqlArchiveReadOperations archiveReads;
   private final MysqlBusinessKeyReservations reservations;
   private final MysqlJobRowMapper mapper;
   private final MysqlTagOperations tags;
@@ -68,6 +75,8 @@ final class MysqlArchiveOperations implements ArchiveStore {
       MysqlTagOperations tags,
       SqlJobCrudOperations jobs) {
     this.ctx = ctx;
+    this.archiveReads =
+        new SqlArchiveReadOperations(ctx, SqlDialectCodec.MYSQL, FIND_ARCHIVED_JOB_SQL, "LIMIT ?");
     this.reservations = new MysqlBusinessKeyReservations(ctx);
     this.mapper = mapper;
     this.tags = tags;
@@ -259,47 +268,14 @@ final class MysqlArchiveOperations implements ArchiveStore {
   }
 
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public Optional<ArchivedJobEntity> findArchivedJob(UUID originalJobId) {
-    Objects.requireNonNull(originalJobId, "originalJobId");
-    try {
-      String sql =
-          """
-          SELECT %s FROM scheduler_job_archive
-          WHERE original_job_id = ? ORDER BY archived_at DESC
-          LIMIT 1
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = NativeQueries.create(ctx.em(), sql);
-      query.setParameter(1, UuidByteArrayConverter.toBytes(originalJobId));
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream()
-          .findFirst()
-          .map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived job", e);
-    }
+    return archiveReads.findArchivedJob(originalJobId);
   }
 
-  // SQL template is assembled from a compile-time-constant column list and AND-clauses defined in
-  // this package; runtime values are bound as JDBC parameters via setParameter.
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public List<ArchivedJobEntity> findArchivedJobs(
       String targetClass, String businessKey, Instant from, Instant to, int limit) {
-    try {
-      var searchQuery =
-          ArchiveQuerySupport.buildFindArchivedJobsQuery(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
-      Query query = NativeQueries.create(ctx.em(), searchQuery.sql());
-      ArchiveQuerySupport.bindParameters(query, searchQuery);
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream().map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull)).toList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived jobs", e);
-    }
+    return archiveReads.findArchivedJobs(targetClass, businessKey, from, to, limit);
   }
 
   @Override
