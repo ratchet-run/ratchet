@@ -25,14 +25,9 @@ import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
-import run.ratchet.store.sql.SqlRunningJobReset;
+import run.ratchet.store.sql.SqlJobResetAndTagCancellation;
 
-// Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
-// pause / resume / cancel / orphan-cleanup live on OracleRecurringJobOperations against
-// scheduler_recurring_job.
-final class OracleJobRecurringAndResetOperations
-    implements SqlJobLifecycleOperations.RecurringAndReset {
+final class OracleCancelJobsByTag {
 
   private static final String RESET_ONE_SQL =
       """
@@ -62,38 +57,28 @@ final class OracleJobRecurringAndResetOperations
       )
       """;
 
-  private final SqlRunningJobReset reset;
   private final OracleStoreContext ctx;
   private final OracleBusinessKeyReservations reservations;
 
-  OracleJobRecurringAndResetOperations(
+  static SqlJobResetAndTagCancellation create(
+      OracleStoreContext ctx, OracleBusinessKeyReservations reservations) {
+    var strategy = new OracleCancelJobsByTag(ctx, reservations);
+    return new SqlJobResetAndTagCancellation(
+        ctx,
+        SqlDialectCodec.ORACLE,
+        RESET_ONE_SQL,
+        RESET_ALL_SQL,
+        CLOSE_EXECUTIONS_SQL,
+        strategy::cancel);
+  }
+
+  private OracleCancelJobsByTag(
       OracleStoreContext ctx, OracleBusinessKeyReservations reservations) {
     this.ctx = ctx;
-    reset =
-        new SqlRunningJobReset(
-            ctx, SqlDialectCodec.ORACLE, RESET_ONE_SQL, RESET_ALL_SQL, CLOSE_EXECUTIONS_SQL);
     this.reservations = reservations;
   }
 
-  @Override
-  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    return reset.resetRunningJob(id, nodeId, expectedClaimSeq);
-  }
-
-  @Override
-  public int resetRunningJobs(String nodeId) {
-    return reset.resetRunningJobs(nodeId);
-  }
-
-  @Override
-  public int cancelJobsByTag(String tag) {
-    return ctx.timedStoreOperation(
-        "cancel_jobs_by_tag",
-        () -> doCancelJobsByTag(tag),
-        cancelled -> cancelled > 0 ? "updated" : "miss");
-  }
-
-  private int doCancelJobsByTag(String tag) {
+  private int cancel(String tag) {
     String candidatesSql =
         """
         SELECT q.job_id FROM scheduler_job_queue q

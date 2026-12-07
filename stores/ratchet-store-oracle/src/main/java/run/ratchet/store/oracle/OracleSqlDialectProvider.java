@@ -75,7 +75,8 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         (String)
             NativeQueries.create(
                     em,
-                    "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
+                    "SELECT value FROM nls_database_parameters WHERE parameter ="
+                        + " 'NLS_CHARACTERSET'")
                 .getSingleResult();
     if (!"AL32UTF8".equals(charset)) {
       throw new SchemaMigrationException(
@@ -137,7 +138,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         new SqlJobLifecycleOperations(
             new OracleJobStatusTransitions(ctx),
             new OracleJobTerminalOperations(ctx, reservations, batches),
-            new OracleJobRecurringAndResetOperations(ctx, reservations),
+            OracleCancelJobsByTag.create(ctx, reservations),
             query);
     var nodeLocks = OracleNodeLockOperations.create(ctx);
     var archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
