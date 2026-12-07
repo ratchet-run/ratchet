@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -32,13 +31,14 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ArchiveParameterBinder;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlArchiveInsert;
+import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
-import run.ratchet.store.util.ArchiveParameterBinder;
-import run.ratchet.store.util.ArchiveQuerySupport;
-import run.ratchet.store.util.ArchiveRowMapper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
@@ -55,7 +55,16 @@ final class MysqlArchiveOperations implements ArchiveStore {
               ArchiveParameterBinder.ARCHIVE_COLUMNS,
               ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
+  private static final String FIND_ARCHIVED_JOB_SQL =
+      """
+      SELECT %s FROM scheduler_job_archive
+      WHERE original_job_id = ? ORDER BY archived_at DESC
+      LIMIT 1
+      """
+          .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
+
   private final MysqlStoreContext ctx;
+  private final SqlArchiveReadOperations archiveReads;
   private final MysqlBusinessKeyReservations reservations;
   private final MysqlJobRowMapper mapper;
   private final MysqlTagOperations tags;
@@ -67,6 +76,8 @@ final class MysqlArchiveOperations implements ArchiveStore {
       MysqlTagOperations tags,
       SqlJobCrudOperations jobs) {
     this.ctx = ctx;
+    this.archiveReads =
+        new SqlArchiveReadOperations(ctx, SqlDialectCodec.MYSQL, FIND_ARCHIVED_JOB_SQL, "LIMIT ?");
     this.reservations = new MysqlBusinessKeyReservations(ctx);
     this.mapper = mapper;
     this.tags = tags;
@@ -95,9 +106,8 @@ final class MysqlArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.MYSQL::uuid);
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.MYSQL::uuid);
       return archive;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive job", e);
@@ -137,20 +147,15 @@ final class MysqlArchiveOperations implements ArchiveStore {
               ",",
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
-      Query query =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              INSERT INTO scheduler_job_archive (%s)
-              VALUES %s
-              """
-                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
-      int parameter = 1;
-      for (ArchivedJobEntity archive : archives) {
-        parameter =
-            ArchiveParameterBinder.bind(query, archive, parameter, SqlDialectCodec.MYSQL::uuid);
-      }
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(),
+          """
+          INSERT INTO scheduler_job_archive (%s)
+          VALUES %s
+          """
+              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          archives,
+          SqlDialectCodec.MYSQL::uuid);
       return ArchiveHelper.requireAllDeleted(ids, jobs.deleteTerminalJobsByIds(ids));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive and delete jobs batch", e);
@@ -189,6 +194,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
   @SuppressWarnings("unchecked")
   public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
       String sql =
           """
@@ -203,14 +209,14 @@ final class MysqlArchiveOperations implements ArchiveStore {
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
-                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at < ?
+                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at %s ?
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(MysqlJobRowMapper.HYDRATION_SELECT);
+              .formatted(MysqlJobRowMapper.HYDRATION_SELECT, bound.operator());
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, Timestamp.from(olderThan))
+              .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
       List<JobEntity> jobs = new ArrayList<>(rows.size());
@@ -229,6 +235,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
   @Override
   public long countJobsForArchiving(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
       String sql =
           """
@@ -236,17 +243,18 @@ final class MysqlArchiveOperations implements ArchiveStore {
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = 0 AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-          """;
+          """
+              .formatted(bound.operator());
       Object result =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, Timestamp.from(olderThan))
+              .setParameter(1, Timestamp.from(bound.floor()))
               .getSingleResult();
       return ((Number) result).longValue();
     } catch (RuntimeException e) {
@@ -255,56 +263,24 @@ final class MysqlArchiveOperations implements ArchiveStore {
   }
 
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public Optional<ArchivedJobEntity> findArchivedJob(UUID originalJobId) {
-    Objects.requireNonNull(originalJobId, "originalJobId");
-    try {
-      String sql =
-          """
-          SELECT %s FROM scheduler_job_archive
-          WHERE original_job_id = ? ORDER BY archived_at DESC
-          LIMIT 1
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = NativeQueries.create(ctx.em(), sql);
-      query.setParameter(1, UuidByteArrayConverter.toBytes(originalJobId));
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream()
-          .findFirst()
-          .map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived job", e);
-    }
+    return archiveReads.findArchivedJob(originalJobId);
   }
 
-  // SQL template is assembled from a compile-time-constant column list and AND-clauses defined in
-  // this package; runtime values are bound as JDBC parameters via setParameter.
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public List<ArchivedJobEntity> findArchivedJobs(
       String targetClass, String businessKey, Instant from, Instant to, int limit) {
-    try {
-      var searchQuery =
-          ArchiveQuerySupport.buildFindArchivedJobsQuery(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS, targetClass, businessKey, from, to, limit);
-      Query query = NativeQueries.create(ctx.em(), searchQuery.sql());
-      ArchiveQuerySupport.bindParameters(query, searchQuery);
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream().map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull)).toList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived jobs", e);
-    }
+    return archiveReads.findArchivedJobs(targetClass, businessKey, from, to, limit);
   }
 
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
-      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
+      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at " + bound.operator() + " ?";
       return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, Timestamp.from(olderThan))
+          .setParameter(1, Timestamp.from(bound.floor()))
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);

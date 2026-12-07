@@ -20,7 +20,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -30,13 +29,14 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ArchiveParameterBinder;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlArchiveInsert;
+import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
-import run.ratchet.store.util.ArchiveParameterBinder;
-import run.ratchet.store.util.ArchiveQuerySupport;
-import run.ratchet.store.util.ArchiveRowMapper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
@@ -52,7 +52,16 @@ final class OracleArchiveOperations implements ArchiveStore {
               ArchiveParameterBinder.ARCHIVE_COLUMNS,
               ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
+  private static final String FIND_ARCHIVED_JOB_SQL =
+      """
+      SELECT %s FROM scheduler_job_archive
+      WHERE original_job_id = ? ORDER BY archived_at DESC
+      FETCH FIRST 1 ROWS ONLY
+      """
+          .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
+
   private final OracleStoreContext ctx;
+  private final SqlArchiveReadOperations archiveReads;
   private final OracleBusinessKeyReservations reservations;
   private final OracleJobRowMapper mapper;
   private final OracleTagOperations tags;
@@ -64,6 +73,9 @@ final class OracleArchiveOperations implements ArchiveStore {
       OracleTagOperations tags,
       SqlJobCrudOperations jobs) {
     this.ctx = ctx;
+    this.archiveReads =
+        new SqlArchiveReadOperations(
+            ctx, SqlDialectCodec.ORACLE, FIND_ARCHIVED_JOB_SQL, "FETCH FIRST ? ROWS ONLY");
     this.reservations = new OracleBusinessKeyReservations(ctx);
     this.mapper = mapper;
     this.tags = tags;
@@ -92,9 +104,8 @@ final class OracleArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.ORACLE::uuid);
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.ORACLE::uuid);
       return archive;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive job", e);
@@ -133,20 +144,15 @@ final class OracleArchiveOperations implements ArchiveStore {
               ",",
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
-      Query query =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              INSERT INTO scheduler_job_archive (%s)
-              VALUES %s
-              """
-                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
-      int parameter = 1;
-      for (ArchivedJobEntity archive : archives) {
-        parameter =
-            ArchiveParameterBinder.bind(query, archive, parameter, SqlDialectCodec.ORACLE::uuid);
-      }
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(),
+          """
+          INSERT INTO scheduler_job_archive (%s)
+          VALUES %s
+          """
+              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          archives,
+          SqlDialectCodec.ORACLE::uuid);
       return ArchiveHelper.requireAllDeleted(ids, jobs.deleteTerminalJobsByIds(ids));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive and delete jobs batch", e);
@@ -175,6 +181,7 @@ final class OracleArchiveOperations implements ArchiveStore {
   @SuppressWarnings("unchecked")
   public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
       String sql =
           """
@@ -189,14 +196,14 @@ final class OracleArchiveOperations implements ArchiveStore {
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
-                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at < ?
+                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at %s ?
           ORDER BY c.terminated_at ASC
           FETCH FIRST ? ROWS ONLY
           """
-              .formatted(OracleJobRowMapper.HYDRATION_SELECT);
+              .formatted(OracleJobRowMapper.HYDRATION_SELECT, bound.operator());
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
+              .setParameter(1, bound.timestamp())
               .setParameter(2, limit)
               .getResultList();
       List<JobEntity> jobs = new ArrayList<>(rows.size());
@@ -215,6 +222,7 @@ final class OracleArchiveOperations implements ArchiveStore {
   @Override
   public long countJobsForArchiving(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
       String sql =
           """
@@ -222,18 +230,17 @@ final class OracleArchiveOperations implements ArchiveStore {
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = FALSE AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-          """;
+          """
+              .formatted(bound.operator());
       Object result =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
-              .getSingleResult();
+          NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).getSingleResult();
       return ((Number) result).longValue();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs for archiving", e);
@@ -241,69 +248,23 @@ final class OracleArchiveOperations implements ArchiveStore {
   }
 
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public Optional<ArchivedJobEntity> findArchivedJob(UUID originalJobId) {
-    Objects.requireNonNull(originalJobId, "originalJobId");
-    try {
-      String sql =
-          """
-          SELECT %s FROM scheduler_job_archive
-          WHERE original_job_id = ? ORDER BY archived_at DESC
-          FETCH FIRST 1 ROWS ONLY
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS);
-      Query query = NativeQueries.create(ctx.em(), sql);
-      query.setParameter(1, UuidRawConverter.toBytes(originalJobId));
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream()
-          .findFirst()
-          .map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived job", e);
-    }
+    return archiveReads.findArchivedJob(originalJobId);
   }
 
-  // SQL template is assembled from a compile-time-constant column list and AND-clauses defined in
-  // this package; runtime values are bound as JDBC parameters via setParameter.
   @Override
-  @SuppressWarnings("SqlSourceToSinkFlow")
   public List<ArchivedJobEntity> findArchivedJobs(
       String targetClass, String businessKey, Instant from, Instant to, int limit) {
-    try {
-      // archived_at >= ? is an inclusive-lower bound; floor the cutoff to the TIMESTAMP(6) column
-      // precision so Oracle's nanosecond bind matches a stored (floored) value at the boundary.
-      // The shared builder is store-agnostic, so floor here rather than in store-core. The `to`
-      // bound uses <= and is correct unfloored.
-      var searchQuery =
-          ArchiveQuerySupport.buildFindArchivedJobsQuery(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS,
-              targetClass,
-              businessKey,
-              OracleTimestamps.floorMicros(from),
-              to,
-              limit);
-      // The shared builder emits MySQL/PostgreSQL "LIMIT ?"; Oracle uses the row-limiting clause.
-      // The limit bind stays the trailing parameter, so bindParameters' ordering is unaffected.
-      String sql = searchQuery.sql().replace("LIMIT ?", "FETCH FIRST ? ROWS ONLY");
-      Query query = NativeQueries.create(ctx.em(), sql);
-      ArchiveQuerySupport.bindParameters(query, searchQuery);
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      return rows.stream().map(row -> ArchiveRowMapper.map(row, RowValues::instantOrNull)).toList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find archived jobs", e);
-    }
+    return archiveReads.findArchivedJobs(targetClass, businessKey, from, to, limit);
   }
 
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
-      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
-      return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, OracleTimestamps.microTimestamp(olderThan))
-          .executeUpdate();
+      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at " + bound.operator() + " ?";
+      return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);
     }

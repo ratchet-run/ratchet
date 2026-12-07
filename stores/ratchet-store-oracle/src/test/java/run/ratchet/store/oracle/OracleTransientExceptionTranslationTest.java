@@ -47,6 +47,8 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class OracleTransientExceptionTranslationTest {
 
@@ -392,7 +394,7 @@ class OracleTransientExceptionTranslationTest {
     OracleStoreContext ctx = throwingContext("getResultList");
     OracleJobRowMapper mapper = new OracleJobRowMapper();
     OracleTagOperations tags = new OracleTagOperations(ctx);
-    OracleJobReadOperations reads = new OracleJobReadOperations(ctx, mapper, tags);
+    SqlJobReadOperations reads = OracleSqlDialectProvider.reads(ctx, mapper, tags);
     SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     OracleArchiveOperations archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
     JobEntity job = new JobEntity();
@@ -442,8 +444,8 @@ class OracleTransientExceptionTranslationTest {
   void findByIdTranslatesTransientReadFailure() {
     OracleStoreContext ctx = throwingContext("getResultList");
     OracleTagOperations tags = new OracleTagOperations(ctx);
-    OracleJobReadOperations reads =
-        new OracleJobReadOperations(ctx, new OracleJobRowMapper(), tags);
+    SqlJobReadOperations reads =
+        OracleSqlDialectProvider.reads(ctx, new OracleJobRowMapper(), tags);
 
     assertThrows(RatchetTransientStoreException.class, () -> reads.findById(JOB_ID));
   }
@@ -474,7 +476,7 @@ class OracleTransientExceptionTranslationTest {
 
   @Test
   void tryLockTranslatesTransientWriteFailure() {
-    OracleNodeLockOperations locks = new OracleNodeLockOperations(throwingContext("executeUpdate"));
+    SqlNodeLockOperations locks = OracleNodeLockOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,
@@ -483,7 +485,7 @@ class OracleTransientExceptionTranslationTest {
 
   @Test
   void deliverSignalTranslatesTransientWriteFailure() {
-    OracleSignalOperations signals = new OracleSignalOperations(throwingContext("executeUpdate"));
+    var signals = OracleSignalOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

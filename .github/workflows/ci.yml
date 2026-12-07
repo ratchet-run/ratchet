@@ -48,7 +48,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
-          java-version: '21'
+          java-version: |
+            17
+            21
           distribution: 'temurin'
       - uses: actions/cache/restore@v6
         id: m2
@@ -69,10 +71,16 @@ jobs:
       - name: Resolve full reactor dependencies and plugins without tests
         if: steps.m2.outputs.cache-hit != 'true'
         run: mvn -B -ntp install -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=ZZZ_NoMatch -Dfailsafe.failIfNoSpecifiedTests=false -Dspotbugs.skip=true
+      - name: Warm the OWASP effective POM goal
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: bash infra/ci/owasp-effective-pom.sh
+      - name: Warm Quarkus JVM dependency models
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_quarkus_jvm.py
       - name: Warm managed server adapters and test plugins
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_jakarta_profiles.py
-      - name: Warm Spring consumer BOMs and runtime test plugin
+      - name: Warm Spring consumer BOMs, runtime test plugin and formatter
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_spring_models.py
       - name: Warm Micronaut consumer BOMs
@@ -100,7 +108,7 @@ jobs:
         run: bash infra/ci/check-dependency-licenses.sh
       - name: Keep Ratchet artifacts out of the saved cache
         if: steps.m2.outputs.cache-hit != 'true'
-        run: rm -rf "$HOME/.m2/repository/run/ratchet"
+        run: python3 infra/ci/compatibility_baseline.py prune
       - uses: actions/cache/save@v6
         if: steps.m2.outputs.cache-hit != 'true'
         with:
@@ -158,6 +166,8 @@ jobs:
       has_integration: ${{ steps.select.outputs.has_integration }}
       quarkus_jvm: ${{ steps.select.outputs.quarkus_jvm }}
       has_quarkus_jvm: ${{ steps.select.outputs.has_quarkus_jvm }}
+      quarkus_jvm_v4: ${{ steps.select.outputs.quarkus_jvm_v4 }}
+      has_quarkus_jvm_v4: ${{ steps.select.outputs.has_quarkus_jvm_v4 }}
       quarkus_native: ${{ steps.select.outputs.quarkus_native }}
       has_quarkus_native: ${{ steps.select.outputs.has_quarkus_native }}
       spring_consumer: ${{ steps.select.outputs.spring_consumer }}
@@ -182,7 +192,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: cache-key
         env:
-          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          M2_SHARED_KEY: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
         run: echo "key=$M2_SHARED_KEY" >> "$GITHUB_OUTPUT"
       - name: Select affected lanes
         id: select
@@ -210,7 +220,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -248,7 +258,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -317,7 +327,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -343,7 +353,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -444,7 +454,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -560,7 +570,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Select the server distribution cache
         id: dist
@@ -615,7 +625,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
             m2-shared-
             m2-
@@ -662,11 +672,11 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
       - uses: actions/cache/restore@v6
-        id: m2
         with:
           path: ~/.m2/repository
-          key: m2-quarkus-ext-${{ matrix.db }}-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: |
+            m2-shared-
             m2-quarkus-ext-${{ matrix.db }}-
             m2-quarkus-ext-
             m2-
@@ -676,15 +686,6 @@ jobs:
           mvn -B -ntp -Dspotbugs.skip=true
           -pl integrations/ratchet-quarkus/integration-tests -am
           verify -P${{ matrix.profile }}
-      - name: Keep Ratchet artifacts out of the saved cache
-        # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
-        run: rm -rf "$HOME/.m2/repository/run/ratchet"
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
-        with:
-          path: ~/.m2/repository
-          key: ${{ steps.m2.outputs.cache-primary-key }}
       - name: Retain Quarkus test reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -695,10 +696,64 @@ jobs:
             **/target/failsafe-reports/
             **/target/*.log
 
+  # Exercise the Quarkus 4 extension with a real application and store. The focused
+  # tests cover augmentation, scheduling, and transaction wiring without repeating
+  # the Quarkus 3 store TCK matrix.
+  quarkus4-extension-verify:
+    needs: changes
+    if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_jvm_v4 == 'true' }}
+    runs-on: ubuntu-latest
+    name: quarkus4-extension-verify (${{ matrix.db }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.quarkus_jvm_v4) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        id: m2
+        with:
+          path: ~/.m2/repository
+          key: m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}
+          restore-keys: |
+            m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
+            m2-quarkus-ext-v4-
+            m2-quarkus-ext-
+            m2-
+      - name: Build and test the Quarkus 4 extension
+        env:
+          QUARKUS_PROFILES: ${{ matrix.profile }}
+        run: python3 infra/ci/verify_quarkus4_jvm.py "$QUARKUS_PROFILES"
+      - name: Warm Quarkus 4 MySQL dependencies before saving
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        run: python3 infra/ci/warm_quarkus4_mysql.py
+      - name: Keep Ratchet artifacts out of the saved cache
+        # Only the protected PostgreSQL lane publishes this cache.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        run: rm -rf "$HOME/.m2/repository/run/ratchet"
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'postgres' && steps.m2.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
+      - name: Retain Quarkus 4 test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quarkus4-extension-${{ matrix.db }}-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+            **/target/*.log
+
   # Native smoke gates for MongoDB and the DEFAULT SQL (PostgreSQL/Hibernate) flavor. The SQL cell
   # exercises the Hibernate/JPA-native reflection surface (entities, UuidV7EntityListener,
   # InstantAttributeConverter, Agroal) that the Mongo native build never loads, and it is the flavor
-  # most users run.
+  # most users run. Quarkus 4 adds a MongoDB smoke cell on Mandrel/JDK 25.
   quarkus-extension-native:
     needs: changes
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_native == 'true' }}
@@ -713,8 +768,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: graalvm/setup-graalvm@v1
         with:
-          java-version: '21'
-          distribution: 'graalvm'
+          java-version: ${{ matrix.mandrel && '25' || '21' }}
+          distribution: ${{ matrix.mandrel && 'mandrel' || 'graalvm' }}
+          version: ${{ matrix.mandrel }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/cache/restore@v6
         id: m2
@@ -726,11 +782,26 @@ jobs:
             m2-quarkus-ext-
             m2-
       - name: Native smoke test (${{ matrix.db }})
+        env:
+          MANDREL_VERSION: ${{ matrix.mandrel }}
+          QUARKUS_PROFILES: ${{ matrix.profile }}
         run: |
           set -o pipefail
+          options=()
+          if [[ -n "$MANDREL_VERSION" ]]; then
+            native-image --version | grep -F "Mandrel-${MANDREL_VERSION#mandrel-}"
+            # The JVM matrix checks application wiring. Build the native executable and
+            # exercise the Mongo Failsafe suite without repeating the upstream Surefire suites.
+            options+=(-Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+              -Dit.test=RatchetQuarkusMongoNativeIT -Dfailsafe.failIfNoSpecifiedTests=false
+              -Dquarkus.native.container-build=false -Dquarkus.native.enable-reports=true)
+          fi
           mvn -B -ntp -Dspotbugs.skip=true \
             -pl integrations/ratchet-quarkus/integration-tests -am \
-            verify -P${{ matrix.profile }} 2>&1 | tee quarkus-native-build.log
+            verify "-P$QUARKUS_PROFILES" "${options[@]}" 2>&1 | tee quarkus-native-build.log
+      - name: Verify the Quarkus 4 MongoDB native report
+        if: matrix.mandrel
+        run: python3 infra/ci/verify_quarkus4_native_mongo.py
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
@@ -822,7 +893,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -910,6 +981,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: chaos (Java 21, Boot 3.5.16, ${{ matrix.store }})
+    env:
+      CHAOS_BOOT_VERSION: '3.5.16'
     strategy:
       fail-fast: false
       matrix:
@@ -917,6 +990,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
+        id: stage-java
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -924,10 +998,8 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-chaos-repository
-          key: m2-chaos-${{ runner.os }}-${{ matrix.store }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            m2-chaos-${{ runner.os }}-${{ matrix.store }}-
-            m2-chaos-${{ runner.os }}-
+          key: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-${{ hashFiles('**/pom.xml', 'infra/ci/warm-chaos-cache.sh') }}
+          restore-keys: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-
       # Cache versions include the archived path. On a complete chaos miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
@@ -935,7 +1007,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -956,16 +1028,21 @@ jobs:
         run: >-
           mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
           -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository"
-          -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version=3.5.16
+          -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version="$CHAOS_BOOT_VERSION"
           '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false
           -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
           -pl :sql-consumer -am verify
+      - name: Verify the SQL chaos cache offline before saving
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
+        env:
+          CHAOS_STAGE_JAVA_HOME: ${{ steps.stage-java.outputs.path }}
+        run: bash infra/ci/warm-chaos-cache.sh
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
         run: rm -rf "$RUNNER_TEMP/ratchet-chaos-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/ratchet-chaos-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
@@ -1011,7 +1088,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1199,7 +1276,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1270,7 +1347,7 @@ jobs:
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-staged-repository
-          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ matrix.lane == 'mn5' && format('{0}-', hashFiles('infra/ci/warm-micronaut5-mysql.sh')) || '' }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
+          key: m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ format('{0}-', hashFiles(matrix.lane == 'mn5' && 'infra/ci/warm-micronaut5-mysql.sh' || 'infra/ci/warm-micronaut-mysql.sh')) }}${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
@@ -1305,7 +1382,12 @@ jobs:
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-staged-repository" jvm
       # go-offline follows the driver's declared protobuf version. The consumer lifecycle
-      # resolves the one selected by the Micronaut 5 platform's dependency management.
+      # resolves the one selected by the Micronaut platform's dependency management.
+      - name: Warm the managed Micronaut 4 MySQL consumer dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
+        run: >-
+          bash infra/ci/warm-micronaut-mysql.sh mn4
+          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"
       - name: Warm the managed Micronaut 5 MySQL consumer dependencies
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn5'
         run: >-
@@ -1346,16 +1428,17 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      # Cache third-party dependencies only. A fresh repository per cell downloads the whole
-      # tree from Maven Central on every run, and Central now answers that load with HTTP 429.
+      # Both native lanes warm the same third-party dependencies. Keep the existing
+      # MN4 key so both lanes can use the archive already published on main.
       - uses: actions/cache/restore@v6
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
-          key: m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+          key: m2-micronaut-native-v3-${{ runner.os }}-mn4-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
           restore-keys: |
-            m2-micronaut-native-v3-${{ runner.os }}-${{ matrix.lane }}-
-            m2-micronaut-native-v3-${{ runner.os }}-
+            m2-micronaut-native-v3-${{ runner.os }}-mn5-all-stores-${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh', 'infra/ci/warm-micronaut5-mysql.sh') }}
+            m2-micronaut-native-v3-${{ runner.os }}-mn4-
+            m2-micronaut-native-v3-${{ runner.os }}-mn5-
       # Cache versions include the archived path. On a complete native cache miss,
       # restore shared dependencies at the main warmer's path before moving them.
       - uses: actions/cache/restore@v6
@@ -1363,7 +1446,7 @@ jobs:
         id: shared-m2
         with:
           path: ~/.m2/repository
-          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh') }}
           restore-keys: m2-shared-
       - name: Seed the native repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
@@ -1392,25 +1475,24 @@ jobs:
             -Dgoogle-java-format.version=1.35.0 \
             -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee micronaut-native-build.log
       - name: Warm the cache for every store in both Micronaut lanes
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         env:
           CONSUMER_VERSION: ${{ matrix.lane }}
         run: >-
           bash infra/ci/warm-consumer-cache.sh micronaut "$CONSUMER_VERSION"
           "$RUNNER_TEMP/ratchet-micronaut-native-repository" native
-      # Either native lane's cache can serve as the other lane's fallback.
-      # Resolve the versions managed by the MN5 MySQL consumer before saving either one.
+      # Also require the MN5 MySQL protobuf JAR and POM before publishing the shared key.
       - name: Warm managed dependencies for the Micronaut 5 native MySQL consumer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         run: >-
           bash infra/ci/warm-micronaut5-mysql.sh
           -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository"
           -Pnative -Dgoogle-java-format.version=1.35.0
       - name: Keep Ratchet artifacts out of the saved cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         run: rm -rf "$RUNNER_TEMP/ratchet-micronaut-native-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         with:
           path: ${{ runner.temp }}/ratchet-micronaut-native-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
@@ -1476,7 +1558,7 @@ jobs:
   ci-required:
     name: CI required
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

@@ -144,7 +144,7 @@ On Docker Engine 29 or newer, Dev Services may fail to negotiate the Docker API 
 
 ## Prerequisites
 
-- Quarkus 3.20 or later
+- Quarkus 3.20 or later in the 3.x series. Quarkus 4 uses the artifacts below.
 - JDK 21 for JVM mode; a GraalVM or Mandrel distribution for native
 - A SQL database for the Hibernate ORM SQL flavor: PostgreSQL 14+, MySQL 8+, Oracle, or SQL Server.
   On this flavor the JPA provider is Hibernate ORM; EclipseLink is a Jakarta EE feature and does not
@@ -154,6 +154,22 @@ On Docker Engine 29 or newer, Dev Services may fail to negotiate the Docker API 
 For MySQL, swap in `ratchet-store-mysql` and `quarkus-jdbc-mysql`. Oracle and SQL Server work the same
 way with their own store and driver artifacts.
 
+## Quarkus 4
+
+Use the matching Ratchet extension and store at one Ratchet version. The deployment
+artifacts load automatically during Quarkus augmentation.
+
+| Platform | SQL extension | MongoDB extension | JVM |
+| --- | --- | --- | --- |
+| Quarkus 3.20 | `run.ratchet:ratchet-quarkus` | `run.ratchet:ratchet-quarkus-mongodb` | JDK 21 |
+| Quarkus 4.0.1 | `run.ratchet:ratchet-quarkus4` | `run.ratchet:ratchet-quarkus4-mongodb` | JDK 21 |
+
+When migrating an application to Quarkus 4.0.1, update its Quarkus platform BOM
+and Maven plugin together and switch the Ratchet runtime extension to the Quarkus 4
+artifact above. Keep the same artifact ID for the SQL or MongoDB store. The Quarkus
+4 MySQL lane uses MySQL 8.4. The qualified Quarkus 4 native toolchain is
+Mandrel 25.0.4.1.
+
 ## Netty dependency alignment
 
 Quarkus 3.20.6.2 manages Netty 4.1.130.Final. Ratchet 0.6.0 was tested on this platform with
@@ -162,9 +178,9 @@ Netty 4.1.138.Final, which includes the
 and Brotli4j 1.23.0. Native builds need the matching Brotli4j Java and native libraries
 and Ratchet's conditional SSL compatibility code; a Netty-only override is insufficient.
 
-An application's dependency management takes precedence over library dependencies. Import
-`ratchet-quarkus-parent` before the Quarkus platform BOM, using the same version as your Ratchet
-extension. Each Ratchet release sets its own dependency versions.
+An application's dependency management takes precedence over library dependencies. For Quarkus 3,
+import `ratchet-quarkus-parent` before the Quarkus platform BOM, using the same version as your
+Ratchet extension. Each Ratchet release sets its own dependency versions.
 
 ```xml
 <dependencyManagement>
@@ -286,10 +302,10 @@ quarkus.mongodb.database=ratchet
 
 ### Align the MongoDB driver family
 
-For the current development version, Ratchet's MongoDB compatibility baseline requires
-driver **5.11.1**. Quarkus 3.20.6.2 manages the older 5.3.1 driver, which is outside this
-qualification. Import MongoDB's driver BOM **before** the Quarkus platform BOM in the
-application's existing dependency management:
+Ratchet's MongoDB compatibility baseline uses driver **5.11.1** on both Quarkus
+generations. Import MongoDB's driver BOM **before** the Quarkus platform BOM in
+the application's dependency management. This example uses the Quarkus 3.20.6.2
+platform BOM. For the Quarkus 4 extension, use its 4.0.1 platform BOM.
 
 ```xml
 <dependencyManagement>
@@ -313,8 +329,8 @@ application's existing dependency management:
 ```
 
 The MongoDB BOM manages the aligned `bson`, `bson-record-codec`, `mongodb-crypt`, and
-`mongodb-driver-*` modules without adding dependencies. BOM import order matters: importing the
-Quarkus BOM first leaves its 5.3.1 management in effect. Check the application graph after the
+`mongodb-driver-*` modules without adding dependencies. Import order determines which driver
+versions Maven selects. Check the application graph after the
 change:
 
 ```bash

@@ -139,6 +139,12 @@ public abstract class AbstractJobPropertyStoreContract implements JobStoreContra
     Map<String, String> scoped = propertyStore().getPropertiesByPrefix(job.getId(), "pct%");
 
     assertEquals(Map.of("pct%key.x", "match"), scoped);
+
+    propertyStore().putProperty(job.getId(), "step[1].name", "first step");
+    propertyStore().putProperty(job.getId(), "step1.name", "other step");
+    assertEquals(
+        Map.of("step[1].name", "first step"),
+        propertyStore().getPropertiesByPrefix(job.getId(), "step[1]"));
   }
 
   @Test

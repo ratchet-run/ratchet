@@ -22,24 +22,20 @@ import static run.ratchet.store.util.LockValidation.requirePositiveDuration;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
-import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
-final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
-
-  private static final int MAX_INACTIVE_NODES = 1000;
-
+final class OracleNodeLockOperations implements SqlNodeLockOperations.Dialect {
   private final OracleStoreContext ctx;
 
-  OracleNodeLockOperations(OracleStoreContext ctx) {
+  private OracleNodeLockOperations(OracleStoreContext ctx) {
     this.ctx = ctx;
+  }
+
+  static SqlNodeLockOperations create(OracleStoreContext ctx) {
+    return new SqlNodeLockOperations(ctx, new OracleNodeLockOperations(ctx));
   }
 
   @Override
@@ -101,22 +97,6 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
-  public void unlock(String name, String nodeId) {
-    try {
-      requireLockName(name);
-      Objects.requireNonNull(nodeId, "nodeId");
-      // language=Oracle
-      String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, name)
-          .setParameter(2, nodeId)
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("unlock", e);
-    }
-  }
-
-  @Override
   public boolean renewLock(String name, Duration extension, String nodeId) {
     try {
       requireLockName(name);
@@ -165,128 +145,60 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
-  public Optional<NodeEntity> findNodeById(String nodeId) {
-    try {
-      return Optional.ofNullable(ctx.em().find(NodeEntity.class, nodeId));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find node by id", e);
-    }
+  public String inactiveNodesSql(String operator) {
+    return "SELECT * FROM scheduler_node WHERE heartbeat_ts "
+        + operator
+        + " ? FETCH FIRST ? ROWS ONLY";
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public List<NodeEntity> findInactiveNodesSince(Instant cutoff) {
-    try {
-      // language=Oracle
-      String sql = "SELECT * FROM scheduler_node WHERE heartbeat_ts < ? FETCH FIRST ? ROWS ONLY";
-      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
-          .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
-          .setParameter(2, MAX_INACTIVE_NODES)
-          .getResultList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find inactive nodes", e);
-    }
+  public String allNodesSql() {
+    return SqlNodeLockOperations.OFFSET_NODES_SQL;
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public List<NodeEntity> findAllNodes(int limit) {
-    if (limit <= 0) {
-      return List.of();
-    }
+  public Timestamp inactivityTimestamp(ExclusiveMicrosecondCutoff cutoff) {
+    return cutoff.timestamp();
+  }
+
+  @Override
+  public boolean lockInactiveNode(String nodeId, Instant cutoff) {
     try {
-      // language=Oracle
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
+      // First lock the key; evaluate the heartbeat in a fresh read after any lock wait.
+      if (NativeQueries.create(
+              ctx.em(), "SELECT 1 FROM scheduler_node WHERE node_id = ? FOR UPDATE")
+          .setParameter(1, nodeId)
+          .getResultList()
+          .isEmpty()) {
+        return false;
+      }
       String sql =
-          "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC"
-              + " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
-          .setParameter(1, limit)
-          .getResultList();
+          "SELECT 1 FROM scheduler_node WHERE node_id = ?"
+              + " AND heartbeat_ts "
+              + bound.operator()
+              + " ?";
+      return !NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, nodeId)
+          .setParameter(2, bound.timestamp())
+          .getResultList()
+          .isEmpty();
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find all nodes", e);
+      throw ctx.translateTransientStoreException("lock inactive node", e);
     }
   }
 
   @Override
-  public int deleteInactiveNodesSince(Instant cutoff) {
-    try {
-      // language=Oracle
-      String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts < ?";
-      return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, OracleTimestamps.microTimestamp(cutoff))
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete inactive nodes", e);
-    }
-  }
-
-  @Override
-  public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
-    if (nodeIds.isEmpty()) {
-      return 0;
-    }
-    try {
-      var remaining = new LinkedHashSet<>(nodeIds);
-      String placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
-      // A plain read sees a hold that another transaction has locked, without waiting for it.
-      // language=Oracle
-      String heldSql =
-          """
-          SELECT DISTINCT held_by_node FROM scheduler_business_key_reservation
-          WHERE held_until IS NOT NULL AND held_by_node IN (
-          """
-              + placeholders
-              + ")";
-      var heldQuery = NativeQueries.create(ctx.em(), heldSql);
-      int parameter = 1;
-      for (String nodeId : remaining) {
-        heldQuery.setParameter(parameter++, nodeId);
-      }
-      for (Object heldByNode : heldQuery.getResultList()) {
-        remaining.remove(String.valueOf(heldByNode));
-      }
-      if (remaining.isEmpty()) {
-        return 0;
-      }
-      placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
-      // language=Oracle
-      String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
-      var query = NativeQueries.create(ctx.em(), sql);
-      parameter = 1;
-      for (String nodeId : remaining) {
-        query.setParameter(parameter++, nodeId);
-      }
-      return query.executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete inactive nodes by id", e);
-    }
-  }
-
-  @Override
-  public Instant getDatabaseTime() {
-    try {
-      // Epoch millis from the UTC wall clock. EXTRACT over the interval since the epoch keeps the
-      // computation session-time-zone independent (no UNIX_TIMESTAMP equivalent on Oracle).
-      // language=Oracle
-      String sql =
-          """
-          SELECT ROUND(
-                   (EXTRACT(DAY FROM d) * 86400
-                    + EXTRACT(HOUR FROM d) * 3600
-                    + EXTRACT(MINUTE FROM d) * 60
-                    + EXTRACT(SECOND FROM d)) * 1000)
-          FROM (SELECT CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
-                       - TIMESTAMP '1970-01-01 00:00:00' AS d FROM dual)
-          """;
-      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
-      if (epochMillis instanceof Number n) {
-        return Instant.ofEpochMilli(n.longValue());
-      }
-      throw new IllegalStateException(
-          "Unexpected database epoch millis result type: "
-              + (epochMillis == null ? "null" : epochMillis.getClass().getName()));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("get database time", e);
-    }
+  public String databaseTimeSql() {
+    // EXTRACT over the UTC interval since the epoch keeps this session-time-zone independent.
+    return """
+    SELECT ROUND(
+             (EXTRACT(DAY FROM d) * 86400
+              + EXTRACT(HOUR FROM d) * 3600
+              + EXTRACT(MINUTE FROM d) * 60
+              + EXTRACT(SECOND FROM d)) * 1000)
+    FROM (SELECT CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
+                 - TIMESTAMP '1970-01-01 00:00:00' AS d FROM dual)
+    """;
   }
 }

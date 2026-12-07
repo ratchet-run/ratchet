@@ -403,12 +403,12 @@ public class DefaultJobExecutorService implements JobExecutorService {
   }
 
   public void startGuardedOutcomeRecovery() {
-    attemptWrites().startGuardedRecovery();
+    attemptWrites().startGuardedRecovery(this);
   }
 
   public void stopGuardedOutcomeRecovery() {
     AttemptWrites current = writes;
-    if (current != null) current.stopGuardedRecovery();
+    if (current != null) current.stopGuardedRecovery(this);
   }
 
   public void recoverGuardedOutcome() {

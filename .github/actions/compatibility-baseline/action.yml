@@ -3,31 +3,27 @@ description: Verify the previous release JARs used by the isolated compatibility
 runs:
   using: composite
   steps:
-    - name: Select the artifacts listed in the digest manifest
+    - name: Verify any compatibility JARs from the shared Maven cache
       id: files
       shell: bash
-      run: |
-        {
-          echo 'jars<<EOF'
-          awk '{ print "~/.m2/repository/" $2 }' testing/ratchet-version-compatibility/published.sha256
-          echo EOF
-        } >> "$GITHUB_OUTPUT"
+      run: python3 infra/ci/compatibility_baseline.py prepare
     - uses: actions/cache/restore@v6
+      if: steps.files.outputs.complete != 'true'
       id: baseline
       with:
         path: ${{ steps.files.outputs.jars }}
         key: compatibility-baseline-${{ hashFiles('testing/ratchet-version-compatibility/published.sha256') }}
     - name: Resolve the released JARs on a cache miss
-      if: steps.baseline.outputs.cache-hit != 'true'
-      shell: bash
-      run: mvn -B -ntp -U -pl :ratchet-version-compatibility dependency:copy@stage-published-compatibility-baseline
-    - name: Check released JAR digests before tests or cache save
+      if: steps.files.outputs.complete != 'true' && steps.baseline.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        cd "$HOME/.m2/repository"
-        sha256sum --check "$GITHUB_WORKSPACE/testing/ratchet-version-compatibility/published.sha256"
+        python3 infra/ci/compatibility_baseline.py check
+        mvn -B -ntp -U -pl :ratchet-version-compatibility dependency:copy@stage-published-compatibility-baseline
+    - name: Check released JAR digests before tests or cache save
+      shell: bash
+      run: python3 infra/ci/compatibility_baseline.py verify
     - uses: actions/cache/save@v6
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'unit-tests' && steps.baseline.outputs.cache-hit != 'true'
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'unit-tests' && steps.files.outputs.complete != 'true' && steps.baseline.outputs.cache-hit != 'true'
       with:
         path: ${{ steps.files.outputs.jars }}
         key: ${{ steps.baseline.outputs.cache-primary-key }}
