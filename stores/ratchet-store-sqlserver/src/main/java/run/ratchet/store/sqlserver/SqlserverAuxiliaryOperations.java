@@ -504,35 +504,8 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<String> findResourcesWithWaiters(@Nullable String after, int limit) {
-    // language=SQL Server
-    String sql =
-        """
-        SELECT DISTINCT resource_name FROM scheduler_resource_waiter
-        ORDER BY resource_name OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
-        """;
-    if (after != null) {
-      // language=SQL Server
-      sql =
-          """
-          SELECT DISTINCT resource_name FROM scheduler_resource_waiter
-          WHERE resource_name > ?
-          ORDER BY resource_name OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
-          """;
-    }
-    try {
-      Query query = NativeQueries.create(ctx.em(), sql);
-      if (after != null) {
-        query.setParameter(1, after);
-        query.setParameter(2, limit);
-      } else {
-        query.setParameter(1, limit);
-      }
-      return query.getResultList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find resources with waiters", e);
-    }
+    return permitOperations.findResourcesWithWaiters(after, limit);
   }
 
   @Override
@@ -543,58 +516,12 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public int deleteStaleWaiters(int limit) {
-    // language=SQL Server
-    String sql =
-        """
-        SELECT w.job_id, w.lease_until FROM scheduler_resource_waiter w
-        LEFT JOIN scheduler_job_queue q ON q.job_id = w.job_id
-        WHERE q.job_id IS NULL OR q.status NOT IN ('PENDING', 'RUNNING', 'PAUSED')
-        ORDER BY w.job_id OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
-        """;
-    try {
-      List<?> ids = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
-      int deleted = 0;
-      // Fenced on the lease read above: a park that renewed the row after the read keeps it.
-      for (Object value : ids) {
-        Object[] row = (Object[]) value;
-        deleted += deleteStaleWaiter(row[0], row[1]);
-      }
-      return deleted;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete stale resource waiters", e);
-    }
-  }
-
-  private int deleteStaleWaiter(Object jobId, Object leaseUntil) {
-    // language=SQL Server
-    String sql =
-        """
-        DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND lease_until = ?
-        """;
-    return NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, jobId)
-        .setParameter(2, leaseUntil)
-        .executeUpdate();
+    return permitOperations.deleteStaleWaiters(limit);
   }
 
   @Override
   public void releasePermit(String resource, UUID jobId, long claimSeq) {
-    try {
-      // language=SQL Server
-      String sql =
-          """
-          DELETE FROM scheduler_resource_permit WHERE id = ? AND resource_name = ? AND job_id = ?
-          """;
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(
-              1,
-              UuidByteArrayConverter.toBytes(ResourcePermitEntity.idFor(resource, jobId, claimSeq)))
-          .setParameter(2, resource)
-          .setParameter(3, UuidByteArrayConverter.toBytes(jobId))
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("release resource permit", e);
-    }
+    permitOperations.releasePermit(resource, jobId, claimSeq);
   }
 
   @Override
