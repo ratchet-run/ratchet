@@ -55,6 +55,7 @@ import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.sql.SqlJobCountOperations;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class MysqlTransientExceptionTranslationTest {
 
@@ -484,7 +485,7 @@ class MysqlTransientExceptionTranslationTest {
 
   @Test
   void tryLockTranslatesTransientWriteFailure() {
-    MysqlNodeLockOperations locks = new MysqlNodeLockOperations(throwingContext("executeUpdate"));
+    SqlNodeLockOperations locks = MysqlNodeLockOperations.create(throwingContext("executeUpdate"));
 
     assertThrows(
         RatchetTransientStoreException.class,

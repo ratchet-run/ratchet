@@ -30,13 +30,14 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.NodeEntity;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class OracleNodeLockOperationsTest {
 
   @Test
   void tryLock_returnsFalseFromMutationCountsWithoutOwnerSelect() {
     List<String> sqlStatements = new ArrayList<>();
-    OracleNodeLockOperations locks = newLocks(sqlStatements, 0, 0);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 0, 0);
 
     assertFalse(locks.tryLock("held-lock", Duration.ofMinutes(5), "node-B"));
 
@@ -48,7 +49,7 @@ class OracleNodeLockOperationsTest {
   @Test
   void tryLock_returnsTrueFromSuccessfulMutationWithoutOwnerSelect() {
     List<String> sqlStatements = new ArrayList<>();
-    OracleNodeLockOperations locks = newLocks(sqlStatements, 1);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 1);
 
     assertTrue(locks.tryLock("new-lock", Duration.ofMinutes(5), "node-A"));
 
@@ -61,7 +62,7 @@ class OracleNodeLockOperationsTest {
   void tryLock_preservesSubSecondTtl() {
     List<String> sqlStatements = new ArrayList<>();
     List<Object> parameters = new ArrayList<>();
-    OracleNodeLockOperations locks = newLocksCapturingParams(sqlStatements, parameters, 1);
+    SqlNodeLockOperations locks = newLocksCapturingParams(sqlStatements, parameters, 1);
 
     assertTrue(locks.tryLock("short-lock", Duration.ofMillis(500), "node-A"));
 
@@ -73,7 +74,7 @@ class OracleNodeLockOperationsTest {
   void findInactiveNodesSince_usesNativeSchedulerNodeQuery() {
     List<String> sqlStatements = new ArrayList<>();
     NodeEntity inactive = new NodeEntity();
-    OracleNodeLockOperations locks = newLocksReturningRows(sqlStatements, List.of(inactive));
+    SqlNodeLockOperations locks = newLocksReturningRows(sqlStatements, List.of(inactive));
 
     List<NodeEntity> result = locks.findInactiveNodesSince(Instant.parse("2026-05-09T12:00:00Z"));
 
@@ -86,7 +87,7 @@ class OracleNodeLockOperationsTest {
   @Test
   void deleteInactiveNodesSince_usesNativeSchedulerNodeQuery() {
     List<String> sqlStatements = new ArrayList<>();
-    OracleNodeLockOperations locks = newLocks(sqlStatements, 7);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 7);
 
     int deleted = locks.deleteInactiveNodesSince(Instant.parse("2026-05-09T12:00:00Z"));
 
@@ -97,7 +98,7 @@ class OracleNodeLockOperationsTest {
   @Test
   void renewLock_usesMicrosecondTimestampPrecision() {
     List<String> sqlStatements = new ArrayList<>();
-    OracleNodeLockOperations locks = newLocks(sqlStatements, 1);
+    SqlNodeLockOperations locks = newLocks(sqlStatements, 1);
 
     assertTrue(locks.renewLock("held-lock", Duration.ofSeconds(30), "node-A"));
 
@@ -105,8 +106,7 @@ class OracleNodeLockOperationsTest {
     assertTrue(sqlStatements.get(0).contains("NUMTODSINTERVAL(? / 1000000, 'SECOND')"));
   }
 
-  private static OracleNodeLockOperations newLocks(
-      List<String> sqlStatements, int... updateCounts) {
+  private static SqlNodeLockOperations newLocks(List<String> sqlStatements, int... updateCounts) {
     EntityManager em =
         (EntityManager)
             Proxy.newProxyInstance(
@@ -121,10 +121,10 @@ class OracleNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new OracleNodeLockOperations(new OracleStoreContext(em, noopMetrics()));
+    return OracleNodeLockOperations.create(new OracleStoreContext(em, noopMetrics()));
   }
 
-  private static OracleNodeLockOperations newLocksCapturingParams(
+  private static SqlNodeLockOperations newLocksCapturingParams(
       List<String> sqlStatements, List<Object> parameters, int... updateCounts) {
     EntityManager em =
         (EntityManager)
@@ -140,10 +140,10 @@ class OracleNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new OracleNodeLockOperations(new OracleStoreContext(em, noopMetrics()));
+    return OracleNodeLockOperations.create(new OracleStoreContext(em, noopMetrics()));
   }
 
-  private static OracleNodeLockOperations newLocksReturningRows(
+  private static SqlNodeLockOperations newLocksReturningRows(
       List<String> sqlStatements, List<NodeEntity> rows) {
     EntityManager em =
         (EntityManager)
@@ -158,7 +158,7 @@ class OracleNodeLockOperationsTest {
                   }
                   throw new UnsupportedOperationException(method.getName());
                 });
-    return new OracleNodeLockOperations(new OracleStoreContext(em, noopMetrics()));
+    return OracleNodeLockOperations.create(new OracleStoreContext(em, noopMetrics()));
   }
 
   private static Query queryReturning(int updateCount) {

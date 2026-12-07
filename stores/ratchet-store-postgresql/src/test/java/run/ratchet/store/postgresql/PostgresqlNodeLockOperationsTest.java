@@ -23,13 +23,14 @@ import jakarta.persistence.Query;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
 class PostgresqlNodeLockOperationsTest {
 
   @Test
   void upsertHeartbeatRejectsNullArgumentsBeforeSqlExecution() {
-    PostgresqlNodeLockOperations operations =
-        new PostgresqlNodeLockOperations(new PostgresqlStoreContext(noopEntityManager()));
+    SqlNodeLockOperations operations =
+        PostgresqlNodeLockOperations.create(new PostgresqlStoreContext(noopEntityManager()));
 
     NullPointerException nodeId =
         assertThrows(

@@ -22,28 +22,23 @@ import static run.ratchet.store.util.LockValidation.requirePositiveDuration;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
-import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlNodeLockOperations;
 
-final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
-
-  private static final int MAX_INACTIVE_NODES = 1000;
+final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect {
   // SQL Server allows at most 2,100 parameters, and chunks leave room below that limit.
   private static final int NODE_ID_CHUNK = 1000;
 
   private final SqlserverStoreContext ctx;
 
-  SqlserverNodeLockOperations(SqlserverStoreContext ctx) {
+  private SqlserverNodeLockOperations(SqlserverStoreContext ctx) {
     this.ctx = ctx;
+  }
+
+  static SqlNodeLockOperations create(SqlserverStoreContext ctx) {
+    return new SqlNodeLockOperations(ctx, new SqlserverNodeLockOperations(ctx));
   }
 
   @Override
@@ -84,22 +79,6 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
       return updated > 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("try lock", e);
-    }
-  }
-
-  @Override
-  public void unlock(String name, String nodeId) {
-    requireLockName(name);
-    Objects.requireNonNull(nodeId, "nodeId");
-    try {
-      // language=SQL Server
-      String sql = "DELETE FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, name)
-          .setParameter(2, nodeId)
-          .executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("unlock", e);
     }
   }
 
@@ -161,63 +140,25 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
-  public Optional<NodeEntity> findNodeById(String nodeId) {
-    try {
-      return Optional.ofNullable(ctx.em().find(NodeEntity.class, nodeId));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find node by id", e);
-    }
+  public String inactiveNodesSql(String operator) {
+    return "SELECT * FROM scheduler_node WHERE heartbeat_ts "
+        + operator
+        + " ? ORDER BY (SELECT 1) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public List<NodeEntity> findInactiveNodesSince(Instant cutoff) {
-    try {
-      var bound = new ExclusiveMicrosecondCutoff(cutoff);
-      // language=SQL Server
-      String sql =
-          "SELECT * FROM scheduler_node WHERE heartbeat_ts "
-              + bound.operator()
-              + " ?"
-              + " ORDER BY (SELECT 1) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
-          .setParameter(1, bound.timestamp())
-          .setParameter(2, MAX_INACTIVE_NODES)
-          .getResultList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find inactive nodes", e);
-    }
+  public String allNodesSql() {
+    return SqlNodeLockOperations.OFFSET_NODES_SQL;
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public List<NodeEntity> findAllNodes(int limit) {
-    if (limit <= 0) {
-      return List.of();
-    }
-    try {
-      // language=SQL Server
-      String sql =
-          "SELECT * FROM scheduler_node ORDER BY heartbeat_ts DESC"
-              + " OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
-      return NativeQueries.create(ctx.em(), sql, NodeEntity.class)
-          .setParameter(1, limit)
-          .getResultList();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find all nodes", e);
-    }
+  public Timestamp inactivityTimestamp(ExclusiveMicrosecondCutoff cutoff) {
+    return cutoff.timestamp();
   }
 
   @Override
-  public int deleteInactiveNodesSince(Instant cutoff) {
-    try {
-      var bound = new ExclusiveMicrosecondCutoff(cutoff);
-      // language=SQL Server
-      String sql = "DELETE FROM scheduler_node WHERE heartbeat_ts " + bound.operator() + " ?";
-      return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete inactive nodes", e);
-    }
+  public int nodeIdChunkSize() {
+    return NODE_ID_CHUNK;
   }
 
   @Override
@@ -241,82 +182,7 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
-  public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
-    return deleteInactiveNodesByIds(nodeIds, null);
-  }
-
-  @Override
-  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
-    if (nodeIds.isEmpty()) {
-      return 0;
-    }
-    try {
-      var remaining = new LinkedHashSet<>(nodeIds);
-      var ids = new ArrayList<>(remaining);
-      // A plain read sees a hold that another transaction has locked, without waiting for it.
-      for (int offset = 0; offset < ids.size(); offset += NODE_ID_CHUNK) {
-        var chunk = ids.subList(offset, Math.min(offset + NODE_ID_CHUNK, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        // language=SQL Server
-        String heldSql =
-            """
-            SELECT DISTINCT held_by_node FROM scheduler_business_key_reservation
-            WHERE held_until IS NOT NULL AND held_by_node IN (
-            """
-                + placeholders
-                + ")";
-        var heldQuery = NativeQueries.create(ctx.em(), heldSql);
-        int parameter = 1;
-        for (String nodeId : chunk) {
-          heldQuery.setParameter(parameter++, nodeId);
-        }
-        for (Object heldByNode : heldQuery.getResultList()) {
-          remaining.remove(String.valueOf(heldByNode));
-        }
-      }
-      if (remaining.isEmpty()) {
-        return 0;
-      }
-      ids = new ArrayList<>(remaining);
-      int deleted = 0;
-      for (int offset = 0; offset < ids.size(); offset += NODE_ID_CHUNK) {
-        var chunk = ids.subList(offset, Math.min(offset + NODE_ID_CHUNK, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        // language=SQL Server
-        var bound = new ExclusiveMicrosecondCutoff(cutoff);
-        String sql =
-            "DELETE FROM scheduler_node WHERE node_id IN ("
-                + placeholders
-                + ")"
-                + (cutoff == null ? "" : " AND heartbeat_ts " + bound.operator() + " ?");
-        var query = NativeQueries.create(ctx.em(), sql);
-        int parameter = 1;
-        for (String nodeId : chunk) {
-          query.setParameter(parameter++, nodeId);
-        }
-        if (cutoff != null) query.setParameter(parameter, bound.timestamp());
-        deleted += query.executeUpdate();
-      }
-      return deleted;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("delete inactive nodes by id", e);
-    }
-  }
-
-  @Override
-  public Instant getDatabaseTime() {
-    try {
-      // language=SQL Server
-      String sql = "SELECT DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME())";
-      Object epochMillis = NativeQueries.create(ctx.em(), sql).getSingleResult();
-      if (epochMillis instanceof Number n) {
-        return Instant.ofEpochMilli(n.longValue());
-      }
-      throw new IllegalStateException(
-          "Unexpected database epoch millis result type: "
-              + (epochMillis == null ? "null" : epochMillis.getClass().getName()));
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("get database time", e);
-    }
+  public String databaseTimeSql() {
+    return "SELECT DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME())";
   }
 }
