@@ -20,7 +20,6 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.StatusClassifier;
 

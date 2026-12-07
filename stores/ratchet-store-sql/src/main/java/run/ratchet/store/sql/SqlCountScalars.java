@@ -20,7 +20,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 

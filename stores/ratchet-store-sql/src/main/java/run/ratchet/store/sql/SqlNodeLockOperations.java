@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.api.Nullable;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
 

@@ -5,7 +5,8 @@ The MySQL, PostgreSQL, Oracle and SQL Server stores now depend on `run.ratchet:r
 The shared SQL module now owns the following helpers from `ratchet-store-core`:
 
 - From `run.ratchet.store.util`: `ArchiveParameterBinder`, `ArchiveQuerySupport`, `ArchiveRowMapper`, `IsolationCheck`, `JobClaimSqlSupport`, `SqlEventOutbox`, `SqlIdempotencyKeys`, `SqlJobCompletion`, and `SqlResourcePermitSweep`.
-- From `run.ratchet.store.context`: `AbstractJobRowMapper`.
+- From `run.ratchet.store.context`: `AbstractJobRowMapper` and `AbstractSqlStoreContext`.
+- From `run.ratchet.store.query`: `RecurringSqlQuery`.
 
 The helpers moved to `run.ratchet.store.sql`, which only the four bundled dialect modules can access through JPMS. Applications that used the old classes must remove those dependencies and recompile. Custom store implementations should use the store SPI contracts.
 

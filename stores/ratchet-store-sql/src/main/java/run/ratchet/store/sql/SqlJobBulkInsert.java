@@ -19,7 +19,6 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;

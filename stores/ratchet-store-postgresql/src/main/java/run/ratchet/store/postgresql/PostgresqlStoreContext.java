@@ -18,7 +18,7 @@ package run.ratchet.store.postgresql;
 import jakarta.persistence.EntityManager;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.ConstraintDetector;
-import run.ratchet.store.context.AbstractSqlStoreContext;
+import run.ratchet.store.sql.AbstractSqlStoreContext;
 
 final class PostgresqlStoreContext extends AbstractSqlStoreContext {
 

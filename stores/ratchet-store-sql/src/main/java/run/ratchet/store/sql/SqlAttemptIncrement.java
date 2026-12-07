@@ -19,7 +19,6 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.util.function.BiFunction;
 import run.ratchet.api.Nullable;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.ClaimFence;
 
