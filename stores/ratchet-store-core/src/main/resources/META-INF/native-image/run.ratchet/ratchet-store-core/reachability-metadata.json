@@ -1,6 +1,23 @@
 {
   "reflection": [
     {
+      "type": "jakarta.persistence.EntityManager",
+      "methods": [
+        {
+          "name": "createNativeQuery",
+          "parameterTypes": ["java.lang.String"]
+        },
+        {
+          "name": "createNativeQuery",
+          "parameterTypes": ["java.lang.String", "java.lang.Class"]
+        },
+        {
+          "name": "createQuery",
+          "parameterTypes": ["java.lang.String"]
+        }
+      ]
+    },
+    {
       "condition": {
         "typeReached": "org.hibernate.internal.SessionFactoryImpl"
       },

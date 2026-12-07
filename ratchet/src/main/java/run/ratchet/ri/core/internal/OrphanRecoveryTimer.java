@@ -384,9 +384,9 @@ public class OrphanRecoveryTimer {
 
     if (!staleNodes.isEmpty()) {
       List<String> staleNodeIds = staleNodes.stream().map(NodeEntity::getId).toList();
-      cleanedPermits = resourcePermitService.cleanupOrphanedPermits(staleNodeIds);
-      jobBulkStore.releaseBusinessKeyHolds(staleNodeIds);
-      deletedNodes = nodeStore.deleteInactiveNodesByIds(staleNodeIds);
+      cleanedPermits = resourcePermitService.cleanupOrphanedPermits(staleNodeIds, cutoff);
+      jobBulkStore.releaseBusinessKeyHolds(staleNodeIds, cutoff);
+      deletedNodes = nodeStore.deleteInactiveNodesByIds(staleNodeIds, cutoff);
     }
 
     cleanedPermits += resourcePermitService.cleanupPermitsOfMissingNodes(cutoff);

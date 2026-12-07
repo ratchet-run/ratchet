@@ -28,6 +28,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.StatusClassifier;
@@ -361,17 +362,23 @@ final class SqlserverBusinessKeyReservations {
         "delete_expired_business_key_holds",
         () -> {
           try {
+            var cutoff = new ExclusiveMicrosecondCutoff(now);
+            Timestamp timestamp = Timestamp.from(cutoff.floor());
+            String expiry = "held_until " + cutoff.operator() + " ?";
+            String eligible = "held_until IS NOT NULL AND " + expiry;
             // language=SQL Server
             String selectSql =
                 """
                 SELECT business_key, owner_job_id, held_claim_seq
                 FROM scheduler_business_key_reservation
-                WHERE held_until IS NOT NULL AND held_until < ?
+                WHERE %s
                 ORDER BY held_until, business_key OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
-                """;
+                """
+                    .formatted(eligible);
             String deleteSql =
                 DELETE_HOLD_BY_KEY
-                    + " AND r.owner_job_id = ? AND r.held_claim_seq = ? AND r.held_until < ?";
+                    + " AND r.owner_job_id = ? AND r.held_claim_seq = ? AND r."
+                    + expiry;
             int deleted = 0;
             int skipped = 0;
             // Read the candidates in expiry order, one page at a time. A hold this call did not
@@ -381,15 +388,12 @@ final class SqlserverBusinessKeyReservations {
               int size = limit - deleted;
               List<?> keys =
                   NativeQueries.create(ctx.em(), selectSql)
-                      .setParameter(1, Timestamp.from(now))
+                      .setParameter(1, timestamp)
                       .setParameter(2, skipped)
                       .setParameter(3, size)
                       .getResultList();
               Map<String, Hold> locked =
-                  lockHolds(
-                      keys,
-                      "r.held_until IS NOT NULL AND r.held_until < ?",
-                      List.of(Timestamp.from(now)));
+                  lockHolds(keys, "r.held_until IS NOT NULL AND r." + expiry, List.of(timestamp));
               int pageDeleted = 0;
               for (String key :
                   BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
@@ -399,7 +403,7 @@ final class SqlserverBusinessKeyReservations {
                         .setParameter(
                             2, UuidByteArrayConverter.toBytes(locked.get(key).ownerJobId()))
                         .setParameter(3, locked.get(key).claimSeq())
-                        .setParameter(4, Timestamp.from(now))
+                        .setParameter(4, timestamp)
                         .executeUpdate();
               }
               deleted += pageDeleted;

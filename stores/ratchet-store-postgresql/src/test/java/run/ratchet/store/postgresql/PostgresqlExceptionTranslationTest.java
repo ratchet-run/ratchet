@@ -346,7 +346,7 @@ class PostgresqlExceptionTranslationTest {
             queryThrowingOnExecute());
     var ctx = new PostgresqlStoreContext(em);
     var tags = new PostgresqlTagOperations(ctx);
-    var reads = new PostgresqlJobReadOperations(ctx, tags);
+    var reads = PostgresqlSqlDialectProvider.reads(ctx, tags);
     var deletes =
         new PostgresqlJobDeleteOperations(ctx, new PostgresqlBusinessKeyReservations(ctx));
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
@@ -403,7 +403,7 @@ class PostgresqlExceptionTranslationTest {
   private static PostgresqlArchiveOperations archiveOperations(EntityManager em) {
     var ctx = new PostgresqlStoreContext(em);
     var tags = new PostgresqlTagOperations(ctx);
-    var reads = new PostgresqlJobReadOperations(ctx, tags);
+    var reads = PostgresqlSqlDialectProvider.reads(ctx, tags);
     var deletes =
         new PostgresqlJobDeleteOperations(ctx, new PostgresqlBusinessKeyReservations(ctx));
     return new PostgresqlArchiveOperations(ctx, reads, deletes);
@@ -443,7 +443,7 @@ class PostgresqlExceptionTranslationTest {
   @Test
   void readOperationsTranslateDeadlock() {
     var ctx = new PostgresqlStoreContext(entityManager(queryThrowingOnResults()));
-    var reads = new PostgresqlJobReadOperations(ctx, new PostgresqlTagOperations(ctx));
+    var reads = PostgresqlSqlDialectProvider.reads(ctx, new PostgresqlTagOperations(ctx));
 
     assertThrows(RatchetTransientStoreException.class, () -> reads.findById(JOB_ID));
   }

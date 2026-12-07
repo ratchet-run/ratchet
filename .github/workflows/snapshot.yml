@@ -32,7 +32,7 @@ jobs:
       - name: Publish snapshot to GitHub Packages
         # Each main push starts this deployment and the full CI matrix independently.
         # Maven skips tests for the GitHub Packages snapshot.
-        run: mvn -B -ntp -Dstyle.color=always deploy -P github,sign -DskipTests -Dspotbugs.skip=true
+        run: mvn -B -ntp -Dstyle.color=always deploy -P github,sign,quarkus4-distribution -DskipTests -Dspotbugs.skip=true
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

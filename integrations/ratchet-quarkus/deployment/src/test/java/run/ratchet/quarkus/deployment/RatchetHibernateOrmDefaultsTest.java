@@ -18,7 +18,9 @@ package run.ratchet.quarkus.deployment;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -35,5 +37,39 @@ class RatchetHibernateOrmDefaultsTest {
         config.getOptionalValue("quarkus.hibernate-orm.\"ratchet\".mapping-files", String.class));
     assertTrue(
         config.getOptionalValue("quarkus.hibernate-orm.mapping-files", String.class).isEmpty());
+  }
+
+  @Test
+  void onlyQuarkusFourDefaultsRatchetToNoInitScript() {
+    var builder = new SmallRyeConfigBuilder();
+    new RatchetHibernateOrmDefaults().configBuilder(builder);
+    var config = builder.build();
+
+    var expected =
+        RatchetJpaModelProcessor.SCHEMA_STRATEGY_PROPERTY.equals("schema-management.strategy")
+            ? Optional.of("no-file")
+            : Optional.empty();
+    assertEquals(
+        expected,
+        config.getOptionalValue(
+            "quarkus.hibernate-orm.\"ratchet\".data-management.init-script", String.class));
+    assertTrue(
+        config
+            .getOptionalValue("quarkus.hibernate-orm.data-management.init-script", String.class)
+            .isEmpty());
+  }
+
+  @Test
+  void explicitRatchetInitScriptOverridesTheDefault() {
+    String property = "quarkus.hibernate-orm.\"ratchet\".data-management.init-script";
+    var builder = new SmallRyeConfigBuilder();
+    new RatchetHibernateOrmDefaults().configBuilder(builder);
+    var config =
+        builder
+            .withSources(
+                new PropertiesConfigSource(Map.of(property, "ratchet-seed.sql"), "test", 100))
+            .build();
+
+    assertEquals("ratchet-seed.sql", config.getValue(property, String.class));
   }
 }

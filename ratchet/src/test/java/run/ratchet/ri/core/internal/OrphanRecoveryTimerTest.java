@@ -273,8 +273,10 @@ class OrphanRecoveryTimerTest {
         .verify(jobBulkStore)
         .resetOrphanJobsBefore(cutoff, 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     order.verify(nodeStore).findInactiveNodesSince(cutoff);
-    order.verify(resourcePermitService).cleanupOrphanedPermits(List.of("dead"));
-    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("dead"));
+    order
+        .verify(resourcePermitService)
+        .cleanupOrphanedPermits(List.of("dead"), FIXED_NOW.minusSeconds(60));
+    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("dead"), FIXED_NOW.minusSeconds(60));
     order.verify(jobBulkStore).closeStaleExecutions(cutoff, 500);
   }
 
@@ -666,8 +668,8 @@ class OrphanRecoveryTimerTest {
     verify(jobBulkStore).resetOrphanJobsBefore(cutoff, 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     verify(nodeStore).findInactiveNodesSince(cutoff);
     InOrder order = inOrder(resourcePermitService, nodeStore);
-    order.verify(resourcePermitService).cleanupOrphanedPermits(List.of("node-1"));
-    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("node-1"));
+    order.verify(resourcePermitService).cleanupOrphanedPermits(List.of("node-1"), cutoff);
+    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("node-1"), cutoff);
     order.verify(resourcePermitService).cleanupPermitsOfMissingNodes(cutoff);
   }
 
@@ -841,7 +843,7 @@ class OrphanRecoveryTimerTest {
     verify(jobBulkStore, times(OrphanRecoveryTimer.MAX_ORPHAN_PAGES_PER_SCAN))
         .resetOrphanJobsBefore(FIXED_NOW.minusSeconds(60), 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     // A scan stopped by the page cap still releases dead nodes' holds and sweeps expired ones.
-    verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"));
+    verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"), FIXED_NOW.minusSeconds(60));
     verify(jobBulkStore)
         .deleteExpiredBusinessKeyHolds(FIXED_NOW, OrphanRecoveryTimer.EXPIRED_HOLD_LIMIT);
   }
@@ -868,7 +870,7 @@ class OrphanRecoveryTimerTest {
         .resetOrphanJobsBefore(FIXED_NOW.minusSeconds(60), 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     verify(resourcePermitService).sweepWaiters();
     // A scan stopped by the time budget still releases dead nodes' holds and sweeps expired ones.
-    verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"));
+    verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"), FIXED_NOW.minusSeconds(60));
     verify(jobBulkStore)
         .deleteExpiredBusinessKeyHolds(
             any(Instant.class), eq(OrphanRecoveryTimer.EXPIRED_HOLD_LIMIT));
@@ -1257,16 +1259,18 @@ class OrphanRecoveryTimerTest {
     when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60))).thenReturn(List.of(stale));
     timer.recoverNow();
     InOrder order = inOrder(resourcePermitService, jobBulkStore, nodeStore);
-    order.verify(resourcePermitService).cleanupOrphanedPermits(List.of("dead"));
-    order.verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"));
-    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("dead"));
+    order
+        .verify(resourcePermitService)
+        .cleanupOrphanedPermits(List.of("dead"), FIXED_NOW.minusSeconds(60));
+    order.verify(jobBulkStore).releaseBusinessKeyHolds(List.of("dead"), FIXED_NOW.minusSeconds(60));
+    order.verify(nodeStore).deleteInactiveNodesByIds(List.of("dead"), FIXED_NOW.minusSeconds(60));
   }
 
   @Test
   void recoverOrphans_withoutStaleNodes_releasesNoHolds() {
     // Recovery without stale nodes does not release any node's held keys.
     timer.recoverNow();
-    verify(jobBulkStore, never()).releaseBusinessKeyHolds(any());
+    verify(jobBulkStore, never()).releaseBusinessKeyHolds(any(), any());
   }
 
   @Test

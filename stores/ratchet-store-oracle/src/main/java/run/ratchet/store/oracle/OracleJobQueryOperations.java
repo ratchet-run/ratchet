@@ -15,14 +15,9 @@
  */
 package run.ratchet.store.oracle;
 
-import static run.ratchet.store.spi.JobQueryStore.MAX_SEARCH_FETCH_LIMIT;
-
-import jakarta.persistence.Query;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -33,23 +28,21 @@ import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
-import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
-import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
-import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlJobQueryOperations;
+import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.util.PropertyValueSupport;
-import run.ratchet.store.util.RowValues;
 
 /**
  * Dashboard-oriented search and count queries over the Oracle hot/cold store.
  *
- * <p>Uses the same LEFT JOIN projection as {@link OracleJobReadOperations} so that {@link
+ * <p>Uses the same LEFT JOIN projection as {@link SqlJobReadOperations} so that {@link
  * OracleJobRowMapper#hydrateJobEntity} can reconstruct both live and terminal jobs from a single
  * result set. WHERE clause conditions are built with a parameterized {@link StringBuilder}; no
  * user-supplied values are concatenated into SQL strings.
@@ -61,23 +54,15 @@ import run.ratchet.store.util.RowValues;
  * queue fields). Filters on fields absent from archives exclude the archive branch; see {@link
  * ArchiveSearch#includesArchive(JobFilter)}.
  */
-final class OracleJobQueryOperations implements SqlOperations.Queries {
+final class OracleJobQueryOperations extends SqlJobQueryOperations {
 
   private static final Logger log = Logger.getLogger(OracleJobQueryOperations.class);
 
   /*
    * Keep this builder dialect-local. It mirrors the PostgreSQL builder in shape, but the
    * common-looking clauses sit next to Oracle-specific hydration columns, trace extraction,
-   * byte-array UUID binding, and archive tag hydration rules. Limit future sharing to small pure
-   * helpers with contract tests.
+   * byte-array UUID binding, and archive tag hydration rules. The shared executor consumes its SQL and positional bindings.
    */
-
-  // language=Oracle
-  private static final String HYDRATION_FROM =
-      """
-      FROM scheduler_job c
-      LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
-      """;
 
   /**
    * Archive rows projected to match {@link OracleJobRowMapper#HYDRATION_SELECT} column positions.
@@ -152,44 +137,16 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
 
   private static final int MAX_IN_CLAUSE = 1000;
 
-  // Positional column numbers (1-indexed) in the hydration SELECT for UNION ORDER BY. Each is the
-  // matching row-mapper IDX_* constant plus one; they must track
-  // HYDRATION_SELECT/ARCHIVE_PROJECTION.
-  private static final int POS_JOB_ID = 1;
-  private static final int POS_PRIORITY = 3;
-  private static final int POS_CREATED_AT = 21;
-  private static final int POS_TERMINAL_STATUS = OracleJobRowMapper.HYDRATION_COL_COUNT + 1;
-  private static final int POS_Q_SCHEDULED_TIME = POS_TERMINAL_STATUS + 1;
-  private static final int POS_Q_UPDATED_AT = POS_Q_SCHEDULED_TIME + 1;
-  private static final int POS_ARCHIVED_ROW = POS_Q_UPDATED_AT + 1;
-
-  private final OracleStoreContext ctx;
-  private final OracleJobRowMapper mapper;
-  private final OracleTagOperations tags;
-
   OracleJobQueryOperations(
       OracleStoreContext ctx, OracleJobRowMapper mapper, OracleTagOperations tags) {
-    this.ctx = ctx;
-    this.mapper = mapper;
-    this.tags = tags;
-  }
-
-  private static Object parseSortValue(JobQueryCursor cursor) {
-    return switch (cursor.sortField()) {
-      case CREATED_AT, SCHEDULED_TIME, UPDATED_AT ->
-          Timestamp.from(Instant.parse(cursor.sortValue()));
-      case PRIORITY -> Integer.parseInt(cursor.sortValue());
-      case STATUS -> cursor.sortValue();
-    };
-  }
-
-  private static void appendStringEq(
-      String col, String value, StringBuilder where, List<Object> params) {
-    if (value == null || value.isEmpty()) {
-      return;
-    }
-    and(where, col + " = ?");
-    params.add(value);
+    super(
+        ctx,
+        SqlDialectCodec.ORACLE,
+        ArchiveTags.RETAINED_ROWS_ONLY,
+        PlanningErrors.TRANSLATE,
+        OracleJobRowMapper.HYDRATION_SELECT,
+        mapper::hydrateJobEntity,
+        tags::hydrateTagsBatch);
   }
 
   // ── WHERE clause builder ────────────────────────────────────────────────
@@ -212,85 +169,11 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
     params.add(OracleTimestamps.microTimestamp(value));
   }
 
-  private static String buildOrderBy(JobFilter filter) {
-    if (filter == null) {
-      return " ORDER BY c.created_at DESC, c.job_id ASC";
-    }
-    JobQuerySortField field =
-        filter.sortField() != null ? filter.sortField() : JobQuerySortField.CREATED_AT;
-    String dir = filter.sortAscending() ? "ASC" : "DESC";
-    return " ORDER BY " + sortColumn(field) + " " + dir + ", c.job_id ASC";
-  }
-
-  private static String sortColumn(JobQuerySortField field) {
-    return switch (field) {
-      case CREATED_AT -> "c.created_at";
-      case SCHEDULED_TIME -> "COALESCE(q.scheduled_time, c.execution_start_time, c.created_at)";
-      case UPDATED_AT -> "COALESCE(q.updated_at, c.terminated_at, c.created_at)";
-      case PRIORITY -> "c.priority";
-      case STATUS -> "COALESCE(q.status, c.terminal_status)";
-    };
-  }
-
-  private static String archiveSortColumn(JobQuerySortField field) {
-    return switch (field) {
-      case CREATED_AT -> "a.original_created_at";
-      case SCHEDULED_TIME -> "a.original_scheduled_time";
-      case UPDATED_AT -> "a.archived_at";
-      case PRIORITY -> "a.priority";
-      case STATUS -> "a.final_status";
-    };
-  }
-
-  private static int unionSortColumnPosition(JobFilter filter) {
-    JobQuerySortField field =
-        (filter == null || filter.sortField() == null)
-            ? JobQuerySortField.CREATED_AT
-            : filter.sortField();
-    return switch (field) {
-      case CREATED_AT -> POS_CREATED_AT;
-      case SCHEDULED_TIME -> POS_Q_SCHEDULED_TIME;
-      case UPDATED_AT -> POS_Q_UPDATED_AT;
-      case PRIORITY -> POS_PRIORITY;
-      case STATUS -> POS_TERMINAL_STATUS;
-    };
-  }
-
-  /**
-   * Decides whether the archive UNION should be appended to the live-row query.
-   *
-   * <p>Filters on fields absent from archived rows skip the archive to fail closed, including
-   * authorization scopes; see {@link ArchiveSearch#includesArchive(JobFilter)}.
-   */
-  private static boolean useArchive(JobFilter filter) {
-    return ArchiveSearch.includesArchive(filter);
-  }
-
-  private static void and(StringBuilder where, String condition) {
-    if (where.length() > 0) {
-      where.append(" AND ");
-    }
-    where.append(condition);
-  }
-
-  private static String placeholders(int count) {
-    return "?,".repeat(count - 1) + "?";
-  }
-
-  private static void bindParams(Query q, List<Object> params) {
-    for (int i = 0; i < params.size(); i++) {
-      q.setParameter(i + 1, params.get(i));
-    }
-  }
-
-  @SuppressWarnings("unchecked")
   @Override
-  public List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit) {
-    try {
-      List<Object> params = new ArrayList<>();
-      String where = buildWhere(filter, params);
-      String eligibility =
-          """
+  protected String retrySql(JobFilter filter, int limit, List<Object> params) {
+    String where = buildWhere(filter, params);
+    String eligibility =
+        """
           c.job_type <> 'BATCH_PARENT'
           AND (c.job_type <> 'BATCH_CHILD' OR (EXISTS (
             SELECT 1 FROM scheduler_batch b
@@ -298,108 +181,37 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
             AND EXISTS (SELECT 1 FROM scheduler_job_queue p
               WHERE p.job_id = c.depends_on AND p.status IN ('PENDING','PAUSED'))))
           """;
-      String sql =
-          "SELECT c.job_id "
-              + HYDRATION_FROM
-              + where
-              + (where.isBlank() ? " WHERE " : " AND ")
-              + eligibility
-              + buildOrderBy(filter)
-              + " OFFSET 0 ROWS FETCH NEXT "
-              + Math.min(limit, MAX_IN_CLAUSE)
-              + " ROWS ONLY";
-      Query query = NativeQueries.create(ctx.em(), sql);
-      bindParams(query, params);
-      List<Object> rows = query.getResultList();
-      return rows.stream().map(OracleJobRowMapper::uuidOrNull).toList();
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("find retryable failed jobs", ex);
-    }
+    return "SELECT c.job_id "
+        + HYDRATION_FROM
+        + where
+        + (where.isBlank() ? " WHERE " : " AND ")
+        + eligibility
+        + buildOrderBy(filter)
+        + " OFFSET 0 ROWS FETCH NEXT "
+        + Math.min(limit, MAX_IN_CLAUSE)
+        + " ROWS ONLY";
   }
 
-  @SuppressWarnings("unchecked")
-  public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+  @Override
+  protected int searchOffset(JobFilter filter, int offset) {
     try {
-      boolean archive = useArchive(filter);
-      int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
-      int effectiveOffset = searchOffset(filter, offset);
-
-      List<Object> params = new ArrayList<>();
-      String sql;
-      if (archive) {
-        sql = buildUnionSearchSql(filter, params, safeLimit, effectiveOffset);
-      } else {
-        sql =
-            "SELECT "
-                + OracleJobRowMapper.HYDRATION_SELECT
-                + " "
-                + HYDRATION_FROM
-                + buildWhere(filter, params)
-                + buildOrderBy(filter)
-                + " OFFSET "
-                + effectiveOffset
-                + " ROWS FETCH NEXT "
-                + safeLimit
-                + " ROWS ONLY";
-      }
-
-      Query q = NativeQueries.create(ctx.em(), sql);
-      bindParams(q, params);
-      List<Object[]> rows = q.getResultList();
-      List<JobEntity> result = new ArrayList<>(rows.size());
-      List<JobEntity> jobsToHydrate = new ArrayList<>(rows.size());
-      for (Object[] row : rows) {
-        Object[] hydrationRow =
-            archive ? Arrays.copyOf(row, OracleJobRowMapper.HYDRATION_COL_COUNT) : row;
-        JobEntity job = mapper.hydrateJobEntity(hydrationRow);
-        if (job != null) {
-          if (archive) {
-            // Cursor values must be the same effective values used by the UNION ORDER BY.
-            job.setScheduledTime(RowValues.instantOrNull(row[POS_Q_SCHEDULED_TIME - 1]));
-            job.setUpdatedAt(RowValues.instantOrNull(row[POS_Q_UPDATED_AT - 1]));
-          }
-          // Terminal jobs still in scheduler_job no longer have a queue row.
-          if (!archive || !RowValues.booleanOrFalse(row[POS_ARCHIVED_ROW - 1])) {
-            jobsToHydrate.add(job);
-          }
-          result.add(job);
-        }
-      }
-      tags.hydrateTagsBatch(jobsToHydrate);
-      return result;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("search jobs", e);
+      return matchingCursor(filter) == null ? offset : 0;
+    } catch (IllegalArgumentException ignored) {
+      // The WHERE builder reports undecodable cursors and omits their seek predicate.
+      return offset;
     }
   }
 
-  public long countJobs(JobFilter filter) {
-    try {
-      boolean archive = useArchive(filter);
-      List<Object> params = new ArrayList<>();
-      String sql;
-      if (archive) {
-        sql =
-            "SELECT COUNT(*) FROM ("
-                + "SELECT 1 "
-                + HYDRATION_FROM
-                + buildWhere(filter, params)
-                + " UNION ALL "
-                + "SELECT 1 FROM scheduler_job_archive a"
-                + buildArchiveWhere(filter, params)
-                + ") combined";
-      } else {
-        // language=Oracle
-        sql = "SELECT COUNT(*) " + HYDRATION_FROM + buildWhere(filter, params);
-      }
-      Query q = NativeQueries.create(ctx.em(), sql);
-      bindParams(q, params);
-      return ((Number) q.getSingleResult()).longValue();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("count jobs", e);
+  private static JobQueryCursor matchingCursor(JobFilter filter) {
+    if (filter == null || filter.cursor() == null) {
+      return null;
     }
+    JobQueryCursor cursor = JobQueryCursor.decode(filter.cursor());
+    return cursor.matchesFilterSort(filter) ? cursor : null;
   }
 
-  private String buildWhere(JobFilter filter, List<Object> params) {
+  @Override
+  protected String buildWhere(JobFilter filter, List<Object> params) {
     if (filter == null) {
       return "";
     }
@@ -444,7 +256,8 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
   }
 
   /** Builds a WHERE clause restricted to columns available in {@code scheduler_job_archive}. */
-  private String buildArchiveWhere(JobFilter filter, List<Object> params) {
+  @Override
+  protected String buildArchiveWhere(JobFilter filter, List<Object> params) {
     if (filter == null) {
       return "";
     }
@@ -466,7 +279,19 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
     return where.length() == 0 ? "" : " WHERE " + where;
   }
 
-  private String buildUnionSearchSql(JobFilter filter, List<Object> params, int limit, int offset) {
+  @Override
+  protected String archiveCountSql(String liveWhere, String archiveWhere) {
+    return "SELECT COUNT(*) FROM (SELECT 1 "
+        + HYDRATION_FROM
+        + liveWhere
+        + " UNION ALL SELECT 1 FROM scheduler_job_archive a"
+        + archiveWhere
+        + ") combined";
+  }
+
+  @Override
+  protected String buildUnionSearchSql(
+      JobFilter filter, List<Object> params, int limit, int offset) {
     List<Object> liveParams = new ArrayList<>();
     String liveWhere = buildWhere(filter, liveParams);
     List<Object> archiveParams = new ArrayList<>();
@@ -678,23 +503,6 @@ final class OracleJobQueryOperations implements SqlOperations.Queries {
               + valuePredicate
               + ")");
     }
-  }
-
-  private static int searchOffset(JobFilter filter, int offset) {
-    try {
-      return matchingCursor(filter) == null ? offset : 0;
-    } catch (IllegalArgumentException ignored) {
-      // The WHERE builder reports undecodable cursors and omits their seek predicate.
-      return offset;
-    }
-  }
-
-  private static JobQueryCursor matchingCursor(JobFilter filter) {
-    if (filter == null || filter.cursor() == null) {
-      return null;
-    }
-    JobQueryCursor cursor = JobQueryCursor.decode(filter.cursor());
-    return cursor.matchesFilterSort(filter) ? cursor : null;
   }
 
   private void appendCursorCondition(JobFilter filter, StringBuilder where, List<Object> params) {
