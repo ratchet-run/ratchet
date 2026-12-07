@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlOperations;
 
 final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
@@ -218,7 +219,32 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
+  public boolean lockInactiveNode(String nodeId, Instant cutoff) {
+    try {
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
+      String sql =
+          "SELECT 1 FROM scheduler_node"
+              + " WITH (REPEATABLEREAD, ROWLOCK, FORCESEEK(pk_scheduler_node(node_id)))"
+              + " WHERE node_id = ? AND heartbeat_ts "
+              + bound.operator()
+              + " ?";
+      return !NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, nodeId)
+          .setParameter(2, bound.timestamp())
+          .getResultList()
+          .isEmpty();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("lock inactive node", e);
+    }
+  }
+
+  @Override
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
+    return deleteInactiveNodesByIds(nodeIds, null);
+  }
+
+  @Override
+  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     if (nodeIds.isEmpty()) {
       return 0;
     }
@@ -255,12 +281,18 @@ final class SqlserverNodeLockOperations implements SqlOperations.NodeLocks {
         var chunk = ids.subList(offset, Math.min(offset + NODE_ID_CHUNK, ids.size()));
         String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
         // language=SQL Server
-        String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
+        var bound = new ExclusiveMicrosecondCutoff(cutoff);
+        String sql =
+            "DELETE FROM scheduler_node WHERE node_id IN ("
+                + placeholders
+                + ")"
+                + (cutoff == null ? "" : " AND heartbeat_ts " + bound.operator() + " ?");
         var query = NativeQueries.create(ctx.em(), sql);
         int parameter = 1;
         for (String nodeId : chunk) {
           query.setParameter(parameter++, nodeId);
         }
+        if (cutoff != null) query.setParameter(parameter, bound.timestamp());
         deleted += query.executeUpdate();
       }
       return deleted;

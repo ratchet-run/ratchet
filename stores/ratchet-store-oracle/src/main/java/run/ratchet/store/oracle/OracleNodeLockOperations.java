@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Optional;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlOperations;
 
 final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
@@ -221,7 +222,39 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
   }
 
   @Override
+  public boolean lockInactiveNode(String nodeId, Instant cutoff) {
+    try {
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
+      // First lock the key; evaluate the heartbeat in a fresh read after any lock wait.
+      if (NativeQueries.create(
+              ctx.em(), "SELECT 1 FROM scheduler_node WHERE node_id = ? FOR UPDATE")
+          .setParameter(1, nodeId)
+          .getResultList()
+          .isEmpty()) {
+        return false;
+      }
+      String sql =
+          "SELECT 1 FROM scheduler_node WHERE node_id = ?"
+              + " AND heartbeat_ts "
+              + bound.operator()
+              + " ?";
+      return !NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, nodeId)
+          .setParameter(2, bound.timestamp())
+          .getResultList()
+          .isEmpty();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("lock inactive node", e);
+    }
+  }
+
+  @Override
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
+    return deleteInactiveNodesByIds(nodeIds, null);
+  }
+
+  @Override
+  public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     if (nodeIds.isEmpty()) {
       return 0;
     }
@@ -250,12 +283,18 @@ final class OracleNodeLockOperations implements SqlOperations.NodeLocks {
       }
       placeholders = String.join(",", Collections.nCopies(remaining.size(), "?"));
       // language=Oracle
-      String sql = "DELETE FROM scheduler_node WHERE node_id IN (" + placeholders + ")";
+      var bound = new ExclusiveMicrosecondCutoff(cutoff);
+      String sql =
+          "DELETE FROM scheduler_node WHERE node_id IN ("
+              + placeholders
+              + ")"
+              + (cutoff == null ? "" : " AND heartbeat_ts " + bound.operator() + " ?");
       var query = NativeQueries.create(ctx.em(), sql);
       parameter = 1;
       for (String nodeId : remaining) {
         query.setParameter(parameter++, nodeId);
       }
+      if (cutoff != null) query.setParameter(parameter, bound.timestamp());
       return query.executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete inactive nodes by id", e);

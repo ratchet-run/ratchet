@@ -22,12 +22,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobPriority;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -244,11 +246,23 @@ public class DefaultResourcePermitService implements ResourcePermitService {
   /** Call periodically, e.g. during node heartbeat. */
   @Override
   public int cleanupOrphanedPermits(List<String> staleNodeIds) {
+    return cleanupPermits(staleNodeIds, null);
+  }
+
+  @Override
+  public int cleanupOrphanedPermits(List<String> staleNodeIds, Instant cutoff) {
+    return cleanupPermits(staleNodeIds, Objects.requireNonNull(cutoff, "cutoff"));
+  }
+
+  private int cleanupPermits(List<String> staleNodeIds, @Nullable Instant cutoff) {
     if (resourcePermitStore == null || staleNodeIds == null || staleNodeIds.isEmpty()) {
       return 0;
     }
 
-    int deleted = resourcePermitStore.cleanupOrphanedPermits(staleNodeIds);
+    int deleted =
+        cutoff == null
+            ? resourcePermitStore.cleanupOrphanedPermits(staleNodeIds)
+            : resourcePermitStore.cleanupOrphanedPermits(staleNodeIds, cutoff);
 
     if (deleted > 0) {
       wakeAfterCommit(this::sweepWaiters);

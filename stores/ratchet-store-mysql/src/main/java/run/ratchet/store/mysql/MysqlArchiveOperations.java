@@ -32,6 +32,7 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.ArchiveExtensionData;
@@ -189,6 +190,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
   @SuppressWarnings("unchecked")
   public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
       String sql =
           """
@@ -203,14 +205,14 @@ final class MysqlArchiveOperations implements ArchiveStore {
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
-                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at < ?
+                AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id))) AND c.terminated_at %s ?
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(MysqlJobRowMapper.HYDRATION_SELECT);
+              .formatted(MysqlJobRowMapper.HYDRATION_SELECT, bound.operator());
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, Timestamp.from(olderThan))
+              .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
       List<JobEntity> jobs = new ArrayList<>(rows.size());
@@ -229,6 +231,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
   @Override
   public long countJobsForArchiving(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
       String sql =
           """
@@ -236,17 +239,18 @@ final class MysqlArchiveOperations implements ArchiveStore {
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
-            AND c.terminated_at < ?
+            AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = 0 AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
               JOIN scheduler_partition_set ps ON ps.set_id = pb.partition_set_id
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
-          """;
+          """
+              .formatted(bound.operator());
       Object result =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, Timestamp.from(olderThan))
+              .setParameter(1, Timestamp.from(bound.floor()))
               .getSingleResult();
       return ((Number) result).longValue();
     } catch (RuntimeException e) {
@@ -301,10 +305,11 @@ final class MysqlArchiveOperations implements ArchiveStore {
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     try {
+      var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
-      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at < ?";
+      String sql = "DELETE FROM scheduler_job_archive WHERE archived_at " + bound.operator() + " ?";
       return NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, Timestamp.from(olderThan))
+          .setParameter(1, Timestamp.from(bound.floor()))
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);

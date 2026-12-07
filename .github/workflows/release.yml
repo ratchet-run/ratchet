@@ -120,13 +120,11 @@ jobs:
       - name: Set release version, build, sign, and deploy to Maven Central
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dstyle.color=always versions:set \
+          mvn -B -ntp -Dstyle.color=always versions:set -P quarkus4-distribution \
             -DnewVersion="${RELEASE_VERSION}" -DprocessAllModules=true -DgenerateBackupPoms=false
-          # central+sign are the same profiles the maven-release-plugin used to activate
-          # via releaseProfiles. central-publishing uploads the signed bundle to the
-          # Central Portal (autoPublish=false, so it stages for a manual publish, exactly
-          # as before). Tests and spotbugs already ran in the verify gate.
-          mvn -B -ntp -Dstyle.color=always -DskipTests -Dspotbugs.skip=true deploy -P central,sign
+          # Include the Quarkus 4 artifacts in the signed bundle. The Central Portal
+          # validates the bundle and stages it for manual publication.
+          mvn -B -ntp -Dstyle.color=always -DskipTests -Dspotbugs.skip=true deploy -P central,sign,quarkus4-distribution
         env:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
           OSSRH_TOKEN: ${{ secrets.OSSRH_TOKEN }}
@@ -171,6 +169,15 @@ jobs:
             mongodb:ratchet-quarkus-mongodb \
             mongodb-deployment:ratchet-quarkus-mongodb-deployment; do
             JAR_PATHS="$JAR_PATHS integrations/ratchet-quarkus/${entry}"
+          done
+          for entry in \
+            core:ratchet-quarkus4-core \
+            core-deployment:ratchet-quarkus4-core-deployment \
+            runtime:ratchet-quarkus4 \
+            deployment:ratchet-quarkus4-deployment \
+            mongodb:ratchet-quarkus4-mongodb \
+            mongodb-deployment:ratchet-quarkus4-mongodb-deployment; do
+            JAR_PATHS="$JAR_PATHS integrations/ratchet-quarkus/v4/${entry}"
           done
           for m in ratchet-spring-boot-autoconfigure \
                    ratchet-spring-boot-autoconfigure-jpa \
@@ -315,7 +322,7 @@ jobs:
           MAIN_OID="$(git rev-parse origin/main)"
 
           # Bump the reactor poms and the non-pom references to the next -SNAPSHOT.
-          mvn -B -ntp versions:set \
+          mvn -B -ntp versions:set -P quarkus4-distribution \
             -DnewVersion="${NEXT_VERSION}" -DprocessAllModules=true -DgenerateBackupPoms=false
           scripts/sync-version.sh "${NEXT_VERSION}"
 

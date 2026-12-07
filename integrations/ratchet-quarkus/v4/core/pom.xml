@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>run.ratchet</groupId>
+    <artifactId>ratchet-quarkus4-parent</artifactId>
+    <version>0.6.2-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>ratchet-quarkus4-core</artifactId>
+  <name>Ratchet :: Quarkus 4 Extension :: Core Runtime</name>
+  <description>Shared Ratchet Quarkus runtime wiring used by persistence-specific flavors.</description>
+
+  <properties>
+    <quarkus.source-module>core</quarkus.source-module>
+  </properties>
+
+  <dependencies>
+    <!-- Compile-only types for the conditional Netty native-image compatibility substitution. -->
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-handler</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.graalvm.sdk</groupId>
+      <artifactId>nativeimage</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-arc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-security</artifactId>
+    </dependency>
+    <!--
+      Ratchet's engine uses container transaction interceptors for every store. Keep Narayana/JTA in
+      the shared core so non-Hibernate flavors retain transaction support instead of inheriting it
+      accidentally from quarkus-hibernate-orm.
+    -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-narayana-jta</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-jsonb</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>ratchet</artifactId>
+      <version>${ratchet.version}</version>
+      <exclusions>
+        <exclusion>
+          <groupId>run.ratchet</groupId>
+          <artifactId>ratchet-security-jakarta</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>run.ratchet</groupId>
+      <artifactId>ratchet-store-core</artifactId>
+      <version>${ratchet.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>com.github.spotbugs</groupId>
+        <artifactId>spotbugs-maven-plugin</artifactId>
+        <configuration>
+          <!-- Exact native-image type-remapping finding; other cast errors remain gated. -->
+          <excludeBugsFile>${quarkus.sources}/../spotbugs-native-substitution.xml</excludeBugsFile>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>io.quarkus</groupId>
+        <artifactId>quarkus-extension-maven-plugin</artifactId>
+        <configuration>
+          <removedResources>
+            <removedResource>
+              <key>run.ratchet:ratchet-store-core</key>
+              <resources>META-INF/orm.xml</resources>
+            </removedResource>
+          </removedResources>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

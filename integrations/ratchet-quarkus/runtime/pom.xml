@@ -36,6 +36,15 @@
   </dependencies>
 
   <build>
+    <resources>
+      <resource>
+        <directory>${quarkus.sources}/main/resources</directory>
+        <filtering>true</filtering>
+        <includes>
+          <include>META-INF/quarkus-extension.yaml</include>
+        </includes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>io.quarkus</groupId>

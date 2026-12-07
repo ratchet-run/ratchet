@@ -22,14 +22,13 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ReflectiveMethodBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
-import io.quarkus.hibernate.orm.deployment.JpaModelPersistenceUnitContributionBuildItem;
-import io.quarkus.hibernate.orm.deployment.spi.AdditionalJpaModelBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
+import jakarta.persistence.EntityManager;
 import java.util.List;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
-import run.ratchet.store.schema.RatchetJpaModel;
 
 /** Hibernate-backed SQL flavor wiring for the existing {@code ratchet-quarkus} artifact. */
 class RatchetSqlProcessor {
@@ -105,28 +104,6 @@ class RatchetSqlProcessor {
             .build());
   }
 
-  /**
-   * Contributes Ratchet's model to the named Ratchet persistence unit only. Build time config
-   * defaults in {@link RatchetHibernateOrmDefaults} disable XML mappings for that unit, while the
-   * core extension descriptor removes Ratchet's default-named mapping before Quarkus constructs the
-   * augmentation classloader. The application's own mapping resources remain available to its
-   * default persistence unit.
-   */
-  @BuildStep
-  void ratchetJpaModel(
-      BuildProducer<AdditionalJpaModelBuildItem> additionalJpaModels,
-      BuildProducer<JpaModelPersistenceUnitContributionBuildItem> persistenceUnitContributions) {
-    RatchetJpaModel.ENTITY_CLASS_NAMES.forEach(
-        className -> additionalJpaModels.produce(new AdditionalJpaModelBuildItem(className)));
-
-    persistenceUnitContributions.produce(
-        new JpaModelPersistenceUnitContributionBuildItem(
-            QuarkusRatchetEntityManagerProvider.PERSISTENCE_UNIT_NAME,
-            null,
-            RatchetJpaModel.ENTITY_CLASS_NAMES,
-            List.of("no-file")));
-  }
-
   /** Include bundled schema migrations for {@code ratchet.schema.auto-migrate} in native images. */
   @BuildStep
   NativeImageResourcePatternsBuildItem migrationResources() {
@@ -142,6 +119,19 @@ class RatchetSqlProcessor {
             .methods(true)
             .fields(true)
             .build());
+  }
+
+  @BuildStep
+  void jpaQueryFactories(BuildProducer<ReflectiveMethodBuildItem> reflective)
+      throws NoSuchMethodException {
+    reflective.produce(
+        new ReflectiveMethodBuildItem(
+            EntityManager.class.getMethod("createNativeQuery", String.class)));
+    reflective.produce(
+        new ReflectiveMethodBuildItem(
+            EntityManager.class.getMethod("createNativeQuery", String.class, Class.class)));
+    reflective.produce(
+        new ReflectiveMethodBuildItem(EntityManager.class.getMethod("createQuery", String.class)));
   }
 
   private static boolean hasDependency(CurateOutcomeBuildItem curateOutcome, String artifactId) {
