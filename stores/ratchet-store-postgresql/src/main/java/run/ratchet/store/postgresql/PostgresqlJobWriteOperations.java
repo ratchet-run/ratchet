@@ -37,6 +37,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
+import run.ratchet.store.sql.SqlJobBulkInsert;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
@@ -154,8 +155,22 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
         // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
         executeBusinessKeyBulkInsert(jobs);
         SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.POSTGRESQL);
-        executeColdBulkInsert(jobs, nowTs);
-        executeHotBulkInsert(jobs, nowTs);
+        SqlJobBulkInsert.execute(
+            ctx,
+            jobs,
+            nowTs,
+            MAX_BULK_INSERT_ROWS,
+            COLD_INSERT_PREFIX,
+            COLD_INSERT_VALUES,
+            this::bindColdInsert);
+        SqlJobBulkInsert.execute(
+            ctx,
+            SqlJobBulkInsert.jobsWithQueueRows(jobs),
+            nowTs,
+            MAX_BULK_INSERT_ROWS,
+            HOT_INSERT_PREFIX,
+            HOT_INSERT_VALUES,
+            this::bindHotInsert);
         executeTerminalBackfills(jobs, nowTs);
       } catch (RuntimeException e) {
         if (ctx.constraintDetector().isDuplicateBusinessKey(e)) {
@@ -393,44 +408,6 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
     q.setParameter(i++, job.getSignalDeliveryId());
     q.setParameter(i, job.getExecutionTarget());
     return i + 1;
-  }
-
-  private void executeColdBulkInsert(List<JobEntity> jobs, Timestamp nowTs) {
-    for (int start = 0; start < jobs.size(); start += MAX_BULK_INSERT_ROWS) {
-      List<JobEntity> chunk =
-          jobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, jobs.size()));
-      Query query =
-          NativeQueries.create(
-              ctx.em(), COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
-      int parameter = 1;
-      for (JobEntity job : chunk) {
-        parameter = bindColdInsert(query, job, nowTs, parameter);
-      }
-      query.executeUpdate();
-    }
-  }
-
-  private void executeHotBulkInsert(List<JobEntity> jobs, Timestamp nowTs) {
-    List<JobEntity> hotJobs =
-        jobs.stream()
-            .filter(job -> job.getJobType() != JobExecutionType.RECURRING)
-            .filter(
-                job ->
-                    job.getStatus() == null
-                        || !PostgresqlJobRowMapper.isTerminalStatus(job.getStatus()))
-            .toList();
-    for (int start = 0; start < hotJobs.size(); start += MAX_BULK_INSERT_ROWS) {
-      List<JobEntity> chunk =
-          hotJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, hotJobs.size()));
-      Query query =
-          NativeQueries.create(
-              ctx.em(), HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
-      int parameter = 1;
-      for (JobEntity job : chunk) {
-        parameter = bindHotInsert(query, job, nowTs, parameter);
-      }
-      query.executeUpdate();
-    }
   }
 
   private void executeTerminalBackfills(List<JobEntity> jobs, Timestamp nowTs) {
