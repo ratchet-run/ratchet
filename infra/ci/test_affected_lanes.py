@@ -251,6 +251,17 @@ class RealRepoTest(unittest.TestCase):
         outputs = self.output('infra/ci/verify_quarkus4_jvm.py')
         self.counts(outputs, dict(quarkus_jvm_v4=5))
 
+    def test_quarkus4_lambda_processor_test_change_selects_postgresql_core_deployment(self):
+        outputs = self.output('integrations/ratchet-quarkus/core-deployment/src/test/quarkus-4/'
+                              'run/ratchet/quarkus/deployment/RatchetNativeLambdaProcessorTest.java')
+        row = {'db': 'postgres', 'profile': 'quarkus4,db-postgres'}
+        self.assertIn(row, self.rows(outputs, 'quarkus_jvm_v4'))
+        roots, profiles, _ = row_model('quarkus_jvm_v4', row)
+        graph = Graph(REPO)
+        module = 'integrations/ratchet-quarkus/v4/core-deployment'
+        self.assertIn(module, graph.active_modules(profiles))
+        self.assertIn(module, graph.closure(roots, profiles))
+
     def test_quarkus4_variant_pom(self):
         outputs = self.output('integrations/ratchet-quarkus/v4/mongodb/pom.xml')
         self.counts(outputs, dict(quarkus_jvm=0, quarkus_jvm_v4=1, quarkus_native=1))

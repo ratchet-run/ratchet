@@ -32,6 +32,13 @@ POSTGRES_TESTS = {
     ("integration-tests", "PostgresqlReturningMutationTest"): (
         "flushesBatchChangesBeforeReturningAndRollsBackMutation",
     ),
+    ("v4/core-deployment", "RatchetNativeLambdaProcessorTest"): (
+        "tracksLexicalMethodsOverloadsAndMarkerInterfaces",
+        "skipsCompilerDeserializeReplayAndOrdinaryNonSerializableLambdas",
+        "ordinaryJvmWriteReplaceReportsSameLexicalOwnerAndFunctionalInterface",
+        "keepsApplicationAndDependencyScopeAndReadsOnlyRuntimeBytes",
+        "detectsInitializerLambdasForCapturingClassRegistration",
+    ),
 }
 
 
@@ -43,7 +50,7 @@ def expected_tests(database):
 
 
 def test_selector(suite, methods):
-    if suite in {"QuarkusJobLifecycleTckTest", "MongoOnlyBootTest"}:
+    if suite in {"QuarkusJobLifecycleTckTest", "MongoOnlyBootTest", "RatchetNativeLambdaProcessorTest"}:
         return suite
     return f"{suite}#{'+'.join(methods)}"
 
