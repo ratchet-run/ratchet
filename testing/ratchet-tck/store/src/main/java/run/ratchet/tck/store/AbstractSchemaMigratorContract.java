@@ -78,7 +78,7 @@ public abstract class AbstractSchemaMigratorContract {
                 ? new UUID(0, i)
                 : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
         insert.setObject(1, id);
-        for (String tag : List.of(" GPU ", "gpu", "İ", "ΟΣ", "Keep")) {
+        for (String tag : List.of(" GPU ", "gpu", "\u3000GPU\u3000", "İ", "ΟΣ", "Keep")) {
           insert.setString(2, tag);
           insert.addBatch();
         }
@@ -100,7 +100,7 @@ public abstract class AbstractSchemaMigratorContract {
         tags.add(rows.getString(1));
         assertEquals(257, rows.getInt(2));
       }
-      assertEquals(Set.of("gpu", "i\u0307", "ος", "keep"), tags);
+      assertEquals(Set.of("gpu", "\u3000gpu\u3000", "i\u0307", "ος", "keep"), tags);
     }
   }
 

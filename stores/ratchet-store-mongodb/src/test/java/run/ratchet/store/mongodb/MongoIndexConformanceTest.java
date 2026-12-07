@@ -146,7 +146,7 @@ class MongoIndexConformanceTest {
           .getCollection(name)
           .insertOne(
               new Document("_id", UUID.randomUUID())
-                  .append("tags", List.of(" GPU ", "gpu", "İ", "ΟΣ")));
+                  .append("tags", List.of(" GPU ", "gpu", "\u3000GPU\u3000", "İ", "ΟΣ")));
     }
     var initializer = new MongoCollectionInitializer(database, client);
     var failure = assertThrows(IllegalStateException.class, initializer::validate);
@@ -161,7 +161,7 @@ class MongoIndexConformanceTest {
     initializer.validate();
     for (String name : collections) {
       assertEquals(
-          List.of("gpu", "i\u0307", "ος"),
+          List.of("gpu", "\u3000gpu\u3000", "i\u0307", "ος"),
           database.getCollection(name).find().first().getList("tags", String.class));
     }
   }

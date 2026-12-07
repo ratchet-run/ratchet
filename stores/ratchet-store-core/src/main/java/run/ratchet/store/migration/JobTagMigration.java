@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import run.ratchet.api.Incubating;
-import run.ratchet.spi.internal.TagNormalizer;
+import run.ratchet.store.migration.internal.LegacyTagNormalization;
 
 /** The 0.6.0 data migration for tags shared by executable jobs and recurring masters. */
 @Incubating
@@ -36,10 +36,9 @@ public final class JobTagMigration {
   private JobTagMigration() {}
 
   /**
-   * Normalizes existing tag rows using the Java application tag rule and merges duplicates.
-   * External migration tools can call this method in a Java migration after applying the preceding
-   * vendor scripts. Stop all Ratchet writers first. The caller owns the transaction, commit and
-   * rollback.
+   * Normalizes existing tag rows using the 0.6.0 migration rule and merges duplicates. External
+   * migration tools can call this method in a Java migration after applying the preceding vendor
+   * scripts. Stop all Ratchet writers first. The caller owns the transaction, commit and rollback.
    *
    * @param connection migration connection with auto-commit disabled
    * @throws SQLException if the migration cannot be completed
@@ -58,7 +57,7 @@ public final class JobTagMigration {
       Object end;
       while ((end = lastOwnerInPage(connection, after)) != null) {
         for (OwnerTags owner : readPage(connection, after, end)) {
-          List<String> normalized = TagNormalizer.normalizeTags(owner.tags());
+          List<String> normalized = LegacyTagNormalization.normalize(owner.tags());
           if (!owner.tags().equals(normalized)) {
             delete.setObject(1, owner.id());
             delete.executeUpdate();
