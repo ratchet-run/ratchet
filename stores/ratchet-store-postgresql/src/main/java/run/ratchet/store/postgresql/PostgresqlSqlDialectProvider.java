@@ -24,13 +24,9 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
 import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
 
 /** Creates PostgreSQL store operations and runs its database-specific startup checks. */
 public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
@@ -59,8 +55,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
         SqlDialectCodec.POSTGRESQL,
         PostgresqlJobRowMapper.hydrationSelect(),
         PostgresqlJobRowMapper::hydrate,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
@@ -76,43 +71,29 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
     var tags = new PostgresqlTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, tags);
     PostgresqlJobDeleteOperations deletes = new PostgresqlJobDeleteOperations(ctx, reservations);
-    var jobs =
-        new SqlJobCrudOperations(
+    var assembly =
+        new SqlOperationAssembly(
+            ctx,
+            codec(),
             reads,
-            new SqlJobCountOperations(new PostgresqlCountScalars(ctx)),
+            new PostgresqlCountScalars(ctx),
             deletes,
             new PostgresqlJobWriteOperations(ctx, reservations, tags),
             tags);
     var query = new PostgresqlJobQueryOperations(ctx, tags);
     var batches = new PostgresqlBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.POSTGRESQL, jobs, batches);
-    var claims = new PostgresqlJobClaimOperations(ctx, reads);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new PostgresqlJobStatusTransitions(ctx),
-            new PostgresqlJobTerminalOperations(ctx, reservations, batches),
-            PostgresqlCancelJobsByTag.create(ctx),
-            query);
-    var nodeLocks = PostgresqlNodeLockOperations.create(ctx);
-    var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
-    var auxiliary = new PostgresqlAuxiliaryOperations(ctx);
-    var signals = PostgresqlSignalOperations.create(ctx);
-    var recurringJobs =
-        new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new PostgresqlExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
+    return assembly.assemble(
         query,
-        claims,
-        lifecycle,
-        partitions,
         batches,
-        nodeLocks,
-        archives,
-        auxiliary,
-        tags,
-        signals,
-        recurringJobs,
-        extensions);
+        new PostgresqlJobClaimOperations(ctx, reads),
+        new PostgresqlJobStatusTransitions(ctx),
+        new PostgresqlJobTerminalOperations(ctx, reservations, batches),
+        PostgresqlCancelJobsByTag.create(ctx),
+        PostgresqlNodeLockOperations.create(ctx),
+        new PostgresqlArchiveOperations(ctx, reads, deletes),
+        new PostgresqlAuxiliaryOperations(ctx),
+        PostgresqlSignalOperations.create(ctx),
+        new PostgresqlRecurringJobOperations(ctx, reservations, tags, insertChildren),
+        new PostgresqlExtensionOperations(ctx));
   }
 }

@@ -24,13 +24,9 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
 import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
 
 /** Creates Oracle store operations and runs its database-specific startup checks. */
 public final class OracleSqlDialectProvider implements SqlDialectProvider {
@@ -69,8 +65,7 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         SqlDialectCodec.ORACLE,
         OracleJobRowMapper.HYDRATION_SELECT,
         mapper::hydrateJobEntity,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
@@ -86,42 +81,29 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     OracleBusinessKeyReservations reservations = new OracleBusinessKeyReservations(ctx);
     var tags = new OracleTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, mapper, tags);
-    var jobs =
-        new SqlJobCrudOperations(
+    var assembly =
+        new SqlOperationAssembly(
+            ctx,
+            codec(),
             reads,
-            new SqlJobCountOperations(new OracleCountScalars(ctx)),
+            new OracleCountScalars(ctx),
             new OracleJobDeleteOperations(ctx, reservations),
             new OracleJobWriteOperations(ctx, reservations, tags),
             tags);
     var query = new OracleJobQueryOperations(ctx, mapper, tags);
     var batches = new OracleBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.ORACLE, jobs, batches);
-    var claims = new OracleJobClaimOperations(ctx, jobs);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new OracleJobStatusTransitions(ctx),
-            new OracleJobTerminalOperations(ctx, reservations, batches),
-            OracleCancelJobsByTag.create(ctx, reservations),
-            query);
-    var nodeLocks = OracleNodeLockOperations.create(ctx);
-    var archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
-    var auxiliary = new OracleAuxiliaryOperations(ctx);
-    var signals = OracleSignalOperations.create(ctx);
-    var recurringJobs = new OracleRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new OracleExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
+    return assembly.assemble(
         query,
-        claims,
-        lifecycle,
-        partitions,
         batches,
-        nodeLocks,
-        archives,
-        auxiliary,
-        tags,
-        signals,
-        recurringJobs,
-        extensions);
+        new OracleJobClaimOperations(ctx, assembly.jobs()),
+        new OracleJobStatusTransitions(ctx),
+        new OracleJobTerminalOperations(ctx, reservations, batches),
+        OracleCancelJobsByTag.create(ctx, reservations),
+        OracleNodeLockOperations.create(ctx),
+        new OracleArchiveOperations(ctx, mapper, tags, assembly.jobs()),
+        new OracleAuxiliaryOperations(ctx),
+        OracleSignalOperations.create(ctx),
+        new OracleRecurringJobOperations(ctx, reservations, tags, insertChildren),
+        new OracleExtensionOperations(ctx));
   }
 }

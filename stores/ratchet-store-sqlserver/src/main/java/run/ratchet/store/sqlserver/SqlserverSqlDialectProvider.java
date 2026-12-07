@@ -28,13 +28,9 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
 import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
 
 /** Creates SQL Server store operations and runs its database-specific startup checks. */
 public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
@@ -100,8 +96,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
         SqlDialectCodec.SQLSERVER,
         SqlserverJobRowMapper.hydrationSelect(),
         SqlserverJobRowMapper::hydrate,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
@@ -117,43 +112,29 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var tags = new SqlserverTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, tags);
     SqlserverJobDeleteOperations deletes = new SqlserverJobDeleteOperations(ctx, reservations);
-    var jobs =
-        new SqlJobCrudOperations(
+    var assembly =
+        new SqlOperationAssembly(
+            ctx,
+            codec(),
             reads,
-            new SqlJobCountOperations(new SqlserverCountScalars(ctx)),
+            new SqlserverCountScalars(ctx),
             deletes,
             new SqlserverJobWriteOperations(ctx, reservations, tags),
             tags);
     var query = new SqlserverJobQueryOperations(ctx, tags);
     var batches = new SqlserverBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.SQLSERVER, jobs, batches);
-    var claims = new SqlserverJobClaimOperations(ctx, reads);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new SqlserverJobStatusTransitions(ctx),
-            new SqlserverJobTerminalOperations(ctx, reservations, batches),
-            SqlserverCancelJobsByTag.create(ctx, reservations),
-            query);
-    var nodeLocks = SqlserverNodeLockOperations.create(ctx);
-    var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
-    var auxiliary = new SqlserverAuxiliaryOperations(ctx);
-    var signals = SqlserverSignalOperations.create(ctx);
-    var recurringJobs =
-        new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new SqlserverExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
+    return assembly.assemble(
         query,
-        claims,
-        lifecycle,
-        partitions,
         batches,
-        nodeLocks,
-        archives,
-        auxiliary,
-        tags,
-        signals,
-        recurringJobs,
-        extensions);
+        new SqlserverJobClaimOperations(ctx, reads),
+        new SqlserverJobStatusTransitions(ctx),
+        new SqlserverJobTerminalOperations(ctx, reservations, batches),
+        SqlserverCancelJobsByTag.create(ctx, reservations),
+        SqlserverNodeLockOperations.create(ctx),
+        new SqlserverArchiveOperations(ctx, reads, deletes),
+        new SqlserverAuxiliaryOperations(ctx),
+        SqlserverSignalOperations.create(ctx),
+        new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren),
+        new SqlserverExtensionOperations(ctx));
   }
 }
