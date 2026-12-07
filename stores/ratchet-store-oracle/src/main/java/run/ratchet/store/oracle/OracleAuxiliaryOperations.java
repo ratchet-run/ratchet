@@ -40,13 +40,13 @@ import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
-import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.SqlResourcePermitSweep;
@@ -57,9 +57,11 @@ final class OracleAuxiliaryOperations implements SqlOperations.Auxiliary {
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
   private final OracleStoreContext ctx;
+  private final SqlExecutionHistory executionHistory;
 
   OracleAuxiliaryOperations(OracleStoreContext ctx) {
     this.ctx = ctx;
+    executionHistory = new SqlExecutionHistory(ctx);
   }
 
   private static WorkflowConditionEntity mapCondition(Object[] row) {
@@ -77,64 +79,32 @@ final class OracleAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
-    if (execution.getId() == null) {
-      ctx.em().persist(execution);
-      return execution;
-    }
-    return ctx.em().merge(execution);
+    return executionHistory.saveExecution(execution);
   }
 
   @Override
   public List<JobExecutionEntity> findExecutionsByJobId(UUID jobId, int limit, int offset) {
-    if (limit == 0) {
-      return List.of();
-    }
-    // language=JPAQL
-    String jpql = "SELECT e FROM JobExecutionEntity e WHERE e.jobId = :jid ORDER BY e.attempt ASC";
-    return ctx.em()
-        .createQuery(jpql, JobExecutionEntity.class)
-        .setParameter("jid", jobId)
-        .setFirstResult(offset)
-        .setMaxResults(limit)
-        .getResultList();
+    return executionHistory.findExecutionsByJobId(jobId, limit, offset);
   }
 
   @Override
   public Optional<JobExecutionEntity> findLatestExecution(UUID jobId) {
-    // language=JPAQL
-    String jpql = "SELECT e FROM JobExecutionEntity e WHERE e.jobId = :jid ORDER BY e.attempt DESC";
-    List<JobExecutionEntity> results =
-        ctx.em()
-            .createQuery(jpql, JobExecutionEntity.class)
-            .setParameter("jid", jobId)
-            .setMaxResults(1)
-            .getResultList();
-    return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
+    return executionHistory.findLatestExecution(jobId);
   }
 
   @Override
   public int countExecutionAttempts(UUID jobId) {
-    // language=JPAQL
-    String jpql = "SELECT COUNT(e) FROM JobExecutionEntity e WHERE e.jobId = :jid";
-    return ctx.em()
-        .createQuery(jpql, Long.class)
-        .setParameter("jid", jobId)
-        .getSingleResult()
-        .intValue();
+    return executionHistory.countExecutionAttempts(jobId);
   }
 
   @Override
-  public void appendLog(JobLogEntity log) {
-    ctx.em().persist(log);
+  public void appendLog(JobLogEntity logEntry) {
+    executionHistory.appendLog(logEntry);
   }
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    var bound = new ExclusiveMicrosecondCutoff(cutoff);
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
-    return JpaQueryFactories.createJpqlMutation(ctx.em(), jpql)
-        .setParameter("cutoff", bound.floor())
-        .executeUpdate();
+    return executionHistory.purgeLogsOlderThan(cutoff);
   }
 
   @Override
