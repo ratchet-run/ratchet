@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -31,7 +32,9 @@ MICRONAUT_STORES = ["postgresql", "mysql", "oracle", "sqlserver", "mongodb"]
 MICRONAUT_VERSIONS = [("mn4", 17), ("mn5", 25)]
 TESTSUITE = "testing/ratchet-testsuite"
 COVERAGE = "testing/ratchet-coverage"
-QUARKUS = "integrations/ratchet-quarkus/integration-tests"
+QUARKUS_ROOT = "integrations/ratchet-quarkus"
+QUARKUS_V4 = f"{QUARKUS_ROOT}/v4"
+QUARKUS = f"{QUARKUS_ROOT}/integration-tests"
 QUARKUS_DATABASE_PROFILES = {"postgres": "db-postgres", "mysql": "db-mysql", "oracle": "db-oracle",
                              "sqlserver": "db-sqlserver", "mongodb": "db-mongo"}
 SHOWCASE = "testing/ratchet-showcase"
@@ -74,10 +77,12 @@ class Graph:
     def __init__(self, repo_root):
         self.poms = {}
         self.artifacts = {}
-        repo_root = Path(repo_root)
+        self.repo_root = Path(repo_root).resolve()
 
         def discover(directory):
-            pom = read_pom(repo_root / directory / "pom.xml")
+            pom = read_pom(self.repo_root / directory / "pom.xml")
+            if directory == ".":
+                self.root = pom
             if directory != ".":
                 if directory in self.poms:
                     return
@@ -87,12 +92,15 @@ class Graph:
                 self.poms[directory] = pom
                 self.artifacts[artifact] = directory
             for module in pom.findall("modules/module") + pom.findall("profiles/profile/modules/module"):
-                child = (repo_root / directory / module.text.strip()).resolve().relative_to(repo_root.resolve())
-                discover(child.as_posix())
+                discover(self.module_path(directory, module))
         discover(".")
 
-    def edges(self, module, profiles):
-        pom = self.poms[module]
+    def module_path(self, directory, module):
+        child = (self.repo_root / directory / module.text.strip()).resolve()
+        return child.relative_to(self.repo_root).as_posix()
+
+    @staticmethod
+    def active_blocks(pom, profiles):
         blocks = [pom]
         declared = pom.findall("profiles/profile")
         explicit_here = any(p.findtext("id") in profiles for p in declared)
@@ -102,6 +110,31 @@ class Graph:
             other = activation is not None and any(e.tag != "activeByDefault" for e in activation)
             if profile.findtext("id") in profiles or other or (default and not explicit_here):
                 blocks.append(profile)
+        return blocks
+
+    def active_modules(self, profiles):
+        found = set()
+        pending = ["."]
+        while pending:
+            directory = pending.pop()
+            if directory in found:
+                continue
+            found.add(directory)
+            pom = self.root if directory == "." else self.poms[directory]
+            for block in self.active_blocks(pom, profiles):
+                pending.extend(self.module_path(directory, module) for module in block.findall("modules/module"))
+        return found - {"."}
+
+    def properties(self, pom, profiles):
+        parent = self.artifacts.get(pom.findtext("parent/artifactId"))
+        props = self.properties(self.poms[parent], profiles) if parent else {}
+        for block in self.active_blocks(pom, profiles):
+            props.update((p.tag, p.text.strip()) for p in block.findall("properties/*") if p.text)
+        return props
+
+    def edges(self, module, profiles):
+        pom = self.poms[module]
+        blocks = self.active_blocks(pom, profiles)
         artifacts = set()
         paths = ["parent/artifactId", "dependencies/dependency/artifactId",
                  "build/plugins/plugin/artifactId", "build/plugins/plugin/dependencies/dependency/artifactId",
@@ -112,6 +145,10 @@ class Graph:
             for dep in block.findall("dependencyManagement/dependencies/dependency"):
                 if dep.findtext("scope") == "import":
                     artifacts.add(dep.findtext("artifactId", "").strip())
+        if any("${" in artifact for artifact in artifacts):
+            props = self.properties(pom, profiles)
+            artifacts = {re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m[1], m[0]), artifact)
+                         for artifact in artifacts}
         return {self.artifacts[a] for a in artifacts if a in self.artifacts}
 
     def closure(self, roots, profiles=frozenset()):
@@ -151,7 +188,12 @@ def classify(graph, paths):
         else:
             matches = [m for m in graph.poms if path == m or path.startswith(m + "/")]
             if matches:
-                changed.add(max(matches, key=len))
+                module = max(matches, key=len)
+                changed.add(module)
+                # Both Quarkus extension generations compile the same source trees.
+                v4 = f"{QUARKUS_V4}/{Path(module).name}"
+                if module == f"{QUARKUS_ROOT}/{Path(module).name}" and v4 in graph.poms and path.startswith(f"{module}/src/"):
+                    changed.add(v4)
             elif path.startswith((".github/", "scripts/", "infra/", "examples/", "src/main/javadoc/", ".githooks/")) or path in {
                 "qodana.yaml", "qodana.sarif.json", "owasp-suppressions.xml", "spotbugs-include.xml",
                 ".gitignore", ".dockerignore", "NOTICE"}:
@@ -213,8 +255,9 @@ def select(repo_root, paths=None):
     global_change = full or bool(reasons)
     outputs = {"mode": "full" if full else "pr", "code": str(code).lower(), "web": str(web).lower()}
     for scope, profiles in [("unit", set()), ("ee11", {"jakarta-ee11-verify"})]:
-        modules = graph.downstream(changed, profiles) if not global_change else set(graph.poms)
-        value = "none" if not modules else "all" if modules == set(graph.poms) else "modules"
+        active = graph.active_modules(profiles)
+        modules = graph.downstream(changed, profiles) & active if not global_change else active
+        value = "none" if not modules else "all" if modules == active else "modules"
         outputs[scope + "_scope"] = value
         outputs[scope + "_modules"] = ",".join(sorted(modules)) if value == "modules" else ""
 

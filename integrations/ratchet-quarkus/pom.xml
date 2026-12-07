@@ -22,6 +22,7 @@
     <maven.compiler.proc>full</maven.compiler.proc>
     <quarkus.version>3.20.6.2</quarkus.version>
     <quarkus.generation>3</quarkus.generation>
+    <requiresQuarkusCore>[3.20,4)</requiresQuarkusCore>
     <quarkus.junit-internal.artifactId>quarkus-junit5-internal</quarkus.junit-internal.artifactId>
     <quarkus.test.app-schema-strategy>database.generation</quarkus.test.app-schema-strategy>
     <quarkus.asm.version>9.7.1</quarkus.asm.version>
@@ -43,17 +44,36 @@
     <brotli4j.version>1.23.0</brotli4j.version>
     <vertx.version>4.5.35</vertx.version>
     <ratchet.version>${project.version}</ratchet.version>
+    <ratchet.quarkus.artifactId>ratchet-quarkus</ratchet.quarkus.artifactId>
+    <quarkus.sources>${project.basedir}/src</quarkus.sources>
+    <!-- Shared by the Quarkus 4 distribution and its integration tests. -->
+    <quarkus4.version>4.0.1</quarkus4.version>
+    <quarkus4.junit-internal.artifactId>quarkus-junit-internal</quarkus4.junit-internal.artifactId>
+    <quarkus4.test.app-schema-strategy>schema-management.strategy</quarkus4.test.app-schema-strategy>
+    <quarkus4.brotli4j.version>1.24.0</quarkus4.brotli4j.version>
+    <quarkus4.netty.version>4.2.20.Final</quarkus4.netty.version>
+    <quarkus4.vertx.version>5.2.3</quarkus4.vertx.version>
+    <quarkus4.micrometer.version>1.17.2</quarkus4.micrometer.version>
+    <quarkus4.asm.version>9.11.1</quarkus4.asm.version>
+    <quarkus4.authentication.version>3.1.0</quarkus4.authentication.version>
+    <quarkus4.awaitility.version>4.3.0</quarkus4.awaitility.version>
+    <quarkus4.cdi.version>5.0.0</quarkus4.cdi.version>
+    <quarkus4.hibernate.version>8.0.0.CR2</quarkus4.hibernate.version>
+    <quarkus4.jboss-logging.version>3.6.3.Final</quarkus4.jboss-logging.version>
+    <quarkus4.json-bind.version>3.0.4</quarkus4.json-bind.version>
+    <quarkus4.junit-platform.version>6.1.3</quarkus4.junit-platform.version>
+    <quarkus4.junit.version>6.1.3</quarkus4.junit.version>
+    <quarkus4.mockito.version>5.24.0</quarkus4.mockito.version>
+    <quarkus4.mssql.version>13.6.2.jre11</quarkus4.mssql.version>
+    <quarkus4.mysql.version>26.10.0</quarkus4.mysql.version>
+    <quarkus4.oracle.version>23.26.3.0.0</quarkus4.oracle.version>
+    <quarkus4.persistence.version>4.0.0-M8</quarkus4.persistence.version>
+    <quarkus4.postgresql.version>42.7.14</quarkus4.postgresql.version>
+    <quarkus4.protobuf.version>4.35.1</quarkus4.protobuf.version>
   </properties>
 
   <modules>
-    <module>core</module>
-    <module>core-deployment</module>
-    <module>runtime</module>
-    <module>deployment</module>
-    <module>mongodb</module>
-    <module>mongodb-deployment</module>
     <module>integration-tests</module>
-    <module>observability-integration-tests</module>
   </modules>
 
   <dependencyManagement>
@@ -379,7 +399,7 @@
               </goals>
               <configuration>
                 <sources>
-                  <source>src/main/quarkus-${quarkus.generation}</source>
+                  <source>${quarkus.sources}/main/quarkus-${quarkus.generation}</source>
                 </sources>
               </configuration>
             </execution>
@@ -391,7 +411,7 @@
               </goals>
               <configuration>
                 <sources>
-                  <source>src/test/quarkus-${quarkus.generation}</source>
+                  <source>${quarkus.sources}/test/quarkus-${quarkus.generation}</source>
                 </sources>
               </configuration>
             </execution>
@@ -427,41 +447,53 @@
 
   <profiles>
     <profile>
+      <id>quarkus3-distribution</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+      <modules>
+        <module>core</module>
+        <module>core-deployment</module>
+        <module>runtime</module>
+        <module>deployment</module>
+        <module>mongodb</module>
+        <module>mongodb-deployment</module>
+        <module>observability-integration-tests</module>
+      </modules>
+    </profile>
+    <profile>
       <id>quarkus4</id>
       <properties>
-        <quarkus.version>4.0.1</quarkus.version>
+        <ratchet.quarkus.artifactId>ratchet-quarkus4</ratchet.quarkus.artifactId>
+        <quarkus.version>${quarkus4.version}</quarkus.version>
         <quarkus.generation>4</quarkus.generation>
-        <quarkus.junit-internal.artifactId>quarkus-junit-internal</quarkus.junit-internal.artifactId>
-        <quarkus.test.app-schema-strategy>schema-management.strategy</quarkus.test.app-schema-strategy>
+        <quarkus.junit-internal.artifactId>${quarkus4.junit-internal.artifactId}</quarkus.junit-internal.artifactId>
+        <quarkus.test.app-schema-strategy>${quarkus4.test.app-schema-strategy}</quarkus.test.app-schema-strategy>
         <maven.compiler.release>21</maven.compiler.release>
         <maven.compiler.testRelease>21</maven.compiler.testRelease>
-        <!-- The v4 preview uses the same reactor coordinates as v3. Package it in
-             the reactor without installing or publishing a different binary under those coordinates. -->
-        <maven.install.skip>true</maven.install.skip>
-        <maven.deploy.skip>true</maven.deploy.skip>
-        <brotli4j.version>1.24.0</brotli4j.version>
-        <netty.version>4.2.20.Final</netty.version>
-        <vertx.version>5.2.3</vertx.version>
-        <micrometer.version>1.17.2</micrometer.version>
-        <quarkus.asm.version>9.11.1</quarkus.asm.version>
-        <quarkus.authentication.version>3.1.0</quarkus.authentication.version>
-        <quarkus.awaitility.version>4.3.0</quarkus.awaitility.version>
-        <quarkus.cdi.version>5.0.0</quarkus.cdi.version>
-        <quarkus.hibernate.version>8.0.0.CR2</quarkus.hibernate.version>
-        <quarkus.jboss-logging.version>3.6.3.Final</quarkus.jboss-logging.version>
-        <quarkus.json-bind.version>3.0.4</quarkus.json-bind.version>
-        <quarkus.junit-platform.version>6.1.3</quarkus.junit-platform.version>
-        <quarkus.junit.version>6.1.3</quarkus.junit.version>
-        <quarkus.mockito.version>5.24.0</quarkus.mockito.version>
-        <quarkus.mssql.version>13.6.2.jre11</quarkus.mssql.version>
-        <quarkus.mysql.version>26.10.0</quarkus.mysql.version>
-        <quarkus.oracle.version>23.26.3.0.0</quarkus.oracle.version>
-        <quarkus.persistence.version>4.0.0-M8</quarkus.persistence.version>
-        <quarkus.postgresql.version>42.7.14</quarkus.postgresql.version>
-        <quarkus.protobuf.version>4.35.1</quarkus.protobuf.version>
+        <brotli4j.version>${quarkus4.brotli4j.version}</brotli4j.version>
+        <netty.version>${quarkus4.netty.version}</netty.version>
+        <vertx.version>${quarkus4.vertx.version}</vertx.version>
+        <micrometer.version>${quarkus4.micrometer.version}</micrometer.version>
+        <quarkus.asm.version>${quarkus4.asm.version}</quarkus.asm.version>
+        <quarkus.authentication.version>${quarkus4.authentication.version}</quarkus.authentication.version>
+        <quarkus.awaitility.version>${quarkus4.awaitility.version}</quarkus.awaitility.version>
+        <quarkus.cdi.version>${quarkus4.cdi.version}</quarkus.cdi.version>
+        <quarkus.hibernate.version>${quarkus4.hibernate.version}</quarkus.hibernate.version>
+        <quarkus.jboss-logging.version>${quarkus4.jboss-logging.version}</quarkus.jboss-logging.version>
+        <quarkus.json-bind.version>${quarkus4.json-bind.version}</quarkus.json-bind.version>
+        <quarkus.junit-platform.version>${quarkus4.junit-platform.version}</quarkus.junit-platform.version>
+        <quarkus.junit.version>${quarkus4.junit.version}</quarkus.junit.version>
+        <quarkus.mockito.version>${quarkus4.mockito.version}</quarkus.mockito.version>
+        <quarkus.mssql.version>${quarkus4.mssql.version}</quarkus.mssql.version>
+        <quarkus.mysql.version>${quarkus4.mysql.version}</quarkus.mysql.version>
+        <quarkus.oracle.version>${quarkus4.oracle.version}</quarkus.oracle.version>
+        <quarkus.persistence.version>${quarkus4.persistence.version}</quarkus.persistence.version>
+        <quarkus.postgresql.version>${quarkus4.postgresql.version}</quarkus.postgresql.version>
+        <quarkus.protobuf.version>${quarkus4.protobuf.version}</quarkus.protobuf.version>
       </properties>
       <modules>
-        <module>../../examples/quarkus</module>
+        <module>v4</module>
       </modules>
     </profile>
   </profiles>

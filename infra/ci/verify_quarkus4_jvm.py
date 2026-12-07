@@ -23,7 +23,7 @@ SQL_TESTS = {
     ),
 }
 MONGO_TESTS = {
-    ("mongodb-deployment", "MongoOnlyBootTest"): ("bootsMongoStoreWithoutJpa",),
+    ("v4/mongodb-deployment", "MongoOnlyBootTest"): ("bootsMongoStoreWithoutJpa",),
 }
 POSTGRES_TESTS = {
     ("integration-tests", "RatchetQuarkusSmokeTest"): (

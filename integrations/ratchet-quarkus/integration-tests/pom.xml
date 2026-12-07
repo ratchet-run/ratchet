@@ -208,12 +208,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -234,12 +234,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -274,12 +274,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-mongodb</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-mongodb</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-mongodb-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-mongodb-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -430,12 +430,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>
@@ -474,12 +474,12 @@
       <dependencies>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>
           <groupId>run.ratchet</groupId>
-          <artifactId>ratchet-quarkus-deployment</artifactId>
+          <artifactId>${ratchet.quarkus.artifactId}-deployment</artifactId>
           <version>${project.version}</version>
           <scope>test</scope>
         </dependency>

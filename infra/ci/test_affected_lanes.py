@@ -251,6 +251,22 @@ class RealRepoTest(unittest.TestCase):
         outputs = self.output('infra/ci/verify_quarkus4_jvm.py')
         self.counts(outputs, dict(quarkus_jvm_v4=5))
 
+    def test_quarkus4_variant_pom(self):
+        outputs = self.output('integrations/ratchet-quarkus/v4/mongodb/pom.xml')
+        self.counts(outputs, dict(quarkus_jvm=0, quarkus_jvm_v4=1, quarkus_native=1))
+        self.assertEqual(self.rows(outputs, 'quarkus_native')[0]['db'], 'mongodb-quarkus4')
+        self.assertEqual(outputs['unit_scope'], 'none')
+
+    def test_quarkus_distribution_profiles(self):
+        graph = Graph(REPO)
+        v3 = 'integrations/ratchet-quarkus/mongodb'
+        v4 = 'integrations/ratchet-quarkus/v4/mongodb'
+        self.assertIn(v3, graph.active_modules(set()))
+        self.assertNotIn(v4, graph.active_modules(set()))
+        self.assertNotIn(v3, graph.active_modules({'quarkus4'}))
+        self.assertIn(v4, graph.active_modules({'quarkus4'}))
+        self.assertTrue({v3, v4} <= graph.active_modules({'quarkus4-distribution'}))
+
     def test_quarkus4_native_report_check_change(self):
         outputs = self.output('infra/ci/verify_quarkus4_native_mongo.py')
         self.counts(outputs, dict(quarkus_native=1))

@@ -16,6 +16,7 @@
     <quarkus.platform.version>3.20.0</quarkus.platform.version>
     <!-- Bump to the Ratchet release you are on. -->
     <ratchet.version>0.6.1</ratchet.version>
+    <ratchet.quarkus.artifactId>ratchet-quarkus</ratchet.quarkus.artifactId>
   </properties>
 
   <dependencyManagement>
@@ -34,7 +35,7 @@
     <!-- Ratchet on Quarkus, SQL flavor. The extension brings the engine and Hibernate ORM. -->
     <dependency>
       <groupId>run.ratchet</groupId>
-      <artifactId>ratchet-quarkus</artifactId>
+      <artifactId>${ratchet.quarkus.artifactId}</artifactId>
       <version>${ratchet.version}</version>
     </dependency>
     <dependency>
@@ -83,7 +84,7 @@
       <id>quarkus4</id>
       <properties>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <ratchet.version>0.6.2-SNAPSHOT</ratchet.version>
+        <ratchet.quarkus.artifactId>ratchet-quarkus4</ratchet.quarkus.artifactId>
         <maven.install.skip>true</maven.install.skip>
         <maven.deploy.skip>true</maven.deploy.skip>
       </properties>
