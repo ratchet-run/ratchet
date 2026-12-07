@@ -750,7 +750,7 @@ jobs:
   # Native smoke gates for MongoDB and the DEFAULT SQL (PostgreSQL/Hibernate) flavor. The SQL cell
   # exercises the Hibernate/JPA-native reflection surface (entities, UuidV7EntityListener,
   # InstantAttributeConverter, Agroal) that the Mongo native build never loads, and it is the flavor
-  # most users run.
+  # most users run. Quarkus 4 adds a MongoDB smoke cell on Mandrel/JDK 25.
   quarkus-extension-native:
     needs: changes
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.has_quarkus_native == 'true' }}
@@ -765,8 +765,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: graalvm/setup-graalvm@v1
         with:
-          java-version: '21'
-          distribution: 'graalvm'
+          java-version: ${{ matrix.mandrel && '25' || '21' }}
+          distribution: ${{ matrix.mandrel && 'mandrel' || 'graalvm' }}
+          version: ${{ matrix.mandrel }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/cache/restore@v6
         id: m2
@@ -778,11 +779,26 @@ jobs:
             m2-quarkus-ext-
             m2-
       - name: Native smoke test (${{ matrix.db }})
+        env:
+          MANDREL_VERSION: ${{ matrix.mandrel }}
+          QUARKUS_PROFILES: ${{ matrix.profile }}
         run: |
           set -o pipefail
+          options=()
+          if [[ -n "$MANDREL_VERSION" ]]; then
+            native-image --version | grep -F "Mandrel-${MANDREL_VERSION#mandrel-}"
+            # The JVM matrix checks application wiring. Build the native executable and
+            # exercise the Mongo Failsafe suite without repeating the upstream Surefire suites.
+            options+=(-Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+              -Dit.test=RatchetQuarkusMongoNativeIT -Dfailsafe.failIfNoSpecifiedTests=false
+              -Dquarkus.native.container-build=false -Dquarkus.native.enable-reports=true)
+          fi
           mvn -B -ntp -Dspotbugs.skip=true \
             -pl integrations/ratchet-quarkus/integration-tests -am \
-            verify -P${{ matrix.profile }} 2>&1 | tee quarkus-native-build.log
+            verify "-P$QUARKUS_PROFILES" "${options[@]}" 2>&1 | tee quarkus-native-build.log
+      - name: Verify the Quarkus 4 MongoDB native report
+        if: matrix.mandrel
+        run: python3 infra/ci/verify_quarkus4_native_mongo.py
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'

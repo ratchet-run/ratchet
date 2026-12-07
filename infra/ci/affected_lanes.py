@@ -42,7 +42,9 @@ LANES = {
     "quarkus_jvm_v4": [{"db": db, "profile": f"quarkus4,{profile}"}
                        for db, profile in QUARKUS_DATABASE_PROFILES.items()],
     "quarkus_native": [{"db": "mongodb", "cache": "mongo", "profile": "db-mongo,native-mongo"},
-                       {"db": "sql", "cache": "sql", "profile": "db-postgres,native-sql"}],
+                       {"db": "sql", "cache": "sql", "profile": "db-postgres,native-sql"},
+                       {"db": "mongodb-quarkus4", "cache": "mongo-v4",
+                        "profile": "quarkus4,db-mongo,native-mongo", "mandrel": "mandrel-25.0.4.1-Final"}],
     "spring_consumer": [{"java": java, "boot": boot, "store": store, "provider": "default"}
                         for java in JAVA for boot in BOOT for store in DATABASES] +
                        [{"java": java, "boot": boot, "store": "postgresql", "provider": "eclipselink"}
@@ -144,6 +146,8 @@ def classify(graph, paths):
             triggers.add("spring_runtime")
         elif path == "infra/ci/verify_quarkus4_jvm.py":
             triggers.add("quarkus_jvm_v4")
+        elif path == "infra/ci/verify_quarkus4_native_mongo.py":
+            triggers.add("quarkus_native_v4")
         else:
             matches = [m for m in graph.poms if path == m or path.startswith(m + "/")]
             if matches:
@@ -216,6 +220,8 @@ def select(repo_root, paths=None):
 
     def affected(lane, row):
         if global_change or lane in triggers or (lane == "integration" and COVERAGE in changed):
+            return True
+        if lane == "quarkus_native" and row.get("mandrel") and "quarkus_native_v4" in triggers:
             return True
         roots, profiles, owned = row_model(lane, row)
         # Unowned stores can only break compilation here; the always-on build compiles the whole reactor.

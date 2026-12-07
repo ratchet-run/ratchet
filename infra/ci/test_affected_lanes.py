@@ -153,7 +153,7 @@ class RealRepoTest(unittest.TestCase):
     def reduced_all(self, outputs):
         self.counts(outputs, dict(integration=7, spring_consumer=8, spring_native=5,
                                  spring_runtime=2, spring_micrometer=3, quarkus_jvm=5, quarkus_jvm_v4=5,
-                                 quarkus_native=2,
+                                 quarkus_native=3,
                                  micronaut_consumer=5, micronaut_native=5))
         self.assertEqual(outputs['has_showcase'], 'true')
 
@@ -161,7 +161,7 @@ class RealRepoTest(unittest.TestCase):
         outputs = select(REPO)[0]
         self.counts(outputs, dict(integration=35, spring_consumer=25, spring_native=10,
                                  spring_runtime=4, spring_micrometer=3, quarkus_jvm=5, quarkus_jvm_v4=5,
-                                 quarkus_native=2,
+                                 quarkus_native=3,
                                  micronaut_consumer=10, micronaut_native=10))
         for key in ['code', 'web', 'has_showcase', 'has_mysql_read_committed']:
             self.assertEqual(outputs[key], 'true')
@@ -234,20 +234,30 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(self.rows(outputs, 'integration'), [{'server': server, 'database': 'mongodb'} for server in SERVERS])
         self.assertEqual(outputs['has_mysql_read_committed'], 'false')
         self.assertEqual(outputs['has_spring_runtime'], 'true')
-        self.assertEqual(self.rows(outputs, 'quarkus_native'), [LANES['quarkus_native'][0]])
+        self.assertEqual([row['db'] for row in self.rows(outputs, 'quarkus_native')],
+                         ['mongodb', 'mongodb-quarkus4'])
 
     def test_quarkus_mongodb(self):
         outputs = self.output('integrations/ratchet-quarkus/mongodb/src/main/java/Foo.java')
-        self.counts(outputs, dict(quarkus_jvm=1, quarkus_jvm_v4=1, quarkus_native=1))
+        self.counts(outputs, dict(quarkus_jvm=1, quarkus_jvm_v4=1, quarkus_native=2))
         self.assertEqual(self.rows(outputs, 'quarkus_jvm'), [LANES['quarkus_jvm'][-1]])
         self.assertEqual(self.rows(outputs, 'quarkus_jvm_v4'),
                          [{'db': 'mongodb', 'profile': 'quarkus4,db-mongo'}])
-        self.assertEqual(self.rows(outputs, 'quarkus_native'), [LANES['quarkus_native'][0]])
+        self.assertEqual([row['profile'] for row in self.rows(outputs, 'quarkus_native')],
+                         ['db-mongo,native-mongo', 'quarkus4,db-mongo,native-mongo'])
         self.assertEqual(outputs['has_showcase'], 'false')
 
     def test_quarkus4_jvm_runner_change(self):
         outputs = self.output('infra/ci/verify_quarkus4_jvm.py')
         self.counts(outputs, dict(quarkus_jvm_v4=5))
+
+    def test_quarkus4_native_report_check_change(self):
+        outputs = self.output('infra/ci/verify_quarkus4_native_mongo.py')
+        self.counts(outputs, dict(quarkus_native=1))
+        self.assertEqual(self.rows(outputs, 'quarkus_native'), [
+            dict(db='mongodb-quarkus4', cache='mongo-v4',
+                 profile='quarkus4,db-mongo,native-mongo', mandrel='mandrel-25.0.4.1-Final'),
+        ])
 
     def test_consumer_path(self):
         outputs = self.output('integrations/ratchet-spring-boot/consumer-tests/sql/pom.xml')
