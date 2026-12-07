@@ -36,60 +36,29 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.util.RowValues;
 
 final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
+  private final SqlJobDeletes deletes;
 
   MysqlJobDeleteOperations(MysqlStoreContext ctx, MysqlBusinessKeyReservations reservations) {
     this.ctx = ctx;
     this.reservations = reservations;
+    deletes = new SqlJobDeletes(ctx, SqlDialectCodec.MYSQL, reservations);
   }
 
   @Override
   public void delete(UUID id) {
     try {
-      lockDeleteRows(List.of(id));
-      if (!reservations.heldOwners(List.of(id)).isEmpty()) {
-        throw new IllegalStateException(
-            "Job " + id + " cannot be deleted while its business key is held");
-      }
-      reservations.deleteReservationByOwner(id);
-      // language=MySQL
-      String sql = "DELETE FROM scheduler_job WHERE job_id = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, UuidByteArrayConverter.toBytes(id))
-          .executeUpdate();
+      deletes.delete(id);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete job", e);
-    }
-  }
-
-  private void lockDeleteRows(List<UUID> ids) {
-    List<UUID> ordered =
-        ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
-    // Queue rows precede job rows, which precede reservation reads and writes.
-    for (String table : List.of("scheduler_job_queue", "scheduler_job")) {
-      for (int start = 0; start < ordered.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            ordered.subList(
-                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ordered.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query query =
-            NativeQueries.create(
-                ctx.em(),
-                "SELECT job_id FROM "
-                    + table
-                    + " FORCE INDEX (PRIMARY) WHERE job_id IN ("
-                    + placeholders
-                    + ") ORDER BY job_id FOR UPDATE");
-        int parameter = 1;
-        for (UUID id : chunk) query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-        query.getResultList();
-      }
     }
   }
 
@@ -99,23 +68,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       if (ids.isEmpty()) {
         return 0;
       }
-      lockDeleteRows(ids);
-      List<UUID> held = reservations.heldOwners(ids);
-      ids = ids.stream().filter(id -> !held.contains(id)).toList();
-      if (ids.isEmpty()) return 0;
-      reservations.deleteReservationsByOwners(ids);
-      int deleted = 0;
-      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query jobDelete =
-            NativeQueries.create(
-                ctx.em(), "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
-        bindUuidList(jobDelete, chunk, 1);
-        deleted += jobDelete.executeUpdate();
-      }
-      return deleted;
+      return deletes.deleteJobsByIds(ids);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete jobs by ids", e);
     }
@@ -127,16 +80,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       if (ids.isEmpty()) {
         return 0;
       }
-      reservations.deleteReservationsByOwners(ids);
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=MySQL
-      String jobSql =
-          "DELETE FROM scheduler_job WHERE job_id IN ("
-              + placeholders
-              + ") AND terminal_status IS NOT NULL";
-      Query jobDelete = NativeQueries.create(ctx.em(), jobSql);
-      bindUuidList(jobDelete, ids, 1);
-      return jobDelete.executeUpdate();
+      return deletes.deleteTerminalJobsByIds(ids);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete terminal jobs by ids", e);
     }

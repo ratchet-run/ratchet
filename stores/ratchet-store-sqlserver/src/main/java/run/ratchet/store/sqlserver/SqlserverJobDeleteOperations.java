@@ -17,7 +17,6 @@ package run.ratchet.store.sqlserver;
 
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_MESSAGE;
-import static run.ratchet.store.sqlserver.SqlserverBusinessKeyReservations.DELETE_RESERVATIONS_CHUNK_SIZE;
 
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
@@ -34,7 +33,9 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -42,54 +43,21 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
 
   private final SqlserverStoreContext ctx;
   private final SqlserverBusinessKeyReservations reservations;
+  private final SqlJobDeletes deletes;
 
   SqlserverJobDeleteOperations(
       SqlserverStoreContext ctx, SqlserverBusinessKeyReservations reservations) {
     this.ctx = ctx;
     this.reservations = reservations;
+    deletes = new SqlJobDeletes(ctx, SqlDialectCodec.SQLSERVER, reservations);
   }
 
   @Override
   public void delete(UUID id) {
     try {
-      lockDeleteRows(List.of(id));
-      if (!reservations.heldOwners(List.of(id)).isEmpty()) {
-        throw new IllegalStateException(
-            "Job " + id + " cannot be deleted while its business key is held");
-      }
-      reservations.deleteReservationByOwner(id);
-      // language=SQL Server
-      String sql = "DELETE FROM scheduler_job WHERE job_id = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, UuidByteArrayConverter.toBytes(id))
-          .executeUpdate();
+      deletes.delete(id);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete job", e);
-    }
-  }
-
-  private void lockDeleteRows(List<UUID> ids) {
-    List<UUID> ordered =
-        ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
-    // Queue rows precede job rows, which precede reservation reads and writes.
-    for (String table : List.of("scheduler_job_queue", "scheduler_job")) {
-      for (int start = 0; start < ordered.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            ordered.subList(
-                start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ordered.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query query =
-            NativeQueries.create(
-                ctx.em(),
-                "SELECT job_id FROM "
-                    + table
-                    + " WITH (UPDLOCK, ROWLOCK) WHERE job_id IN ("
-                    + placeholders
-                    + ") ORDER BY job_id");
-        int parameter = 1;
-        for (UUID id : chunk) query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-        query.getResultList();
-      }
     }
   }
 
@@ -99,23 +67,7 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       return 0;
     }
     try {
-      lockDeleteRows(ids);
-      List<UUID> held = reservations.heldOwners(ids);
-      ids = ids.stream().filter(id -> !held.contains(id)).toList();
-      if (ids.isEmpty()) return 0;
-      reservations.deleteReservationsByOwners(ids);
-      int deleted = 0;
-      for (int start = 0; start < ids.size(); start += DELETE_RESERVATIONS_CHUNK_SIZE) {
-        List<UUID> chunk =
-            ids.subList(start, Math.min(start + DELETE_RESERVATIONS_CHUNK_SIZE, ids.size()));
-        String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-        Query jobDelete =
-            NativeQueries.create(
-                ctx.em(), "DELETE FROM scheduler_job WHERE job_id IN (" + placeholders + ")");
-        bindUuidList(jobDelete, chunk, 1);
-        deleted += jobDelete.executeUpdate();
-      }
-      return deleted;
+      return deletes.deleteJobsByIds(ids);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete jobs by ids", e);
     }
@@ -127,16 +79,7 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       return 0;
     }
     try {
-      reservations.deleteReservationsByOwners(ids);
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=SQL Server
-      String sql =
-          "DELETE FROM scheduler_job WHERE job_id IN ("
-              + placeholders
-              + ") AND terminal_status IS NOT NULL";
-      Query jobDelete = NativeQueries.create(ctx.em(), sql);
-      bindUuidParameters(jobDelete, ids);
-      return jobDelete.executeUpdate();
+      return deletes.deleteTerminalJobsByIds(ids);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete terminal jobs by ids", e);
     }
@@ -161,13 +104,6 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
           .executeUpdate();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than cutoff", e);
-    }
-  }
-
-  private static void bindUuidParameters(Query query, List<UUID> ids) {
-    int parameter = 1;
-    for (UUID id : ids) {
-      query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
     }
   }
 
