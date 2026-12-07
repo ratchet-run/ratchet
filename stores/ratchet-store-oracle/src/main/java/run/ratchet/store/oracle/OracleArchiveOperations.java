@@ -30,6 +30,7 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
@@ -103,9 +104,8 @@ final class OracleArchiveOperations implements ArchiveStore {
       prepareArchive(archive);
       ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
       populateExtensionData(archive, extensionData, hydrated.getId());
-      Query query = NativeQueries.create(ctx.em(), INSERT_ARCHIVE_SQL);
-      ArchiveParameterBinder.bind(query, archive, 1, SqlDialectCodec.ORACLE::uuid);
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.ORACLE::uuid);
       return archive;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive job", e);
@@ -144,20 +144,15 @@ final class OracleArchiveOperations implements ArchiveStore {
               ",",
               Collections.nCopies(
                   archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
-      Query query =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              INSERT INTO scheduler_job_archive (%s)
-              VALUES %s
-              """
-                  .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows));
-      int parameter = 1;
-      for (ArchivedJobEntity archive : archives) {
-        parameter =
-            ArchiveParameterBinder.bind(query, archive, parameter, SqlDialectCodec.ORACLE::uuid);
-      }
-      query.executeUpdate();
+      SqlArchiveInsert.execute(
+          ctx.em(),
+          """
+          INSERT INTO scheduler_job_archive (%s)
+          VALUES %s
+          """
+              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          archives,
+          SqlDialectCodec.ORACLE::uuid);
       return ArchiveHelper.requireAllDeleted(ids, jobs.deleteTerminalJobsByIds(ids));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive and delete jobs batch", e);
