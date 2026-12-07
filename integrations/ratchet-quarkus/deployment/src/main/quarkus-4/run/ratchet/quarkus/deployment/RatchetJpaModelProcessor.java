@@ -20,6 +20,7 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.hibernate.orm.deployment.model.JpaModelPersistenceUnitContributionBuildItem;
 import io.quarkus.hibernate.orm.deployment.spi.AdditionalJpaModelBuildItem;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
 import run.ratchet.store.schema.RatchetJpaModel;
@@ -28,6 +29,8 @@ import run.ratchet.store.schema.RatchetJpaModel;
 class RatchetJpaModelProcessor {
 
   static final String SCHEMA_STRATEGY_PROPERTY = "schema-management.strategy";
+  static final Map<String, String> DATA_MANAGEMENT_DEFAULTS =
+      Map.of("quarkus.hibernate-orm.\"ratchet\".data-management.init-script", "no-file");
 
   /**
    * Contributes Ratchet's model to the named Ratchet persistence unit only. Build time config

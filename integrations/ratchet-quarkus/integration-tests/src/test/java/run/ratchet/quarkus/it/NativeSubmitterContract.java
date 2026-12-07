@@ -35,7 +35,9 @@ abstract class NativeSubmitterContract {
         "nested",
         "local",
         "anonymous",
-        "lookup-reference"
+        "lookup-reference",
+        "instance-initializer",
+        "static-initializer"
       })
   void submissionDoesNotDependOnInjectionShape(String kind) {
     given().post("/native-submitters/" + kind).then().statusCode(200).body(is("submitted"));

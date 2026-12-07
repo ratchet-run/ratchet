@@ -33,13 +33,17 @@ final class RatchetLambdaMetadata {
 
   private RatchetLambdaMetadata() {}
 
-  /** Describes the lexical source of each serializable lambda in Quarkus's native-image format. */
-  static List<LambdaReflectionBuildItem> scan(byte[] bytecode) {
+  record Scan(List<LambdaReflectionBuildItem> methods, boolean initializerLambda) {}
+
+  /** Finds serializable lambda call sites in method bodies and initializers. */
+  static Scan scan(byte[] bytecode) {
     var reader = new ClassReader(bytecode);
     var declaringClass = reader.getClassName().replace('/', '.');
     var entries = new LinkedHashSet<LambdaReflectionBuildItem>();
-    reader.accept(
+    var visitor =
         new ClassVisitor(Opcodes.ASM9) {
+          boolean initializerLambda;
+
           @Override
           public MethodVisitor visitMethod(
               int access, String name, String descriptor, String signature, String[] exceptions) {
@@ -48,6 +52,7 @@ final class RatchetLambdaMetadata {
             if (name.equals("$deserializeLambda$")) {
               return null;
             }
+            boolean initializer = name.equals("<init>") || name.equals("<clinit>");
             return new MethodVisitor(Opcodes.ASM9) {
               @Override
               public void visitInvokeDynamicInsn(
@@ -56,6 +61,10 @@ final class RatchetLambdaMetadata {
                   Handle bootstrap,
                   Object... args) {
                 if (!isSerializableLambda(bootstrap, args)) {
+                  return;
+                }
+                if (initializer) {
+                  initializerLambda = true;
                   return;
                 }
                 var interfaces = lambdaInterfaces(invocationDescriptor, args);
@@ -71,9 +80,9 @@ final class RatchetLambdaMetadata {
               }
             };
           }
-        },
-        ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-    return List.copyOf(entries);
+        };
+    reader.accept(visitor, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    return new Scan(List.copyOf(entries), visitor.initializerLambda);
   }
 
   private static boolean isSerializableLambda(Handle bootstrap, Object[] args) {

@@ -16,6 +16,7 @@
 package run.ratchet.quarkus.deployment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,11 +24,13 @@ import io.quarkus.bootstrap.classloading.MemoryClassPathElement;
 import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
 import io.quarkus.deployment.builditem.ApplicationIndexBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
+import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.LambdaReflectionBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import java.io.IOException;
 import java.io.Serializable;
 import java.lang.invoke.SerializedLambda;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
@@ -44,7 +47,7 @@ class RatchetNativeLambdaProcessorTest {
 
   @Test
   void tracksLexicalMethodsOverloadsAndMarkerInterfaces() throws Exception {
-    var entries = RatchetLambdaMetadata.scan(bytes(Fixture.class));
+    var entries = RatchetLambdaMetadata.scan(bytes(Fixture.class)).methods();
     var metadata =
         entries.stream()
             .map(
@@ -68,12 +71,25 @@ class RatchetNativeLambdaProcessorTest {
 
   @Test
   void skipsCompilerDeserializeReplayAndOrdinaryNonSerializableLambdas() throws Exception {
-    var entries = RatchetLambdaMetadata.scan(bytes(Fixture.class));
+    var entries = RatchetLambdaMetadata.scan(bytes(Fixture.class)).methods();
     assertEquals(4, entries.size());
     assertTrue(
         entries.stream()
             .noneMatch(item -> item.getDeclaringMethod().equals("$deserializeLambda$")));
-    assertTrue(RatchetLambdaMetadata.scan(bytes(PlainFixture.class)).isEmpty());
+    assertTrue(RatchetLambdaMetadata.scan(bytes(PlainFixture.class)).methods().isEmpty());
+  }
+
+  @Test
+  void detectsInitializerLambdasForCapturingClassRegistration() throws Exception {
+    var constructor = RatchetLambdaMetadata.scan(bytes(ConstructorFixture.class));
+    var staticInitializer = RatchetLambdaMetadata.scan(bytes(StaticInitializerFixture.class));
+
+    assertTrue(constructor.initializerLambda());
+    assertTrue(staticInitializer.initializerLambda());
+    assertTrue(constructor.methods().isEmpty());
+    assertTrue(staticInitializer.methods().isEmpty());
+    assertFalse(RatchetLambdaMetadata.scan(bytes(Fixture.class)).initializerLambda());
+    assertFalse(RatchetLambdaMetadata.scan(bytes(PlainFixture.class)).initializerLambda());
   }
 
   @Test
@@ -90,7 +106,8 @@ class RatchetNativeLambdaProcessorTest {
 
   @Test
   void keepsApplicationAndDependencyScopeAndReadsOnlyRuntimeBytes() throws IOException {
-    var application = Index.of(Fixture.class);
+    var application =
+        Index.of(Fixture.class, ConstructorFixture.class, StaticInitializerFixture.class);
     var dependencies = Index.of(IndexedSubmitter.class, AnnotatedSubmitter.class, Unrelated.class);
     var combined = CompositeIndex.create(application, dependencies);
     var thread = Thread.currentThread();
@@ -101,12 +118,15 @@ class RatchetNativeLambdaProcessorTest {
         new MemoryClassPathElement(
             Map.of(
                 resource(Fixture.class), bytes(Fixture.class),
+                resource(ConstructorFixture.class), bytes(ConstructorFixture.class),
+                resource(StaticInitializerFixture.class), bytes(StaticInitializerFixture.class),
                 resource(IndexedSubmitter.class), bytes(IndexedSubmitter.class),
                 resource(AnnotatedSubmitter.class), bytes(AnnotatedSubmitter.class),
                 resource(Unrelated.class), bytes(Unrelated.class)),
             true);
     var lambdas = new ArrayList<LambdaReflectionBuildItem>();
     var resources = new ArrayList<NativeImageResourceBuildItem>();
+    var generated = new ArrayList<GeneratedResourceBuildItem>();
     try (var loader =
         QuarkusClassLoader.builder("metadata-probe", parent, false)
             .addNormalPriorityElement(nonRuntime)
@@ -118,7 +138,8 @@ class RatchetNativeLambdaProcessorTest {
               new ApplicationIndexBuildItem(application),
               new CombinedIndexBuildItem(combined, combined),
               lambdas::add,
-              resources::add);
+              resources::add,
+              generated::add);
     } finally {
       thread.setContextClassLoader(parent);
     }
@@ -134,11 +155,24 @@ class RatchetNativeLambdaProcessorTest {
     assertEquals(
         Set.of(
             resource(Fixture.class),
+            resource(ConstructorFixture.class),
+            resource(StaticInitializerFixture.class),
             resource(IndexedSubmitter.class),
             resource(AnnotatedSubmitter.class)),
         resources.stream()
             .flatMap(item -> item.getResources().stream())
             .collect(Collectors.toSet()));
+    assertEquals(1, generated.size());
+    var generatedConfig = generated.getFirst();
+    assertEquals(
+        RatchetNativeLambdaProcessor.INITIALIZER_LAMBDAS_CONFIG, generatedConfig.getName());
+    assertEquals(
+        "{\"types\":[],\"lambdaCapturingTypes\":[{\"name\":\""
+            + ConstructorFixture.class.getName()
+            + "\"},{\"name\":\""
+            + StaticInitializerFixture.class.getName()
+            + "\"}]}",
+        new String(generatedConfig.getData(), StandardCharsets.UTF_8));
   }
 
   private static String resource(Class<?> type) {
@@ -174,6 +208,18 @@ class RatchetNativeLambdaProcessorTest {
     static void ordinaryWork() {}
 
     static void secondWork() {}
+  }
+
+  static final class ConstructorFixture {
+    final SerializableCheckedRunnable instance;
+
+    ConstructorFixture(String ignored) {
+      instance = Fixture::secondWork;
+    }
+  }
+
+  static final class StaticInitializerFixture {
+    static final Runnable STATIC = (Runnable & Serializable) Fixture::ordinaryWork;
   }
 
   static final class PlainFixture {

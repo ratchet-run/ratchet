@@ -16,6 +16,7 @@
 package run.ratchet.quarkus.it;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.spi.CDI;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -91,6 +92,14 @@ public class ItJobs {
 
   public void recordLookupReference() {
     recordSubmitterCase("lookup-reference");
+  }
+
+  public void recordInstanceInitializer() {
+    recordSubmitterCase("instance-initializer");
+  }
+
+  public static void recordStaticInitializer() {
+    CDI.current().select(ItJobs.class).get().recordSubmitterCase("static-initializer");
   }
 
   public boolean hasSubmitterCase(String value) {

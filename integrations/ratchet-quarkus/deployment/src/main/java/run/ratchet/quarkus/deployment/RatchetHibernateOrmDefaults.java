@@ -54,6 +54,8 @@ public final class RatchetHibernateOrmDefaults implements SmallRyeConfigBuilderC
 
   @Override
   public void configBuilder(SmallRyeConfigBuilder builder) {
-    builder.withDefaultValues(DEFAULTS);
+    builder
+        .withDefaultValues(DEFAULTS)
+        .withDefaultValues(RatchetJpaModelProcessor.DATA_MANAGEMENT_DEFAULTS);
   }
 }
