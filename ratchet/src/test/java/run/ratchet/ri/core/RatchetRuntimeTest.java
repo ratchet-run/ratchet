@@ -248,6 +248,7 @@ class RatchetRuntimeTest {
     }
     var stopOrder = inOrder(claims, liveness);
     stopOrder.verify(claims).shutdown(Duration.ZERO);
+    verify(poller, never()).awaitCurrentCycle(any());
     stopOrder.verify(liveness).shutdown();
   }
 
@@ -452,11 +453,49 @@ class RatchetRuntimeTest {
     }
   }
 
+  @Test
+  void shutdownWaitsForPollBeforeDrainingJobsWithinTheSameBudget() {
+    Poller poller = mock(Poller.class);
+    DrainController drain = mock(DrainController.class);
+    JobExecutionCoordinator coordinator = mock(JobExecutionCoordinator.class);
+    SchedulerLifecycleHook hook = mock(SchedulerLifecycleHook.class);
+    Duration timeout = Duration.ofSeconds(10);
+    when(poller.awaitCurrentCycle(timeout)).thenReturn(true);
+    RatchetRuntime runtime = runtimeWithHooks(List.of(hook), poller, drain, coordinator);
+    runtime.setShutdownTimeout(timeout);
+
+    runtime.start();
+    runtime.onShutdown();
+
+    ArgumentCaptor<Duration> remaining = ArgumentCaptor.forClass(Duration.class);
+    var order = inOrder(hook, drain, poller, coordinator);
+    order.verify(hook).beforeStop();
+    order.verify(drain).setDraining(true);
+    order.verify(poller).stop();
+    order.verify(poller).awaitCurrentCycle(timeout);
+    order.verify(coordinator).shutdown(remaining.capture());
+    order.verify(hook).afterStop();
+    assertFalse(remaining.getValue().isNegative());
+    assertTrue(remaining.getValue().compareTo(timeout) < 0);
+  }
+
   private static RatchetRuntime runtimeWithHooks(List<SchedulerLifecycleHook> hooks) {
+    return runtimeWithHooks(
+        hooks,
+        mock(Poller.class),
+        mock(DrainController.class),
+        mock(JobExecutionCoordinator.class));
+  }
+
+  private static RatchetRuntime runtimeWithHooks(
+      List<SchedulerLifecycleHook> hooks,
+      Poller poller,
+      DrainController drain,
+      JobExecutionCoordinator coordinator) {
     ExecutorProvider executors = mock(ExecutorProvider.class);
     when(executors.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
     return new RatchetRuntime(
-        mock(Poller.class),
+        poller,
         mock(RecurringScheduler.class),
         mock(OrphanRecoveryTimer.class),
         mock(BatchRecoveryTimer.class),
@@ -470,9 +509,9 @@ class RatchetRuntimeTest {
         executors,
         () -> "node",
         mock(NodeLiveness.class),
-        mock(DrainController.class),
+        drain,
         RatchetOptions.defaults(),
-        mock(JobExecutionCoordinator.class),
+        coordinator,
         mock(ClusterCoordinator.class),
         () -> hooks,
         hook -> {},

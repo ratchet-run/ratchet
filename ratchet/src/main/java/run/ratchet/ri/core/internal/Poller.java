@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -217,6 +218,10 @@ public class Poller {
     started.set(false);
     pollerScheduler.stop();
     log.info("Poller marked as stopped");
+  }
+
+  public boolean awaitCurrentCycle(Duration timeout) {
+    return pollerScheduler.awaitCurrentCycle(timeout);
   }
 
   @SuppressWarnings("java:S1181")

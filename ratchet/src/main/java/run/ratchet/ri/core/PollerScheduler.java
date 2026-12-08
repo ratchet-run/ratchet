@@ -15,6 +15,8 @@
  */
 package run.ratchet.ri.core;
 
+import java.time.Duration;
+
 /**
  * SPI for the job-poller scheduler — controls poll-cycle lifecycle and wakeup signals. Default
  * implementation: {@link run.ratchet.ri.core.internal.DefaultPollerScheduler}.
@@ -28,6 +30,15 @@ public interface PollerScheduler {
   void start();
 
   void stop();
+
+  /**
+   * Waits for a poll cycle already running when {@link #stop()} was called. Schedulers with
+   * asynchronous stop must override this method. Returns false if the cycle could not be awaited
+   * within the timeout, the current thread is the poll cycle, or the wait was interrupted.
+   */
+  default boolean awaitCurrentCycle(Duration timeout) {
+    return true;
+  }
 
   /**
    * Wakes up the poller to immediately check for available jobs. Called when a job notification is

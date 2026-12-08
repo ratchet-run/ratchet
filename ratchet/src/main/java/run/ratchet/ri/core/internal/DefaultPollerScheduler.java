@@ -17,6 +17,7 @@ package run.ratchet.ri.core.internal;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.time.Duration;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +53,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
   private volatile ScheduledExecutorService executor;
 
   private boolean cycleRunning;
+  private Thread cycleThread;
   private boolean wakeupPending;
 
   protected DefaultPollerScheduler() {
@@ -94,6 +96,27 @@ public class DefaultPollerScheduler implements PollerScheduler {
       cancelCurrentScheduleLocked();
     }
     log.info("DefaultPollerScheduler stopped");
+  }
+
+  @Override
+  public boolean awaitCurrentCycle(Duration timeout) {
+    long waitStarted = System.nanoTime();
+    long timeoutNanos = TimeUnit.NANOSECONDS.convert(timeout);
+    synchronized (scheduleLock) {
+      while (cycleRunning) {
+        long remaining = timeoutNanos - (System.nanoTime() - waitStarted);
+        if (cycleThread == Thread.currentThread() || remaining <= 0) {
+          return false;
+        }
+        try {
+          TimeUnit.NANOSECONDS.timedWait(scheduleLock, remaining);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+      }
+      return true;
+    }
   }
 
   /**
@@ -158,37 +181,42 @@ public class DefaultPollerScheduler implements PollerScheduler {
         return;
       }
       cycleRunning = true;
+      cycleThread = Thread.currentThread();
       handle = null;
     }
 
     long nextDelayMs = 5000;
+    boolean reschedule = true;
     try {
       nextDelayMs = pollerCycleExecutor.tick();
     } catch (Throwable t) {
       if (!started.get()) {
-        finishPollCycle(0, false);
+        reschedule = false;
         return;
       }
       // CDI context gone (e.g. Arquillian undeploy) — stop permanently, next deploy starts fresh
       if (SchedulerUtils.isCdiContextGone(t)) {
         synchronized (scheduleLock) {
           started.set(false);
-          cycleRunning = false;
           wakeupPending = false;
           handle = null;
         }
+        reschedule = false;
         log.info("Poll cycle detected inactive CDI context — stopping permanently");
         return;
       }
       log.error("Poll cycle failed", t);
+    } finally {
+      // The cycle can be reported idle once the worker has unwound from the CDI call.
+      finishPollCycle(nextDelayMs, reschedule);
     }
-
-    finishPollCycle(nextDelayMs, true);
   }
 
   private void finishPollCycle(long nextDelayMs, boolean reschedule) {
     synchronized (scheduleLock) {
       cycleRunning = false;
+      cycleThread = null;
+      scheduleLock.notifyAll();
       if (!reschedule || !started.get()) {
         return;
       }
