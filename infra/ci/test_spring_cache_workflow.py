@@ -356,7 +356,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 runtime = ['mvn', '-B', '-ntp', '-f', consumer + '/pom.xml',
                            '-pl', ':sql-consumer,:mongodb-consumer', '-am',
                            '-Dspring-boot.version=' + version, '-Dstore=postgresql', '-P', profiles,
-                           'clean', 'test-compile']
+                           '-DskipTests', '-DskipITs', '-Dspotless.skip=true', 'clean', 'verify']
                 expected.extend([call(runtime, check=True, env=java17), call(runtime, check=True)])
             expected.extend([call(formatter, check=True, env=java17), call(formatter, check=True)])
             self.assertEqual(run.call_args_list, expected)

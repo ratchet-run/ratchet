@@ -15,14 +15,14 @@ if __name__ == "__main__":
         **os.environ, "JAVA_HOME": str(java17), "PATH": str(java17 / "bin") + os.pathsep + os.environ["PATH"],
     }
 
-    # The trusted warmer has installed Ratchet. Compile both independent runtime
-    # consumers so Maven resolves their fixtures, contracts, and test dependencies.
+    # Resolve the independent consumers' test, repackaging, and Failsafe dependencies.
+    # Compile the tests without running them. Formatters are warmed separately below.
     for version in BOOT:
         profiles = "runtime,runtime-boot4" if version.startswith("4.") else "runtime"
         runtime = [*maven, "-f", str(consumer / "pom.xml"),
                    "-pl", ":sql-consumer,:mongodb-consumer", "-am",
                    "-Dspring-boot.version=" + version, "-Dstore=postgresql", "-P", profiles,
-                   "clean", "test-compile"]
+                   "-DskipTests", "-DskipITs", "-Dspotless.skip=true", "clean", "verify"]
         subprocess.run(runtime, check=True, env=java17_env)
         subprocess.run(runtime, check=True)
 
