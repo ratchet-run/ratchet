@@ -315,8 +315,9 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     // Stop background resubmission before resetting RUNNING jobs to PENDING.
     // A failed store preflight must leave the previous node's persisted claims untouched.
     if (canReleaseClaims) {
-      stopService(
-          "job execution coordinator", () -> jobExecutionCoordinator.shutdown(shutdownTimeout));
+      // Let the last poll finish dispatching before draining accepted jobs on the same budget.
+      Duration remaining = awaitPollCycle(shutdownTimeout);
+      stopService("job execution coordinator", () -> jobExecutionCoordinator.shutdown(remaining));
     }
     // The relay keeps passing cancels from other nodes to bodies that run during the drain.
     if (cancelRequestRelay != null) stopService("cancel request relay", cancelRequestRelay::stop);
@@ -340,6 +341,24 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     notifyHooks(
         "afterStop", beforeStopSucceeded, SchedulerLifecycleHook::afterStop, false, ignored -> {});
     destroyHooks();
+  }
+
+  private Duration awaitPollCycle(Duration timeout) {
+    if (timeout.isZero()) {
+      return timeout;
+    }
+    long waitStarted = System.nanoTime();
+    stopService(
+        "poll cycle",
+        () -> {
+          if (!poller.awaitCurrentCycle(timeout)) {
+            log.warn("An active poll cycle did not finish before Ratchet shutdown continued");
+          }
+        });
+    Duration remaining = timeout.minusNanos(System.nanoTime() - waitStarted);
+    return Thread.currentThread().isInterrupted() || remaining.isNegative()
+        ? Duration.ZERO
+        : remaining;
   }
 
   private synchronized List<SchedulerLifecycleHook> hooks() {

@@ -16,10 +16,13 @@
 package run.ratchet.ri.cdi.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -37,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import run.ratchet.api.JobPriority;
@@ -82,9 +86,20 @@ class DefaultRatchetLifecycleShutdownTest {
 
     fixture.lifecycle.onShutdown();
 
-    InOrder inOrder = inOrder(fixture.drainController, fixture.poller);
-    inOrder.verify(fixture.drainController).setDraining(true);
-    inOrder.verify(fixture.poller).stop();
+    Duration timeout = Duration.ofSeconds(30);
+    ArgumentCaptor<Duration> remaining = ArgumentCaptor.forClass(Duration.class);
+    InOrder order =
+        inOrder(
+            fixture.drainController,
+            fixture.poller,
+            fixture.jobExecutionCoordinator,
+            fixture.jobStateFlusher);
+    order.verify(fixture.drainController).setDraining(true);
+    order.verify(fixture.poller).stop();
+    order.verify(fixture.poller).awaitCurrentCycle(timeout);
+    order.verify(fixture.jobExecutionCoordinator).shutdown(remaining.capture());
+    order.verify(fixture.jobStateFlusher).stop();
+    assertRemainingShutdownBudget(timeout, remaining.getValue());
 
     verify(fixture.recurringScheduler).stop();
     verify(fixture.orphanRecoveryTimer).stop();
@@ -92,10 +107,6 @@ class DefaultRatchetLifecycleShutdownTest {
     verify(fixture.deadLetterService).stop();
     verify(fixture.jobArchivingService).stop();
     verify(fixture.logPurgeTimer).stop();
-    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
-    InOrder checkpointOrder = inOrder(fixture.jobExecutionCoordinator, fixture.jobStateFlusher);
-    checkpointOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
-    checkpointOrder.verify(fixture.jobStateFlusher).stop();
   }
 
   @Test
@@ -109,7 +120,11 @@ class DefaultRatchetLifecycleShutdownTest {
     fixture.lifecycle.onShutdown();
     fixture.lifecycle.onShutdown();
 
-    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofMillis(12500));
+    Duration timeout = Duration.ofMillis(12500);
+    ArgumentCaptor<Duration> remaining = ArgumentCaptor.forClass(Duration.class);
+    verify(fixture.poller).awaitCurrentCycle(timeout);
+    verify(fixture.jobExecutionCoordinator).shutdown(remaining.capture());
+    assertRemainingShutdownBudget(timeout, remaining.getValue());
   }
 
   @Test
@@ -119,6 +134,7 @@ class DefaultRatchetLifecycleShutdownTest {
 
     fixture.lifecycle.onShutdown();
 
+    verify(fixture.poller, never()).awaitCurrentCycle(any());
     verify(fixture.jobExecutionCoordinator).shutdown(Duration.ZERO);
   }
 
@@ -135,8 +151,15 @@ class DefaultRatchetLifecycleShutdownTest {
     verify(fixture.deadLetterService).stop();
     verify(fixture.jobArchivingService).stop();
     verify(fixture.logPurgeTimer).stop();
-    verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
-    verify(fixture.clusterCoordinator).close();
+    Duration timeout = Duration.ofSeconds(30);
+    ArgumentCaptor<Duration> remaining = ArgumentCaptor.forClass(Duration.class);
+    InOrder order =
+        inOrder(fixture.poller, fixture.jobExecutionCoordinator, fixture.clusterCoordinator);
+    order.verify(fixture.poller).stop();
+    order.verify(fixture.poller).awaitCurrentCycle(timeout);
+    order.verify(fixture.jobExecutionCoordinator).shutdown(remaining.capture());
+    order.verify(fixture.clusterCoordinator).close();
+    assertRemainingShutdownBudget(timeout, remaining.getValue());
   }
 
   @Test
@@ -145,9 +168,14 @@ class DefaultRatchetLifecycleShutdownTest {
 
     fixture.lifecycle.onShutdown();
 
-    InOrder inOrder = inOrder(fixture.jobExecutionCoordinator, fixture.clusterCoordinator);
-    inOrder.verify(fixture.jobExecutionCoordinator).shutdown(Duration.ofSeconds(30));
-    inOrder.verify(fixture.clusterCoordinator).close();
+    Duration timeout = Duration.ofSeconds(30);
+    ArgumentCaptor<Duration> remaining = ArgumentCaptor.forClass(Duration.class);
+    InOrder order =
+        inOrder(fixture.poller, fixture.jobExecutionCoordinator, fixture.clusterCoordinator);
+    order.verify(fixture.poller).awaitCurrentCycle(timeout);
+    order.verify(fixture.jobExecutionCoordinator).shutdown(remaining.capture());
+    order.verify(fixture.clusterCoordinator).close();
+    assertRemainingShutdownBudget(timeout, remaining.getValue());
   }
 
   @Test
@@ -225,6 +253,11 @@ class DefaultRatchetLifecycleShutdownTest {
     fixture.lifecycle.onShutdown();
 
     verify(fixture.clusterCoordinator, Mockito.times(1)).close();
+  }
+
+  private static void assertRemainingShutdownBudget(Duration configured, Duration remaining) {
+    assertFalse(remaining.isNegative());
+    assertTrue(remaining.compareTo(configured) <= 0);
   }
 
   /** Minimal {@link Instance} stub that just iterates the supplied list. */
@@ -350,6 +383,7 @@ class DefaultRatchetLifecycleShutdownTest {
     final DefaultRatchetLifecycle lifecycle;
 
     LifecycleFixture(RatchetOptions options) {
+      when(poller.awaitCurrentCycle(any())).thenReturn(true);
       lifecycle =
           new DefaultRatchetLifecycle(
               poller,
