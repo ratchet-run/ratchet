@@ -19,36 +19,31 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import run.ratchet.api.JobPriority;
-import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.JobClaimSqlSupport;
+import run.ratchet.store.sql.SqlClaimRow;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.util.JobClaimSqlSupport;
-import run.ratchet.store.util.RowValues;
 
 final class OracleJobClaimOperations implements JobClaimStore {
 
   private static final String EXECUTABLE_JOB_TYPE_FILTER =
       "job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')";
 
-  private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
+  private static final String CLAIM_SELECT_COLUMNS = SqlClaimRow.selectClause();
 
   private final OracleStoreContext ctx;
   private final SqlJobCrudOperations jobs;
@@ -61,7 +56,8 @@ final class OracleJobClaimOperations implements JobClaimStore {
   // Phase A of the two-phase Oracle claim: pick the top-N due candidates ordered by effective
   // priority WITHOUT locking. Oracle rejects FETCH FIRST combined with FOR UPDATE SKIP LOCKED
   // (ORA-02014), so the row-limited select cannot also lock. Phase B (lockClaimCandidates) locks
-  // the resulting id set with FOR UPDATE SKIP LOCKED; the CAS UPDATE in batchClaimRowsJpa remains
+  // the resulting id set with FOR UPDATE SKIP LOCKED; the CAS UPDATE in batchClaimRowsJpa
+  // remains
   // the authoritative claim, so a candidate taken by another node between the phases is simply
   // dropped by the CAS, never double-claimed.
   // language=Oracle
@@ -113,7 +109,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
     }
     List<UUID> ids = new ArrayList<>(candidateRows.size());
     for (Object[] row : candidateRows) {
-      ids.add(new ClaimRow(row).jobId());
+      ids.add(new SqlClaimRow(row).jobId());
     }
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     String targetSql =
@@ -134,10 +130,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
             + tagSql
             + " FOR UPDATE SKIP LOCKED";
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (UUID id : ids) {
-      query.setParameter(parameter++, UuidRawConverter.toBytes(id));
-    }
+    int parameter = JobClaimSqlSupport.bindJobIds(query, ids, SqlDialectCodec.ORACLE, 1);
     if (jobType != null) {
       query.setParameter(parameter++, jobType.name());
     }
@@ -148,7 +141,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
     List<Object[]> lockedRows = query.getResultList();
     Map<UUID, Object[]> locked = new HashMap<>(lockedRows.size());
     for (Object[] lockedRow : lockedRows) {
-      locked.put(new ClaimRow(lockedRow).jobId(), lockedRow);
+      locked.put(new SqlClaimRow(lockedRow).jobId(), lockedRow);
     }
     List<Object[]> result = new ArrayList<>(candidateRows.size());
     for (UUID id : ids) {
@@ -190,7 +183,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
     try {
       List<UUID> candidateIds = new ArrayList<>(candidateRows.size());
       for (Object[] row : candidateRows) {
-        candidateIds.add(new ClaimRow(row).jobId());
+        candidateIds.add(new SqlClaimRow(row).jobId());
       }
       long[] updated = batchClaimRowsJpa(candidateIds, nodeId, Instant.now(), candidateRows);
 
@@ -299,7 +292,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
           Instant now = Instant.now();
           List<UUID> jobIds = new ArrayList<>(rows.size());
           for (Object[] row : rows) {
-            jobIds.add(new ClaimRow(row).jobId());
+            jobIds.add(new SqlClaimRow(row).jobId());
           }
           long[] updated = batchClaimRowsJpa(jobIds, nodeId, now, rows);
           List<JobClaimDto> claims = new ArrayList<>(rows.size());
@@ -307,24 +300,8 @@ final class OracleJobClaimOperations implements JobClaimStore {
             if (updated[i] <= 0) {
               continue;
             }
-            ClaimRow row = new ClaimRow(rows.get(i));
-            claims.add(
-                new JobClaimDto(
-                    jobIds.get(i),
-                    JobStatus.RUNNING,
-                    row.jobType(),
-                    row.priority(),
-                    row.scheduledTime(),
-                    row.version(),
-                    row.timeoutSeconds(),
-                    nodeId,
-                    now,
-                    row.businessKey(),
-                    row.attempts(),
-                    row.maxRetries(),
-                    row.executionTarget(),
-                    row.dependsOn(),
-                    updated[i]));
+            SqlClaimRow row = new SqlClaimRow(rows.get(i));
+            claims.add(row.toClaim(jobIds.get(i), nodeId, now, updated[i]));
           }
           return claims;
         },
@@ -332,133 +309,15 @@ final class OracleJobClaimOperations implements JobClaimStore {
   }
 
   static List<String> claimSelectColumnNames() {
-    return ClaimColumn.names();
+    return SqlClaimRow.columnNames();
   }
 
   static Map<String, Integer> claimSelectColumnIndexes() {
-    return ClaimColumn.indexesByName();
+    return SqlClaimRow.columnIndexes();
   }
 
   static String claimSelectClause() {
     return CLAIM_SELECT_COLUMNS;
-  }
-
-  private enum ClaimColumn {
-    JOB_ID("job_id"),
-    STATUS("status"),
-    JOB_TYPE("job_type"),
-    PRIORITY("priority"),
-    SCHEDULED_TIME("scheduled_time"),
-    VERSION("version"),
-    TIMEOUT_SEC("timeout_sec"),
-    PICKED_BY("picked_by"),
-    PICKED_AT("picked_at"),
-    BUSINESS_KEY("business_key"),
-    ATTEMPTS("attempts"),
-    MAX_RETRIES("max_retries"),
-    EXECUTION_TARGET("execution_target"),
-    DEPENDS_ON("depends_on"),
-    CLAIM_SEQ("claim_seq");
-
-    private final String sqlName;
-
-    ClaimColumn(String sqlName) {
-      this.sqlName = sqlName;
-    }
-
-    static String selectClause() {
-      return Arrays.stream(values())
-          .map(ClaimColumn::selectExpression)
-          .collect(Collectors.joining(", "));
-    }
-
-    static List<String> names() {
-      return Arrays.stream(values()).map(ClaimColumn::sqlName).toList();
-    }
-
-    static Map<String, Integer> indexesByName() {
-      Map<String, Integer> indexes = new HashMap<>(values().length);
-      for (ClaimColumn column : values()) {
-        indexes.put(column.sqlName(), column.ordinal());
-      }
-      return Map.copyOf(indexes);
-    }
-
-    String sqlName() {
-      return sqlName;
-    }
-
-    String selectExpression() {
-      if (this == DEPENDS_ON) {
-        // Phase A intentionally does not lock cold metadata. Project the immutable parent pointer
-        // without adding a nonexistent column to scheduler_job_queue.
-        return "(SELECT cold_job.depends_on FROM scheduler_job cold_job"
-            + " WHERE cold_job.job_id = scheduler_job_queue.job_id) AS depends_on";
-      }
-      return sqlName;
-    }
-  }
-
-  private record ClaimRow(Object[] values) {
-    ClaimRow {
-      Objects.requireNonNull(values, "values");
-    }
-
-    UUID jobId() {
-      return OracleJobRowMapper.uuidOrNull(value(ClaimColumn.JOB_ID));
-    }
-
-    JobExecutionType jobType() {
-      return JobExecutionType.valueOf((String) value(ClaimColumn.JOB_TYPE));
-    }
-
-    JobPriority priority() {
-      return OracleJobRowMapper.safeJobPriority(number(ClaimColumn.PRIORITY).intValue());
-    }
-
-    Instant scheduledTime() {
-      return RowValues.instantOrNull(value(ClaimColumn.SCHEDULED_TIME));
-    }
-
-    long claimSeq() {
-      return number(ClaimColumn.CLAIM_SEQ).longValue();
-    }
-
-    int version() {
-      return number(ClaimColumn.VERSION).intValue();
-    }
-
-    int timeoutSeconds() {
-      return number(ClaimColumn.TIMEOUT_SEC).intValue();
-    }
-
-    String businessKey() {
-      return (String) value(ClaimColumn.BUSINESS_KEY);
-    }
-
-    String executionTarget() {
-      return (String) value(ClaimColumn.EXECUTION_TARGET);
-    }
-
-    UUID dependsOn() {
-      return OracleJobRowMapper.uuidOrNull(value(ClaimColumn.DEPENDS_ON));
-    }
-
-    int attempts() {
-      return number(ClaimColumn.ATTEMPTS).intValue();
-    }
-
-    int maxRetries() {
-      return number(ClaimColumn.MAX_RETRIES).intValue();
-    }
-
-    private Number number(ClaimColumn column) {
-      return (Number) value(column);
-    }
-
-    private Object value(ClaimColumn column) {
-      return values[column.ordinal()];
-    }
   }
 
   private long[] batchClaimRowsJpa(
@@ -485,18 +344,13 @@ final class OracleJobClaimOperations implements JobClaimStore {
           """
               .formatted(placeholders);
       Query updateQuery = NativeQueries.create(ctx.em(), updateSql);
-      int parameter = 1;
-      updateQuery.setParameter(parameter++, nodeId);
-      updateQuery.setParameter(parameter++, nowTs);
-      updateQuery.setParameter(parameter++, nowTs);
-      for (UUID id : jobIds) {
-        updateQuery.setParameter(parameter++, UuidRawConverter.toBytes(id));
-      }
+      JobClaimSqlSupport.bindMarkRunning(
+          updateQuery, nodeId, nowTs, jobIds, SqlDialectCodec.ORACLE);
       int affected = updateQuery.executeUpdate();
       if (affected == jobIds.size()) {
         long[] claimed = new long[jobIds.size()];
         for (int i = 0; i < claimed.length; i++) {
-          claimed[i] = new ClaimRow(selectedRows.get(i)).claimSeq() + 1;
+          claimed[i] = new SqlClaimRow(selectedRows.get(i)).claimSeq() + 1;
         }
         return claimed;
       }
@@ -510,10 +364,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
           """
               .formatted(placeholders);
       Query selectQuery = NativeQueries.create(ctx.em(), selectSql);
-      parameter = 1;
-      for (UUID id : jobIds) {
-        selectQuery.setParameter(parameter++, UuidRawConverter.toBytes(id));
-      }
+      int parameter = JobClaimSqlSupport.bindJobIds(selectQuery, jobIds, SqlDialectCodec.ORACLE, 1);
       selectQuery.setParameter(parameter, nodeId);
       @SuppressWarnings("unchecked")
       List<?> claimedRows = selectQuery.getResultList();

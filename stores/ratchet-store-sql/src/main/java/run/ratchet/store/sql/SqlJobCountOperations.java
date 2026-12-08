@@ -24,7 +24,6 @@ import java.util.Map;
 import java.util.Optional;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.StatusClassifier;

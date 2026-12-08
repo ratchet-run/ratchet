@@ -20,7 +20,6 @@ import static run.ratchet.store.util.ExtensionValidation.escapeLike;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 

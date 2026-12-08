@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionOutcome;

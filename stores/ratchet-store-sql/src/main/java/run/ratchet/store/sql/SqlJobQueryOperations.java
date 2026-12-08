@@ -27,7 +27,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobQuerySortField;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.ArchiveSearch;

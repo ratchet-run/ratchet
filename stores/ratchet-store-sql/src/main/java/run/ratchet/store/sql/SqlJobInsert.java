@@ -20,7 +20,6 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;

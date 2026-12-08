@@ -32,7 +32,6 @@ import java.util.UUID;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventType;

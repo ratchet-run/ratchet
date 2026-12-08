@@ -23,7 +23,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 

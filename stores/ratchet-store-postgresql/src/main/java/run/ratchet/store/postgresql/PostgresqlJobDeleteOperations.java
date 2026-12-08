@@ -15,17 +15,15 @@
  */
 package run.ratchet.store.postgresql;
 
-import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
-
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
@@ -34,6 +32,7 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.sql.SqlOrphanMaintenance;
+import run.ratchet.store.sql.SqlOrphanRecovery;
 
 final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
 
@@ -169,10 +168,8 @@ final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Delete
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
       }
-      List<UUID> ids = new ArrayList<>(candidateRows.size());
-      for (Object row : candidateRows) {
-        ids.add(PostgresqlJobRowMapper.uuidOrNull(row));
-      }
+      List<UUID> ids =
+          SqlOrphanRecovery.candidateIds(candidateRows, PostgresqlJobRowMapper::uuidOrNull);
       Query lock =
           NativeQueries.create(
               ctx.em(),
@@ -207,18 +204,16 @@ final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Delete
           confirmedRows.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
       String confirmedFilter = jobIdsFilter(confirmedIds.size());
       String restricted = "WHERE status = 'RUNNING' AND " + confirmedFilter;
-      Query close =
-          NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_job_execution
-              SET status = 'FAILED', ended_at = statement_timestamp(), error_message = ?
-              WHERE status = 'RUNNING' AND
-              """
-                  + confirmedFilter);
-      close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindPredicate(close, confirmedIds, 2);
-      close.executeUpdate();
+      SqlOrphanRecovery.closeConfirmedExecutions(
+          ctx,
+          """
+          UPDATE scheduler_job_execution
+          SET status = 'FAILED', ended_at = statement_timestamp(), error_message = ?
+          WHERE status = 'RUNNING' AND
+          """
+              + confirmedFilter,
+          confirmedIds,
+          Function.identity());
       Query reset =
           NativeQueries.create(
               ctx.em(),
@@ -259,17 +254,9 @@ final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Delete
         defer.setParameter(confirmedIds.size() + 3, maxCrashRedeliveries);
         List<?> deferredRows =
             NativeQueries.prepareReturning(ctx.em(), defer, "scheduler_job_queue").getResultList();
-        for (Object result : deferredRows) {
-          Object[] row = (Object[]) result;
-          exhausted.add(
-              new ExhaustedOrphan(
-                  PostgresqlJobRowMapper.uuidOrNull(row[0]),
-                  ((Number) row[1]).longValue(),
-                  ((Number) row[2]).intValue(),
-                  row[3] == null ? null : row[3].toString()));
-        }
+        SqlOrphanRecovery.addExhausted(exhausted, deferredRows, PostgresqlJobRowMapper::uuidOrNull);
       }
-      exhausted.sort(Comparator.comparingInt(row -> ids.indexOf(row.jobId())));
+      SqlOrphanRecovery.sortExhausted(exhausted, ids);
       ctx.em().clear();
       return new OrphanRecovery(candidateRows.size(), count, released, List.copyOf(exhausted));
     } catch (RuntimeException e) {

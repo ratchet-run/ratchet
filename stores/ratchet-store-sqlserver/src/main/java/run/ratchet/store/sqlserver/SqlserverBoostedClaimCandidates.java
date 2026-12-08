@@ -30,8 +30,8 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
-import run.ratchet.store.util.JobClaimSqlSupport;
 import run.ratchet.store.util.RowValues;
 
 /** Reads ordered candidates without locking every due job, then locks only exact claim ids. */

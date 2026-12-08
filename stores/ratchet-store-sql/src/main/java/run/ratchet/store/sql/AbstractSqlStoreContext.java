@@ -13,11 +13,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.context;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.FlushModeType;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.context.AbstractStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 
 /**

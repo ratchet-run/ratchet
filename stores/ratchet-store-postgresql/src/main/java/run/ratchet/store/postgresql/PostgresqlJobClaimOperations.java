@@ -19,14 +19,10 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.dto.JobClaimDto;
@@ -36,9 +32,10 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.sql.JobClaimSqlSupport;
+import run.ratchet.store.sql.SqlClaimRow;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.util.JobClaimSqlSupport;
-import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
 final class PostgresqlJobClaimOperations implements JobClaimStore {
@@ -46,7 +43,7 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
   static final String EXECUTABLE_JOB_TYPE_FILTER =
       "job_type IN ('SINGLE','BATCH_CHILD','CHAIN_STEP','WORKFLOW_BRANCH')";
 
-  private static final String CLAIM_SELECT_COLUMNS = ClaimColumn.selectClause();
+  private static final String CLAIM_SELECT_COLUMNS = SqlClaimRow.selectClause();
 
   private final PostgresqlStoreContext ctx;
   private final SqlJobReadOperations reads;
@@ -232,7 +229,7 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
 
       List<UUID> ids = new ArrayList<>(rows.size());
       for (Object[] row : rows) {
-        ids.add(new ClaimRow(row).jobId());
+        ids.add(new SqlClaimRow(row).jobId());
       }
       return claimOptimizedRows(rows, ids, nodeId);
     } catch (RuntimeException e) {
@@ -249,24 +246,8 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
 
           List<JobClaimDto> claims = new ArrayList<>(rows.size());
           for (int i = 0; i < rows.size(); i++) {
-            ClaimRow row = new ClaimRow(rows.get(i));
-            claims.add(
-                new JobClaimDto(
-                    ids.get(i),
-                    JobStatus.RUNNING,
-                    row.jobType(),
-                    row.priority(),
-                    row.scheduledTime(),
-                    row.version(),
-                    row.timeoutSeconds(),
-                    nodeId,
-                    now,
-                    row.businessKey(),
-                    row.attempts(),
-                    row.maxRetries(),
-                    row.executionTarget(),
-                    row.dependsOn(),
-                    row.claimSeq() + 1));
+            SqlClaimRow row = new SqlClaimRow(rows.get(i));
+            claims.add(row.toClaim(ids.get(i), nodeId, now));
           }
           return claims;
         },
@@ -294,119 +275,7 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
             .formatted(placeholders);
     Query query = NativeQueries.create(ctx.em(), sql);
     Timestamp nowTs = Timestamp.from(now);
-    int p = 1;
-    query.setParameter(p++, nodeId);
-    query.setParameter(p++, nowTs);
-    query.setParameter(p++, nowTs);
-    for (UUID id : ids) {
-      query.setParameter(p++, id);
-    }
+    JobClaimSqlSupport.bindMarkRunning(query, nodeId, nowTs, ids, SqlDialectCodec.POSTGRESQL);
     query.executeUpdate();
-  }
-
-  private enum ClaimColumn {
-    JOB_ID("job_id"),
-    STATUS("status"),
-    JOB_TYPE("job_type"),
-    PRIORITY("priority"),
-    SCHEDULED_TIME("scheduled_time"),
-    VERSION("version"),
-    TIMEOUT_SEC("timeout_sec"),
-    PICKED_BY("picked_by"),
-    PICKED_AT("picked_at"),
-    BUSINESS_KEY("business_key"),
-    ATTEMPTS("attempts"),
-    MAX_RETRIES("max_retries"),
-    EXECUTION_TARGET("execution_target"),
-    DEPENDS_ON("depends_on"),
-    CLAIM_SEQ("claim_seq");
-
-    private final String sqlName;
-
-    ClaimColumn(String sqlName) {
-      this.sqlName = sqlName;
-    }
-
-    static String selectClause() {
-      return Arrays.stream(values())
-          .map(ClaimColumn::selectExpression)
-          .collect(Collectors.joining(", "));
-    }
-
-    String sqlName() {
-      return sqlName;
-    }
-
-    String selectExpression() {
-      if (this == DEPENDS_ON) {
-        // FOR UPDATE applies to the outer queue query block only. Read the immutable parent pointer
-        // from the cold row without broadening the queue claim's lock scope.
-        return "(SELECT cold_job.depends_on FROM scheduler_job cold_job"
-            + " WHERE cold_job.job_id = scheduler_job_queue.job_id) AS depends_on";
-      }
-      return sqlName;
-    }
-  }
-
-  private record ClaimRow(Object[] values) {
-    ClaimRow {
-      Objects.requireNonNull(values, "values");
-    }
-
-    UUID jobId() {
-      return PostgresqlJobRowMapper.uuidOrNull(value(ClaimColumn.JOB_ID));
-    }
-
-    JobExecutionType jobType() {
-      return JobExecutionType.valueOf((String) value(ClaimColumn.JOB_TYPE));
-    }
-
-    JobPriority priority() {
-      return PostgresqlJobRowMapper.safeJobPriority(number(ClaimColumn.PRIORITY).intValue());
-    }
-
-    Instant scheduledTime() {
-      return RowValues.instantOrNull(value(ClaimColumn.SCHEDULED_TIME));
-    }
-
-    long claimSeq() {
-      return number(ClaimColumn.CLAIM_SEQ).longValue();
-    }
-
-    int version() {
-      return number(ClaimColumn.VERSION).intValue();
-    }
-
-    int timeoutSeconds() {
-      return number(ClaimColumn.TIMEOUT_SEC).intValue();
-    }
-
-    String businessKey() {
-      return (String) value(ClaimColumn.BUSINESS_KEY);
-    }
-
-    String executionTarget() {
-      return (String) value(ClaimColumn.EXECUTION_TARGET);
-    }
-
-    UUID dependsOn() {
-      return PostgresqlJobRowMapper.uuidOrNull(value(ClaimColumn.DEPENDS_ON));
-    }
-
-    int attempts() {
-      return number(ClaimColumn.ATTEMPTS).intValue();
-    }
-
-    int maxRetries() {
-      return number(ClaimColumn.MAX_RETRIES).intValue();
-    }
-
-    private Number number(ClaimColumn column) {
-      return (Number) value(column);
-    }
-
-    private Object value(ClaimColumn column) {
-      return values[column.ordinal()];
-    }
   }
 }

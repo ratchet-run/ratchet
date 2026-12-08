@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;

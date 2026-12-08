@@ -31,7 +31,10 @@ public interface SqlDialectProvider {
 
   void validateStoredKeys(EntityManager em);
 
-  void writeDependencyPayload(EntityManager em, JobCompletionPlan.DependencyTransition dependency);
+  default void writeDependencyPayload(
+      EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
+    SqlJobCompletion.writeDependencyPayload(em, dependency, codec());
+  }
 
   SqlOperations operations(
       EntityManager em,

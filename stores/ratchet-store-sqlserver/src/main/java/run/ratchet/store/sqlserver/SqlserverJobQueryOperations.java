@@ -32,11 +32,11 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.query.JobQueryCursor;
-import run.ratchet.store.query.internal.SqlserverPropertyFilter;
-import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobQueryOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlserverPropertyFilter;
+import run.ratchet.store.sql.SqlserverPropertyValue;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 /**

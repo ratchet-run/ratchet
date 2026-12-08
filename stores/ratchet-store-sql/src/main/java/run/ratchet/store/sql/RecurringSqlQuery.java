@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.query;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -30,8 +30,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.query.internal.SqlserverPropertyFilter;
-import run.ratchet.store.query.internal.SqlserverPropertyValue;
+import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.util.PropertyValueSupport;
 

@@ -15,14 +15,10 @@
  */
 package run.ratchet.store.sqlserver;
 
-import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
-
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -34,6 +30,7 @@ import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
 import run.ratchet.store.sql.SqlJobDeletes;
 import run.ratchet.store.sql.SqlOrphanMaintenance;
+import run.ratchet.store.sql.SqlOrphanRecovery;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
 final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes {
@@ -173,7 +170,6 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       // Queue writes use FORCESEEK with INDEX: SQL Server disallows parameterized FORCESEEK
       // on an UPDATE target. Both forms seek the primary key rather than idx_queue_orphan.
       int count = 0;
-      List<ExhaustedOrphan> exhausted = new ArrayList<>();
       int released = 0;
       Query candidates =
           NativeQueries.create(
@@ -189,10 +185,8 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       if (candidateRows.isEmpty()) {
         return OrphanRecovery.none();
       }
-      List<UUID> ids = new ArrayList<>(candidateRows.size());
-      for (Object row : candidateRows) {
-        ids.add(SqlserverJobRowMapper.uuidOrNull(row));
-      }
+      List<UUID> ids =
+          SqlOrphanRecovery.candidateIds(candidateRows, SqlserverJobRowMapper::uuidOrNull);
       String ownerCheck =
           liveSince == null
               ? "0 AS owner_live"
@@ -208,15 +202,15 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
           NativeQueries.create(
               ctx.em(),
               """
-                  SELECT job_id, claim_seq, crash_count, picked_by,
-                  """
+              SELECT job_id, claim_seq, crash_count, picked_by,
+              """
                   + ownerCheck
                   + " "
                   + """
-                      FROM scheduler_job_queue
-                          WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_scheduler_job_queue(job_id)))
-                      WHERE job_id IN (
-                      """
+                  FROM scheduler_job_queue
+                      WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_scheduler_job_queue(job_id)))
+                  WHERE job_id IN (
+                  """
                   + placeholders
                   + ") AND "
                   + predicate
@@ -225,55 +219,39 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       if (liveSince != null) lock.setParameter(index++, liveSince);
       bindUuidList(lock, ids, index);
       bindPredicate(lock, parameters, ids.size() + index);
-      List<UUID> confirmed = new ArrayList<>();
-      List<UUID> resettable = new ArrayList<>();
-      List<UUID> exhaustedIds = new ArrayList<>();
-      for (Object result : lock.getResultList()) {
-        Object[] row = (Object[]) result;
-        if (((Number) row[4]).intValue() != 0) continue;
-        UUID id = SqlserverJobRowMapper.uuidOrNull(row[0]);
-        int crashCount = ((Number) row[2]).intValue();
-        confirmed.add(id);
-        if (crashCount < maxCrashRedeliveries) {
-          resettable.add(id);
-        } else {
-          exhaustedIds.add(id);
-          exhausted.add(
-              new ExhaustedOrphan(
-                  id,
-                  ((Number) row[1]).longValue(),
-                  crashCount,
-                  row[3] == null ? null : row[3].toString()));
-        }
-      }
+      var claims =
+          SqlOrphanRecovery.classifyCurrentRows(
+              lock.getResultList(), maxCrashRedeliveries, SqlserverJobRowMapper::uuidOrNull);
+      List<UUID> confirmed = claims.confirmed();
+      List<UUID> resettable = claims.resettable();
+      List<UUID> exhaustedIds = claims.exhaustedIds();
+      List<ExhaustedOrphan> exhausted = claims.exhausted();
       if (confirmed.isEmpty()) {
         return new OrphanRecovery(candidateRows.size(), 0, 0, List.of());
       }
-      Query close =
-          NativeQueries.create(
-              ctx.em(),
-              """
-                  UPDATE scheduler_job_execution
-                  SET status = 'FAILED', ended_at = SYSUTCDATETIME(), error_message = ?
-                  WHERE status = 'RUNNING' AND job_id IN (
-                  """
-                  + String.join(",", Collections.nCopies(confirmed.size(), "?"))
-                  + ")");
-      close.setParameter(1, ORPHAN_RECOVERY_ERROR_MESSAGE);
-      bindUuidList(close, confirmed, 2);
-      close.executeUpdate();
+      SqlOrphanRecovery.closeConfirmedExecutions(
+          ctx,
+          """
+          UPDATE scheduler_job_execution
+          SET status = 'FAILED', ended_at = SYSUTCDATETIME(), error_message = ?
+          WHERE status = 'RUNNING' AND job_id IN (
+          """
+              + String.join(",", Collections.nCopies(confirmed.size(), "?"))
+              + ")",
+          confirmed,
+          UuidByteArrayConverter::toBytes);
       if (!resettable.isEmpty()) {
         Query reset =
             NativeQueries.create(
                 ctx.em(),
                 """
-                    UPDATE q
-                    SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
-                        crash_count = crash_count + 1, updated_at = SYSUTCDATETIME(),
-                        version = q.version + 1
-                    FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
-                    WHERE q.job_id IN (
-                    """
+                UPDATE q
+                SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
+                    crash_count = crash_count + 1, updated_at = SYSUTCDATETIME(),
+                    version = q.version + 1
+                FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
+                WHERE q.job_id IN (
+                """
                     + String.join(",", Collections.nCopies(resettable.size(), "?"))
                     + ") AND q.status = 'RUNNING'");
         bindUuidList(reset, resettable, 1);
@@ -284,10 +262,10 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
             NativeQueries.create(
                 ctx.em(),
                 """
-                    UPDATE q SET picked_by = NULL, version = q.version + 1
-                    FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
-                    WHERE q.job_id IN (
-                    """
+                UPDATE q SET picked_by = NULL, version = q.version + 1
+                FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
+                WHERE q.job_id IN (
+                """
                     + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
                     + ")");
         bindUuidList(release, exhaustedIds, 1);
@@ -299,10 +277,10 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
             NativeQueries.create(
                 ctx.em(),
                 """
-                    UPDATE q SET picked_at = ?, updated_at = ?, version = q.version + 1
-                    FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
-                    WHERE q.job_id IN (
-                    """
+                UPDATE q SET picked_at = ?, updated_at = ?, version = q.version + 1
+                FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(pk_scheduler_job_queue))
+                WHERE q.job_id IN (
+                """
                     + String.join(",", Collections.nCopies(exhaustedIds.size(), "?"))
                     + ")");
         Timestamp now = SqlserverTimestamps.microTimestamp(Instant.now());
@@ -312,7 +290,7 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
         defer.executeUpdate();
       }
       ctx.em().clear();
-      exhausted.sort(Comparator.comparingInt(row -> ids.indexOf(row.jobId())));
+      SqlOrphanRecovery.sortExhausted(exhausted, ids);
       return new OrphanRecovery(
           candidateRows.size(), count, released, releaseOwner ? List.of() : List.copyOf(exhausted));
     } catch (RuntimeException e) {

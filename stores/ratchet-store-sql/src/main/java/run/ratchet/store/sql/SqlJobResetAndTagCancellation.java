@@ -19,7 +19,6 @@ import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR
 
 import java.util.UUID;
 import java.util.function.ToIntFunction;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 
 /** Resets running jobs and invokes the installed dialect's tag cancellation strategy. */

@@ -21,9 +21,9 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.query.internal.SqlserverPropertyValue;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlExtensionStatements;
+import run.ratchet.store.sql.SqlserverPropertyValue;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.JobEncryption;
 

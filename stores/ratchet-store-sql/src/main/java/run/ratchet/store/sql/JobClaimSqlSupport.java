@@ -13,9 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -147,6 +148,23 @@ public final class JobClaimSqlSupport {
       }
     }
     return p;
+  }
+
+  public static int bindJobIds(
+      Query query, List<UUID> ids, SqlDialectCodec dialect, int startParam) {
+    int p = startParam;
+    for (UUID id : ids) {
+      query.setParameter(p++, dialect.uuid(id));
+    }
+    return p;
+  }
+
+  public static void bindMarkRunning(
+      Query query, String nodeId, Timestamp now, List<UUID> ids, SqlDialectCodec dialect) {
+    query.setParameter(1, nodeId);
+    query.setParameter(2, now);
+    query.setParameter(3, now);
+    bindJobIds(query, ids, dialect, 4);
   }
 
   public static String buildBoostedOrderBy(

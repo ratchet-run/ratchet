@@ -26,7 +26,6 @@ import java.util.UUID;
 import java.util.function.Predicate;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
-import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.internal.NativeQueries;

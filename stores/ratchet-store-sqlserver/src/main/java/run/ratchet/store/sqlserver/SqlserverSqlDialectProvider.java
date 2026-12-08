@@ -23,7 +23,6 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.migration.SqlStoredKeyCheck;
@@ -37,12 +36,8 @@ import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlPartitionOperations;
-import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
-/**
- * Creates the Sqlserver operations and supplies its database-specific startup and payload
- * statements.
- */
+/** Creates SQL Server store operations and runs its database-specific startup checks. */
 public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
   static final String STARTUP_PROBE_SQL =
       """
@@ -103,20 +98,6 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
   @Override
   public void validateStoredKeys(EntityManager em) {
     SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.SQLSERVER);
-  }
-
-  @Override
-  public void writeDependencyPayload(
-      EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    NativeQueries.create(
-            em,
-            """
-            UPDATE scheduler_job SET row_version = row_version + 1, payload = ?, encryption_key_id = ? WHERE job_id = ?
-            """)
-        .setParameter(1, dependency.payload())
-        .setParameter(2, dependency.encryptionKeyId())
-        .setParameter(3, UuidByteArrayConverter.toBytes(dependency.jobId()))
-        .executeUpdate();
   }
 
   static SqlJobReadOperations reads(SqlserverStoreContext ctx, SqlserverTagOperations tags) {
