@@ -69,8 +69,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
                 restores = [s for s in steps if 'uses: actions/cache/restore' in s]
-                self.assertEqual(len(restores), 2 if lane == 'micrometer' else 3)
-                primary, shared = restores[1:] if lane == 'runtime' else restores[:2]
+                self.assertEqual(len(restores), 3)
+                primary, shared = restores[:2] if lane == 'consumer' else restores[1:]
                 # Each prefix must pin the requested Boot BOM.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
                 expected = [prefix]
@@ -95,9 +95,13 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 shared_match = "steps.shared-m2.outputs.cache-matched-key != ''"
                 exact_hit = "steps.exact-shared-m2.outputs.cache-hit == 'true'"
                 exact_miss = "steps.exact-shared-m2.outputs.cache-hit != 'true'"
+                micrometer_boot_35 = "startsWith(matrix.boot, '3.5.') && matrix.mode == 'jvm'"
                 if lane == 'runtime':
                     shared_miss = exact_miss + ' && ' + shared_miss
                     shared_match = exact_hit + ' || ' + shared_match
+                elif lane == 'micrometer':
+                    shared_miss += f' && !({micrometer_boot_35})'
+                    shared_match = "steps.preferred-shared-m2.outputs.cache-matched-key != '' || " + shared_match
                 self.assertEqual(setting(shared, 'if'), shared_miss)
                 self.assertEqual(setting(shared, 'path'), setting(warmer, 'path'))
                 self.assertEqual(setting(shared, 'key'), shared_cache_key())
@@ -149,6 +153,16 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 elif lane == 'micrometer':
                     warm_guard = writer_guard + " && startsWith(matrix.boot, '4.') && matrix.mode == 'native'"
                     writer_guard += " && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native')"
+                    writer_guard += f' && !({micrometer_boot_35})'
+                    preferred = restores[0]
+                    self.assertEqual(setting(preferred, 'if'), micrometer_boot_35)
+                    self.assertEqual(setting(preferred, 'path'), setting(shared, 'path'))
+                    self.assertEqual(setting(preferred, 'key'), setting(shared, 'key'))
+                    self.assertEqual(setting(preferred, 'restore-keys'), 'm2-shared-')
+                    self.assertEqual(setting(primary, 'if'), "steps.preferred-shared-m2.outputs.cache-matched-key == ''")
+                    self.assertEqual(setting(primary, 'path'), '${{ runner.temp }}/ratchet-micrometer-repository')
+                    purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
+                    stage = next(s for s in steps if s.startswith('name: Stage current Spring and Micrometer artifacts'))
                     verify = next(s for s in steps if s.startswith('name: Verify Micrometer scenario'))
                     setup = next(s for s in steps if s.startswith('uses: actions/setup-java')
                                  and setting(s, 'if') == warm_guard)
@@ -159,7 +173,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertIn('-Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql', formatter)
                     self.assertIn('-pl :sql-consumer -am -Pmicrometer spotless:check', formatter)
                     self.assertIn('-Dmaven.repo.local="$RUNNER_TEMP/ratchet-micrometer-repository"', formatter)
-                    order = [steps.index(s) for s in (verify, setup, formatter, cleanup, save)]
+                    order = [steps.index(s) for s in (preferred, primary, shared, move, purge, stage, verify,
+                                                      setup, formatter, cleanup, save)]
                     self.assertEqual(order, sorted(order))
                 self.assertEqual(setting(save, 'if'), writer_guard)
 
