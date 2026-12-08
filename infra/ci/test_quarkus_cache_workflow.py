@@ -93,20 +93,39 @@ class QuarkusCacheWorkflowTest(unittest.TestCase):
         self.assertIn("m2-quarkus-ext-${{ matrix.db }}-", restore)
         self.assertFalse(any("actions/cache/save" in step for step in jvm))
 
-        native = job_steps("quarkus-extension-native")
-        native_restore, = [step for step in native if step.startswith("uses: actions/cache/restore")]
-        native_save, = [step for step in native if step.startswith("uses: actions/cache/save")]
-        self.assertEqual(setting(native_restore, "key"),
-                         "m2-quarkus-ext-native-${{ matrix.cache }}-${{ hashFiles('**/pom.xml') }}")
-        self.assertEqual(setting(native_save, "if"),
-                         "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'")
-
         workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
         self.assertIn("'infra/ci/warm_quarkus_jvm.py'", shared_cache_key())
         for workflow in workflows.glob("*.yml"):
             keys = re.findall(r"(?m)^ +(?:key|M2_SHARED_KEY): (m2-shared-.+)$", workflow.read_text())
             for key in keys:
                 self.assertEqual(key, shared_cache_key(), workflow.name)
+
+    def test_native_lanes_share_the_quarkus3_mongodb_cache(self):
+        steps = job_steps("quarkus-extension-native")
+        restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        smoke = next(step for step in steps if step.startswith("name: Native smoke test"))
+        purge = next(step for step in steps if step.startswith("name: Keep Ratchet artifacts out"))
+        save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
+        guard = (
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+            "matrix.db == 'mongodb' && steps.m2.outputs.cache-hit != 'true'"
+        )
+
+        self.assertEqual(setting(restore, "id"), "m2")
+        self.assertEqual(setting(restore, "key"),
+                         "m2-quarkus-ext-native-mongo-${{ hashFiles('**/pom.xml') }}")
+        fallbacks = re.findall(r"(?m)^ {12}(\S.*)$", restore.split("restore-keys: |\n", 1)[1])
+        self.assertEqual(fallbacks,
+                         ["m2-quarkus-ext-native-${{ matrix.cache }}-",
+                          "${{ matrix.cache != 'mongo' && 'm2-quarkus-ext-native-mongo-' || '' }}",
+                          "m2-quarkus-ext-", "m2-"])
+        self.assertEqual(setting(purge, "if"), guard)
+        self.assertEqual(setting(save, "if"), guard)
+        self.assertEqual(setting(purge, "run"), 'rm -rf "$HOME/.m2/repository/run/ratchet"')
+        self.assertEqual(setting(save, "path"), setting(restore, "path"))
+        self.assertEqual(setting(save, "key"), "${{ steps.m2.outputs.cache-primary-key }}")
+        order = [steps.index(step) for step in (restore, smoke, purge, save)]
+        self.assertEqual(order, sorted(order))
 
     @patch("subprocess.run")
     def test_warmer_checks_every_jvm_test_model_offline(self, run):
