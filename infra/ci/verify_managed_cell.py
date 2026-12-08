@@ -24,8 +24,11 @@ REQUIRED_CASES = {
     "run.ratchet.testsuite.tck.RiSimpleWorkflowIT": {"thenChain_executesInDeclaredOrder"},
 }
 STORES = {"mysql", "postgresql", "mongodb", "oracle", "sqlserver"}
-SERVICE = "META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap"
-OLD_SERVICE = "META-INF/services/run.ratchet.store.sql.SqlDialectProvider"
+SERVICE_PREFIX = "META-INF/services/"
+SQL_SERVICES = (
+    "run.ratchet.store.sql.SqlDialectProvider",
+    "run.ratchet.store.sql.SqlStoreBootstrap",
+)
 PROVIDERS = {"mysql": "Mysql", "postgresql": "Postgresql", "oracle": "Oracle", "sqlserver": "Sqlserver"}
 
 
@@ -43,7 +46,22 @@ def provider_class(database):
     return f"run.ratchet.store.{database}.{PROVIDERS[database]}SqlDialectProvider"
 
 
-def jars(archive, database):
+def source_service(source, database):
+    resources = source / "stores" / f"ratchet-store-{database}" / "src/main/resources"
+    present = [service for service in SQL_SERVICES if (resources / (SERVICE_PREFIX + service)).is_file()]
+    require(len(present) == 1, f"Expected one SQL provider descriptor in the {database} sources")
+    active, = present
+    alternate, = [service for service in SQL_SERVICES if service != active]
+    entry = SERVICE_PREFIX + active
+    provider = provider_class(database)
+    require((resources / entry).read_text(encoding="utf-8").split() == [provider],
+            "Wrong SQL provider in the source descriptor")
+    interface = source / "stores/ratchet-store-sql/src/main/java" / (active.replace(".", "/") + ".java")
+    require(interface.is_file(), f"Missing shared SQL interface source {active}")
+    return {"entry": entry, "provider": provider, "absent_entry": SERVICE_PREFIX + alternate}
+
+
+def jars(archive, database, service):
     required = {database} if database == "mongodb" else {database, "sql"}
     with ZipFile(archive) as bundle:
         config = bundle.read("WEB-INF/classes/ratchet-testsuite.properties").decode().splitlines()
@@ -64,30 +82,37 @@ def jars(archive, database):
             entry = modules[module]
             contents = bundle.read(entry)
             result[module] = {"file": Path(entry).name, "sha256": hashlib.sha256(contents).hexdigest()}
-            if module == database and database != "mongodb":
+            if service and module == database:
                 with ZipFile(BytesIO(contents)) as store:
-                    qualified = provider_class(database)
-                    require(store.read(SERVICE).decode().split() == [qualified], "Wrong packaged SQL bootstrap service")
-                    require(OLD_SERVICE not in store.namelist(), "Retired provider service still packaged")
+                    entries = store.namelist()
+                    entry = service["entry"]
+                    require(entries.count(entry) == 1, f"Expected one packaged SQL provider descriptor {entry}")
+                    require(store.read(entry).decode().split() == [service["provider"]],
+                            "Wrong packaged SQL provider service")
+                    require(service["absent_entry"] not in entries, "Alternate SQL provider descriptor still packaged")
+                    provider_class_entry = service["provider"].replace(".", "/") + ".class"
+                    require(entries.count(provider_class_entry) == 1, "Expected one packaged SQL provider class")
+            if service and module == "sql":
+                with ZipFile(BytesIO(contents)) as store:
+                    interface = service["entry"].removeprefix(SERVICE_PREFIX).replace(".", "/") + ".class"
+                    require(store.namelist().count(interface) == 1, "Expected one packaged SQL service interface")
     return result
 
 
 def verify_export(source, database):
+    service = source_service(source, database) if database != "mongodb" else None
     exports = source / SUITE / "target/deployments"
     issues = []
     for archive in sorted(exports.rglob("*ratchet-test.war")):
         try:
-            packaged = jars(archive, database)
+            packaged = jars(archive, database, service)
             for module, info in packaged.items():
                 reactor = source / "stores" / f"ratchet-store-{module}" / "target" / info["file"]
                 require(reactor.is_file(), f"Missing reactor JAR {module}")
                 info["reactor_sha256"] = digest(reactor)
                 require(info["reactor_sha256"] == info["sha256"], f"Packaged and reactor {module} JAR bytes differ")
-            bootstrap = None
-            if database != "mongodb":
-                bootstrap = {"entry": SERVICE, "provider": provider_class(database), "absent_entry": OLD_SERVICE}
             return {"export": archive.relative_to(exports).as_posix(), "war_sha256": digest(archive),
-                    "jars": packaged, "bootstrap": bootstrap}
+                    "jars": packaged, "bootstrap": service}
         except (ValueError, KeyError, BadZipFile) as error:
             issues.append(str(error))
     raise ValueError("No exported ordinary WAR with the exact reactor store JARs: " + "; ".join(issues[:4]))
