@@ -1565,12 +1565,6 @@ jobs:
       - name: Install dependencies
         working-directory: website
         run: npm ci
-      - name: Cache Playwright browsers
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('website/package-lock.json') }}
-          restore-keys: playwright-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: website
         run: npx playwright install --with-deps chromium
