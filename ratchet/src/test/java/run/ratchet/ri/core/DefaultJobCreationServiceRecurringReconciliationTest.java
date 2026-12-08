@@ -164,26 +164,6 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   @Test
-  void submitRecurringRetainsStoredTargetWhenUpdatingTheSameApplicationTarget() {
-    FakeRecurringJobStore store = new FakeRecurringJobStore();
-    UUID id = UUID.randomUUID();
-    store.createRecurring(existingDefinition(id, BUSINESS_KEY, "0 * * * * ?", START, "platform "));
-    DefaultJobCreationService service = newService(store, new MutableClock(START));
-    DefaultRecurringJobBuilder builder =
-        new DefaultRecurringJobBuilder(
-            "0 * * * * ?",
-            ZoneOffset.UTC,
-            DefaultJobCreationServiceRecurringReconciliationTest::noopTask,
-            service);
-    builder.withBusinessKey(BUSINESS_KEY).platform();
-    builder.withOptions(JobOptions.defaults().withPriority(JobPriority.HIGH));
-
-    assertEquals(id, builder.submit().id());
-    assertEquals(1, store.updateCount());
-    assertEquals("platform ", store.onlyDefinition().executionTarget());
-  }
-
-  @Test
   void submitRecurring_keepsBusinessKeyConflict_whenSingleJobOwnsReservation() {
     FakeRecurringJobStore store = new FakeRecurringJobStore();
     store.reserveForSingleJob(BUSINESS_KEY);
@@ -201,8 +181,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     MutableClock clock = new MutableClock(START);
     DefaultJobCreationService service = newService(store, clock);
     RecurringJobDefinition winner =
-        existingDefinition(
-            UUID.randomUUID(), BUSINESS_KEY, "0 0 8 * * ?", START.plusSeconds(120), null);
+        existingDefinition(UUID.randomUUID(), BUSINESS_KEY, "0 0 8 * * ?", START.plusSeconds(120));
     store.failNextCreateWithRecurringWinner(winner);
 
     UUID id =
@@ -329,7 +308,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   private static RecurringJobDefinition existingDefinition(
-      UUID id, String businessKey, String cron, Instant nextFire, String executionTarget) {
+      UUID id, String businessKey, String cron, Instant nextFire) {
     JobOptions options = JobOptions.defaults();
     return new RecurringJobDefinition(
         id,
@@ -354,7 +333,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         null,
         businessKey,
         null,
-        executionTarget,
+        null,
         START,
         null,
         false,

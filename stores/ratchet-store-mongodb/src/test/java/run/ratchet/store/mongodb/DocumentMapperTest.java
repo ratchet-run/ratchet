@@ -249,15 +249,14 @@ class DocumentMapperTest {
   }
 
   @Test
-  void roundTripsLiteralStoredRecurringTarget() {
-    Document doc =
-        DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.defaults()));
-    doc.put("execution_target", "platform ");
-    RecurringJobDefinition reloaded = DocumentMapper.toRecurringJobDefinition(doc);
+  void recurringDefinitionNormalizesPaddedTargetAtWidthLimit() {
+    String target = "a".repeat(64);
+    RecurringJobDefinition definition =
+        recurringDefinition(RecurringMisfirePolicy.defaults(), " " + target + " ");
 
-    assertEquals("platform ", reloaded.executionTarget());
+    assertEquals(target, definition.executionTarget());
     assertEquals(
-        "platform ", DocumentMapper.toRecurringDocument(reloaded).getString("execution_target"));
+        target, DocumentMapper.toRecurringDocument(definition).getString("execution_target"));
   }
 
   @Test
@@ -407,6 +406,11 @@ class DocumentMapperTest {
   }
 
   private static RecurringJobDefinition recurringDefinition(RecurringMisfirePolicy misfirePolicy) {
+    return recurringDefinition(misfirePolicy, null);
+  }
+
+  private static RecurringJobDefinition recurringDefinition(
+      RecurringMisfirePolicy misfirePolicy, String executionTarget) {
     return new RecurringJobDefinition(
         UuidV7Factory.create(),
         "0 * * * * ?",
@@ -424,7 +428,7 @@ class DocumentMapperTest {
         null,
         "recurring-mapper-test",
         null,
-        null,
+        executionTarget,
         Instant.parse("2026-01-01T00:00:00Z"),
         null,
         false,
