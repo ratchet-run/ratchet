@@ -45,7 +45,7 @@ jobs:
 
   enqueue:
     needs: eligibility
-    if: needs.eligibility.outputs.number != '' && vars.DEPENDABOT_QUEUE_APP_CLIENT_ID != ''
+    if: needs.eligibility.outputs.number != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -54,6 +54,8 @@ jobs:
     environment: dependabot-queue
     steps:
       - name: Recheck the pull request before minting the token
+        # An environment variable is available only after the job starts.
+        if: vars.DEPENDABOT_QUEUE_APP_CLIENT_ID != ''
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
