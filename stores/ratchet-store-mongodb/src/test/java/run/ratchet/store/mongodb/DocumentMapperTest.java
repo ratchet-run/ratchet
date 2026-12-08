@@ -249,6 +249,18 @@ class DocumentMapperTest {
   }
 
   @Test
+  void roundTripsLiteralStoredRecurringTarget() {
+    Document doc =
+        DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.defaults()));
+    doc.put("execution_target", "platform ");
+    RecurringJobDefinition reloaded = DocumentMapper.toRecurringJobDefinition(doc);
+
+    assertEquals("platform ", reloaded.executionTarget());
+    assertEquals(
+        "platform ", DocumentMapper.toRecurringDocument(reloaded).getString("execution_target"));
+  }
+
+  @Test
   void readsLegacyRecurringDocumentWithDefaultMisfirePolicy() {
     Document doc =
         DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.skip()));
@@ -297,6 +309,20 @@ class DocumentMapperTest {
 
     assertEquals(
         "Expected MongoDB payload args list, got: class java.lang.String", thrown.getMessage());
+  }
+
+  @Test
+  void roundTripsLiteralStoredSignalAndTarget() {
+    Document doc = DocumentMapper.toDocument(job(null));
+    doc.put("signal_key", "approval ");
+    doc.put("execution_target", "platform ");
+    JobEntity reloaded = DocumentMapper.toJobEntity(doc);
+    Document written = DocumentMapper.toDocument(reloaded);
+
+    assertEquals("approval ", reloaded.getSignalKey());
+    assertEquals("approval ", written.getString("signal_key"));
+    assertEquals("platform ", reloaded.getExecutionTarget());
+    assertEquals("platform ", written.getString("execution_target"));
   }
 
   @Test

@@ -111,7 +111,7 @@ public final class SqlSignalOperations implements SignalStore {
   private JobEntity timeoutJob(Object[] row) {
     JobEntity job = new JobEntity();
     job.setId(dialect.timeoutRowId(row[0]));
-    job.setSignalKey((String) row[1]);
+    job.restoreSignalKey((String) row[1]);
     job.setSignalTimeout(RowValues.instantOrNull(row[2]));
     job.setStatus(JobStatus.WAITING);
     job.setJobType(row[4] != null ? JobExecutionType.valueOf((String) row[4]) : null);

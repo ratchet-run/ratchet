@@ -796,9 +796,11 @@ public class JobTask implements Callable<Void> {
     // (KeyProviderUnavailableException -> retry). Wrapping them in IllegalArgumentException here
     // would force every case onto the non-retryable path and dead-letter a job a retry could have
     // recovered.
+    // Encrypted payloads from before exact hydration are bound to the normalized signal key.
+    String signalKey = KeyRule.SIGNAL_KEY.normalizeOptionalForLookup(jobEntity.getSignalKey());
     String rawSignalPayload =
         PayloadEncryptor.decryptValue(
-            jobEntity.getSignalPayload(), EncryptionTarget.signal(jobEntity.getSignalKey()));
+            jobEntity.getSignalPayload(), EncryptionTarget.signal(signalKey));
 
     if (DefaultJobSchedulerService.SIGNAL_PAYLOAD_TYPE_DECISION.equals(
         jobEntity.getSignalPayloadType())) {

@@ -21,7 +21,6 @@ import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.RecurringMisfirePolicy;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.entity.JobPayload;
 
 /**
@@ -56,8 +55,9 @@ import run.ratchet.store.entity.JobPayload;
  *     ends through {@link RecurringJobStore#findArchivedRecurring(UUID)}
  * @param resourceName resource permit name required by fired child jobs, or {@code null} when no
  *     resource gate applies
- * @param executionTarget execution-target label copied to fired child jobs, or {@code null} to
- *     inherit the deployment default
+ * @param executionTarget the exact nonblank execution-target label, or {@code null} to inherit the
+ *     deployment default. Callers creating a new definition supply the normalized application
+ *     target. Store reads retain the original persisted spelling.
  * @param createdAt instant the master was registered; never {@code null}
  * @param callerPrincipal caller principal captured at registration, or {@code null} when no
  *     security context was present
@@ -92,7 +92,9 @@ public record RecurringJobDefinition(
     RecurringMisfirePolicy misfirePolicy) {
 
   public RecurringJobDefinition {
-    executionTarget = StringKeyNormalizer.optional(executionTarget, "execution target");
+    if (executionTarget != null && executionTarget.isBlank()) {
+      throw new IllegalArgumentException("execution target must not be null or blank");
+    }
     Objects.requireNonNull(misfirePolicy, "misfirePolicy must not be null");
   }
 }

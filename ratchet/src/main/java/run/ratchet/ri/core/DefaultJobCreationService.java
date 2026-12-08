@@ -43,6 +43,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSubmitter;
 import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRange;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
@@ -1240,6 +1241,13 @@ public class DefaultJobCreationService
         !Objects.equals(existing.cronExpr(), candidate.cronExpr())
             || !Objects.equals(existing.zoneId(), candidate.zoneId());
     Instant nextFire = scheduleChanged ? candidate.nextFire() : existing.nextFire();
+    // Retain the stored spelling when the application re-registers the same routing target.
+    String executionTarget =
+        Objects.equals(
+                KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(existing.executionTarget()),
+                candidate.executionTarget())
+            ? existing.executionTarget()
+            : candidate.executionTarget();
     return new RecurringJobDefinition(
         existing.id(),
         candidate.cronExpr(),
@@ -1257,7 +1265,7 @@ public class DefaultJobCreationService
         candidate.onFailurePayload(),
         existing.businessKey(),
         candidate.resourceName(),
-        candidate.executionTarget(),
+        executionTarget,
         existing.createdAt(),
         existing.callerPrincipal(),
         candidate.encryptedPayload(),
