@@ -1378,6 +1378,18 @@ jobs:
           restore-keys: |
             m2-micronaut-consumer-${{ runner.os }}-${{ matrix.lane }}-
             m2-micronaut-consumer-${{ runner.os }}-
+      # Restore at the shared cache's original path. Keep the protected PostgreSQL
+      # writers on their dedicated cache so they do not republish the shared archive.
+      - uses: actions/cache/restore@v6
+        if: steps.m2.outputs.cache-matched-key == '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql')
+        id: shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: m2-shared-
+      - name: Seed the lane repository from shared dependencies
+        if: steps.shared-m2.outputs.cache-matched-key != ''
+        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"

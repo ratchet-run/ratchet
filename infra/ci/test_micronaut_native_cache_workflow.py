@@ -26,7 +26,9 @@ def setting(step, name):
 class MicronautJvmCacheWorkflowTest(unittest.TestCase):
     def test_mn4_jvm_writer_warms_managed_mysql_dependencies_before_saving(self):
         steps = job_steps("micronaut-consumer")
-        restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        restore, shared = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        seed = next(step for step in steps if step.startswith("name: Seed the lane repository"))
+        cleanup = next(step for step in steps if step.startswith("name: Remove cached Ratchet artifacts"))
         save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
         stage = next(step for step in steps if step.startswith("name: Stage Micronaut artifacts"))
         verify = next(step for step in steps if step.startswith("name: Verify independent"))
@@ -40,7 +42,7 @@ class MicronautJvmCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(setting(stage_java, "java-version"), "'17'")
         self.assertEqual(setting(consumer_java, "java-version"), "${{ matrix.java }}")
         self.assertEqual(dict(MICRONAUT_VERSIONS)["mn4"], 17)
-        order = [steps.index(step) for step in (stage_java, restore, stage, consumer_java, verify,
+        order = [steps.index(step) for step in (stage_java, restore, shared, seed, cleanup, stage, consumer_java, verify,
                                                warm, mn4, mn5, prune, save)]
         self.assertEqual(order, sorted(order))
 
@@ -51,6 +53,7 @@ class MicronautJvmCacheWorkflowTest(unittest.TestCase):
                          "${{ hashFiles('**/pom.xml', 'infra/ci/warm-consumer-cache.sh') }}")
         fallback_keys = re.findall(r"(?m)^ {12}(\S.*)$", restore.split("restore-keys: |")[1])
         self.assertEqual(fallback_keys, [prefix + "${{ matrix.lane }}-", prefix])
+        self.assertEqual(setting(restore, "path"), "${{ runner.temp }}/ratchet-staged-repository")
         self.assertEqual(setting(save, "key"), "${{ steps.m2.outputs.cache-primary-key }}")
         self.assertEqual(setting(save, "path"), setting(restore, "path"))
 
@@ -65,6 +68,24 @@ class MicronautJvmCacheWorkflowTest(unittest.TestCase):
             '-Dmaven.repo.local="$RUNNER_TEMP/ratchet-staged-repository"',
         ])
         self.assertIn("bash infra/ci/warm-micronaut5-mysql.sh", mn5)
+
+    def test_shared_cache_only_seeds_jvm_readers_on_a_complete_dedicated_miss(self):
+        steps = job_steps("micronaut-consumer")
+        _, shared = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        seed = next(step for step in steps if step.startswith("name: Seed the lane repository"))
+        fingerprint = next(step for step in job_steps("changes") if "id: cache-key" in step)
+        warmer = next(step for step in job_steps("cache-warm")
+                      if step.startswith("uses: actions/cache/restore"))
+        self.assertEqual(setting(shared, "path"), setting(warmer, "path"))
+        self.assertEqual(setting(shared, "key"), setting(fingerprint, "M2_SHARED_KEY"))
+        self.assertEqual(setting(shared, "restore-keys"), "m2-shared-")
+        self.assertEqual(setting(seed, "if"), "steps.shared-m2.outputs.cache-matched-key != ''")
+        self.assertEqual(setting(seed, "run"),
+                         'mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"')
+
+        self.assertEqual(setting(shared, "if"), "steps.m2.outputs.cache-matched-key == '' && "
+                         "!(github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                         "&& matrix.store == 'postgresql')")
 
     def test_mn4_jvm_warmer_requires_the_managed_protobuf_jar_and_pom(self):
         script = Path(__file__).with_name("warm-micronaut-mysql.sh")
