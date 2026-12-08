@@ -27,22 +27,20 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
-import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
-import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
-import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlJobBulkInsert;
+import run.ratchet.store.sql.SqlJobInsert;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.RowValues;
 
-final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes {
+final class PostgresqlJobWriteOperations extends SqlJobInsert {
 
   private static final int MAX_BULK_INSERT_ROWS = 500;
 
@@ -104,17 +102,15 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
   private static final int IDX_HOT_TERMINAL_STATUS = 8;
   private static final int IDX_HOT_ROW_VERSION = 9;
 
-  private final PostgresqlStoreContext ctx;
   private final PostgresqlBusinessKeyReservations reservations;
-  private final PostgresqlTagOperations tags;
 
   PostgresqlJobWriteOperations(
       PostgresqlStoreContext ctx,
       PostgresqlBusinessKeyReservations reservations,
       PostgresqlTagOperations tags) {
-    this.ctx = ctx;
+    super(
+        ctx, reservations, tags, COLD_INSERT_SQL, HOT_INSERT_SQL, TagErrors.TRANSLATE_WITH_CREATE);
     this.reservations = reservations;
-    this.tags = tags;
   }
 
   @Override
@@ -154,8 +150,22 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
         // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
         executeBusinessKeyBulkInsert(jobs);
         SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.POSTGRESQL);
-        executeColdBulkInsert(jobs, nowTs);
-        executeHotBulkInsert(jobs, nowTs);
+        SqlJobBulkInsert.execute(
+            ctx,
+            jobs,
+            nowTs,
+            MAX_BULK_INSERT_ROWS,
+            COLD_INSERT_PREFIX,
+            COLD_INSERT_VALUES,
+            this::bindColdInsert);
+        SqlJobBulkInsert.execute(
+            ctx,
+            SqlJobBulkInsert.jobsWithQueueRows(jobs),
+            nowTs,
+            MAX_BULK_INSERT_ROWS,
+            HOT_INSERT_PREFIX,
+            HOT_INSERT_VALUES,
+            this::bindHotInsert);
         executeTerminalBackfills(jobs, nowTs);
       } catch (RuntimeException e) {
         if (ctx.constraintDetector().isDuplicateBusinessKey(e)) {
@@ -212,74 +222,6 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
     saveInsert(job, idempotencyKeyReserved, Instant.now());
   }
 
-  private void saveInsert(JobEntity job, boolean idempotencyKeyReserved, Instant now) {
-    Timestamp nowTs = Timestamp.from(now);
-    if (job.getCreatedAt() == null) {
-      job.setCreatedAt(now);
-    }
-    if (job.getUpdatedAt() == null) {
-      job.setUpdatedAt(now);
-    }
-
-    boolean recurring = job.getJobType() == JobExecutionType.RECURRING;
-    boolean hasBkey = job.getBusinessKey() != null;
-    boolean bornTerminal =
-        job.getStatus() != null && PostgresqlJobRowMapper.isTerminalStatus(job.getStatus());
-
-    try {
-      Query coldInsert = NativeQueries.create(ctx.em(), COLD_INSERT_SQL);
-      bindColdInsert(coldInsert, job, nowTs);
-      Query hotInsert = null;
-      if (!bornTerminal && !recurring) {
-        hotInsert = NativeQueries.create(ctx.em(), HOT_INSERT_SQL);
-        bindHotInsert(hotInsert, job, nowTs);
-      }
-      if (hasBkey && !bornTerminal) {
-        String ownerTable =
-            recurring
-                ? PostgresqlBusinessKeyReservations.OWNER_TABLE_RECURRING
-                : PostgresqlBusinessKeyReservations.OWNER_TABLE_QUEUE;
-        if (!reservations.tryReserve(job.getBusinessKey(), job.getId(), ownerTable)) {
-          throw new BusinessKeyReservationConflictException(job.getBusinessKey());
-        }
-      }
-      // Ordinary creation: business-key reservation, idempotency key, cold row, hot row.
-      // Partition creation has already reserved the ledger key before partition metadata.
-      if (!idempotencyKeyReserved && !tryReserveIdempotencyKey(job, nowTs)) {
-        if (hasBkey && !bornTerminal) {
-          reservations.deleteReservationByOwner(job.getId());
-        }
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey());
-      }
-      coldInsert.executeUpdate();
-      job.setRowVersion(0);
-      if (bornTerminal) {
-        executeColdTerminalBackfill(job, nowTs);
-        job.setRowVersion(1);
-        job.setTerminalStatus(job.getStatus());
-      } else {
-        if (!recurring) {
-          hotInsert.executeUpdate();
-          if (job.getVersion() == null) {
-            job.setVersion(0);
-          }
-        }
-      }
-      if (job.getTags() != null && !job.getTags().isEmpty()) {
-        tags.insertTags(job.getId(), job.getTags());
-      }
-    } catch (RuntimeException e) {
-      if (e instanceof BusinessKeyReservationConflictException
-          || e instanceof DuplicateIdempotencyKeyException) {
-        throw e;
-      }
-      if (ctx.constraintDetector().isDuplicateIdempotencyKey(e)) {
-        throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey(), e);
-      }
-      throw ctx.translateTransientStoreException("create job", e);
-    }
-  }
-
   @Override
   public boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
     String sql =
@@ -297,7 +239,8 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
         == 1;
   }
 
-  private void executeColdTerminalBackfill(JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void executeColdTerminalBackfill(JobEntity job, Timestamp nowTs) {
     // language=PostgreSQL
     String sql =
         """
@@ -315,7 +258,8 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
         .executeUpdate();
   }
 
-  private void bindColdInsert(Query q, JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void bindColdInsert(Query q, JobEntity job, Timestamp nowTs) {
     bindColdInsert(q, job, nowTs, 1);
   }
 
@@ -356,7 +300,8 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
     return i + 1;
   }
 
-  private void bindHotInsert(Query q, JobEntity job, Timestamp nowTs) {
+  @Override
+  protected void bindHotInsert(Query q, JobEntity job, Timestamp nowTs) {
     bindHotInsert(q, job, nowTs, 1);
   }
 
@@ -393,44 +338,6 @@ final class PostgresqlJobWriteOperations implements SqlJobCrudOperations.Writes 
     q.setParameter(i++, job.getSignalDeliveryId());
     q.setParameter(i, job.getExecutionTarget());
     return i + 1;
-  }
-
-  private void executeColdBulkInsert(List<JobEntity> jobs, Timestamp nowTs) {
-    for (int start = 0; start < jobs.size(); start += MAX_BULK_INSERT_ROWS) {
-      List<JobEntity> chunk =
-          jobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, jobs.size()));
-      Query query =
-          NativeQueries.create(
-              ctx.em(), COLD_INSERT_PREFIX + repeatValues(COLD_INSERT_VALUES, chunk.size()));
-      int parameter = 1;
-      for (JobEntity job : chunk) {
-        parameter = bindColdInsert(query, job, nowTs, parameter);
-      }
-      query.executeUpdate();
-    }
-  }
-
-  private void executeHotBulkInsert(List<JobEntity> jobs, Timestamp nowTs) {
-    List<JobEntity> hotJobs =
-        jobs.stream()
-            .filter(job -> job.getJobType() != JobExecutionType.RECURRING)
-            .filter(
-                job ->
-                    job.getStatus() == null
-                        || !PostgresqlJobRowMapper.isTerminalStatus(job.getStatus()))
-            .toList();
-    for (int start = 0; start < hotJobs.size(); start += MAX_BULK_INSERT_ROWS) {
-      List<JobEntity> chunk =
-          hotJobs.subList(start, Math.min(start + MAX_BULK_INSERT_ROWS, hotJobs.size()));
-      Query query =
-          NativeQueries.create(
-              ctx.em(), HOT_INSERT_PREFIX + repeatValues(HOT_INSERT_VALUES, chunk.size()));
-      int parameter = 1;
-      for (JobEntity job : chunk) {
-        parameter = bindHotInsert(query, job, nowTs, parameter);
-      }
-      query.executeUpdate();
-    }
   }
 
   private void executeTerminalBackfills(List<JobEntity> jobs, Timestamp nowTs) {
