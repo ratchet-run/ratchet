@@ -987,25 +987,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
-        id: stage-java
         with:
           java-version: '17'
           distribution: 'temurin'
+      # Restore at the main warmer's path so the cache version matches.
       - uses: actions/cache/restore@v6
-        id: m2
-        with:
-          path: ${{ runner.temp }}/ratchet-chaos-repository
-          key: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-${{ hashFiles('**/pom.xml', 'infra/ci/warm-chaos-cache.sh') }}
-          restore-keys: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-
-      # Cache versions include the archived path. On a complete chaos miss,
-      # restore shared dependencies at the main warmer's path before moving them.
-      - uses: actions/cache/restore@v6
-        if: steps.m2.outputs.cache-matched-key == ''
         id: shared-m2
         with:
           path: ~/.m2/repository
           key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
           restore-keys: m2-shared-
+      # Keep existing chaos archives readable when the protected shared cache misses.
+      # The prefix matches archives written with the former cache warmer fingerprint.
+      - uses: actions/cache/restore@v6
+        if: steps.shared-m2.outputs.cache-matched-key == ''
+        with:
+          path: ${{ runner.temp }}/ratchet-chaos-repository
+          key: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-chaos-sql-v1-${{ runner.os }}-${{ env.CHAOS_BOOT_VERSION }}-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
         run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-chaos-repository"
@@ -1029,20 +1028,6 @@ jobs:
           '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false
           -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
           -pl :sql-consumer -am verify
-      - name: Verify the SQL chaos cache offline before saving
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
-        env:
-          CHAOS_STAGE_JAVA_HOME: ${{ steps.stage-java.outputs.path }}
-        run: bash infra/ci/warm-chaos-cache.sh
-      - name: Keep Ratchet artifacts out of the saved cache
-        # Save only successful main-push dependencies, never locally installed snapshots.
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
-        run: rm -rf "$RUNNER_TEMP/ratchet-chaos-repository/run/ratchet"
-      - uses: actions/cache/save@v6
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.store == 'postgresql' && steps.m2.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/ratchet-chaos-repository
-          key: ${{ steps.m2.outputs.cache-primary-key }}
       - name: Retain chaos evidence
         if: failure()
         uses: actions/upload-artifact@v7
@@ -1273,6 +1258,14 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/cache/restore@v6
+        if: startsWith(matrix.boot, '3.5.') && matrix.mode == 'jvm'
+        id: preferred-shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: m2-shared-
+      - uses: actions/cache/restore@v6
+        if: steps.preferred-shared-m2.outputs.cache-matched-key == ''
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-micrometer-repository
@@ -1285,16 +1278,16 @@ jobs:
             m2-spring-boot-micrometer-${{ runner.os }}-${{ matrix.boot }}-${{ matrix.mode }}-
             ${{ !startsWith(matrix.boot, '4.') && format('m2-spring-boot-micrometer-{0}-{1}-', runner.os, matrix.boot) || '' }}
       # Cache versions include the archived path. Restore the main warmer at its own path
-      # when no lane cache for the requested Spring Boot version matched.
+      # when a lane that tries its dedicated cache first misses it.
       - uses: actions/cache/restore@v6
-        if: steps.m2.outputs.cache-matched-key == ''
+        if: steps.m2.outputs.cache-matched-key == '' && !(startsWith(matrix.boot, '3.5.') && matrix.mode == 'jvm')
         id: shared-m2
         with:
           path: ~/.m2/repository
           key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
-        if: steps.shared-m2.outputs.cache-matched-key != ''
+        if: steps.preferred-shared-m2.outputs.cache-matched-key != '' || steps.shared-m2.outputs.cache-matched-key != ''
         run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-micrometer-repository"
       - name: Remove cached Ratchet artifacts
         run: rm -rf "$RUNNER_TEMP/ratchet-micrometer-repository/run/ratchet"
@@ -1330,10 +1323,10 @@ jobs:
           -pl :sql-consumer -am -Pmicrometer spotless:check
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native') && !(startsWith(matrix.boot, '3.5.') && matrix.mode == 'jvm')
         run: rm -rf "$RUNNER_TEMP/ratchet-micrometer-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native') && !(startsWith(matrix.boot, '3.5.') && matrix.mode == 'jvm')
         with:
           path: ${{ runner.temp }}/ratchet-micrometer-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
