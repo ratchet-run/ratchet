@@ -1389,7 +1389,11 @@ jobs:
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
         if: steps.shared-m2.outputs.cache-matched-key != ''
-        run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"
+        run: |
+          repository="${RUNNER_TEMP:?}/ratchet-staged-repository"
+          # A failed dedicated extraction can leave files even when it reports a miss.
+          rm -rf -- "$repository"
+          mv -T -- "$HOME/.m2/repository" "$repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
         run: rm -rf "$RUNNER_TEMP/ratchet-staged-repository/run/ratchet"

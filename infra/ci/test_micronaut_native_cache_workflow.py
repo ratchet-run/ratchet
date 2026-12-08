@@ -80,12 +80,38 @@ class MicronautJvmCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(setting(shared, "key"), setting(fingerprint, "M2_SHARED_KEY"))
         self.assertEqual(setting(shared, "restore-keys"), "m2-shared-")
         self.assertEqual(setting(seed, "if"), "steps.shared-m2.outputs.cache-matched-key != ''")
-        self.assertEqual(setting(seed, "run"),
-                         'mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-staged-repository"')
 
         self.assertEqual(setting(shared, "if"), "steps.m2.outputs.cache-matched-key == '' && "
                          "!(github.event_name == 'push' && github.ref == 'refs/heads/main' "
                          "&& matrix.store == 'postgresql')")
+
+    def test_shared_seed_replaces_a_partial_jvm_restore(self):
+        seed = next(step for step in job_steps("micronaut-consumer")
+                    if step.startswith("name: Seed the lane repository"))
+        command = setting(seed, "run")
+        if command == "|":
+            command = seed.split("run: |\n", 1)[1]
+        for partial in (False, True):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                home, runner = root / "home", root / "runner"
+                shared = home / ".m2/repository"
+                staged = runner / "ratchet-staged-repository"
+                shared.mkdir(parents=True)
+                (shared / "shared.pom").write_text("shared Maven descriptor")
+                (home / ".m2/settings.xml").touch()
+                runner.mkdir()
+                (runner / "unrelated").touch()
+                if partial:
+                    staged.mkdir()
+                    (staged / "partial.pom").touch()
+                subprocess.run(["bash", "-eu", "-c", command], check=True,
+                               env={**os.environ, "HOME": str(home), "RUNNER_TEMP": str(runner)})
+                self.assertEqual({path.name for path in staged.iterdir()}, {"shared.pom"})
+                self.assertEqual((staged / "shared.pom").read_text(), "shared Maven descriptor")
+                self.assertFalse(shared.exists())
+                self.assertTrue((home / ".m2/settings.xml").is_file())
+                self.assertTrue((runner / "unrelated").is_file())
 
     def test_mn4_jvm_warmer_requires_the_managed_protobuf_jar_and_pom(self):
         script = Path(__file__).with_name("warm-micronaut-mysql.sh")
