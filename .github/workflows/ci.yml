@@ -516,8 +516,16 @@ jobs:
         # already covers them. The pom ignores -Dsurefire.skip, hence the
         # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
         run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dcyclonedx.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+      # Another WildFly job may have published the distribution while this one tested.
+      - uses: actions/cache/restore@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.server == 'wildfly-managed' && steps.dist-cache.outputs.cache-hit != 'true'
+        id: dist-published
+        with:
+          path: ${{ steps.dist.outputs.path }}
+          key: ${{ steps.dist.outputs.key }}
+          lookup-only: true
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.database == 'postgresql' && steps.dist-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.database == 'postgresql' || matrix.server == 'wildfly-managed') && steps.dist-cache.outputs.cache-hit != 'true' && steps.dist-published.outputs.cache-hit != 'true'
         with:
           path: ${{ steps.dist.outputs.path }}
           key: ${{ steps.dist.outputs.key }}
@@ -773,9 +781,10 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-quarkus-ext-native-${{ matrix.cache }}-${{ hashFiles('**/pom.xml') }}
+          key: m2-quarkus-ext-native-mongo-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             m2-quarkus-ext-native-${{ matrix.cache }}-
+            ${{ matrix.cache != 'mongo' && 'm2-quarkus-ext-native-mongo-' || '' }}
             m2-quarkus-ext-
             m2-
       - name: Native smoke test (${{ matrix.db }})
@@ -800,11 +809,11 @@ jobs:
         if: matrix.mandrel
         run: python3 infra/ci/verify_quarkus4_native_mongo.py
       - name: Keep Ratchet artifacts out of the saved cache
-        # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        # The Quarkus 3 MongoDB archive has served both other native lanes.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'mongodb' && steps.m2.outputs.cache-hit != 'true'
         run: rm -rf "$HOME/.m2/repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.db == 'mongodb' && steps.m2.outputs.cache-hit != 'true'
         with:
           path: ~/.m2/repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
@@ -1565,12 +1574,6 @@ jobs:
       - name: Install dependencies
         working-directory: website
         run: npm ci
-      - name: Cache Playwright browsers
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('website/package-lock.json') }}
-          restore-keys: playwright-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: website
         run: npx playwright install --with-deps chromium
