@@ -16,6 +16,8 @@
 package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.json.Json;
@@ -77,8 +79,6 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
     var existingJob = persist(newPendingJob());
     var moved = new AtomicReference<TerminalBatch>();
     var submitter = Executors.newSingleThreadExecutor();
-    int isolation =
-        Integer.getInteger("ratchet.mysql.test.isolation", Connection.TRANSACTION_REPEATABLE_READ);
     try {
       fixture.runInTransaction(
           () -> {
@@ -91,9 +91,7 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
                     .join();
 
             Optional<JobStatus> expectedOrdinaryRead =
-                isolation == Connection.TRANSACTION_READ_COMMITTED
-                    ? Optional.of(JobStatus.SUCCEEDED)
-                    : Optional.empty();
+                isReadCommitted() ? Optional.of(JobStatus.SUCCEEDED) : Optional.empty();
             for (JobEntity job : batch.jobs()) {
               assertEquals(
                   expectedOrdinaryRead, store().findById(job.getId()).map(JobEntity::getStatus));
@@ -109,9 +107,98 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
     var batch = moved.get();
     UUID parentId = batch.parent().getId();
     UUID childId = batch.child().getId();
-    assertCommittedMove(List.of(parentId, childId));
+    assertPersistedCounts(List.of(parentId, childId), 0, 1);
     assertArchivedData(parentId, JobExecutionType.BATCH_PARENT, "parent");
     assertArchivedData(childId, JobExecutionType.BATCH_CHILD, "child");
+  }
+
+  @Test
+  void committedArchiveMoveCopiesNormalCompletionAfterCallerRead() throws SQLException {
+    UUID jobId = persist(newPendingJob()).getId();
+    String owner = "archive-worker";
+    assertEquals(jobId, store().claimNextBatch(1, owner).get(0).getId());
+    String value = "completed";
+    var worker = Executors.newSingleThreadExecutor();
+    try {
+      fixture.runInTransaction(
+          () -> {
+            var running = store().findById(jobId).orElseThrow();
+            assertEquals(JobStatus.RUNNING, running.getStatus());
+            assertEquals(owner, running.getPickedBy());
+            assertTrue(running.getClaimSeq() > 0);
+
+            var terminal =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                          fixture.runInTransaction(() -> completeRunningJob(jobId, value));
+                          return readCompletedJob(jobId, value);
+                        },
+                        worker)
+                    .orTimeout(30, TimeUnit.SECONDS)
+                    .join();
+
+            var ordinaryRead = store().findById(jobId).orElseThrow();
+            assertEquals(
+                isReadCommitted() ? JobStatus.SUCCEEDED : JobStatus.RUNNING,
+                ordinaryRead.getStatus());
+            assertEquals(
+                isReadCommitted() ? terminal.getJobResult() : running.getJobResult(),
+                ordinaryRead.getJobResult());
+            assertEquals(
+                1, archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "completed", "tck"));
+          });
+    } finally {
+      worker.shutdownNow();
+    }
+
+    assertPersistedCounts(List.of(jobId), 0, 1);
+    assertArchivedData(jobId, JobExecutionType.SINGLE, value);
+  }
+
+  private static boolean isReadCommitted() {
+    return Integer.getInteger(
+            "ratchet.mysql.test.isolation", Connection.TRANSACTION_REPEATABLE_READ)
+        == Connection.TRANSACTION_READ_COMMITTED;
+  }
+
+  @Test
+  void callerRollbackRestoresAValidArchiveMove() throws SQLException {
+    var batch = submitAndCompleteBatch();
+    var rollback = new IllegalStateException("roll back the caller transaction");
+    assertSame(
+        rollback,
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                fixture.runInTransaction(
+                    () -> {
+                      assertEquals(
+                          2,
+                          archiveStore()
+                              .archiveAndDeleteJobsBatch(batch.jobs(), "completed", "tck"));
+                      for (JobEntity job : batch.jobs()) {
+                        assertTrue(store().findById(job.getId()).isEmpty());
+                        assertTrue(archiveStore().findArchivedJob(job.getId()).isPresent());
+                      }
+                      throw rollback;
+                    })));
+
+    assertPersistedCounts(batch.jobs().stream().map(JobEntity::getId).toList(), 1, 0);
+    assertRestoredData(batch.parent().getId(), JobExecutionType.BATCH_PARENT, "parent");
+    assertRestoredData(batch.child().getId(), JobExecutionType.BATCH_CHILD, "child");
+  }
+
+  private void assertRestoredData(UUID jobId, JobExecutionType type, String value) {
+    var active = store().findById(jobId).orElseThrow();
+    assertEquals(type, active.getJobType());
+    assertEquals(JobStatus.SUCCEEDED, active.getStatus());
+    assertEquals(Json.createValue(value).toString(), active.getJobResult());
+    assertEquals(List.of(value), active.getTags());
+    assertEquals(value, propertyStore().getProperty(jobId, PROPERTY_KEY).orElseThrow());
+    String json = stateStore().getState(jobId, STATE_NAMESPACE).orElseThrow().json();
+    try (var reader = Json.createReader(new StringReader(json))) {
+      assertEquals(statePayload(value), reader.readObject());
+    }
   }
 
   private TerminalBatch submitAndCompleteBatch() {
@@ -132,27 +219,36 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
         () -> {
           assertTrue(
               store().compareAndSwapStatus(jobId, JobStatus.PENDING, JobStatus.RUNNING, null));
-          store().insertTags(jobId, List.of(value));
-          propertyStore().putProperty(jobId, PROPERTY_KEY, value);
-          stateStore().initState(jobId, STATE_NAMESPACE, statePayload(value).toString());
-          assertTrue(
-              store()
-                  .markJobSucceeded(
-                      jobId,
-                      Json.createValue(value).toString(),
-                      String.class.getName(),
-                      Instant.EPOCH,
-                      Instant.EPOCH.plusSeconds(1),
-                      1000L,
-                      0L));
+          completeRunningJob(jobId, value);
         });
+    return readCompletedJob(jobId, value);
+  }
+
+  private void completeRunningJob(UUID jobId, String value) {
+    store().insertTags(jobId, List.of(value));
+    propertyStore().putProperty(jobId, PROPERTY_KEY, value);
+    stateStore().initState(jobId, STATE_NAMESPACE, statePayload(value).toString());
+    assertTrue(
+        store()
+            .markJobSucceeded(
+                jobId,
+                Json.createValue(value).toString(),
+                String.class.getName(),
+                Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(1),
+                1000L,
+                0L));
+  }
+
+  private JobEntity readCompletedJob(UUID jobId, String value) {
     var terminal = store().findById(jobId).orElseThrow();
     assertEquals(JobStatus.SUCCEEDED, terminal.getStatus());
     assertEquals(Json.createValue(value).toString(), terminal.getJobResult());
     return terminal;
   }
 
-  private void assertCommittedMove(List<UUID> jobIds) throws SQLException {
+  private void assertPersistedCounts(List<UUID> jobIds, int activeCount, int archiveCount)
+      throws SQLException {
     try (var observer = fixture.openConnection();
         var query =
             observer.prepareStatement(
@@ -166,8 +262,8 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
         query.setBytes(2, id);
         try (var result = query.executeQuery()) {
           assertTrue(result.next());
-          assertEquals(0, result.getInt(1), "the committed move must remove the active job");
-          assertEquals(1, result.getInt(2), "the committed move must leave exactly one archive");
+          assertEquals(activeCount, result.getInt(1), "durable active rows for " + jobId);
+          assertEquals(archiveCount, result.getInt(2), "durable archive rows for " + jobId);
         }
       }
     }
