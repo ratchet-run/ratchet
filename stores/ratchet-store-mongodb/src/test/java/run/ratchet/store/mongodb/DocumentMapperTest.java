@@ -406,6 +406,16 @@ class DocumentMapperTest {
   }
 
   @Test
+  void roundTripsTheStoredClaimOwnerWithoutStrippingIt() {
+    String storedOwner = "legacy-owner ";
+    Document doc = DocumentMapper.toDocument(job(null));
+    doc.put("picked_by", storedOwner);
+    JobEntity reloaded = DocumentMapper.toJobEntity(doc);
+    assertEquals(storedOwner, reloaded.getPickedBy());
+    assertEquals(storedOwner, DocumentMapper.toDocument(reloaded).getString("picked_by"));
+  }
+
+  @Test
   void claimSequenceDefaultsToZeroAndSurvivesDocumentRoundTrip() {
     JobEntity job = job(null);
     Document legacy = DocumentMapper.toDocument(job);

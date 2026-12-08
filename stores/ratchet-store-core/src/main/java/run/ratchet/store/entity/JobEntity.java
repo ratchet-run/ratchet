@@ -527,6 +527,19 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
     this.pickedBy = StringKeyNormalizer.optional(pickedBy, "node id");
   }
 
+  /**
+   * Restores the exact claim owner read from storage or copied from an existing claim.
+   *
+   * @param pickedBy stored owner, or null when the job has no owner
+   * @throws IllegalArgumentException if the stored owner is blank
+   */
+  public void restorePickedBy(String pickedBy) {
+    if (pickedBy != null && pickedBy.isBlank()) {
+      throw new IllegalArgumentException("node id must not be null or blank");
+    }
+    this.pickedBy = pickedBy;
+  }
+
   public Instant getPickedAt() {
     return pickedAt;
   }
