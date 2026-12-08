@@ -1035,6 +1035,15 @@ and claim sequence of the job's live row, and is empty when the job is missing o
 
 `AbstractJobClaimStoreContract` checks the values; the transaction boundary is below.
 
+### Recurring registration and execution targets
+
+When application registration reconciles a recurring definition with the same execution target,
+the engine calls `RecurringJobStore.updateRecurringPreservingExecutionTarget(...)`. Bundled
+stores leave the target field out of the update so its stored spelling or a concurrent target
+change survives. Custom stores may override the method to omit the field in the same transaction
+as the rest of the update. The default delegates to `updateRecurring(...)`, which also supports
+explicit replacement or clearing.
+
 ### LockStore is a best-effort lease
 
 `LockStore` coordinates cluster work with expiring leases. It is not a strict-exclusive lock and it

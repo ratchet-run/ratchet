@@ -17,6 +17,7 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
@@ -133,6 +135,40 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     assertEquals(BackoffPolicy.FIXED, updated.backoffPolicy());
     assertEquals(5_000, updated.backoffParamMs());
     assertEquals(30, updated.timeoutSec());
+  }
+
+  @Test
+  void reRegistrationPreservesOnlyAnUnchangedTargetAndKeepsCustomStoreUpdates() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    UUID id = registration(service, JobOptions.defaults()).virtual().submit().id();
+    var changed = JobOptions.defaults().withPriority(JobPriority.HIGH);
+
+    assertEquals(id, registration(service, changed).virtual().submit().id());
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(1, store.updateCount());
+    assertEquals(JobPriority.HIGH.persistedCode(), store.onlyDefinition().priority());
+    assertEquals(ExecutorTargets.VIRTUAL, store.onlyDefinition().executionTarget());
+
+    assertEquals(id, registration(service, changed).platform().submit().id());
+    assertEquals(ExecutorTargets.PLATFORM, store.onlyDefinition().executionTarget());
+    assertEquals(id, registration(service, changed).submit().id());
+    assertNull(store.onlyDefinition().executionTarget());
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(3, store.updateCount());
+  }
+
+  private static DefaultRecurringJobBuilder registration(
+      DefaultJobCreationService service, JobOptions options) {
+    var builder =
+        new DefaultRecurringJobBuilder(
+            "0 * * * * ?",
+            ZoneOffset.UTC,
+            DefaultJobCreationServiceRecurringReconciliationTest::noopTask,
+            service);
+    builder.withBusinessKey(BUSINESS_KEY);
+    builder.withOptions(options);
+    return builder;
   }
 
   @Test
@@ -399,6 +435,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     private RecurringJobDefinition raceWinner;
     private int createCount;
     private int updateCount;
+    private int preservedTargetUpdates;
 
     private int size() {
       return definitionsByBusinessKey.size();
@@ -439,6 +476,13 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
       }
       definitionsByBusinessKey.put(businessKey, definition);
       return definition.id();
+    }
+
+    @Override
+    public boolean updateRecurringPreservingExecutionTarget(
+        UUID id, RecurringJobDefinition definition) {
+      preservedTargetUpdates++;
+      return RecurringJobStore.super.updateRecurringPreservingExecutionTarget(id, definition);
     }
 
     @Override

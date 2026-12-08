@@ -1152,6 +1152,12 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return operations.recurringJobs().updateRecurringPreservingExecutionTarget(id, definition);
+  }
+
+  @Override
   public Optional<RecurringJobDefinition> getRecurring(UUID id) {
     return operations.recurringJobs().getRecurring(id);
   }

@@ -28,6 +28,7 @@ public enum SqlDialectCodec {
 
   private final String currentTimeSql;
   private final String dependencyPayloadUpdateSql;
+  private final String payloadParameter;
 
   private final SqlPartitionSetInsert partitionSetInsert;
 
@@ -35,6 +36,7 @@ public enum SqlDialectCodec {
       String currentTimeSql, String payloadParameter, SqlPartitionSetInsert partitionSetInsert) {
     this.partitionSetInsert = partitionSetInsert;
     this.currentTimeSql = currentTimeSql;
+    this.payloadParameter = payloadParameter;
     this.dependencyPayloadUpdateSql =
         """
         UPDATE scheduler_job SET row_version = row_version + 1, payload = %s, encryption_key_id = ? WHERE job_id = ?
@@ -48,6 +50,10 @@ public enum SqlDialectCodec {
 
   String currentTimeSql() {
     return currentTimeSql;
+  }
+
+  String payloadParameter() {
+    return payloadParameter;
   }
 
   String dependencyPayloadUpdateSql() {

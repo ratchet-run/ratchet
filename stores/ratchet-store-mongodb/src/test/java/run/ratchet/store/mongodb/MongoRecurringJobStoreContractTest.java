@@ -15,8 +15,14 @@
  */
 package run.ratchet.store.mongodb;
 
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.store.mongodb.MongoFieldNames.CRON_EXPR;
+import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_TARGET;
+import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -31,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobPayload;
@@ -74,6 +81,31 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
   @Override
   protected void cleanupRecurringStore() {
     fixture.cleanupStore();
+  }
+
+  @Test
+  void recurringPreservationKeepsLiteralTargetAndTheLatestExplicitReplacement() {
+    UUID id = UuidV7Factory.create();
+    Instant nextFire = Instant.now().plusSeconds(60);
+    String originalCron = "0 * * * * ?";
+    String replacementCron = "0 15 * * * ?";
+    String literalTarget = "\u2003virtual  ";
+    recurringStore().createRecurring(definition(id, originalCron, nextFire));
+    var rows = fixture.database().getCollection("scheduler_recurring_job");
+    var filter = eq(ID, id);
+    assertEquals(1, rows.updateOne(filter, set(EXECUTION_TARGET, literalTarget)).getMatchedCount());
+    var desired = recurringStore().getRecurring(id).orElseThrow();
+    assertEquals(ExecutorTargets.VIRTUAL, desired.executionTarget());
+    assertEquals(1, rows.updateOne(filter, set(CRON_EXPR, replacementCron)).getMatchedCount());
+
+    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+    assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
+    assertEquals(literalTarget, rows.find(filter).first().getString(EXECUTION_TARGET));
+
+    assertTrue(recurringStore().updateRecurring(id, definition(id, replacementCron, nextFire)));
+    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+    assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
+    assertNull(rows.find(filter).first().getString(EXECUTION_TARGET));
   }
 
   /**

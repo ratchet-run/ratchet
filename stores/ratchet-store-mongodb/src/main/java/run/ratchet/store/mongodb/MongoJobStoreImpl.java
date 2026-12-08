@@ -1235,6 +1235,12 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition);
+  }
+
+  @Override
   public Optional<RecurringJobDefinition> getRecurring(UUID id) {
     return recurringJobs.getRecurring(id);
   }
