@@ -69,8 +69,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             with self.subTest(lane=lane):
                 steps = job_steps('spring-boot-' + lane)
                 restores = [s for s in steps if 'uses: actions/cache/restore' in s]
-                self.assertEqual(len(restores), 3 if lane == 'consumer' else 2)
-                primary, shared = restores[:2]
+                self.assertEqual(len(restores), 2 if lane == 'micrometer' else 3)
+                primary, shared = restores[1:] if lane == 'runtime' else restores[:2]
                 # Each prefix must pin the requested Boot BOM.
                 prefix = 'm2-spring-boot-' + lane + '-${{ runner.os }}-${{ matrix.boot }}-'
                 expected = [prefix]
@@ -91,12 +91,19 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                                      "${{ hashFiles('**/pom.xml') }}")
                 prefixes = re.findall(r'(?m)^ {12}(\S.*)$', primary.split('restore-keys: |')[1])
                 self.assertEqual(prefixes, expected)
-                self.assertEqual(setting(shared, 'if'), "steps.m2.outputs.cache-matched-key == ''")
+                shared_miss = "steps.m2.outputs.cache-matched-key == ''"
+                shared_match = "steps.shared-m2.outputs.cache-matched-key != ''"
+                exact_hit = "steps.exact-shared-m2.outputs.cache-hit == 'true'"
+                exact_miss = "steps.exact-shared-m2.outputs.cache-hit != 'true'"
+                if lane == 'runtime':
+                    shared_miss = exact_miss + ' && ' + shared_miss
+                    shared_match = exact_hit + ' || ' + shared_match
+                self.assertEqual(setting(shared, 'if'), shared_miss)
                 self.assertEqual(setting(shared, 'path'), setting(warmer, 'path'))
                 self.assertEqual(setting(shared, 'key'), shared_cache_key())
                 self.assertEqual(setting(shared, 'restore-keys'), 'm2-shared-')
                 move = next(s for s in steps if s.startswith('name: Seed the lane'))
-                self.assertEqual(setting(move, 'if'), "steps.shared-m2.outputs.cache-matched-key != ''")
+                self.assertEqual(setting(move, 'if'), shared_match)
                 save, = [s for s in steps if s.startswith('uses: actions/cache/save')]
                 self.assertEqual(setting(save, 'path'), setting(primary, 'path'))
                 self.assertEqual(setting(save, 'key'), '${{ steps.m2.outputs.cache-primary-key }}')
@@ -121,6 +128,24 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     expected_order = (primary, shared, move, last_resort, purge, stage, formatter, verify, cleanup, save)
                     order = [steps.index(s) for s in expected_order]
                     self.assertEqual(order, sorted(order))
+                elif lane == 'runtime':
+                    boot_35 = "startsWith(matrix.boot, '3.5.')"
+                    writer_guard += ' && !' + boot_35
+                    exact = restores[0]
+                    clear = next(s for s in steps if s.startswith('name: Clear a nonexact shared restore'))
+                    purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
+                    stage = next(s for s in steps if s.startswith('name: Stage current Spring artifacts'))
+                    verify = next(s for s in steps if s.startswith('name: Verify Spring runtime failure scenarios'))
+                    self.assertEqual(setting(exact, 'key'), shared_cache_key())
+                    self.assertEqual(setting(exact, 'path'), setting(shared, 'path'))
+                    self.assertNotIn('restore-keys:', exact)
+                    self.assertEqual(setting(exact, 'if'), boot_35)
+                    self.assertEqual(setting(clear, 'if'), boot_35 + ' && ' + exact_miss)
+                    self.assertEqual(setting(primary, 'if'), exact_miss)
+                    self.assertEqual(setting(primary, 'key'), prefix + "${{ hashFiles('**/pom.xml') }}")
+                    order = [steps.index(s) for s in (exact, clear, primary, shared, move, purge, stage, verify,
+                                                      cleanup, save)]
+                    self.assertEqual(order, sorted(order))
                 elif lane == 'micrometer':
                     warm_guard = writer_guard + " && startsWith(matrix.boot, '4.') && matrix.mode == 'native'"
                     writer_guard += " && (!startsWith(matrix.boot, '4.') || matrix.mode == 'native')"
@@ -137,6 +162,25 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     order = [steps.index(s) for s in (verify, setup, formatter, cleanup, save)]
                     self.assertEqual(order, sorted(order))
                 self.assertEqual(setting(save, 'if'), writer_guard)
+
+    def test_runtime_discards_nonexact_shared_files_without_touching_other_maven_paths(self):
+        steps = job_steps('spring-boot-runtime')
+        clear = next(s for s in steps if s.startswith('name: Clear a nonexact shared restore'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            m2 = root / '.m2'
+            active = m2 / 'repository'
+            active.mkdir(parents=True)
+            (active / 'partial-restore').touch()
+            (m2 / 'settings.xml').touch()
+            dedicated = root / 'ratchet-runtime-repository'
+            dedicated.mkdir()
+            cmd = setting(clear, 'run')
+            for _ in range(2):  # A failed extraction can leave files or an empty path.
+                subprocess.run(['bash', '-eu', '-c', cmd], check=True, env={**os.environ, 'HOME': str(root)})
+                self.assertFalse(active.exists())
+                self.assertTrue((m2 / 'settings.xml').is_file())
+                self.assertTrue(dedicated.is_dir())
 
     def test_chaos_uses_one_sql_cache_and_retains_shared_fallback(self):
         steps = job_steps('chaos')
@@ -312,7 +356,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                 runtime = ['mvn', '-B', '-ntp', '-f', consumer + '/pom.xml',
                            '-pl', ':sql-consumer,:mongodb-consumer', '-am',
                            '-Dspring-boot.version=' + version, '-Dstore=postgresql', '-P', profiles,
-                           'clean', 'test-compile']
+                           '-DskipTests', '-DskipITs', '-Dspotless.skip=true', 'clean', 'verify']
                 expected.extend([call(runtime, check=True, env=java17), call(runtime, check=True)])
             expected.extend([call(formatter, check=True, env=java17), call(formatter, check=True)])
             self.assertEqual(run.call_args_list, expected)
