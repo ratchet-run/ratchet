@@ -86,6 +86,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.StartupCoordinator;
 import run.ratchet.store.converter.RuntimeContextInstallation;
 import run.ratchet.store.spi.ArchiveStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
@@ -274,6 +275,7 @@ class RatchetRuntimeConfiguration {
         node,
         store,
         store,
+        store.capability(ClaimExecutionAuditStore.class).orElse(null),
         heartbeat,
         options.node().heartbeatIntervalSeconds(),
         options.node().orphanGraceSeconds(),

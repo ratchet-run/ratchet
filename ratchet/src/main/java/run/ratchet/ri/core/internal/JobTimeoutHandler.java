@@ -481,7 +481,7 @@ public class JobTimeoutHandler {
    * none. A cooperative stop reuses the worker's bound context; the other paths bind a context for
    * the callback.
    */
-  void runTimeoutTransition(
+  boolean runTimeoutTransition(
       Throwable timeoutEx,
       boolean cancelChainOnFailure,
       boolean workerContextBound,
@@ -505,6 +505,7 @@ public class JobTimeoutHandler {
         callbackInvoker.invokeOnFailureInJobContext(job, timeoutEx);
       }
     }
+    return committed;
   }
 
   static TimeoutException hardTimeoutException(long timeoutSec) {

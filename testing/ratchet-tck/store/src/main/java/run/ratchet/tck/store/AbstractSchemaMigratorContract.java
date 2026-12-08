@@ -24,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -171,6 +172,36 @@ public abstract class AbstractSchemaMigratorContract {
     }
     assertEquals(
         List.of(migration.version()),
+        migrator.migrate().applied().stream()
+            .map(SchemaMigrator.MigrationScript::version)
+            .toList());
+    assertEquals(0, migrator.migrate().appliedCount());
+  }
+
+  @Test
+  void claimExecutionAuditMigrationAddsNullableColumnsAndCanBeRetried() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "claim_execution_audit");
+
+    try (Connection connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var markPending =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      try (var rows =
+          statement.executeQuery(
+              "SELECT claim_seq, cancel_accepted_at FROM scheduler_job_execution WHERE 1 = 0")) {
+        var columns = rows.getMetaData();
+        assertEquals(2, columns.getColumnCount());
+        assertEquals(ResultSetMetaData.columnNullable, columns.isNullable(1));
+        assertEquals(ResultSetMetaData.columnNullable, columns.isNullable(2));
+      }
+      markPending.setString(1, version);
+      assertEquals(1, markPending.executeUpdate());
+    }
+
+    assertEquals(
+        List.of(version),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());

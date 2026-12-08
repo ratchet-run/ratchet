@@ -64,6 +64,10 @@ final class AttemptFailure {
 
     void saveTerminalHistory(String errorClass, String error);
 
+    boolean hasTrackedHistory();
+
+    void saveAcceptedHistory(String errorClass, String error, @Nullable Instant endedAt);
+
     default void saveDeferredHistory(@Nullable String errorClass, String error) {
       saveDeferredHistory(errorClass, error, null);
     }
@@ -195,7 +199,9 @@ final class AttemptFailure {
       log.infof("Job %s stopped cooperatively after cancellation was requested", job.getId());
       boolean executionSaved = false;
       try {
-        effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+        if (!effects.hasTrackedHistory()) {
+          effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+        }
         executionSaved = true;
         services.timeoutHandler.processCooperativeTimeout(attempt);
       } catch (RuntimeException failure) {
@@ -281,7 +287,17 @@ final class AttemptFailure {
     }
     boolean failed = false;
     try {
-      failed = forceFailure(safeError);
+      if (effects.hasTrackedHistory()) {
+        String error = safeError;
+        outcome.settleTrackedTerminal(
+            "forced FAILED write for job " + job.getId(),
+            services.writes,
+            () -> forceFailure(error),
+            () -> recordForcedFailure(t, error),
+            () -> {});
+      } else {
+        failed = forceFailure(safeError);
+      }
     } catch (Throwable lastResort) {
       saveDeferredExecutionFailure(t);
       outcome.deferFailure();
@@ -295,12 +311,13 @@ final class AttemptFailure {
             job.getId());
       }
     }
-    if (failed) {
-      // The forced write ended the job, so its execution ends FAILED with the body's error.
-      effects.saveDeferredHistory(t.getClass().getName(), safeError);
-      invokeOnFailureAfterLastResort(t);
-    }
+    if (failed) recordForcedFailure(t, safeError);
     leaveUnconfirmedCancelToWatchdog();
+  }
+
+  private void recordForcedFailure(Throwable failure, String error) {
+    effects.saveAcceptedHistory(failure.getClass().getName(), error, null);
+    invokeOnFailureAfterLastResort(failure);
   }
 
   private Runnable forcedFailureFinisher(String safeError, Throwable failure) {
@@ -309,7 +326,11 @@ final class AttemptFailure {
     copy.setOnFailurePayload(job.getOnFailurePayload());
     copy.setParams(job.getParams());
     copy.setCallerPrincipal(job.getCallerPrincipal());
-    return forcedFailureFinisher(copy, safeError, failure, null, null, null);
+    Runnable afterCommitted =
+        effects.hasTrackedHistory()
+            ? () -> effects.saveAcceptedHistory(failure.getClass().getName(), safeError, null)
+            : null;
+    return forcedFailureFinisher(copy, safeError, failure, null, null, afterCommitted);
   }
 
   private Runnable forcedFailureFinisher(
@@ -345,14 +366,33 @@ final class AttemptFailure {
     return () -> {
       if (state.finished) return;
       if (state.missed) {
-        finishMiss.run();
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit != null) finishMiss.run();
+        }
         return;
       }
       copy.setLastError(safeError);
-      boolean committed =
-          guardedWrite != null
-              ? guardedWrite.test(copy)
-              : services.lifecycle.completeFailure(copy, JobStatus.RUNNING, false, claimAttempts);
+      boolean committed;
+      if (state.proof != null) {
+        committed = state.proof.confirm();
+        state.proof = null;
+        if (!committed && attempt != null && attempt.isRevoked()) return;
+      } else {
+        committed = false;
+      }
+      if (!committed) {
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit == null) return;
+          committed =
+              guardedWrite != null
+                  ? guardedWrite.test(copy)
+                  : services.lifecycle.completeFailure(
+                      copy, JobStatus.RUNNING, false, claimAttempts);
+        } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
+          if (effects.hasTrackedHistory() && guardedWrite == null) state.proof = unknown;
+          throw unknown;
+        }
+      }
       if (committed) {
         state.finished = true;
         if (afterCommitted != null) {
@@ -390,6 +430,7 @@ final class AttemptFailure {
   private static final class ForcedFailureState {
     private boolean finished;
     private boolean missed;
+    private @Nullable AttemptOutcome.UnconfirmedCompletion proof;
   }
 
   private boolean forceFailure(String safeError) {
@@ -613,8 +654,9 @@ final class AttemptFailure {
       ClaimRetryResult result = services.lifecycle.retryClaim(services.store, request);
       if (result.disposition() == RetryDisposition.SCHEDULED && atomicHistory != null) {
         effects.acknowledgeFailedHistory(atomicHistory);
-      } else if (result.disposition() == RetryDisposition.SUPERSEDED
-          || result.disposition() == RetryDisposition.SCHEDULED) {
+      } else if (result.disposition() == RetryDisposition.SCHEDULED) {
+        saveAcceptedHistory();
+      } else if (result.disposition() == RetryDisposition.SUPERSEDED) {
         saveFailedHistory();
       }
       return result;
@@ -626,6 +668,11 @@ final class AttemptFailure {
 
     private void saveFailedHistory() {
       effects.saveDeferredHistory(
+          failure.getClass().getName(), error, history == null ? null : history.endedAt());
+    }
+
+    private void saveAcceptedHistory() {
+      effects.saveAcceptedHistory(
           failure.getClass().getName(), error, history == null ? null : history.endedAt());
     }
 
@@ -819,6 +866,16 @@ final class AttemptFailure {
         log.infof("Job %s failure transition dropped after attempt revocation", snapshot.getId());
         return;
       }
+      if (guardedCommitConfirmed) {
+        finishOwnedRetry();
+      } else {
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit != null) finishOwnedRetry();
+        }
+      }
+    }
+
+    private void finishOwnedRetry() {
       if (terminal != null) {
         runTerminal();
         return;
@@ -944,7 +1001,7 @@ final class AttemptFailure {
                 } else saveFailedHistory();
               },
               () -> {
-                saveFailedHistory();
+                saveAcceptedHistory();
                 recordDeferredFailure();
               });
     }
@@ -984,9 +1041,27 @@ final class AttemptFailure {
   }
 
   private boolean transitionToDlq(Throwable ex, int attempt, String sanitized) {
-    effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
-
-    return completeWorkerFailure(ex, attempt, sanitized);
+    if (!effects.hasTrackedHistory()) {
+      effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+      return completeWorkerFailure(ex, attempt, sanitized);
+    }
+    job.setAttempts(attempt);
+    job.setLastError(sanitized);
+    JobEntity snapshot = PostExecutionHandler.completionSnapshot(job, JobStatus.RUNNING);
+    return outcome.settleTrackedTerminal(
+        "terminal failure for job " + job.getId(),
+        services.writes,
+        () -> services.lifecycle.completeFailure(snapshot, JobStatus.RUNNING, false, claimAttempts),
+        () -> {
+          outcome.recordWrite();
+          job.setStatus(JobStatus.FAILED);
+          effects.saveAcceptedHistory(ex.getClass().getName(), sanitized, null);
+          invokeOnFailureAfterLastResort(ex);
+        },
+        () -> {
+          markAttemptSuperseded();
+          if (jobWasCanceled()) canceled();
+        });
   }
 
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {
@@ -1004,7 +1079,7 @@ final class AttemptFailure {
     if (committed) {
       outcome.recordWrite();
       job.setStatus(JobStatus.FAILED);
-      if (retry != null) retry.saveFailedHistory();
+      if (retry != null) retry.saveAcceptedHistory();
       services.callbacks.invokeOnFailure(job, ex);
       return true;
     }

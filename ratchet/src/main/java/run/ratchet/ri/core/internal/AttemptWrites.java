@@ -25,6 +25,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -229,6 +230,30 @@ class AttemptWrites {
       Runnable afterAccepted,
       Runnable afterRejected,
       Runnable afterDropped) {
+    return handOffClaim(
+        jobId,
+        claimSeq,
+        reason,
+        scheduledTime,
+        attempts,
+        revoked,
+        afterAccepted,
+        afterRejected,
+        afterDropped,
+        null);
+  }
+
+  boolean handOffClaim(
+      UUID jobId,
+      long claimSeq,
+      String reason,
+      Instant scheduledTime,
+      int attempts,
+      BooleanSupplier revoked,
+      Runnable afterAccepted,
+      Runnable afterRejected,
+      Runnable afterDropped,
+      @Nullable Attempt attempt) {
     Key key = new Key(jobId, claimSeq);
     Pending item =
         new Pending(
@@ -239,6 +264,7 @@ class AttemptWrites {
             afterAccepted,
             afterRejected,
             afterDropped,
+            attempt,
             clock.getAsLong());
     RetryDrain.Submission result =
         claims.submit(
@@ -270,8 +296,16 @@ class AttemptWrites {
           key.jobId(), key.claimSeq());
       return null;
     }
-    item.tries++;
-    try {
+    try (var permit =
+        item.attempt == null
+            ? FinalizationAdmission.UNRESTRICTED
+            : item.attempt.enterFreshFinalization()) {
+      if (permit == null) {
+        claims.finish(entry);
+        runCallback(key, item.afterDropped, "Dropped");
+        return null;
+      }
+      item.tries++;
       boolean accepted =
           store.releaseClaim(
               key.jobId(), item.reason, item.scheduledTime, item.attempts, key.claimSeq());
@@ -337,6 +371,7 @@ class AttemptWrites {
     final Runnable afterAccepted;
     final Runnable afterRejected;
     final Runnable afterDropped;
+    final @Nullable Attempt attempt;
     final long started;
     long due;
     long lastWarn;
@@ -351,6 +386,7 @@ class AttemptWrites {
         Runnable afterAccepted,
         Runnable afterRejected,
         Runnable afterDropped,
+        @Nullable Attempt attempt,
         long now) {
       this.reason = reason;
       this.scheduledTime = scheduledTime;
@@ -359,6 +395,7 @@ class AttemptWrites {
       this.afterAccepted = afterAccepted;
       this.afterRejected = afterRejected;
       this.afterDropped = afterDropped;
+      this.attempt = attempt;
       this.started = now;
       this.due = now + TimeUnit.SECONDS.toNanos(1);
       this.lastWarn = now;

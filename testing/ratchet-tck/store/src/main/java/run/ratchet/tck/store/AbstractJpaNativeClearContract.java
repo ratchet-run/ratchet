@@ -36,6 +36,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 
 /** A native update and an ordinary application entity sharing a persistence context. */
 public abstract class AbstractJpaNativeClearContract {
@@ -125,7 +126,25 @@ public abstract class AbstractJpaNativeClearContract {
 
   @Test
   void commitFlushModeKeepsPriorNativeCleanupTiming() {
-    UUID executionId = createExecution();
+    assertCleanupKeepsCommitFlushMode(createExecution(), ExecutionStatus.FAILED);
+  }
+
+  @Test
+  void acceptedCancellationCleanupPreservesCommitFlushMode() {
+    var store = fixture().store();
+    var job = store.create(fixture().newPendingJob());
+    assertTrue(store.tryPickUpJob(job.getId(), "abandoned-cancel"));
+    var claim = store.findById(job.getId()).orElseThrow();
+    var audit = store.capability(ClaimExecutionAuditStore.class).orElseThrow();
+    UUID executionId = UUID.randomUUID();
+    assertTrue(
+        audit.beginClaimExecution(
+            executionId, job.getId(), claim.getClaimSeq(), "abandoned-cancel", 1, Instant.now()));
+    assertTrue(store.cancelJob(job.getId()));
+    assertCleanupKeepsCommitFlushMode(executionId, ExecutionStatus.CANCELED);
+  }
+
+  private void assertCleanupKeepsCommitFlushMode(UUID executionId, ExecutionStatus expected) {
     var em = fixture().currentEntityManager();
     try {
       em.setFlushMode(FlushModeType.COMMIT);
@@ -145,7 +164,7 @@ public abstract class AbstractJpaNativeClearContract {
           statements.stream().anyMatch(sql -> sql.startsWith(APP_UPDATE)), statements::toString);
       // The existing clear detaches an unflushed change when the caller chose COMMIT.
       assertEquals("original", applicationLabel());
-      assertEquals(ExecutionStatus.FAILED, executionStatus(executionId));
+      assertEquals(expected, executionStatus(executionId));
     } finally {
       em.setFlushMode(FlushModeType.AUTO);
     }

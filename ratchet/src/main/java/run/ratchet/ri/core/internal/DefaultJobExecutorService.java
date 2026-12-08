@@ -61,6 +61,7 @@ import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobStore;
 
 /**
@@ -109,6 +110,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
   private final ExecutionTiming timing;
   private final PreExecutionArgResolver argResolver;
   private final Object submissionLock = new Object();
+  private final FinalizationAdmission finalizationAdmission = new FinalizationAdmission();
   private final AtomicBoolean acceptingExecutions = new AtomicBoolean(true);
   private final Set<TrackingFutureTask> activeFutures = ConcurrentHashMap.newKeySet();
 
@@ -447,7 +449,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
               handlesRef,
               task -> {
                 task.init(job);
-                task.attach(attempt);
+                bindAttempt(task, attempt);
               });
       return execute(
           job.getId(), attempt, executionStartTime, callable, handlesRef, poolName, release);
@@ -479,7 +481,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
               handlesRef,
               task -> {
                 task.initFromClaim(claim);
-                task.attach(attempt);
+                bindAttempt(task, attempt);
               });
       return execute(
           claim.id(), attempt, executionStartTime, callable, handlesRef, poolName, release);
@@ -487,6 +489,16 @@ public class DefaultJobExecutorService implements JobExecutorService {
       release.run();
       throw failure;
     }
+  }
+
+  private void bindAttempt(JobTask task, @Nullable Attempt attempt) {
+    if (attempt != null) {
+      attempt.bindFinalizationAdmission(finalizationAdmission);
+      if (jobStore != null && jobStore.capability(ClaimExecutionAuditStore.class).isPresent()) {
+        attempt.enableClaimAudit();
+      }
+    }
+    task.attach(attempt);
   }
 
   private Runnable permitRelease(
@@ -581,10 +593,22 @@ public class DefaultJobExecutorService implements JobExecutorService {
     return activeFutures.isEmpty();
   }
 
-  @Override
-  public int shutdownActiveExecutions() {
+  /** Closes admission without waiting for already admitted work. */
+  public void closeFinalizationAdmission() {
     synchronized (submissionLock) {
       acceptingExecutions.set(false);
+      int inFlight = finalizationAdmission.close();
+      if (inFlight > 0) {
+        log.debugf(
+            "Shutdown closed finalization admission with %s operation(s) in flight", inFlight);
+      }
+    }
+  }
+
+  @Override
+  public int shutdownActiveExecutions() {
+    closeFinalizationAdmission();
+    synchronized (submissionLock) {
       for (TrackingFutureTask task : activeFutures) {
         if (task.attempt != null) {
           task.attempt.stopForShutdown(task);

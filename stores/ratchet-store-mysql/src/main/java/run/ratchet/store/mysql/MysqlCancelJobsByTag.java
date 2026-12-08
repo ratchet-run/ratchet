@@ -50,7 +50,7 @@ final class MysqlCancelJobsByTag {
       UPDATE scheduler_job_execution
       SET status = 'FAILED', ended_at = NOW(3),
           error_message = ?
-      WHERE status = 'RUNNING' AND job_id IN (
+      WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND picked_by = ?
       )

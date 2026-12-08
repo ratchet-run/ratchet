@@ -40,6 +40,7 @@ final class MongoFieldNames {
   static final String COMPLETION_PROOF_FENCE = "completion_proof_fence";
   static final String TERMINAL_STATUS = "terminal_status";
   static final String CLAIM_SEQ = "claim_seq";
+  static final String AUDIT_START_FENCE = "audit_start_fence";
   static final String VERSION = "version";
   static final String CREATED_AT = "created_at";
   static final String CALLER_PRINCIPAL = "caller_principal";
@@ -86,6 +87,8 @@ final class MongoFieldNames {
   static final String COMPLETED_AT = "completed_at";
   // Job execution attempt
   static final String ENDED_AT = "ended_at";
+  static final String CANCEL_ACCEPTED_AT = "cancel_accepted_at";
+  static final String DURATION_MS = "duration_ms";
   static final String ERROR_MESSAGE = "error_message";
   static final String JOB_ID = "job_id";
   static final String ATTEMPT = "attempt";

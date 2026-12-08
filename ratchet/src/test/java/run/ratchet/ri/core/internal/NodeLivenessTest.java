@@ -32,6 +32,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -54,6 +55,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -63,6 +65,7 @@ class NodeLivenessTest {
 
   @Mock private NodeStore nodeStore;
   @Mock private JobBulkStore jobBulkStore;
+  @Mock private ClaimExecutionAuditStore claimAuditStore;
   @Mock private ScheduledExecutorService scheduledExecutor;
   @Mock private ScheduledFuture<Object> scheduledFuture;
 
@@ -121,6 +124,7 @@ class NodeLivenessTest {
         () -> explicitNodeId,
         nodeStore,
         jobBulkStore,
+        null,
         heartbeatCalculator,
         5,
         30,
@@ -163,6 +167,75 @@ class NodeLivenessTest {
     provider.startHeartbeat(scheduledExecutor);
 
     verify(scheduledExecutor).schedule(any(Runnable.class), eq(5L), eq(TimeUnit.SECONDS));
+  }
+
+  @Test
+  void init_drainsCanceledExecutionPagesUntilTheStoreProvesExhaustion() {
+    provider = newProviderWithClaimAudit();
+    int pageSize = OrphanRecoveryTimer.ORPHAN_PAGE_SIZE;
+    when(claimAuditStore.closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize))
+        .thenReturn(pageSize, 1, 0);
+
+    provider.init();
+
+    InOrder calls = inOrder(nodeStore, claimAuditStore, jobBulkStore);
+    calls.verify(nodeStore).upsertHeartbeat("test-node", clock.instant());
+    calls
+        .verify(claimAuditStore, times(3))
+        .closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize);
+    calls.verify(jobBulkStore).resetOrphanJobsForNode("test-node", 3, pageSize);
+  }
+
+  @Test
+  void init_retriesCanceledExecutionPageAfterTransientFailure() {
+    provider = newProviderWithClaimAudit();
+    int pageSize = OrphanRecoveryTimer.ORPHAN_PAGE_SIZE;
+    when(claimAuditStore.closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize))
+        .thenThrow(new RatchetTransientStoreException("transient conflict"))
+        .thenReturn(1, 0);
+
+    provider.init();
+
+    verify(claimAuditStore, times(3))
+        .closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize);
+  }
+
+  @Test
+  void init_doesNotAdmitWorkWhenCanceledExecutionRecoveryExhaustsRetries() {
+    provider = newProviderWithClaimAudit();
+    int pageSize = OrphanRecoveryTimer.ORPHAN_PAGE_SIZE;
+    var failure = new RatchetTransientStoreException("transient conflict");
+    when(claimAuditStore.closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize))
+        .thenThrow(failure);
+
+    assertSame(failure, assertThrows(RatchetTransientStoreException.class, provider::init));
+
+    verify(claimAuditStore, times(3))
+        .closeCanceledExecutionsForNode("test-node", clock.instant(), pageSize);
+    verify(jobBulkStore, never()).resetOrphanJobsForNode("test-node", 3, pageSize);
+  }
+
+  @Test
+  void init_withoutClaimAuditKeepsExistingStartupRecovery() {
+    provider.init();
+
+    verifyNoInteractions(claimAuditStore);
+    verify(jobBulkStore)
+        .resetOrphanJobsForNode("test-node", 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
+  }
+
+  private NodeLiveness newProviderWithClaimAudit() {
+    return new NodeLiveness(
+        () -> "test-node",
+        nodeStore,
+        jobBulkStore,
+        claimAuditStore,
+        heartbeatCalculator,
+        5,
+        30,
+        3,
+        false,
+        clock);
   }
 
   @Test

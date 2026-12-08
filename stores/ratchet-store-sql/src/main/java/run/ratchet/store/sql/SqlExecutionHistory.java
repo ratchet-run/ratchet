@@ -15,20 +15,29 @@
  */
 package run.ratchet.store.sql;
 
+import jakarta.persistence.FlushModeType;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import run.ratchet.api.KeyRule;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.internal.JpaQueryFactories;
+import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.util.RowValues;
 
 /** Shared JPA operations for job executions and logs within the caller's transaction. */
 public final class SqlExecutionHistory {
   private final AbstractSqlStoreContext ctx;
+  private final SqlDialectCodec codec;
 
-  public SqlExecutionHistory(AbstractSqlStoreContext ctx) {
+  public SqlExecutionHistory(AbstractSqlStoreContext ctx, SqlDialectCodec codec) {
     this.ctx = ctx;
+    this.codec = codec;
   }
 
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
@@ -36,7 +45,252 @@ public final class SqlExecutionHistory {
       ctx.em().persist(execution);
       return execution;
     }
-    return ctx.em().merge(execution);
+    try {
+      var rows =
+          NativeQueries.create(
+                  ctx.em(),
+                  codec.lockSql("scheduler_job_execution", "id", "claim_seq, cancel_accepted_at"))
+              // The incoming execution may itself be managed. Inspect the fence before flushing it.
+              .setFlushMode(FlushModeType.COMMIT)
+              .setParameter(1, codec.uuid(execution.getId()))
+              .getResultList();
+      if (rows.isEmpty() || ((Object[]) rows.get(0))[0] == null) {
+        return ctx.em().merge(execution);
+      }
+      boolean cancelAccepted = ((Object[]) rows.get(0))[1] != null;
+      if (ctx.em().contains(execution)) ctx.em().detach(execution);
+      var stored = ctx.em().find(JobExecutionEntity.class, execution.getId());
+      ctx.em().refresh(stored);
+      if (!cancelAccepted) {
+        stored.setStatus(execution.getStatus());
+        stored.setEndedAt(execution.getEndedAt());
+        stored.setDurationMs(execution.getDurationMs());
+        stored.setErrorClass(execution.getErrorClass());
+        stored.setErrorMessage(execution.getErrorMessage());
+      }
+      return stored;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("save execution", e);
+    }
+  }
+
+  public boolean beginClaimExecution(
+      UUID executionId, UUID jobId, long claimSeq, String nodeId, int attempt, Instant startedAt) {
+    if (claimSeq <= 0) return false;
+    try {
+      var owner =
+          NativeQueries.create(
+                  ctx.em(),
+                  codec.lockSqlWhere(
+                      "scheduler_job_queue",
+                      "job_id = ? AND status = 'RUNNING' AND claim_seq = ? AND picked_by = ?",
+                      "picked_by"))
+              .setParameter(1, codec.uuid(jobId))
+              .setParameter(2, claimSeq)
+              .setParameter(3, nodeId)
+              .getResultList();
+      // Some SQL collations ignore trailing spaces even on binary-collated columns.
+      if (owner.isEmpty() || !nodeId.equals(owner.get(0))) return false;
+      var existing =
+          NativeQueries.create(
+                  ctx.em(),
+                  codec.lockSqlWhere(
+                      "scheduler_job_execution", "job_id = ? AND claim_seq = ?", "id, node_id"))
+              .setParameter(1, codec.uuid(jobId))
+              .setParameter(2, claimSeq)
+              .getResultList();
+      if (!existing.isEmpty()) {
+        var recorded = (Object[]) existing.get(0);
+        return executionId.equals(RowValues.uuidOrNull(recorded[0])) && nodeId.equals(recorded[1]);
+      }
+      // A legacy audit row or an execution for another job can already own the supplied ID.
+      if (!NativeQueries.create(ctx.em(), "SELECT 1 FROM scheduler_job_execution WHERE id = ?")
+          .setParameter(1, codec.uuid(executionId))
+          .getResultList()
+          .isEmpty()) {
+        return false;
+      }
+      return NativeQueries.create(
+                  ctx.em(),
+                  """
+                  INSERT INTO scheduler_job_execution
+                      (id, job_id, claim_seq, node_id, attempt, started_at, status)
+                  VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')
+                  """)
+              .setParameter(1, codec.uuid(executionId))
+              .setParameter(2, codec.uuid(jobId))
+              .setParameter(3, claimSeq)
+              .setParameter(4, nodeId)
+              .setParameter(5, attempt)
+              .setParameter(6, Timestamp.from(startedAt))
+              .executeUpdate()
+          == 1;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("begin claim execution", e);
+    }
+  }
+
+  /** Called after a winning terminal write, with the exact queue claim already locked. */
+  public static void acceptCancellation(
+      AbstractSqlStoreContext ctx,
+      SqlDialectCodec codec,
+      UUID jobId,
+      long claimSeq,
+      String nodeId) {
+    if (claimSeq <= 0 || nodeId == null) return;
+    int marked =
+        NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_execution
+                SET cancel_accepted_at = (
+                    SELECT terminated_at FROM scheduler_job WHERE job_id = ?
+                )
+                WHERE job_id = ? AND claim_seq = ? AND node_id = ?
+                    AND status = 'RUNNING' AND cancel_accepted_at IS NULL
+                """)
+            .setParameter(1, codec.uuid(jobId))
+            .setParameter(2, codec.uuid(jobId))
+            .setParameter(3, claimSeq)
+            .setParameter(4, nodeId)
+            .executeUpdate();
+    if (marked > 1) {
+      throw new IllegalStateException("Multiple executions for the canceled claim of job " + jobId);
+    }
+  }
+
+  public boolean finishCanceledExecution(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    if (claimSeq <= 0) return false;
+    try {
+      return finishCanceled(executionId, jobId, claimSeq, endedAt) != null;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("finish canceled execution", e);
+    }
+  }
+
+  /** Returns the previous status on an exact accepted match. */
+  private ExecutionStatus finishCanceled(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    var rows =
+        NativeQueries.create(
+                ctx.em(),
+                codec.lockSqlWhere(
+                    "scheduler_job_execution",
+                    "id = ? AND job_id = ? AND claim_seq = ? AND cancel_accepted_at IS NOT NULL",
+                    "status, started_at"))
+            .setFlushMode(FlushModeType.COMMIT)
+            .setParameter(1, codec.uuid(executionId))
+            .setParameter(2, codec.uuid(jobId))
+            .setParameter(3, claimSeq)
+            .getResultList();
+    if (rows.isEmpty()) return null;
+    var stored = (Object[]) rows.get(0);
+    var status = ExecutionStatus.valueOf(stored[0].toString());
+    if (status != ExecutionStatus.RUNNING) {
+      return status == ExecutionStatus.CANCELED ? status : null;
+    }
+
+    var canceled = new JobExecutionEntity();
+    canceled.setStartedAt(RowValues.instantOrNull(stored[1]));
+    canceled.markCanceled(endedAt);
+    int updated =
+        NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_execution
+                SET status = 'CANCELED', ended_at = ?, duration_ms = ?,
+                    error_message = ?, error_class = NULL
+                WHERE id = ? AND job_id = ? AND claim_seq = ?
+                    AND status = 'RUNNING' AND cancel_accepted_at IS NOT NULL
+                """)
+            // The stale sweep preserves the caller's existing COMMIT flush policy.
+            .setFlushMode(FlushModeType.COMMIT)
+            .setParameter(1, Timestamp.from(endedAt))
+            .setParameter(2, Math.max(0, canceled.getDurationMs()))
+            .setParameter(3, canceled.getErrorMessage())
+            .setParameter(4, codec.uuid(executionId))
+            .setParameter(5, codec.uuid(jobId))
+            .setParameter(6, claimSeq)
+            .executeUpdate();
+    if (updated != 1) {
+      throw new IllegalStateException("Lost locked canceled execution " + executionId);
+    }
+    // Evict only this row so a cached execution cannot overwrite the accepted outcome.
+    ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, executionId));
+    return status;
+  }
+
+  public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
+    if (limit <= 0 || !nodeId.equals(KeyRule.NODE_ID.normalizeOptionalForLookup(nodeId))) return 0;
+    try {
+      String sql =
+          """
+          SELECT e.id, e.job_id, e.claim_seq
+          FROM scheduler_job_execution e
+          WHERE e.node_id = ? AND e.status = 'RUNNING'
+            AND e.claim_seq > 0 AND e.cancel_accepted_at IS NOT NULL
+          ORDER BY e.id
+          """
+              + codec.limitOffsetClause(limit, 0);
+      var rows = NativeQueries.create(ctx.em(), sql).setParameter(1, nodeId).getResultList();
+      int closed = 0;
+      for (Object value : rows) {
+        if (finishRecovered((Object[]) value, endedAt)) closed++;
+      }
+      if (closed == 0 && !rows.isEmpty()) {
+        throw new RatchetTransientStoreException(
+            "Canceled execution recovery page changed for " + nodeId);
+      }
+      return closed;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("close canceled executions for node", e);
+    }
+  }
+
+  int closeAbandonedCanceledExecutions(Instant cutoff, Instant endedAt, int limit) {
+    var bound = new ExclusiveMicrosecondCutoff(cutoff);
+    String sql =
+        """
+        SELECT e.id, e.job_id, e.claim_seq, e.node_id
+        FROM scheduler_job_execution e
+        WHERE e.status = 'RUNNING' AND e.claim_seq > 0 AND e.cancel_accepted_at %s ?
+          AND NOT EXISTS (SELECT 1 FROM scheduler_node n
+              WHERE n.node_id = e.node_id AND n.heartbeat_ts %s ?)
+        ORDER BY e.node_id, e.id
+        """
+                .formatted(bound.operator(), bound.operator().equals("<") ? ">=" : ">")
+            + codec.limitOffsetClause(limit, 0);
+    var rows =
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, bound.timestamp())
+            .setParameter(2, bound.timestamp())
+            .getResultList();
+    int closed = 0;
+    for (Object value : rows) {
+      Object[] row = (Object[]) value;
+      if (lockAbandonedOwner((String) row[3], cutoff) && finishRecovered(row, endedAt)) closed++;
+    }
+    return closed;
+  }
+
+  private boolean lockAbandonedOwner(String nodeId, Instant cutoff) {
+    // Recheck the current row under lock. A new runtime using an absent ID recovers that old
+    // ID's accepted cancellations before it claims any jobs.
+    var rows =
+        NativeQueries.create(ctx.em(), codec.lockSql("scheduler_node", "node_id", "heartbeat_ts"))
+            .setParameter(1, nodeId)
+            .getResultList();
+    return rows.isEmpty() || RowValues.instantOrNull(rows.get(0)).isBefore(cutoff);
+  }
+
+  private boolean finishRecovered(Object[] row, Instant endedAt) {
+    return finishCanceled(
+            RowValues.uuidOrNull(row[0]),
+            RowValues.uuidOrNull(row[1]),
+            ((Number) row[2]).longValue(),
+            endedAt)
+        == ExecutionStatus.RUNNING;
   }
 
   public List<JobExecutionEntity> findExecutionsByJobId(UUID jobId, int limit, int offset) {

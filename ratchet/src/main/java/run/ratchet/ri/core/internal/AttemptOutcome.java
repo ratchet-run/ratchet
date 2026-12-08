@@ -249,6 +249,62 @@ final class AttemptOutcome {
     }
   }
 
+  /**
+   * Settles a tracked terminal write or hands its original receipt to the retry drain. A receipt
+   * can prove earlier ownership even after revocation. Revocation only prevents a fresh write.
+   */
+  boolean settleTrackedTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Runnable accepted,
+      Runnable rejected) {
+    boolean committed;
+    try {
+      committed = write.getAsBoolean();
+    } catch (UnconfirmedCompletion original) {
+      if (writes == null) throw original;
+      var pending =
+          new Runnable() {
+            private @Nullable UnconfirmedCompletion proof = original;
+
+            @Override
+            public void run() {
+              if (proof != null) {
+                boolean confirmed = proof.confirm();
+                proof = null;
+                if (confirmed) {
+                  accepted.run();
+                  return;
+                }
+              }
+              if (attempt != null && attempt.isRevoked()) return;
+              try (var permit = enterFreshFinalization()) {
+                if (permit == null) return;
+                boolean landed;
+                try {
+                  landed = write.getAsBoolean();
+                } catch (UnconfirmedCompletion next) {
+                  proof = next;
+                  throw next;
+                }
+                if (landed) accepted.run();
+                else rejected.run();
+              }
+            }
+          };
+      writes.retryOutcome(what, pending, () -> true);
+      return false;
+    }
+    if (committed) accepted.run();
+    else rejected.run();
+    return committed;
+  }
+
+  @Nullable FinalizationAdmission.Permit enterFreshFinalization() {
+    return attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization();
+  }
+
   /** Retains the exact write and its deferred steps while the worker retries its success. */
   static final class UnconfirmedCompletion extends RatchetTransientStoreException {
     @Serial private static final long serialVersionUID = 1L;

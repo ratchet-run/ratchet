@@ -5,6 +5,7 @@ advanceNextFire(UUID,Instant) REQUIRED
 appendLog(JobLogEntity) REQUIRED
 archiveAndDeleteJobsBatch(List,String,String) REQUIRED
 archiveJob(JobEntity,String,String) REQUIRED
+beginClaimExecution(UUID,UUID,long,String,int,Instant) REQUIRED
 bulkInsert(List) REQUIRED
 cancelBatchChildren(UUID) REQUIRED
 cancelJob(UUID) REQUIRED
@@ -30,6 +31,7 @@ cleanupOrphanedPermits(List) REQUIRED
 cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED
 closeBatch(UUID) REQUIRED
+closeCanceledExecutionsForNode(String,Instant,int) REQUIRES_NEW
 closeStaleExecutions(Instant,int) REQUIRED
 commitCompletion(JobCompletionPlan) REQUIRED
 commitRecurringExecutions(List) REQUIRED
@@ -127,6 +129,7 @@ findStatusesByIds(Collection) REQUIRED
 findSucceededChildResults(UUID,UUID,int) REQUIRED
 findTimedOutSignalJobs(Instant,int) REQUIRED
 findUnsealedSets(UUID,int) REQUIRED
+finishCanceledExecution(UUID,UUID,long,Instant) REQUIRED
 getAverageBatchSize(Instant) REQUIRED
 getAverageProcessingTime(Instant) REQUIRED
 getDatabaseTime() REQUIRED

@@ -36,10 +36,12 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 
 /** Settles execution timeouts for the owner of a RUNNING claim. */
@@ -66,6 +68,8 @@ final class AttemptTimeout {
   private final @Nullable String nodeId;
   private final @Nullable Attempt attempt;
   private final @Nullable TimeoutRetry retainedRetry;
+  private @Nullable AttemptOutcome.UnconfirmedCompletion pendingTerminalProof;
+  private @Nullable String pendingTerminalError;
 
   AttemptTimeout(Attempt attempt) {
     this(attempt.jobId(), attempt.timeoutSeconds(), attempt.claimSeq(), attempt.nodeId(), attempt);
@@ -97,22 +101,75 @@ final class AttemptTimeout {
     Duration observedElapsedTime = elapsedTime.isNegative() ? Duration.ZERO : elapsedTime;
     TimeoutException timeoutEx = JobTimeoutHandler.hardTimeoutException(timeoutSec);
     AtomicReference<Miss> miss = new AtomicReference<>();
+    AtomicReference<String> acceptedRetryError = new AtomicReference<>();
+    AtomicReference<FailedExecution> acceptedRetryAudit = new AtomicReference<>();
+    AtomicReference<String> proposedTerminalError = new AtomicReference<>();
     try {
-      effects.runTimeoutTransition(
-          timeoutEx,
-          false,
-          workerContextBound,
-          prepared -> {
-            miss.set(null);
-            return applyHardTimeoutTransition(
-                services, effects, timeoutEx, observedElapsedTime, miss, prepared);
-          });
-      if (attempt != null && (miss.get() == Miss.CANCELED || miss.get() == Miss.SUPERSEDED)) {
-        attempt.outcome().recordRetryMiss(miss.get());
+      if (pendingTerminalProof != null) {
+        boolean confirmed = pendingTerminalProof.confirm();
+        String error = pendingTerminalError;
+        pendingTerminalProof = null;
+        pendingTerminalError = null;
+        if (confirmed) {
+          attempt.recordAcceptedTimeout(timeoutEx.getClass().getName(), error);
+          return;
+        }
+        if (attempt.isRevoked()) return;
       }
+      try (var permit =
+          attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
+        if (permit == null) return;
+        boolean committed =
+            effects.runTimeoutTransition(
+                timeoutEx,
+                false,
+                workerContextBound,
+                prepared -> {
+                  miss.set(null);
+                  acceptedRetryError.set(null);
+                  acceptedRetryAudit.set(null);
+                  proposedTerminalError.set(null);
+                  return applyHardTimeoutTransition(
+                      services,
+                      effects,
+                      timeoutEx,
+                      observedElapsedTime,
+                      miss,
+                      acceptedRetryError,
+                      acceptedRetryAudit,
+                      proposedTerminalError,
+                      prepared);
+                });
+        String acceptedError = committed ? proposedTerminalError.get() : acceptedRetryError.get();
+        if (attempt != null && acceptedRetryAudit.get() != null) {
+          attempt.acknowledgeTimeoutRetry(acceptedRetryAudit.get());
+        } else if (attempt != null && acceptedError != null) {
+          attempt.recordAcceptedTimeout(timeoutEx.getClass().getName(), acceptedError);
+        }
+        if (attempt != null && (miss.get() == Miss.CANCELED || miss.get() == Miss.SUPERSEDED)) {
+          attempt.outcome().recordRetryMiss(miss.get());
+        }
+      }
+    } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
+      if (attempt != null
+          && attempt.hasTrackedTimeoutHistory()
+          && proposedTerminalError.get() != null) {
+        pendingTerminalProof = unknown;
+        pendingTerminalError = proposedTerminalError.get();
+      }
+      throw unknown;
     } finally {
       // The cooperative worker checks for the cancel itself once this returns.
-      if (!workerContextBound) AttemptOutcome.finishTimeoutMiss(services.jobs, attempt, miss.get());
+      if (!workerContextBound) {
+        if (miss.get() == Miss.CANCELED) {
+          AttemptOutcome.finishTimeoutMiss(services.jobs, attempt, miss.get());
+        } else if (attempt != null && miss.get() == Miss.WRITE_MISSED) {
+          try (var permit = attempt.enterFreshFinalization()) {
+            if (permit != null)
+              AttemptOutcome.finishTimeoutMiss(services.jobs, attempt, miss.get());
+          }
+        }
+      }
     }
   }
 
@@ -122,6 +179,9 @@ final class AttemptTimeout {
       TimeoutException timeoutEx,
       Duration observedElapsedTime,
       AtomicReference<Miss> miss,
+      AtomicReference<String> acceptedRetryError,
+      AtomicReference<FailedExecution> acceptedRetryAudit,
+      AtomicReference<String> proposedTerminalError,
       Consumer<JobEntity> prepared) {
     String sanitizedError = sanitizeTimeoutError(services.sanitizer, timeoutEx);
     JobEntity job = services.jobs.findById(jobId).orElse(null);
@@ -163,6 +223,10 @@ final class AttemptTimeout {
             },
             services.clock);
     if (retryTime != null) {
+      FailedExecution history =
+          attempt != null && services.retries instanceof JobAuditStore
+              ? attempt.timeoutHistory(timeoutEx.getClass().getName(), sanitizedError)
+              : null;
       ClaimRetryResult result =
           services.lifecycle.retryClaimInCurrentTransaction(
               services.retries,
@@ -172,8 +236,11 @@ final class AttemptTimeout {
                   readAttempts,
                   incrementAlreadyApplied,
                   sanitizedError,
-                  retryTime));
+                  retryTime,
+                  history));
       if (result.disposition() == RetryDisposition.SCHEDULED) {
+        acceptedRetryError.set(sanitizedError);
+        acceptedRetryAudit.set(history);
         effects.publishHardTimeoutRetryEvents(
             job, sanitizedError, newAttempts, retryTime, timeoutSec, observedElapsedTime);
         log.warnf(
@@ -206,6 +273,7 @@ final class AttemptTimeout {
         effects.terminalHardTimeoutTransition(
             job, sanitizedError, newAttempts, timeoutSec, observedElapsedTime);
     prepared.accept(job);
+    proposedTerminalError.set(sanitizedError);
     boolean marked =
         parentClosed.get()
             ? services.lifecycle.completeTimeoutFailure(

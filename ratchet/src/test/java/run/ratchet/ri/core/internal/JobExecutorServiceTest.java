@@ -35,6 +35,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -57,6 +58,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import run.ratchet.api.JobPriority;
+import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.ExecutionResult;
 import run.ratchet.ri.core.JobStateManager;
@@ -66,8 +69,10 @@ import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.api.ManualScheduler;
 
@@ -369,6 +374,51 @@ class JobExecutorServiceTest {
         .scheduleTimeoutMonitoring(
             any(Attempt.class), any(), any(), any(), any(AttemptWrites.class));
     verify(pool).releasePermit(JobExecutionType.SINGLE);
+  }
+
+  @Test
+  void trackedRunnableQueuedBeforeClosureDoesNotHydrateAfterClosure() throws InterruptedException {
+    JobStore store = mock(JobStore.class);
+    ResourcePermitService permits = mock(ResourcePermitService.class);
+    var executor = wiredReleaseService(store, permits);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(poolRegistry.pool(any())).thenReturn(pool);
+    when(pool.getExecutor()).thenReturn(jobExecutor);
+    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+    var claim =
+        new JobClaimDto(
+            JOB_ID,
+            JobStatus.RUNNING,
+            JobExecutionType.SINGLE,
+            JobPriority.NORMAL,
+            FIXED_NOW,
+            0,
+            30,
+            "node-1",
+            FIXED_NOW,
+            null,
+            0,
+            2,
+            "platform",
+            null,
+            7L);
+    var attempt = new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    when(timeoutHandler.newAttempt(JOB_ID, 30, FIXED_NOW, 0, 7L, "node-1")).thenReturn(attempt);
+
+    assertFalse(executor.execute(claim, "platform").isRejected());
+    var runnable = ArgumentCaptor.forClass(Runnable.class);
+    verify(jobExecutor).execute(runnable.capture());
+    assertTrue(attempt.usesFinalizationAdmission());
+
+    executor.closeFinalizationAdmission();
+    runnable.getValue().run();
+
+    verify(store).capability(ClaimExecutionAuditStore.class);
+    Mockito.verifyNoMoreInteractions(store);
+    Mockito.verifyNoInteractions(audit, permits);
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    assertTrue(executor.awaitIdle(Duration.ZERO));
   }
 
   @Test

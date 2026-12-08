@@ -20,3 +20,4 @@ V019__completion_token.sql
 V020__normalize_job_tags.sql
 V021__stored_key_check.sql
 V022__guarded_completion_receipts.sql
+V023__claim_execution_audit.sql

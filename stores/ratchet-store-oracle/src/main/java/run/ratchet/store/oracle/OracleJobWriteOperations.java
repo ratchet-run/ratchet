@@ -33,6 +33,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlIdempotencyKeys;
 import run.ratchet.store.sql.SqlJobBulkInsert;
 import run.ratchet.store.sql.SqlJobInsert;
@@ -523,7 +524,7 @@ final class OracleJobWriteOperations extends SqlJobInsert {
         NativeQueries.create(
                 ctx.em(),
                 """
-                SELECT claim_seq, status FROM scheduler_job_queue
+                SELECT claim_seq, status, picked_by FROM scheduler_job_queue
                 WHERE job_id = ? AND version = ?
                 FOR UPDATE
                 """)
@@ -558,13 +559,21 @@ final class OracleJobWriteOperations extends SqlJobInsert {
             terminated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
         WHERE job_id = ? AND terminal_status IS NULL
         """;
-    NativeQueries.create(ctx.em(), updateSql)
-        .setParameter(1, incoming.getStatus().name())
-        .setParameter(2, claimSeq)
-        .setParameter(3, canceledClaimSeq)
-        .setParameter(4, incoming.getLastError())
-        .setParameter(5, UuidRawConverter.toBytes(id))
-        .executeUpdate();
+    int coldUpdated =
+        NativeQueries.create(ctx.em(), updateSql)
+            .setParameter(1, incoming.getStatus().name())
+            .setParameter(2, claimSeq)
+            .setParameter(3, canceledClaimSeq)
+            .setParameter(4, incoming.getLastError())
+            .setParameter(5, UuidRawConverter.toBytes(id))
+            .executeUpdate();
+    if (coldUpdated == 0) {
+      throw new RatchetOptimisticLockException("Concurrent modification on job " + id);
+    }
+    if (canceledClaimSeq != null) {
+      SqlExecutionHistory.acceptCancellation(
+          ctx, SqlDialectCodec.ORACLE, id, canceledClaimSeq, (String) hot[2]);
+    }
     reservations.deleteReservationByOwner(id);
     // Mirrors the committed value for normal callers. If the surrounding JTA transaction rolls
     // back, callers must discard or reload this entity instance.

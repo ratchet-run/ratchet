@@ -57,9 +57,14 @@ final class OracleAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   OracleAuxiliaryOperations(OracleStoreContext ctx) {
     this.ctx = ctx;
-    executionHistory = new SqlExecutionHistory(ctx);
+    executionHistory = new SqlExecutionHistory(ctx, SqlDialectCodec.ORACLE);
     permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.ORACLE);
     conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.ORACLE);
+  }
+
+  @Override
+  public SqlExecutionHistory executionHistory() {
+    return executionHistory;
   }
 
   @Override

@@ -168,6 +168,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
@@ -8896,6 +8897,217 @@ class JobTaskTest {
     verify(lifecycleFacade, never())
         .moveToDlqAndHandlePermanentFailure(any(), any(), nullable(Integer.class));
     Assertions.assertNull(CallbackRecorder.context);
+  }
+
+  @Test
+  void trackedAuditRetriesTheSameExecutionIdAndClosesOnlyTheAcceptedCancel() throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    continuationScenario(() -> bodyRan.set(true), 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenThrow(new RatchetTransientStoreException("begin response unavailable"))
+        .thenReturn(true);
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING, JobStatus.CANCELED);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), eq(FIXED_NOW)))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    Assertions.assertTrue(bodyRan.get());
+    ArgumentCaptor<UUID> executionId = ArgumentCaptor.forClass(UUID.class);
+    verify(audit, times(2))
+        .beginClaimExecution(
+            executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    Assertions.assertEquals(executionId.getAllValues().get(0), executionId.getValue());
+    verify(audit).finishCanceledExecution(executionId.getValue(), JOB_UUID, 7L, FIXED_NOW);
+    verify(observabilityFacade, never()).startExecution(any(), anyInt(), anyString());
+    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
+  @Test
+  void trackedAuditFencedOutBeforeBeginDoesNotRunTheBody() throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    continuationScenario(() -> bodyRan.set(true), 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+
+    jobTask.call();
+
+    Assertions.assertFalse(bodyRan.get());
+    verify(audit)
+        .beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+    verify(observabilityFacade, never()).recordJobStart(any());
+    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
+  @Test
+  void trackedAuditRecordsDirectFailureAfterTheClaimTransition() throws Exception {
+    var failure = new IllegalArgumentException("payload failed");
+    var scenario =
+        continuationScenario(
+            () -> {
+              throw failure;
+            },
+            2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(validationFacade.shouldNotRetry(failure)).thenReturn(true);
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    InOrder order = inOrder(lifecycleFacade, observabilityFacade);
+    order.verify(lifecycleFacade).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    order
+        .verify(observabilityFacade)
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+  }
+
+  @Test
+  void trackedAuditWaitsForTheOriginalTerminalProof() throws Exception {
+    var failure = new IllegalArgumentException("payload failed");
+    var scenario =
+        continuationScenario(
+            () -> {
+              throw failure;
+            },
+            2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(validationFacade.shouldNotRetry(failure)).thenReturn(true);
+
+    var proofReads = new AtomicInteger();
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenThrow(
+            new AttemptOutcome.UnconfirmedCompletion(
+                "terminal outcome unknown",
+                unavailable,
+                () -> {
+                  if (proofReads.incrementAndGet() == 1) throw unavailable;
+                  return true;
+                }));
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    verify(observabilityFacade, never()).saveExecution(any());
+    runOutcomeRetryOffWorker();
+    verify(lifecycleFacade).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(observabilityFacade)
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+    Assertions.assertEquals(2, proofReads.get());
+  }
+
+  @Test
+  void closureBeforeOrdinaryBodyEntryDoesNotEnterTheResilienceStrategy() throws Exception {
+    var gate = new FinalizationAdmission();
+    var bodyRan = new AtomicBoolean();
+    var scope = mock(TracingCollector.ExecutionScope.class);
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2, scope);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(observabilityFacade.startExecutionScope(scenario.job()))
+        .thenAnswer(
+            invocation -> {
+              gate.close();
+              return scope;
+            });
+
+    jobTask.call();
+
+    verify(resilienceStrategy, never()).execute(anyString(), any(), any(Callable.class));
+    Assertions.assertFalse(bodyRan.get());
+    verify(scope).close();
+    Assertions.assertNull(JobContext.currentOrNull());
+  }
+
+  @Test
+  void trackedBodyReturningAfterClosureSkipsFreshFinalizationButClearsLocalContext()
+      throws Exception {
+    var gate = new FinalizationAdmission();
+    var scope = mock(TracingCollector.ExecutionScope.class);
+    var scenario = continuationScenario(gate::close, 2, scope);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    verify(jobStore).getJobStatus(JOB_UUID);
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+    verify(observabilityFacade, never()).saveExecution(any());
+    verify(scope).close();
+    Assertions.assertNull(JobContext.currentOrNull());
+    Assertions.assertEquals(0, gate.close());
+  }
+
+  @Test
+  void alreadyAdmittedFinalizationRetainsTheAcceptedCancelWhenClosureRaces() throws Exception {
+    var gate = new FinalizationAdmission();
+    var scenario = continuationScenario(() -> {}, 2);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(jobStore.getJobStatus(JOB_UUID))
+        .thenReturn(JobStatus.RUNNING)
+        .thenAnswer(
+            invocation -> {
+              Assertions.assertEquals(1, gate.close());
+              return JobStatus.CANCELED;
+            });
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), eq(FIXED_NOW)))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    verify(audit).finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), eq(FIXED_NOW));
+    verify(observabilityFacade, never()).saveExecution(any());
+    Assertions.assertEquals(0, gate.close());
+  }
+
+  @Test
+  void legacyExecutionRetainsItsWorkerHistoryAfterAdmissionCloses() throws Exception {
+    var gate = new FinalizationAdmission();
+    var scenario = continuationScenario(gate::close, 2);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING, JobStatus.CANCELED);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+
+    jobTask.call();
+
+    verify(observabilityFacade)
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.CANCELED));
   }
 
   @Test

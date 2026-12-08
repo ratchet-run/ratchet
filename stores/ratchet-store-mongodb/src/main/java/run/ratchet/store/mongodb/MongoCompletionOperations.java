@@ -110,6 +110,8 @@ final class MongoCompletionOperations {
                     inc(VERSION, 1)))
             .getMatchedCount();
     if (changed == 0) return JobCompletionResult.notCommitted();
+    MongoExecutionAuditOperations.acceptCancel(
+        ctx, session, plan.jobId(), cancelClaim, DocumentMapper.toDate(now));
     if (plan.guardBatchAssociation()
         && plan.terminalStatus() == JobStatus.FAILED
         && plan.expectedClaimSeq() != null
@@ -201,6 +203,8 @@ final class MongoCompletionOperations {
                   combine(changes))
               .getMatchedCount();
       requireCurrent(changed, "dependent transition");
+      MongoExecutionAuditOperations.acceptCancel(
+          ctx, session, dep.jobId(), dependencyCancelClaim, DocumentMapper.toDate(now));
       if (dep.status() == JobStatus.CANCELED) reservations.releaseByOwner(session, dep.jobId());
     }
 

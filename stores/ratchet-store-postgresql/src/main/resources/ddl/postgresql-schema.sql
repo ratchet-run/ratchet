@@ -383,6 +383,8 @@ CREATE TABLE IF NOT EXISTS scheduler_job_execution
     node_id       VARCHAR(64) NOT NULL,
     started_at TIMESTAMPTZ(6) NOT NULL,
     ended_at TIMESTAMPTZ(6),
+    claim_seq     BIGINT NULL,
+    cancel_accepted_at TIMESTAMPTZ(6) NULL,
     status        TEXT        NOT NULL DEFAULT 'RUNNING',
     error_message TEXT,
     error_class   VARCHAR(255),

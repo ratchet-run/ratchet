@@ -239,7 +239,8 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     }
   }
 
-  List<String> fenceInactiveNodes(ClientSession session, List<String> nodeIds, Instant cutoff) {
+  static List<String> fenceInactiveNodes(
+      MongoStoreContext ctx, ClientSession session, List<String> nodeIds, Instant cutoff) {
     Bson stale = heartbeatBefore(cutoff);
     var inactive = new ArrayList<String>();
     for (String nodeId : nodeIds) {
@@ -255,7 +256,7 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     return inactive;
   }
 
-  private static Bson heartbeatBefore(Instant cutoff) {
+  static Bson heartbeatBefore(Instant cutoff) {
     // Exclude the cutoff's entire BSON millisecond because it can contain a newer heartbeat.
     return lt(HEARTBEAT_TS, DocumentMapper.toDate(cutoff));
   }

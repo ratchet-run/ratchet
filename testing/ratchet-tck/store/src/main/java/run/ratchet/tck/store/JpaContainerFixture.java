@@ -52,6 +52,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
@@ -118,6 +119,7 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
           JobQueryStore.class,
           JobAnalyticsStore.class,
           JobAuditStore.class,
+          ClaimExecutionAuditStore.class,
           JobPropertyStore.class,
           JobStateStore.class,
           EventOutboxStore.class,

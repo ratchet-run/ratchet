@@ -408,6 +408,21 @@ public final class SqlTerminalTransitions {
 
   public boolean finishCancel(
       String deleteHotSql, UUID id, @Nullable Instant keyHeldUntil, Object[] claim) {
+    // All native cancels hold this queue lock and have already won the cold-row update.
+    var runningClaim =
+        NativeQueries.create(
+                ctx.em(),
+                codec.lockSqlWhere(
+                    "scheduler_job_queue",
+                    "job_id = ? AND status = 'RUNNING'",
+                    "picked_by, claim_seq"))
+            .setParameter(1, codec.uuid(id))
+            .getResultList();
+    if (!runningClaim.isEmpty()) {
+      var row = (Object[]) runningClaim.get(0);
+      SqlExecutionHistory.acceptCancellation(
+          ctx, codec, id, ((Number) row[1]).longValue(), (String) row[0]);
+    }
     int hotDeleted =
         NativeQueries.create(ctx.em(), deleteHotSql)
             .setParameter(1, codec.uuid(id))

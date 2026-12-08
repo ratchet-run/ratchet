@@ -79,7 +79,7 @@ class JobExecutionCoordinatorTest {
 
   @Test
   void releasesClaimsBeforeInterruptingWorkersThatOutliveDrain() throws InterruptedException {
-    JobExecutorService executor = mock(JobExecutorService.class);
+    DefaultJobExecutorService executor = mock(DefaultJobExecutorService.class);
     JobStateManager state = mock(JobStateManager.class);
     RetryBufferDrainer drainer = mock(RetryBufferDrainer.class);
     JobStateFlusher flusher = mock(JobStateFlusher.class);
@@ -93,6 +93,7 @@ class JobExecutionCoordinatorTest {
     InOrder order = inOrder(drainer, executor, state, flusher);
     order.verify(drainer).shutdown();
     order.verify(executor).awaitIdle(Duration.ofSeconds(1));
+    order.verify(executor).closeFinalizationAdmission();
     order.verify(flusher).flushAll();
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
@@ -101,7 +102,7 @@ class JobExecutionCoordinatorTest {
   @Test
   void resetFailureStillShutsDownActiveExecutionsAndRestoresInterrupt() {
     var resetFailure = new IllegalStateException("claim reset failed");
-    JobExecutorService executor = mock(JobExecutorService.class);
+    DefaultJobExecutorService executor = mock(DefaultJobExecutorService.class);
     JobStateManager state = mock(JobStateManager.class);
     List<Boolean> shutdownInterruptFlags = new ArrayList<>();
     when(state.resetRunningJobsForNode()).thenThrow(resetFailure);
@@ -122,6 +123,7 @@ class JobExecutionCoordinatorTest {
     Thread.currentThread().interrupt();
     assertSame(resetFailure, assertThrows(IllegalStateException.class, coordinator::shutdown));
     InOrder order = inOrder(state, executor);
+    order.verify(executor).closeFinalizationAdmission();
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
     assertEquals(List.of(false), shutdownInterruptFlags);

@@ -27,6 +27,7 @@ import static com.mongodb.client.model.Updates.unset;
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRASH_COUNT;
@@ -61,7 +62,6 @@ import com.mongodb.TransactionOptions;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
-import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
 import java.time.Instant;
@@ -484,13 +484,7 @@ final class MongoJobLifecycleOperations
       throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
     }
     if (retry.failedExecution() != null) {
-      var history = retry.failedExecution();
-      ctx.executions()
-          .replaceOne(
-              session,
-              eq(ID, history.id()),
-              DocumentMapper.toDocument(history.toEntity()),
-              new ReplaceOptions().upsert(true));
+      MongoExecutionAuditOperations.save(ctx, session, retry.failedExecution().toEntity());
     }
     return ClaimRetryResult.SCHEDULED;
   }
@@ -737,7 +731,10 @@ final class MongoJobLifecycleOperations
                     ctx.executions()
                         .updateMany(
                             session,
-                            and(in(JOB_ID, batch), eq(STATUS, "RUNNING")),
+                            and(
+                                in(JOB_ID, batch),
+                                eq(STATUS, "RUNNING"),
+                                eq(CANCEL_ACCEPTED_AT, null)),
                             combine(
                                 set(STATUS, "FAILED"),
                                 set(ENDED_AT, now),
@@ -1109,6 +1106,14 @@ final class MongoJobLifecycleOperations
             }
             if (status == JobStatus.CANCELED) {
               Document canceled = ctx.jobs().find(session, eq(ID, id)).first();
+              if (canceled != null) {
+                MongoExecutionAuditOperations.acceptCancel(
+                    ctx,
+                    session,
+                    id,
+                    canceled.get(CANCELED_CLAIM_SEQ),
+                    canceled.getDate(TERMINATED_AT));
+              }
               if (canceled != null && "BATCH_CHILD".equals(canceled.getString("job_type"))) {
                 UUID batchId = canceled.get("depends_on", UUID.class);
                 if (batchId != null) {

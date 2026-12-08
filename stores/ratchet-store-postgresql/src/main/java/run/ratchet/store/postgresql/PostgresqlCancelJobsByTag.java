@@ -47,7 +47,7 @@ final class PostgresqlCancelJobsByTag {
       UPDATE scheduler_job_execution
       SET status = 'FAILED', ended_at = statement_timestamp(),
           error_message = ?
-      WHERE status = 'RUNNING' AND job_id IN (
+      WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND picked_by = ?
       )

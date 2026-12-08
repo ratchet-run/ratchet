@@ -31,11 +31,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.lang.management.ManagementFactory;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -46,8 +48,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
+import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobRetryStore;
 
 class AttemptTest {
   @Test
@@ -66,6 +71,66 @@ class AttemptTest {
     fresh.markSuperseded();
     assertTrue(fresh.isRevoked());
     assertTrue(fresh.isSuperseded());
+  }
+
+  @Test
+  void finalizationAdmissionClosesWithoutWaitingForAnExistingOperation() throws Exception {
+    Attempt attempt = newAttempt();
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      var worker =
+          executor.submit(
+              () -> {
+                try (var permit = attempt.enterFreshFinalization()) {
+                  assertNotNull(permit);
+                  entered.countDown();
+                  return finish.await(5, TimeUnit.SECONDS);
+                }
+              });
+      assertTrue(entered.await(5, TimeUnit.SECONDS));
+      assertEquals(1, admission.close());
+      assertNull(attempt.enterFreshFinalization());
+      assertFalse(worker.isDone());
+      finish.countDown();
+      assertTrue(worker.get(5, TimeUnit.SECONDS));
+      assertEquals(0, admission.close());
+    } finally {
+      finish.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void watchdogStartingAfterClosureDoesNotInterruptBeforeShutdownReset() {
+    Attempt attempt = newAttempt();
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
+    admission.close();
+    var future = mock(Future.class);
+    var handler = mock(JobTimeoutHandler.class);
+
+    var jobs = mock(JobCrudStore.class);
+    var registry = new Attempts(30);
+    var services =
+        new AttemptTimeout.Services(
+            jobs,
+            mock(JobRetryStore.class),
+            mock(PostExecutionHandler.class),
+            new DefaultRetryPolicy(),
+            failure -> false,
+            Clock.systemUTC(),
+            null);
+    attempt.hardDeadlineReached(future, registry, null, services, handler);
+
+    verifyNoInteractions(future, handler, jobs);
+    assertFalse(registry.isWatchdogCancelled(attempt.jobId()));
+    assertFalse(attempt.isCancellationRequested());
   }
 
   @Test

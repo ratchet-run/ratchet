@@ -34,6 +34,7 @@ import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
 import static run.ratchet.store.mongodb.MongoFieldNames.BUSINESS_KEY;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRASH_COUNT;
@@ -266,6 +267,16 @@ final class MongoJobCrudOperations {
                         + " (expectedVersion="
                         + expectedVersion
                         + ")");
+              }
+              if (job.getStatus() == JobStatus.CANCELED
+                  && current != null
+                  && STATUS_RUNNING.equals(current.getString(STATUS))) {
+                MongoExecutionAuditOperations.acceptCancel(
+                    ctx,
+                    session,
+                    job.getId(),
+                    doc.get(CANCELED_CLAIM_SEQ),
+                    DocumentMapper.toDate(now));
               }
               if (current != null
                   && (!Objects.equals(current.getDate(SCHEDULED_TIME), doc.getDate(SCHEDULED_TIME))
@@ -881,10 +892,23 @@ final class MongoJobCrudOperations {
     }
     Date cutoff = DocumentMapper.toDate(cutoffInstant);
     Date now = new Date();
+    try {
+      int canceled = MongoExecutionAuditOperations.closeAbandoned(ctx, cutoffInstant, now, limit);
+      return canceled == limit
+          ? canceled
+          : canceled + closeUnmarkedStaleExecutions(cutoff, now, limit - canceled);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("close stale executions", e);
+    }
+  }
+
+  private int closeUnmarkedStaleExecutions(Date cutoff, Date now, int limit) {
+    var stale =
+        and(eq(STATUS, STATUS_RUNNING), lt(STARTED_AT, cutoff), eq(CANCEL_ACCEPTED_AT, null));
     int closed = 0;
     try (var cursor =
         ctx.executions()
-            .find(and(eq(STATUS, STATUS_RUNNING), lt(STARTED_AT, cutoff)))
+            .find(stale)
             .sort(ascending(STARTED_AT))
             .projection(new Document(ID, 1).append(JOB_ID, 1))
             .batchSize(ORPHAN_EXECUTION_CLOSE_BATCH)
@@ -924,10 +948,7 @@ final class MongoJobCrudOperations {
                 (int)
                     ctx.executions()
                         .updateMany(
-                            and(
-                                in(ID, closeIds),
-                                eq(STATUS, STATUS_RUNNING),
-                                lt(STARTED_AT, cutoff)),
+                            and(in(ID, closeIds), stale),
                             combine(
                                 set(STATUS, STATUS_FAILED),
                                 set(ENDED_AT, now),
@@ -937,8 +958,6 @@ final class MongoJobCrudOperations {
         }
       }
       return closed;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("close stale executions", e);
     }
   }
 
@@ -1027,7 +1046,7 @@ final class MongoJobCrudOperations {
     ctx.executions()
         .updateMany(
             session,
-            and(in(JOB_ID, ids), eq(STATUS, STATUS_RUNNING)),
+            and(in(JOB_ID, ids), eq(STATUS, STATUS_RUNNING), eq(CANCEL_ACCEPTED_AT, null)),
             combine(
                 set(STATUS, STATUS_FAILED),
                 set(ENDED_AT, now),

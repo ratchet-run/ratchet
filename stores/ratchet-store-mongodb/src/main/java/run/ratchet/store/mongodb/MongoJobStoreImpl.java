@@ -854,6 +854,39 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean beginClaimExecution(
+      UUID executionId,
+      UUID jobId,
+      long claimSeq,
+      String nodeId,
+      int attemptNumber,
+      Instant startedAt) {
+    return ctx.timedStoreOperation(
+        "begin_claim_execution",
+        () ->
+            MongoExecutionAuditOperations.begin(
+                ctx, executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public boolean finishCanceledExecution(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    return ctx.timedStoreOperation(
+        "finish_canceled_execution",
+        () -> MongoExecutionAuditOperations.finish(ctx, executionId, jobId, claimSeq, endedAt),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
+    return ctx.timedStoreOperation(
+        "close_canceled_executions_for_node",
+        () -> MongoExecutionAuditOperations.closeForNode(ctx, nodeId, endedAt, limit),
+        closed -> closed > 0 ? "closed" : "miss");
+  }
+
+  @Override
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
     return auxiliary.saveExecution(execution);
   }
@@ -1415,7 +1448,8 @@ class MongoJobStoreImpl implements MongoJobStore {
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
           () -> {
-            List<String> inactive = nodeLocks.fenceInactiveNodes(session, candidates, cutoff);
+            List<String> inactive =
+                MongoNodeLockOperations.fenceInactiveNodes(ctx, session, candidates, cutoff);
             return inactive.isEmpty() ? 0 : cleanup.apply(session, inactive);
           },
           TRANSACTION_OPTIONS);

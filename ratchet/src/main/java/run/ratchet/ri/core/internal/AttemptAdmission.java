@@ -101,13 +101,26 @@ final class AttemptAdmission {
 
   void unboundPayload(JobEntity jobEntity, IllegalStateException unbound) {
     try {
-      worker.saveUnboundExecution(unbound);
-      if (lifecycle.moveToDlqAndHandlePermanentFailure(
-          jobEntity, unbound, worker.claimAttempts())) {
-        owner.recordWrite();
+      if (worker.hasTrackedExecution()) {
+        JobEntity snapshot =
+            PostExecutionHandler.completionSnapshot(jobEntity, jobEntity.getStatus());
+        worker.settleTrackedTerminal(
+            () ->
+                lifecycle.moveToDlqAndHandlePermanentFailure(
+                    snapshot, unbound, worker.claimAttempts()),
+            () -> {
+              owner.recordWrite();
+              worker.saveUnboundExecution(unbound);
+            },
+            this::unboundPayloadRejected);
       } else {
-        worker.markAttemptSuperseded();
-        if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
+        worker.saveUnboundExecution(unbound);
+        if (lifecycle.moveToDlqAndHandlePermanentFailure(
+            jobEntity, unbound, worker.claimAttempts())) {
+          owner.recordWrite();
+        } else {
+          unboundPayloadRejected();
+        }
       }
     } catch (Throwable finalizationFailure) {
       log.errorf(
@@ -116,6 +129,11 @@ final class AttemptAdmission {
               + " will retry it",
           jobEntity.getId());
     }
+  }
+
+  private void unboundPayloadRejected() {
+    worker.markAttemptSuperseded();
+    if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
   }
 
   /**

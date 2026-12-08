@@ -1,0 +1,378 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.store.mongodb;
+
+import static com.mongodb.client.model.Filters.eq;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.bson.Document;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
+import run.ratchet.store.spi.JobStore;
+
+class MongoClaimExecutionAuditContractTest {
+
+  private static final MongoTestFixture FIXTURE = new MongoTestFixture();
+  private static final String OWNER = "execution-audit-owner";
+  private static final String OTHER = "other-execution-audit-owner";
+
+  private final JobStore store = FIXTURE.store();
+  private final ClaimExecutionAuditStore claims =
+      store.capability(ClaimExecutionAuditStore.class).orElseThrow();
+  private final JobAuditStore audit = store.capability(JobAuditStore.class).orElseThrow();
+
+  @BeforeEach
+  void clean() {
+    FIXTURE.cleanupStore();
+  }
+
+  @AfterAll
+  static void close() {
+    FIXTURE.close();
+  }
+
+  @Test
+  void startsOnlyTheExactLiveClaimAndPreservesTheFirstRecord() {
+    var job = running(OWNER);
+    UUID execution = UUID.randomUUID();
+    Instant start = startTime();
+    assertFalse(
+        claims.beginClaimExecution(execution, job.getId(), job.getClaimSeq(), OTHER, 1, start));
+    assertFalse(
+        claims.beginClaimExecution(execution, job.getId(), job.getClaimSeq() + 1, OWNER, 1, start));
+    assertTrue(
+        claims.beginClaimExecution(execution, job.getId(), job.getClaimSeq(), OWNER, 1, start));
+    assertTrue(
+        claims.beginClaimExecution(
+            execution, job.getId(), job.getClaimSeq(), OWNER, 2, start.plusSeconds(9)));
+    assertFalse(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), job.getId(), job.getClaimSeq(), OWNER, 1, start));
+    assertEquals(job.getVersion(), store.findById(job.getId()).orElseThrow().getVersion());
+    assertEquals(start, history(job).getStartedAt());
+    assertEquals(1, history(job).getAttempt());
+    assertEquals(1, audit.countExecutionAttempts(job.getId()));
+    assertFalse(claims.finishCanceledExecution(execution, job.getId(), job.getClaimSeq(), start));
+  }
+
+  enum CancelPath {
+    DIRECT,
+    RUNNING_ONLY,
+    CAS,
+    SAVE,
+    COMPLETION,
+    DEPENDENCY
+  }
+
+  @ParameterizedTest
+  @EnumSource(CancelPath.class)
+  void recordsAcceptedCancellationAndFinishesItOnce(CancelPath path) {
+    var job = running(OWNER);
+    var startedAt = startTime();
+    UUID execution = begin(job, startedAt);
+    switch (path) {
+      case DIRECT -> assertTrue(store.cancelJob(job.getId()));
+      case RUNNING_ONLY ->
+          assertTrue(store.cancelRunningJob(job.getId(), Instant.now().plusSeconds(30)));
+      case CAS ->
+          assertTrue(
+              store.compareAndSwapStatus(
+                  job.getId(), JobStatus.RUNNING, JobStatus.CANCELED, "canceled"));
+      case SAVE -> {
+        job.setStatus(JobStatus.CANCELED);
+        store.save(job);
+      }
+      case COMPLETION ->
+          assertTrue(
+              store.commitCompletion(completion(job, JobStatus.CANCELED, List.of())).committed());
+      case DEPENDENCY -> {
+        var parent = running(OTHER);
+        var dependent =
+            new DependencyTransition(
+                job.getId(),
+                JobStatus.RUNNING,
+                job.getVersion(),
+                job.getScheduledTime(),
+                JobStatus.CANCELED,
+                job.getScheduledTime(),
+                job.getJobType());
+        assertTrue(
+            store
+                .commitCompletion(completion(parent, JobStatus.SUCCEEDED, List.of(dependent)))
+                .committed());
+      }
+    }
+    assertNotNull(document(execution).getDate(CANCEL_ACCEPTED_AT));
+    assertFalse(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), job.getId(), job.getClaimSeq(), OWNER, 2, startedAt));
+    var stale = history(job);
+    stale.markFailed("stale", "should not replace cancel", startedAt.plusSeconds(5));
+    audit.saveExecution(stale);
+    assertEquals(ExecutionStatus.RUNNING, history(job).getStatus());
+    assertFalse(
+        claims.finishCanceledExecution(execution, job.getId(), job.getClaimSeq() + 1, startedAt));
+    Instant endedAt = startedAt.plusSeconds(20);
+    assertTrue(claims.finishCanceledExecution(execution, job.getId(), job.getClaimSeq(), endedAt));
+    assertTrue(
+        claims.finishCanceledExecution(
+            execution, job.getId(), job.getClaimSeq(), endedAt.plusSeconds(10)));
+    audit.saveExecution(stale);
+    var canceled = history(job);
+    assertEquals(ExecutionStatus.CANCELED, canceled.getStatus());
+    assertEquals(endedAt, canceled.getEndedAt());
+    assertEquals(20_000L, canceled.getDurationMs());
+    assertEquals(job.getClaimSeq(), document(execution).getLong(CLAIM_SEQ));
+  }
+
+  @Test
+  void cancelBeforeExecutionAdmissionLeavesLegacyHistoryUnattributed() {
+    var job = store.create(FIXTURE.newPendingJob());
+    var legacy = JobExecutionEntity.start(job.getId(), 1, OWNER);
+    audit.saveExecution(legacy);
+    assertTrue(store.cancelJob(job.getId()));
+    assertFalse(
+        claims.beginClaimExecution(UUID.randomUUID(), job.getId(), 1L, OWNER, 1, startTime()));
+    assertNull(document(legacy.getId()).get(CLAIM_SEQ));
+    assertNull(document(legacy.getId()).get(CANCEL_ACCEPTED_AT));
+    assertFalse(claims.finishCanceledExecution(legacy.getId(), job.getId(), 1L, startTime()));
+  }
+
+  @Test
+  void retryHistoryUpdatePreservesExactExecutionIdentity() {
+    var job = running(OWNER);
+    var startedAt = startTime();
+    var execution = begin(job, startedAt);
+    var snapshot =
+        new FailedExecution(
+            execution,
+            job.getId(),
+            9,
+            OTHER,
+            startedAt.plusSeconds(1),
+            startedAt.plusSeconds(5),
+            "retry",
+            "the attempt failed");
+    assertEquals(
+        RetryDisposition.SCHEDULED,
+        store
+            .retryClaim(
+                new ClaimRetry(
+                    job.getId(),
+                    job.getClaimSeq(),
+                    0,
+                    false,
+                    "retry",
+                    Instant.now().plusSeconds(1),
+                    snapshot))
+            .disposition());
+    var saved = history(job);
+    assertEquals(ExecutionStatus.FAILED, saved.getStatus());
+    assertEquals(OWNER, saved.getNodeId());
+    assertEquals(1, saved.getAttempt());
+    assertEquals(startedAt, saved.getStartedAt());
+    assertEquals(job.getClaimSeq(), document(execution).getLong(CLAIM_SEQ));
+  }
+
+  @Test
+  void cappedRecoveryPreservesLiveCanceledAuditAndClosesAnAbandonedOwner() {
+    var live = running(OWNER);
+    var abandoned = running(OTHER);
+    var legacyJob = store.create(FIXTURE.newPendingJob());
+    var legacy = JobExecutionEntity.start(legacyJob.getId(), 1, OTHER);
+    legacy.setStartedAt(startTime());
+    audit.saveExecution(legacy);
+    var liveExecution = begin(live, startTime());
+    begin(abandoned, startTime());
+    assertTrue(store.cancelJob(live.getId()));
+    assertTrue(store.cancelJob(abandoned.getId()));
+    Instant cutoff = Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    store.upsertHeartbeat(OWNER, cutoff);
+    assertEquals(1, store.closeStaleExecutions(cutoff, 1));
+    assertEquals(ExecutionStatus.CANCELED, history(abandoned).getStatus());
+    assertTrue(store.findNodeById(OTHER).isEmpty());
+    assertEquals(ExecutionStatus.RUNNING, history(live).getStatus());
+    assertEquals(ExecutionStatus.RUNNING, history(legacyJob).getStatus());
+    assertNotNull(document(liveExecution).getDate(CANCEL_ACCEPTED_AT));
+    assertEquals(1, store.closeStaleExecutions(cutoff, 1));
+    assertEquals(ExecutionStatus.FAILED, history(legacyJob).getStatus());
+    assertEquals(0, store.closeStaleExecutions(cutoff, 1));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void heartbeatBetweenSelectionAndFencePreservesTheExecution(boolean missingOwner) {
+    var job = running(OWNER);
+    begin(job, startTime());
+    assertTrue(store.cancelJob(job.getId()));
+    Instant cutoff = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.MILLIS);
+    if (!missingOwner) {
+      store.upsertHeartbeat(OWNER, cutoff.minusSeconds(1));
+    }
+
+    var refreshed = new AtomicBoolean();
+    String fenceCommand = missingOwner ? "insert" : "update";
+    try {
+      assertEquals(
+          0,
+          FIXTURE.observeCommandEvents(
+              event -> {
+                if (fenceCommand.equals(event.getCommandName())
+                    && "scheduler_node"
+                        .equals(event.getCommand().getString(fenceCommand).getValue())
+                    && refreshed.compareAndSet(false, true)) {
+                  CompletableFuture.runAsync(() -> store.upsertHeartbeat(OWNER, cutoff))
+                      .orTimeout(5, TimeUnit.SECONDS)
+                      .join();
+                }
+              },
+              () -> store.closeStaleExecutions(cutoff, 1)));
+    } catch (RatchetTransientStoreException race) {
+      // A first registration may report a duplicate key instead of a retryable write conflict.
+      assertTrue(missingOwner, race::toString);
+      assertEquals(0, store.closeStaleExecutions(cutoff, 1));
+    }
+    assertTrue(refreshed.get());
+    assertEquals(ExecutionStatus.RUNNING, history(job).getStatus());
+  }
+
+  @Test
+  void newlyAcceptedCancelWaitsForAnAbandonmentWindow() {
+    var job = running(OWNER);
+    var execution = begin(job, startTime());
+    assertTrue(store.cancelJob(job.getId()));
+    Instant acceptedAt = document(execution).getDate(CANCEL_ACCEPTED_AT).toInstant();
+
+    assertEquals(0, store.closeStaleExecutions(acceptedAt, 1));
+    assertEquals(ExecutionStatus.RUNNING, history(job).getStatus());
+    assertEquals(1, store.closeStaleExecutions(acceptedAt.plusMillis(1), 1));
+    var canceled = history(job);
+    assertEquals(ExecutionStatus.CANCELED, canceled.getStatus());
+    assertFalse(canceled.getEndedAt().isBefore(acceptedAt));
+  }
+
+  @Test
+  void aNewerClaimResetKeepsAcceptedHistoryForExclusiveSameNodeRecovery() {
+    var oldClaim = running(OWNER);
+    var startedAt = startTime();
+    var oldExecution = begin(oldClaim, startedAt);
+    assertTrue(store.cancelJob(oldClaim.getId()));
+    var job = store.findById(oldClaim.getId()).orElseThrow();
+    job.setStatus(JobStatus.PENDING);
+    job.setScheduledTime(Instant.now());
+    store.save(job);
+    assertTrue(store.tryPickUpJob(job.getId(), OWNER));
+    var newClaim = store.findById(job.getId()).orElseThrow();
+    var newExecution = begin(newClaim, startedAt);
+    assertTrue(newClaim.getClaimSeq() > oldClaim.getClaimSeq());
+    assertEquals(1, store.resetRunningJobs(OWNER));
+    assertEquals("RUNNING", document(oldExecution).getString("status"));
+    assertEquals("FAILED", document(newExecution).getString("status"));
+
+    Instant endedAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    store.upsertHeartbeat(OWNER, endedAt);
+    assertEquals(0, claims.closeCanceledExecutionsForNode(OTHER, endedAt, 1));
+    assertEquals(0, claims.closeCanceledExecutionsForNode(OWNER, endedAt, 0));
+    assertEquals(1, claims.closeCanceledExecutionsForNode(OWNER, endedAt, 1));
+    assertEquals(0, claims.closeCanceledExecutionsForNode(OWNER, endedAt.plusSeconds(1), 1));
+    assertEquals("CANCELED", document(oldExecution).getString("status"));
+    assertEquals(endedAt, document(oldExecution).getDate("ended_at").toInstant());
+    assertTrue(
+        claims.finishCanceledExecution(
+            oldExecution, job.getId(), oldClaim.getClaimSeq(), endedAt.plusSeconds(3)));
+  }
+
+  private JobEntity running(String node) {
+    var job = store.create(FIXTURE.newPendingJob());
+    assertTrue(store.tryPickUpJob(job.getId(), node));
+    return store.findById(job.getId()).orElseThrow();
+  }
+
+  private UUID begin(JobEntity job, Instant startedAt) {
+    UUID execution = UUID.randomUUID();
+    assertTrue(
+        claims.beginClaimExecution(
+            execution, job.getId(), job.getClaimSeq(), job.getPickedBy(), 1, startedAt));
+    return execution;
+  }
+
+  private static Instant startTime() {
+    return Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+  }
+
+  private JobExecutionEntity history(JobEntity job) {
+    return audit.findExecutionsByJobId(job.getId(), 1, 0).get(0);
+  }
+
+  private static Document document(UUID id) {
+    return FIXTURE.database().getCollection("scheduler_job_execution").find(eq(ID, id)).first();
+  }
+
+  private static JobCompletionPlan completion(
+      JobEntity job, JobStatus status, List<DependencyTransition> dependencies) {
+    Instant now = Instant.now();
+    return new JobCompletionPlan(
+        job.getId(),
+        JobStatus.RUNNING,
+        status,
+        null,
+        null,
+        "completion",
+        1,
+        now,
+        now,
+        0L,
+        0L,
+        null,
+        null,
+        dependencies,
+        job.getClaimSeq(),
+        null,
+        List.of(),
+        null,
+        null);
+  }
+}

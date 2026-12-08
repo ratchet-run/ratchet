@@ -20,6 +20,8 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.ne;
 import static run.ratchet.store.mongodb.MongoFieldNames.*;
+import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.HELD_UNTIL;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
@@ -672,6 +674,20 @@ class MongoCollectionInitializer {
   private void createExecutionIndexes() {
     var coll = database.getCollection("scheduler_job_execution");
     createIndex(coll, Indexes.ascending(JOB_ID), "idx_execution_job_id");
+    createIndex(
+        coll,
+        Indexes.ascending(JOB_ID, CLAIM_SEQ),
+        new IndexOptions()
+            .name("uq_execution_job_claim")
+            .unique(true)
+            .partialFilterExpression(new Document(CLAIM_SEQ, new Document("$gt", 0))));
+    createIndex(
+        coll,
+        Indexes.ascending(STATUS, CANCEL_ACCEPTED_AT),
+        new IndexOptions()
+            .name("idx_execution_cancel_accepted")
+            .partialFilterExpression(
+                new Document(CANCEL_ACCEPTED_AT, new Document("$type", "date"))));
     createIndex(
         coll,
         Indexes.compoundIndex(Indexes.ascending(STATUS), Indexes.ascending(STARTED_AT)),

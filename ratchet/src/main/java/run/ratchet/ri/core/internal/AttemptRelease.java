@@ -67,8 +67,8 @@ final class AttemptRelease {
     return recordInlineRelease(worker::warnRejectedOwnerWrite);
   }
 
-  void forOpenCircuit() {
-    recordInlineRelease(
+  void forOpenCircuit(@Nullable Runnable afterAccepted) {
+    Runnable rejected =
         () -> {
           if (worker.jobWasCanceled()) {
             if (attempt != null) attempt.markSuperseded();
@@ -76,7 +76,17 @@ final class AttemptRelease {
           } else {
             worker.warnRejectedOwnerWrite();
           }
-        });
+        };
+    if (afterAccepted == null) {
+      recordInlineRelease(rejected);
+      return;
+    }
+    Runnable confirmed =
+        () -> {
+          owner.recordWrite();
+          afterAccepted.run();
+        };
+    if (apply(rejected, confirmed, NO_CALLBACK) == ReleaseOutcome.ACCEPTED) confirmed.run();
   }
 
   private boolean recordInlineRelease(Runnable rejected) {
@@ -166,17 +176,30 @@ final class AttemptRelease {
   }
 
   private boolean handOff(Runnable accepted, Runnable rejected, Runnable dropped) {
-    return writes != null
-        && writes.handOffClaim(
-            request.jobId(),
-            request.claimSeq(),
-            request.reason(),
-            request.scheduledTime(),
-            request.attempts(),
-            () -> attempt != null && attempt.isRevoked(),
-            accepted,
-            rejected,
-            dropped);
+    if (writes == null) return false;
+    if (attempt == null || !attempt.usesFinalizationAdmission()) {
+      return writes.handOffClaim(
+          request.jobId(),
+          request.claimSeq(),
+          request.reason(),
+          request.scheduledTime(),
+          request.attempts(),
+          () -> attempt != null && attempt.isRevoked(),
+          accepted,
+          rejected,
+          dropped);
+    }
+    return writes.handOffClaim(
+        request.jobId(),
+        request.claimSeq(),
+        request.reason(),
+        request.scheduledTime(),
+        request.attempts(),
+        attempt::isRevoked,
+        accepted,
+        rejected,
+        dropped,
+        attempt);
   }
 
   private boolean revoked() {

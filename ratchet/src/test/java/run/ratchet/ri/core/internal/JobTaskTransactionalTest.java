@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
@@ -100,6 +101,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
@@ -1095,6 +1097,34 @@ class JobTaskTransactionalTest {
     verifyNoInteractions(finalizer);
   }
 
+  @Test
+  void trackedTransactionalBodyReturningAfterClosureRollsBackInsideItsCarrier() throws Exception {
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(job.getId()), eq(7L), eq("node"), eq(1), eq(NOW)))
+        .thenReturn(true);
+    BODY.set(
+        () -> {
+          assertTrue(JobTransaction.active());
+          assertTrue(gate.close() > 0);
+          return 42;
+        });
+
+    task.call();
+
+    assertFalse(JobTransaction.active());
+    assertNull(JobContext.currentOrNull());
+    verify(carrier).run(any());
+    verify(lifecycle, never())
+        .completeSuccessInCurrentTransaction(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+    verify(store, never()).wasCanceledUnderClaim(job.getId(), 7L);
+    verify(observer, never()).saveExecution(any());
+    assertEquals(0, gate.close());
+  }
+
   @ParameterizedTest
   @EnumSource(
       value = JobStatus.class,
@@ -1173,6 +1203,33 @@ class JobTaskTransactionalTest {
       case SUPERSEDED -> assertTrue(attempt.isSuperseded());
     }
     verifyNoInteractions(finalizer);
+  }
+
+  @Test
+  void trackedCommitAlreadyInFlightKeepsItsOriginalProofAfterClosure() throws Exception {
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(job.getId()), eq(7L), eq("node"), eq(1), eq(NOW)))
+        .thenReturn(true);
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              assertTrue(gate.close() > 0);
+              throw new IllegalStateException("commit reply unavailable");
+            })
+        .when(carrier)
+        .run(any());
+    when(transactions.terminalOutcome(job.getId(), 7L)).thenReturn(TerminalOutcome.COMMITTED);
+
+    task.call();
+
+    verify(transactions).terminalOutcome(job.getId(), 7L);
+    verify(lifecycle).runFollowups(completion);
+    verify(observer).saveExecution(argThat(row -> row.getStatus() == ExecutionStatus.SUCCEEDED));
+    assertFalse(JobTransaction.active());
+    assertEquals(0, gate.close());
   }
 
   @Test

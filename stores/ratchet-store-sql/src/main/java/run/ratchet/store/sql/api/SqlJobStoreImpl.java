@@ -822,6 +822,38 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public boolean beginClaimExecution(
+      UUID executionId,
+      UUID jobId,
+      long claimSeq,
+      String nodeId,
+      int attemptNumber,
+      Instant startedAt) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .beginClaimExecution(executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt);
+  }
+
+  @Override
+  public boolean finishCanceledExecution(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .finishCanceledExecution(executionId, jobId, claimSeq, endedAt);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .closeCanceledExecutionsForNode(nodeId, endedAt, limit);
+  }
+
+  @Override
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
     return operations.auxiliary().saveExecution(execution);
   }

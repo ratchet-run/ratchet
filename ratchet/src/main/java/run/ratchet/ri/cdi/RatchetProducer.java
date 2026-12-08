@@ -69,6 +69,7 @@ import run.ratchet.spi.RetryPolicy;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.converter.RuntimeContextInstallation;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobBulkStore;
@@ -232,11 +233,13 @@ public class RatchetProducer {
       NodeIdentityProvider nodeIdentityProvider,
       DynamicHeartbeatCalculator heartbeatCalculator,
       JobBulkStore jobBulkStore,
+      Instance<ClaimExecutionAuditStore> claimAuditStore,
       Clock clock) {
     return new NodeLiveness(
         nodeIdentityProvider,
         nodeStore,
         jobBulkStore,
+        claimAuditStore.isResolvable() ? claimAuditStore.get() : null,
         heartbeatCalculator,
         options.node().heartbeatIntervalSeconds(),
         options.node().orphanGraceSeconds(),

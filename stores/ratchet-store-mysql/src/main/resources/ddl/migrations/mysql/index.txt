@@ -25,3 +25,4 @@ V024__exact_extension_and_principal_comparisons.sql
 V025__stored_key_check.sql
 V026__job_tag_guards.sql
 V027__guarded_completion_receipts.sql
+V028__claim_execution_audit.sql

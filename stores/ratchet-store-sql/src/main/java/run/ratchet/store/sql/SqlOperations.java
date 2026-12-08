@@ -121,6 +121,8 @@ public record SqlOperations(
   }
 
   public interface Auxiliary extends JobAuditStore, WorkflowConditionStore, ResourcePermitStore {
+    SqlExecutionHistory executionHistory();
+
     List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId);
   }
 
