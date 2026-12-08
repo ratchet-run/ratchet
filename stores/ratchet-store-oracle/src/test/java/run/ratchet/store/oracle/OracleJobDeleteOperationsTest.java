@@ -65,7 +65,10 @@ class OracleJobDeleteOperationsTest {
     assertTrue(sql.get(2).contains("picked_by IS NULL OR picked_by NOT IN"));
     assertTrue(sql.get(2).endsWith("job_id IN (?,?,?)"));
     assertTrue(sql.get(3).startsWith("UPDATE scheduler_job_execution"));
-    assertTrue(sql.get(3).endsWith("WHERE status = 'RUNNING' AND job_id IN (?,?)"));
+    assertTrue(
+        sql.get(3)
+            .endsWith(
+                "WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (?,?)"));
     assertFalse(sql.get(3).contains("crash_count"));
     assertTrue(sql.get(4).startsWith("UPDATE scheduler_job_queue"));
     assertTrue(sql.get(4).endsWith("job_id IN (?,?) AND crash_count < ?"));
