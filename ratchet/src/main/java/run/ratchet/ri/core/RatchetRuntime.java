@@ -75,6 +75,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
   private volatile List<SchedulerLifecycleHook> startedHooks = List.of();
   private volatile boolean shutdownComplete;
   private volatile boolean started;
+  private boolean startupAttempted;
   private volatile Duration shutdownTimeout = Duration.ZERO;
 
   private static final Comparator<SchedulerLifecycleHook> HOOK_ORDER =
@@ -143,6 +144,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     if (started) {
       return;
     }
+    startupAttempted = true;
     String nodeId = NodeIdNormalizer.normalize(nodeIdentityProvider.getNodeId());
     ScheduledExecutorService durableExecutor = null;
     if (options.events().durable()) {
@@ -290,12 +292,15 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
 
   private void shutdown(boolean canReleaseClaims) {
     List<SchedulerLifecycleHook> hooksToStop;
+    boolean releaseClaims;
     synchronized (this) {
       if (shutdownComplete) {
         return;
       }
       shutdownComplete = true;
       hooksToStop = startedHooks;
+      // Keep direct teardown compatible while preventing a rejected startup from resetting claims.
+      releaseClaims = canReleaseClaims && (started || !startupAttempted);
     }
 
     log.info("Ratchet stopping");
@@ -314,7 +319,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     stopService("log purge timer", logPurgeTimer::stop);
     // Stop background resubmission before resetting RUNNING jobs to PENDING.
     // A failed store preflight must leave the previous node's persisted claims untouched.
-    if (canReleaseClaims) {
+    if (releaseClaims) {
       // Let the last poll finish dispatching before draining accepted jobs on the same budget.
       Duration remaining = awaitPollCycle(shutdownTimeout);
       stopService("job execution coordinator", () -> jobExecutionCoordinator.shutdown(remaining));
