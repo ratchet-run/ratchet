@@ -68,8 +68,10 @@ final class AttemptTimeout {
   private final @Nullable String nodeId;
   private final @Nullable Attempt attempt;
   private final @Nullable TimeoutRetry retainedRetry;
-  private @Nullable AttemptOutcome.UnconfirmedCompletion pendingTerminalProof;
-  private @Nullable String pendingTerminalError;
+  private @Nullable PendingTerminal pendingTerminal;
+
+  private record PendingTerminal(
+      AttemptOutcome.UnconfirmedCompletion proof, JobEntity job, TimeoutException failure) {}
 
   AttemptTimeout(Attempt attempt) {
     this(attempt.jobId(), attempt.timeoutSeconds(), attempt.claimSeq(), attempt.nodeId(), attempt);
@@ -103,18 +105,21 @@ final class AttemptTimeout {
     AtomicReference<Miss> miss = new AtomicReference<>();
     AtomicReference<String> acceptedRetryError = new AtomicReference<>();
     AtomicReference<FailedExecution> acceptedRetryAudit = new AtomicReference<>();
-    AtomicReference<String> proposedTerminalError = new AtomicReference<>();
+    AtomicReference<JobEntity> proposedTerminalJob = new AtomicReference<>();
     try {
-      if (pendingTerminalProof != null) {
-        boolean confirmed = pendingTerminalProof.confirm();
-        String error = pendingTerminalError;
-        pendingTerminalProof = null;
-        pendingTerminalError = null;
+      PendingTerminal pending = pendingTerminal;
+      if (pending != null) {
+        boolean confirmed = pending.proof().confirm();
+        pendingTerminal = null;
         if (confirmed) {
-          attempt.recordAcceptedTimeout(timeoutEx.getClass().getName(), error);
+          effects.invokeTerminalTimeoutCallback(
+              pending.job(), pending.failure(), workerContextBound);
+          attempt.recordAcceptedTimeout(
+              pending.failure().getClass().getName(), pending.job().getLastError());
           return;
         }
-        if (attempt.isRevoked()) return;
+        // Watchdog ownership revokes the worker. A new write still needs admission and the claim.
+        if (attempt.isRevoked() && !attempt.outcome().isWatchdogTimeoutOwner()) return;
       }
       try (var permit =
           attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
@@ -128,7 +133,7 @@ final class AttemptTimeout {
                   miss.set(null);
                   acceptedRetryError.set(null);
                   acceptedRetryAudit.set(null);
-                  proposedTerminalError.set(null);
+                  proposedTerminalJob.set(null);
                   return applyHardTimeoutTransition(
                       services,
                       effects,
@@ -137,10 +142,14 @@ final class AttemptTimeout {
                       miss,
                       acceptedRetryError,
                       acceptedRetryAudit,
-                      proposedTerminalError,
+                      proposedTerminalJob,
                       prepared);
                 });
-        String acceptedError = committed ? proposedTerminalError.get() : acceptedRetryError.get();
+        JobEntity terminalJob = proposedTerminalJob.get();
+        String acceptedError =
+            committed && terminalJob != null
+                ? terminalJob.getLastError()
+                : acceptedRetryError.get();
         if (attempt != null && acceptedRetryAudit.get() != null) {
           attempt.acknowledgeTimeoutRetry(acceptedRetryAudit.get());
         } else if (attempt != null && acceptedError != null) {
@@ -151,11 +160,9 @@ final class AttemptTimeout {
         }
       }
     } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
-      if (attempt != null
-          && attempt.hasTrackedTimeoutHistory()
-          && proposedTerminalError.get() != null) {
-        pendingTerminalProof = unknown;
-        pendingTerminalError = proposedTerminalError.get();
+      JobEntity terminalJob = proposedTerminalJob.get();
+      if (attempt != null && attempt.hasTrackedTimeoutHistory() && terminalJob != null) {
+        pendingTerminal = new PendingTerminal(unknown, terminalJob, timeoutEx);
       }
       throw unknown;
     } finally {
@@ -181,7 +188,7 @@ final class AttemptTimeout {
       AtomicReference<Miss> miss,
       AtomicReference<String> acceptedRetryError,
       AtomicReference<FailedExecution> acceptedRetryAudit,
-      AtomicReference<String> proposedTerminalError,
+      AtomicReference<JobEntity> proposedTerminalJob,
       Consumer<JobEntity> prepared) {
     String sanitizedError = sanitizeTimeoutError(services.sanitizer, timeoutEx);
     JobEntity job = services.jobs.findById(jobId).orElse(null);
@@ -273,7 +280,7 @@ final class AttemptTimeout {
         effects.terminalHardTimeoutTransition(
             job, sanitizedError, newAttempts, timeoutSec, observedElapsedTime);
     prepared.accept(job);
-    proposedTerminalError.set(sanitizedError);
+    proposedTerminalJob.set(job);
     boolean marked =
         parentClosed.get()
             ? services.lifecycle.completeTimeoutFailure(

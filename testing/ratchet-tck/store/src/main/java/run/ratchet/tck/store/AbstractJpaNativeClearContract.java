@@ -36,7 +36,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
-import run.ratchet.store.spi.ClaimExecutionAuditStore;
 
 /** A native update and an ordinary application entity sharing a persistence context. */
 public abstract class AbstractJpaNativeClearContract {
@@ -131,11 +130,11 @@ public abstract class AbstractJpaNativeClearContract {
 
   @Test
   void acceptedCancellationCleanupPreservesCommitFlushMode() {
+    var audit = fixture().claimExecutionAuditStore();
     var store = fixture().store();
     var job = store.create(fixture().newPendingJob());
     assertTrue(store.tryPickUpJob(job.getId(), "abandoned-cancel"));
     var claim = store.findById(job.getId()).orElseThrow();
-    var audit = store.capability(ClaimExecutionAuditStore.class).orElseThrow();
     UUID executionId = UUID.randomUUID();
     assertTrue(
         audit.beginClaimExecution(

@@ -1226,14 +1226,40 @@ public class JobTask implements Callable<Void> {
   }
 
   private void finishClaimCancellation(Instant endedAt) {
+    var audit = claimAuditStore;
+    UUID executionId = currentExecution.getId();
+    UUID jobId = currentExecution.getJobId();
+    long claimSeq = expectedClaimSeq();
+    BooleanSupplier finish =
+        () -> audit.finishCanceledExecution(executionId, jobId, claimSeq, endedAt);
     try {
-      if (claimAuditStore.finishCanceledExecution(
-          currentExecution.getId(), currentExecution.getJobId(), expectedClaimSeq(), endedAt)) {
-        currentExecution.markCanceled(endedAt);
-      }
+      if (finish.getAsBoolean()) currentExecution.markCanceled(endedAt);
     } catch (RuntimeException failure) {
-      // The store has the accepted cancel marker. A later recovery can finish its audit row.
-      log.warnf(failure, "Job %s canceled execution left to recovery", currentExecution.getJobId());
+      if (writes != null && AttemptCompletions.isTransientStoreFailure(failure)) {
+        log.warnf(
+            failure, "Job %s canceled execution could not be closed; scheduling retry", jobId);
+        Attempt current = attempt;
+        writes.deferGuardedOutcome(
+            "canceled execution history for job " + jobId,
+            () -> retryClaimCancellation(current, jobId, finish));
+      } else {
+        log.warnf(failure, "Job %s canceled execution left to recovery", jobId);
+      }
+    }
+  }
+
+  private static void retryClaimCancellation(
+      @Nullable Attempt attempt, UUID jobId, BooleanSupplier finish) {
+    try (var permit =
+        attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
+      // A closed runtime hands the durable accepted marker to abandoned-owner recovery.
+      if (permit == null) return;
+      try {
+        finish.getAsBoolean();
+      } catch (RuntimeException failure) {
+        if (AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+        log.warnf(failure, "Job %s canceled execution left to recovery", jobId);
+      }
     }
   }
 
@@ -1488,11 +1514,6 @@ public class JobTask implements Callable<Void> {
     counterRetrySleeper.sleep(
         ThreadLocalRandom.current()
             .nextInt(TRANSIENT_BACKOFF_MIN_MS, TRANSIENT_BACKOFF_MAX_MS + 1));
-  }
-
-  void recordContinuationFailure(Throwable failure, String sanitized, int failedAttempt) {
-    observabilityFacade.recordJobFailure(job, failure, failedAttempt);
-    currentScope.failure(failure.getClass().getName(), sanitized, failedAttempt);
   }
 
   void discardExecution() {

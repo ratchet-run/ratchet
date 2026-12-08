@@ -19,7 +19,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.opentest4j.TestAbortedException;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobStateStore;
@@ -43,6 +46,19 @@ class JpaContainerFixtureProxyTest {
     assertEquals(
         List.of(JobStore.class, JobStateStore.class),
         interfacesFor(storeWith(JobStateStore.class)));
+  }
+
+  @Test
+  void claimExecutionAuditAccessorReturnsTheAdvertisedViewOrAborts() {
+    var fixture = mock(JobStoreContractFixture.class, CALLS_REAL_METHODS);
+    var store = mock(JobStore.class);
+    when(fixture.store()).thenReturn(store);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit), Optional.empty());
+
+    assertSame(audit, fixture.claimExecutionAuditStore());
+    assertThrows(TestAbortedException.class, fixture::claimExecutionAuditStore);
   }
 
   private static JobStore storeWith(Class<?> capability) {

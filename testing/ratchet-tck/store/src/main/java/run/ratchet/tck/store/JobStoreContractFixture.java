@@ -27,6 +27,7 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
@@ -133,6 +134,10 @@ public interface JobStoreContractFixture {
 
   default JobAuditStore auditStore() {
     return capabilityView(JobAuditStore.class);
+  }
+
+  default ClaimExecutionAuditStore claimExecutionAuditStore() {
+    return capabilityView(ClaimExecutionAuditStore.class);
   }
 
   default JobStateStore stateStore() {

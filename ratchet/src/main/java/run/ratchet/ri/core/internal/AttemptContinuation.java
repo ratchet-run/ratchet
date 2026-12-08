@@ -246,11 +246,9 @@ final class AttemptContinuation {
     String sanitized = worker.sanitizeError(failure);
     int failedAttempt = job.getAttempts() + 1;
     boolean failed =
-        worker.failures().handleNonRetryableFailure(failure, job.getAttempts(), sanitized);
-    // A cancel that won the failure write counts as a cancellation only.
-    if (!owner.cancelHandled()) {
-      worker.recordContinuationFailure(failure, sanitized, failedAttempt);
-    }
+        worker
+            .failures()
+            .handleNonRetryableFailure(failure, job.getAttempts(), sanitized, failedAttempt);
     if (failed) {
       try {
         worker.recordInterrupt(Thread.interrupted());

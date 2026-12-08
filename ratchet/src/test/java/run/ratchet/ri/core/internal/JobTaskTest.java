@@ -8928,6 +8928,45 @@ class JobTaskTest {
     verify(observabilityFacade, never()).saveExecution(any());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void transientCanceledAuditWriteRetriesTheSameClaimUntilAdmissionCloses(boolean stop)
+      throws Exception {
+    var gate = new FinalizationAdmission();
+    var scenario = continuationScenario(() -> {}, 2);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING, JobStatus.CANCELED);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), eq(FIXED_NOW)))
+        .thenThrow(new RatchetTransientStoreException("cancel history write unavailable"))
+        .thenReturn(true);
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    var executionId = ArgumentCaptor.forClass(UUID.class);
+    verify(audit)
+        .beginClaimExecution(
+            executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    verify(audit).finishCanceledExecution(executionId.getValue(), JOB_UUID, 7L, FIXED_NOW);
+    Assertions.assertEquals(List.of(AttemptWrites.FIRST_RETRY_DELAY.toMillis()), outcomeDelays);
+    if (stop) Assertions.assertEquals(0, gate.close());
+
+    runOutcomeRetryOffWorker();
+
+    verify(audit, times(stop ? 1 : 2))
+        .finishCanceledExecution(executionId.getValue(), JOB_UUID, 7L, FIXED_NOW);
+    verify(observabilityFacade, never()).saveExecution(any());
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertEquals(0, gate.close());
+  }
+
   @Test
   void trackedAuditFencedOutBeforeBeginDoesNotRunTheBody() throws Exception {
     AtomicBoolean bodyRan = new AtomicBoolean();
@@ -9008,11 +9047,89 @@ class JobTaskTest {
     jobTask.call();
 
     verify(observabilityFacade, never()).saveExecution(any());
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    Assertions.assertFalse(scenario.attempt().isTimeoutHandedBack());
+    Assertions.assertFalse(scenario.attempt().claimTimeoutForWatchdog());
+    runOutcomeRetryOffWorker();
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
     runOutcomeRetryOffWorker();
     verify(lifecycleFacade).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
     verify(observabilityFacade)
         .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+    verify(observabilityFacade).recordJobFailure(scenario.job(), failure, 1);
     Assertions.assertEquals(2, proofReads.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void cancellationWinsPendingTrackedTerminalWithoutAFailureMetric(boolean continuation)
+      throws Exception {
+    var failure = new IllegalArgumentException("payload failed");
+    var scenario =
+        continuationScenario(
+            () -> {
+              if (continuation) JobContext.current().requestContinuation();
+              else throw failure;
+            },
+            2);
+    if (continuation) {
+      when(scenario.store().getState(JOB_UUID, CONTINUATION_NS))
+          .thenReturn(Optional.of(new JobStateStore.VersionedState("{\"count\":2}", 5)));
+    } else {
+      when(validationFacade.shouldNotRetry(failure)).thenReturn(true);
+    }
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenThrow(new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> false))
+        .thenReturn(false);
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any())).thenReturn(true);
+    runOutcomeRetryOffWorker();
+
+    verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ReleaseRetries.Result.class,
+      names = {"LIVE_REFUSED", "STOPPING"})
+  void trackedTerminalHandoffRefusalLeavesTimeoutEligible(ReleaseRetries.Result refusal) {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any())).thenReturn(refusal);
+    Assertions.assertTrue(outcome.claimTimeoutForWorker());
+
+    var settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure",
+            drain,
+            () -> {
+              throw new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> false);
+            },
+            accepted,
+            rejected);
+
+    Assertions.assertEquals(AttemptOutcome.TerminalSettlement.REFUSED, settlement);
+    verifyNoInteractions(accepted, rejected);
+    Assertions.assertFalse(outcome.needsCancelRecheckAfterFailure());
+    Assertions.assertTrue(outcome.isTimeoutHandedBack());
   }
 
   @Test

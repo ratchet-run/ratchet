@@ -29,7 +29,6 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
-import run.ratchet.store.spi.ClaimExecutionAuditStore;
 
 /** Contract for exact execution auditing in the bundled SQL stores. */
 public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJobAuditStoreContract {
@@ -78,7 +77,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     assertTrue(store().tryPickUpJob(oldClaim.getId(), owner));
     var current = store().findById(oldClaim.getId()).orElseThrow();
     var execution = startExecution(current, start.plusSeconds(1));
-    var audit = claimAudit();
+    var audit = claimExecutionAuditStore();
     assertFalse(
         audit.beginClaimExecution(
             priorId, current.getId(), oldClaim.getClaimSeq(), owner, 1, start));
@@ -138,7 +137,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     var claim = claim("late-start");
     assertTrue(store().cancelJob(claim.getId()));
     assertFalse(
-        claimAudit()
+        claimExecutionAuditStore()
             .beginClaimExecution(
                 UUID.randomUUID(),
                 claim.getId(),
@@ -176,12 +175,14 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     var anotherLiveExecution = startExecution(anotherLiveClaim, start);
     assertTrue(store().cancelJob(anotherLiveClaim.getId()));
     Instant startup = start.plusSeconds(500);
-    assertEquals(0, claimAudit().closeCanceledExecutionsForNode("unrelated-node", startup, 1));
-    assertEquals(0, claimAudit().closeCanceledExecutionsForNode(live + " ", startup, 1));
-    assertEquals(0, claimAudit().closeCanceledExecutionsForNode(live, startup, 0));
-    assertEquals(1, claimAudit().closeCanceledExecutionsForNode(live, startup, 1));
-    assertEquals(1, claimAudit().closeCanceledExecutionsForNode(live, startup, 1));
-    assertEquals(0, claimAudit().closeCanceledExecutionsForNode(live, startup, 1));
+    assertEquals(
+        0, claimExecutionAuditStore().closeCanceledExecutionsForNode("unrelated-node", startup, 1));
+    assertEquals(
+        0, claimExecutionAuditStore().closeCanceledExecutionsForNode(live + " ", startup, 1));
+    assertEquals(0, claimExecutionAuditStore().closeCanceledExecutionsForNode(live, startup, 0));
+    assertEquals(1, claimExecutionAuditStore().closeCanceledExecutionsForNode(live, startup, 1));
+    assertEquals(1, claimExecutionAuditStore().closeCanceledExecutionsForNode(live, startup, 1));
+    assertEquals(0, claimExecutionAuditStore().closeCanceledExecutionsForNode(live, startup, 1));
     assertEquals(startup, execution(liveClaim.getId(), liveExecution).getEndedAt());
     assertEquals(startup, execution(anotherLiveClaim.getId(), anotherLiveExecution).getEndedAt());
     assertNull(execution(legacy.getId(), legacyId).getEndedAt());
@@ -197,7 +198,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
 
   private UUID startExecution(JobEntity claim, Instant start) {
     UUID execution = UUID.randomUUID();
-    var audit = claimAudit();
+    var audit = claimExecutionAuditStore();
     assertFalse(
         audit.beginClaimExecution(
             execution, claim.getId(), claim.getClaimSeq(), "wrong-owner", 1, start));
@@ -218,10 +219,6 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     assertEquals(start, execution(claim.getId(), execution).getStartedAt());
     assertEquals(1, execution(claim.getId(), execution).getAttempt());
     return execution;
-  }
-
-  private ClaimExecutionAuditStore claimAudit() {
-    return store().capability(ClaimExecutionAuditStore.class).orElseThrow();
   }
 
   private JobExecutionEntity execution(UUID jobId, UUID executionId) {

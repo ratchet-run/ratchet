@@ -497,15 +497,21 @@ public class JobTimeoutHandler {
               return outcome;
             });
     JobEntity job = terminalJob.get();
-    if (committed && callbackInvoker != null && job != null) {
-      job.setStatus(JobStatus.FAILED);
-      if (workerContextBound) {
-        callbackInvoker.invokeOnFailure(job, timeoutEx);
-      } else {
-        callbackInvoker.invokeOnFailureInJobContext(job, timeoutEx);
-      }
+    if (committed && job != null) {
+      invokeTerminalTimeoutCallback(job, timeoutEx, workerContextBound);
     }
     return committed;
+  }
+
+  void invokeTerminalTimeoutCallback(
+      JobEntity job, Throwable timeoutEx, boolean workerContextBound) {
+    if (callbackInvoker == null) return;
+    job.setStatus(JobStatus.FAILED);
+    if (workerContextBound) {
+      callbackInvoker.invokeOnFailure(job, timeoutEx);
+    } else {
+      callbackInvoker.invokeOnFailureInJobContext(job, timeoutEx);
+    }
   }
 
   static TimeoutException hardTimeoutException(long timeoutSec) {

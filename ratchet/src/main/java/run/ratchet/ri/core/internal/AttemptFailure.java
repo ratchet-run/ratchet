@@ -34,6 +34,7 @@ import run.ratchet.api.exception.JobTimeoutException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.Attempt.FailureSource;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalSettlement;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.RetryPolicy;
@@ -500,12 +501,7 @@ final class AttemptFailure {
       // The stored count is not incremented, but observers get the 1-based attempt that failed.
       int failedAttempt = job.getAttempts() + 1;
       logIfTimeout(job.getId(), ex);
-      handleNonRetryableFailure(ex, job.getAttempts(), sanitized);
-      // A cancel that won the failure write counts as a cancellation only.
-      if (!outcome.cancelHandled()) {
-        services.observer.recordJobFailure(job, ex, failedAttempt);
-        effects.spanFailure(ex.getClass().getName(), sanitized, failedAttempt);
-      }
+      handleNonRetryableFailure(ex, job.getAttempts(), sanitized, failedAttempt);
       return;
     }
 
@@ -514,8 +510,9 @@ final class AttemptFailure {
     job.setAttempts(failedAttempt);
     logIfTimeout(job.getId(), ex);
     if (!AttemptRetryRule.allows(services.policy, job.getMaxRetries(), failedAttempt, ex)) {
-      moveToDlq(ex, failedAttempt, sanitized);
-      if (!outcome.cancelHandled()) recordWorkerFailure(ex, failedAttempt, sanitized);
+      if (transitionToDlq(ex, failedAttempt, sanitized, failedAttempt)) {
+        log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), failedAttempt);
+      }
       return;
     }
 
@@ -1027,41 +1024,62 @@ final class AttemptFailure {
   }
 
   boolean handleNonRetryableFailure(Throwable ex, int attempt, String sanitized) {
+    return handleNonRetryableFailure(ex, attempt, sanitized, null);
+  }
+
+  boolean handleNonRetryableFailure(
+      Throwable ex, int attempt, String sanitized, @Nullable Integer observedAttempt) {
     log.warnf(
         "Job %s failed with non-retryable exception: %s - moving directly to DLQ",
         job.getId(), ex.getClass().getName());
-
-    return transitionToDlq(ex, attempt, sanitized);
+    return transitionToDlq(ex, attempt, sanitized, observedAttempt);
   }
 
-  private void moveToDlq(Throwable ex, int attempt, String sanitized) {
-    if (transitionToDlq(ex, attempt, sanitized)) {
-      log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), attempt);
-    }
-  }
-
-  private boolean transitionToDlq(Throwable ex, int attempt, String sanitized) {
+  private boolean transitionToDlq(
+      Throwable ex, int attempt, String sanitized, @Nullable Integer observedAttempt) {
     if (!effects.hasTrackedHistory()) {
       effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
-      return completeWorkerFailure(ex, attempt, sanitized);
+      boolean committed = completeWorkerFailure(ex, attempt, sanitized);
+      if (observedAttempt != null && !outcome.cancelHandled()) {
+        recordWorkerFailure(ex, observedAttempt, sanitized);
+      }
+      return committed;
     }
     job.setAttempts(attempt);
     job.setLastError(sanitized);
     JobEntity snapshot = PostExecutionHandler.completionSnapshot(job, JobStatus.RUNNING);
-    return outcome.settleTrackedTerminal(
-        "terminal failure for job " + job.getId(),
-        services.writes,
-        () -> services.lifecycle.completeFailure(snapshot, JobStatus.RUNNING, false, claimAttempts),
-        () -> {
-          outcome.recordWrite();
-          job.setStatus(JobStatus.FAILED);
-          effects.saveAcceptedHistory(ex.getClass().getName(), sanitized, null);
-          invokeOnFailureAfterLastResort(ex);
-        },
-        () -> {
-          markAttemptSuperseded();
-          if (jobWasCanceled()) canceled();
-        });
+    TerminalSettlement settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure for job " + job.getId(),
+            services.writes,
+            () ->
+                services.lifecycle.completeFailure(
+                    snapshot, JobStatus.RUNNING, false, claimAttempts),
+            () -> {
+              outcome.recordWrite();
+              job.setStatus(JobStatus.FAILED);
+              effects.saveAcceptedHistory(ex.getClass().getName(), sanitized, null);
+              invokeOnFailureAfterLastResort(ex);
+              if (observedAttempt != null) {
+                try {
+                  services.observer.recordJobFailure(job, ex, observedAttempt);
+                } catch (Throwable notificationFailure) {
+                  log.warnf(
+                      notificationFailure,
+                      "Job %s failed but its metric could not be recorded",
+                      job.getId());
+                }
+              }
+            },
+            () -> {
+              markAttemptSuperseded();
+              if (jobWasCanceled()) canceled();
+            });
+    // The worker's tracing scope can be closed before a deferred write settles.
+    if (settlement == TerminalSettlement.COMMITTED && observedAttempt != null) {
+      effects.spanFailure(ex.getClass().getName(), sanitized, observedAttempt);
+    }
+    return settlement == TerminalSettlement.COMMITTED;
   }
 
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {

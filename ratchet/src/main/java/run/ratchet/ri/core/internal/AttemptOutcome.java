@@ -201,6 +201,12 @@ final class AttemptOutcome {
     }
   }
 
+  boolean isWatchdogTimeoutOwner() {
+    synchronized (claimMonitor) {
+      return timeoutOwner == TimeoutOwner.WATCHDOG;
+    }
+  }
+
   boolean handBackTimeoutToWatchdog() {
     synchronized (claimMonitor) {
       if (timeoutOwner != TimeoutOwner.WORKER) return false;
@@ -249,11 +255,18 @@ final class AttemptOutcome {
     }
   }
 
+  enum TerminalSettlement {
+    COMMITTED,
+    MISSED,
+    PENDING,
+    REFUSED
+  }
+
   /**
    * Settles a tracked terminal write or hands its original receipt to the retry drain. A receipt
    * can prove earlier ownership even after revocation. Revocation only prevents a fresh write.
    */
-  boolean settleTrackedTerminal(
+  TerminalSettlement settleTrackedTerminal(
       String what,
       @Nullable AttemptWrites writes,
       BooleanSupplier write,
@@ -293,12 +306,18 @@ final class AttemptOutcome {
               }
             }
           };
-      writes.retryOutcome(what, pending, () -> true);
-      return false;
+      if (writes.deferGuardedOutcome(what, pending) != ReleaseRetries.Result.ACCEPTED) {
+        return TerminalSettlement.REFUSED;
+      }
+      deferFailure();
+      return TerminalSettlement.PENDING;
     }
-    if (committed) accepted.run();
-    else rejected.run();
-    return committed;
+    if (committed) {
+      accepted.run();
+      return TerminalSettlement.COMMITTED;
+    }
+    rejected.run();
+    return TerminalSettlement.MISSED;
   }
 
   @Nullable FinalizationAdmission.Permit enterFreshFinalization() {

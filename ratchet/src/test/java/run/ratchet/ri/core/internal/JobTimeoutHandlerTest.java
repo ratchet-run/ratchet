@@ -38,6 +38,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1462,6 +1463,81 @@ class JobTimeoutHandlerTest {
 
     assertEquals(JobStatus.FAILED, job.getStatus());
     verify(payloadInvoker).invoke(job.getOnFailurePayload());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void watchdogSettlesAnUnconfirmedTerminalWrite(boolean committed) throws Exception {
+    long claimSeq = 7L;
+    JobEntity prepared = callbackJob(0);
+    prepared.setClaimSeq(claimSeq);
+    prepared.setOnFailurePayload(
+        JobPayloadFactory.fromLambda(
+            (SerializableBiConsumer<JobContext, Throwable>) CallbackRecorder::failure));
+    JobEntity fresh = jobWithMaxRetries(0, claimSeq);
+    fresh.setCallerPrincipal(prepared.getCallerPrincipal());
+    fresh.setOnFailurePayload(prepared.getOnFailurePayload());
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(prepared), Optional.of(fresh));
+    JobTimeoutHandler callbackHandler = callbackHandler();
+    var timers = new ManualScheduler(Instant.EPOCH);
+    var releases = new ManualScheduler(Instant.EPOCH);
+    Attempt attempt =
+        callbackHandler.newAttempt(JOB_ID, (int) TIMEOUT_SEC, Instant.EPOCH, 0, claimSeq, "node-1");
+    List<String> terminalHistory = new ArrayList<>();
+    attempt.attachTimeoutHistory(
+        new Attempt.TimeoutHistory(
+            (type, error) -> null, ignored -> {}, (type, error) -> terminalHistory.add(error)));
+    AtomicBoolean receiptRead = new AtomicBoolean();
+    var unresolved =
+        new AttemptOutcome.UnconfirmedCompletion(
+            "commit confirmation unavailable",
+            new IllegalStateException("commit reply lost"),
+            () -> {
+              assertFalse(receiptRead.getAndSet(true));
+              return committed;
+            });
+    when(lifecycleFacade.completeTimeoutFailure(
+            same(prepared), eq(JobStatus.RUNNING), eq(false), any(), any()))
+        .thenThrow(unresolved);
+    if (!committed) {
+      when(lifecycleFacade.completeTimeoutFailure(
+              same(fresh), eq(JobStatus.RUNNING), eq(false), any(), any()))
+          .thenReturn(true);
+    }
+    captureRuntimeCallback(
+        prepared,
+        TimeoutException.class,
+        JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage());
+
+    callbackHandler.scheduleTimeoutMonitoring(
+        attempt,
+        mock(Future.class),
+        timers,
+        Instant.EPOCH,
+        new AttemptWrites(1, jobRetryStore, () -> releases, null, releases::nanoTime));
+    timers.advance(Duration.ofSeconds(TIMEOUT_SEC));
+    releases.advance(Duration.ZERO);
+
+    assertTrue(attempt.isRevoked());
+    assertFalse(receiptRead.get());
+    assertTrue(terminalHistory.isEmpty());
+    verify(payloadInvoker, never()).invoke(any());
+
+    releases.advance(Duration.ofSeconds(5));
+    releases.advance(Duration.ofMinutes(1));
+
+    assertTrue(receiptRead.get());
+    assertEquals(
+        List.of(JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage()), terminalHistory);
+    verify(payloadInvoker).invoke(any());
+    verify(jobCrudStore, times(committed ? 1 : 2)).findById(JOB_ID);
+    verify(lifecycleFacade, times(committed ? 1 : 2))
+        .completeTimeoutFailure(any(), eq(JobStatus.RUNNING), eq(false), any(), any());
+    JobEntity completed = committed ? prepared : fresh;
+    assertEquals(JobStatus.FAILED, completed.getStatus());
+    assertEquals(claimSeq, completed.getClaimSeq());
+    assertEquals(1, completed.getAttempts());
+    assertNull(JobContext.currentOrNull());
   }
 
   @Test
