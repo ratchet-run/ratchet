@@ -1069,9 +1069,21 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        # Boot 3.5 has passed both runtimes with the shared archive as the only cache.
+        if: startsWith(matrix.boot, '3.5.')
+        id: exact-shared-m2
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+      - name: Clear a nonexact shared restore before trying fallback keys
+        # The cache action can extract a prefix match even without restore-keys.
+        if: startsWith(matrix.boot, '3.5.') && steps.exact-shared-m2.outputs.cache-hit != 'true'
+        run: rm -rf "$HOME/.m2/repository"
       # Cache third-party dependencies only. A fresh repository per cell downloads the whole
       # tree from Maven Central on every run, and Central now answers that load with HTTP 429.
       - uses: actions/cache/restore@v6
+        if: steps.exact-shared-m2.outputs.cache-hit != 'true'
         id: m2
         with:
           path: ${{ runner.temp }}/ratchet-runtime-repository
@@ -1079,16 +1091,16 @@ jobs:
           restore-keys: |
             m2-spring-boot-runtime-${{ runner.os }}-${{ matrix.boot }}-
       # Cache versions include the archived path. Restore the main warmer at its own path
-      # when no lane cache for the requested Spring Boot version matched.
+      # when neither the preferred shared archive nor the lane cache matched.
       - uses: actions/cache/restore@v6
-        if: steps.m2.outputs.cache-matched-key == ''
+        if: steps.exact-shared-m2.outputs.cache-hit != 'true' && steps.m2.outputs.cache-matched-key == ''
         id: shared-m2
         with:
           path: ~/.m2/repository
           key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
           restore-keys: m2-shared-
       - name: Seed the lane repository from shared dependencies
-        if: steps.shared-m2.outputs.cache-matched-key != ''
+        if: steps.exact-shared-m2.outputs.cache-hit == 'true' || steps.shared-m2.outputs.cache-matched-key != ''
         run: mv -T "$HOME/.m2/repository" "$RUNNER_TEMP/ratchet-runtime-repository"
       - name: Remove cached Ratchet artifacts
         # Stage this checkout's artifacts, never a copy restored from an earlier run.
@@ -1126,10 +1138,10 @@ jobs:
           exit "$guard_status"
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
         run: rm -rf "$RUNNER_TEMP/ratchet-runtime-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
         with:
           path: ${{ runner.temp }}/ratchet-runtime-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
