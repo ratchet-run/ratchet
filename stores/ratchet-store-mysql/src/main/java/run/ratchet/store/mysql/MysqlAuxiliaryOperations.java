@@ -15,10 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
-import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -38,110 +36,69 @@ import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
-import run.ratchet.store.entity.ResourceLimitEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
-import run.ratchet.store.id.UuidV7Factory;
-import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlResourcePermitOperations;
+import run.ratchet.store.sql.SqlWorkflowConditions;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlResourcePermitSweep;
-import run.ratchet.store.util.WorkflowConditionOrdering;
 
 final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   private static final int PERMIT_CLEANUP_CHUNK_SIZE = 500;
 
   private final MysqlStoreContext ctx;
+  private final SqlExecutionHistory executionHistory;
+  private final SqlResourcePermitOperations permitOperations;
+  private final SqlWorkflowConditions conditions;
 
   MysqlAuxiliaryOperations(MysqlStoreContext ctx) {
     this.ctx = ctx;
-  }
-
-  private static WorkflowConditionEntity mapCondition(Object[] row) {
-    WorkflowConditionEntity condition = new WorkflowConditionEntity();
-    condition.setId(MysqlJobRowMapper.uuidOrNull(row[0]));
-    condition.setParentJobId(MysqlJobRowMapper.uuidOrNull(row[1]));
-    condition.setChildJobId(MysqlJobRowMapper.uuidOrNull(row[2]));
-    condition.setConditionType(WorkflowCondition.ConditionType.valueOf(row[3].toString()));
-    condition.setConditionExpression(row[4] == null ? null : row[4].toString());
-    condition.setConditionPriority(((Number) row[5]).intValue());
-    condition.setDefinitionOrder(((Number) row[6]).intValue());
-    condition.setCreatedAt(RowValues.instantOrNull(row[7]));
-    return condition;
+    executionHistory = new SqlExecutionHistory(ctx);
+    permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.MYSQL);
+    conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.MYSQL);
   }
 
   @Override
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
-    if (execution.getId() == null) {
-      ctx.em().persist(execution);
-      return execution;
-    }
-    return ctx.em().merge(execution);
+    return executionHistory.saveExecution(execution);
   }
 
   @Override
   public List<JobExecutionEntity> findExecutionsByJobId(UUID jobId, int limit, int offset) {
-    if (limit == 0) {
-      return List.of();
-    }
-    // language=JPAQL
-    String jpql = "SELECT e FROM JobExecutionEntity e WHERE e.jobId = :jid ORDER BY e.attempt ASC";
-    return ctx.em()
-        .createQuery(jpql, JobExecutionEntity.class)
-        .setParameter("jid", jobId)
-        .setFirstResult(offset)
-        .setMaxResults(limit)
-        .getResultList();
+    return executionHistory.findExecutionsByJobId(jobId, limit, offset);
   }
 
   @Override
   public Optional<JobExecutionEntity> findLatestExecution(UUID jobId) {
-    // language=JPAQL
-    String jpql = "SELECT e FROM JobExecutionEntity e WHERE e.jobId = :jid ORDER BY e.attempt DESC";
-    List<JobExecutionEntity> results =
-        ctx.em()
-            .createQuery(jpql, JobExecutionEntity.class)
-            .setParameter("jid", jobId)
-            .setMaxResults(1)
-            .getResultList();
-    return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
+    return executionHistory.findLatestExecution(jobId);
   }
 
   @Override
   public int countExecutionAttempts(UUID jobId) {
-    // language=JPAQL
-    String jpql = "SELECT COUNT(e) FROM JobExecutionEntity e WHERE e.jobId = :jid";
-    return ctx.em()
-        .createQuery(jpql, Long.class)
-        .setParameter("jid", jobId)
-        .getSingleResult()
-        .intValue();
+    return executionHistory.countExecutionAttempts(jobId);
   }
 
   @Override
-  public void appendLog(JobLogEntity log) {
-    ctx.em().persist(log);
+  public void appendLog(JobLogEntity logEntry) {
+    executionHistory.appendLog(logEntry);
   }
 
   @Override
   public int purgeLogsOlderThan(Instant cutoff) {
-    var bound = new ExclusiveMicrosecondCutoff(cutoff);
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
-    return JpaQueryFactories.createJpqlMutation(ctx.em(), jpql)
-        .setParameter("cutoff", bound.floor())
-        .executeUpdate();
+    return executionHistory.purgeLogsOlderThan(cutoff);
   }
 
   @Override
   public WorkflowConditionEntity saveCondition(WorkflowConditionEntity condition) {
-    prepareCondition(condition);
+    conditions.prepareCondition(condition);
     // language=MySQL
     String sql =
         """
@@ -173,78 +130,43 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public WorkflowConditionEntity findConditionById(UUID id) {
-    List<WorkflowConditionEntity> results =
-        findConditions(
-            "WHERE id = ?",
-            List.of(UuidByteArrayConverter.toBytes(id)),
-            "ORDER BY condition_priority ASC, definition_order ASC",
-            1);
-    return results.isEmpty() ? null : results.get(0);
+    return conditions.findConditionById(id);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentJobId) {
-    return findConditionsByParentJobId(parentJobId, false);
-  }
-
-  List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentJobId, boolean sharedLock) {
-    return findConditions(
-        "WHERE parent_job_id = ?",
-        List.of(UuidByteArrayConverter.toBytes(parentJobId)),
-        "ORDER BY condition_priority ASC, definition_order ASC",
-        0,
-        sharedLock);
+    return conditions.findConditionsByParentJobId(parentJobId);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByChildJobId(UUID childJobId) {
-    return findConditions(
-        "WHERE child_job_id = ?",
-        List.of(UuidByteArrayConverter.toBytes(childJobId)),
-        "ORDER BY condition_priority ASC, definition_order ASC");
+    return conditions.findConditionsByChildJobId(childJobId);
   }
 
   @Override
   public List<WorkflowConditionEntity> findConditionsByType(
       UUID parentJobId, WorkflowCondition.ConditionType type) {
-    return findConditions(
-        "WHERE parent_job_id = ? AND condition_type = ?",
-        List.of(UuidByteArrayConverter.toBytes(parentJobId), type.name()),
-        "ORDER BY condition_priority ASC, definition_order ASC");
+    return conditions.findConditionsByType(parentJobId, type);
   }
 
   @Override
   public void deleteConditionById(UUID id) {
-    NativeQueries.create(ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(id))
-        .executeUpdate();
+    conditions.deleteConditionById(id);
   }
 
   @Override
   public void deleteConditionsByParentJobId(UUID parentJobId) {
-    NativeQueries.create(
-            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE parent_job_id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
-        .executeUpdate();
+    conditions.deleteConditionsByParentJobId(parentJobId);
   }
 
   @Override
   public void deleteConditionsByChildJobId(UUID childJobId) {
-    NativeQueries.create(
-            ctx.em(), "DELETE FROM scheduler_workflow_condition WHERE child_job_id = ?")
-        .setParameter(1, UuidByteArrayConverter.toBytes(childJobId))
-        .executeUpdate();
+    conditions.deleteConditionsByChildJobId(childJobId);
   }
 
   @Override
   public long countConditionsByParentJobId(UUID parentJobId) {
-    Object result =
-        NativeQueries.create(
-                ctx.em(),
-                "SELECT COUNT(*) FROM scheduler_workflow_condition WHERE parent_job_id = ?")
-            .setParameter(1, UuidByteArrayConverter.toBytes(parentJobId))
-            .getSingleResult();
-    return ((Number) result).longValue();
+    return conditions.countConditionsByParentJobId(parentJobId);
   }
 
   @Override
@@ -605,12 +527,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   @Override
   public PermitSweepPage sweepUnownedPermits(
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
-    try {
-      return SqlResourcePermitSweep.sweep(
-          ctx.em(), nodeId, after, limit, workerUsesPermit, SqlDialectCodec.MYSQL::uuid);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
-    }
+    return permitOperations.sweepUnownedPermits(nodeId, after, limit, workerUsesPermit);
   }
 
   @Override
@@ -670,64 +587,17 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   @Override
   public int getPermitRetryDelay(String resource) {
-    try {
-      // language=MySQL
-      String sql = "SELECT retry_delay_ms FROM scheduler_resource_limit WHERE resource_name = ?";
-      return ((Number)
-              NativeQueries.create(ctx.em(), sql).setParameter(1, resource).getSingleResult())
-          .intValue();
-    } catch (NoResultException e) {
-      return ResourceLimitEntity.DEFAULT_RETRY_DELAY_MS;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("get permit retry delay", e);
-    }
+    return permitOperations.getPermitRetryDelay(resource);
   }
 
   @Override
   public Optional<ResourceLimit> findResourceLimit(String name) {
-    try {
-      // language=MySQL
-      String sql =
-          """
-          SELECT resource_name, max_concurrent, retry_delay_ms, description
-          FROM scheduler_resource_limit WHERE resource_name = ?
-          """;
-      Object[] row =
-          (Object[]) NativeQueries.create(ctx.em(), sql).setParameter(1, name).getSingleResult();
-      return Optional.of(mapResourceLimit(row));
-    } catch (NoResultException e) {
-      return Optional.empty();
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find resource limit", e);
-    }
+    return permitOperations.findResourceLimit(name);
   }
 
   @Override
   public List<ResourceLimit> listResourceLimits() {
-    try {
-      // language=MySQL
-      String sql =
-          """
-          SELECT resource_name, max_concurrent, retry_delay_ms, description
-          FROM scheduler_resource_limit
-          """;
-      List<?> rows = NativeQueries.create(ctx.em(), sql).getResultList();
-      List<ResourceLimit> limits = new ArrayList<>(rows.size());
-      for (Object row : rows) {
-        limits.add(mapResourceLimit((Object[]) row));
-      }
-      return limits;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("list resource limits", e);
-    }
-  }
-
-  private static ResourceLimit mapResourceLimit(Object[] row) {
-    return new ResourceLimit(
-        (String) row[0],
-        ((Number) row[1]).intValue(),
-        Duration.ofMillis(((Number) row[2]).intValue()),
-        (String) row[3]);
+    return permitOperations.listResourceLimits();
   }
 
   @Override
@@ -910,63 +780,8 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     return deleted;
   }
 
-  private void prepareCondition(WorkflowConditionEntity condition) {
-    if (condition.getId() == null) {
-      condition.setId(UuidV7Factory.create());
-    }
-    if (condition.getCreatedAt() == null) {
-      condition.setCreatedAt(Instant.now());
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause, List<Object> params, String orderClause) {
-    return findConditions(whereClause, params, orderClause, 0);
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause, List<Object> params, String orderClause, int maxResults) {
-    return findConditions(whereClause, params, orderClause, maxResults, false);
-  }
-
-  @SuppressWarnings("unchecked")
-  private List<WorkflowConditionEntity> findConditions(
-      String whereClause,
-      List<Object> params,
-      String orderClause,
-      int maxResults,
-      boolean sharedLock) {
-    // language=MySQL
-    String sqlPrefix =
-        """
-        SELECT id, parent_job_id, child_job_id, condition_type, condition_expression,
-               condition_priority, definition_order, created_at
-        FROM scheduler_workflow_condition
-        """;
-    Query query =
-        NativeQueries.create(
-            ctx.em(),
-            sqlPrefix
-                + whereClause
-                + " "
-                + orderClause
-                + (sharedLock ? " LOCK IN SHARE MODE" : ""));
-    for (int i = 0; i < params.size(); i++) {
-      query.setParameter(i + 1, params.get(i));
-    }
-    if (maxResults > 0) {
-      query.setMaxResults(maxResults);
-    }
-    List<WorkflowConditionEntity> conditions =
-        ((List<Object[]>) query.getResultList())
-            .stream().map(MysqlAuxiliaryOperations::mapCondition).toList();
-    return WorkflowConditionOrdering.sorted(conditions);
-  }
-
   @Override
   public List<WorkflowConditionEntity> findConditionsForCompletion(UUID parentJobId) {
-    return findConditionsByParentJobId(parentJobId, true);
+    return conditions.findConditionsForCompletion(parentJobId);
   }
 }
