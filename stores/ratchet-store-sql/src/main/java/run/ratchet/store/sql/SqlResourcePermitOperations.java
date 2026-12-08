@@ -16,8 +16,10 @@
 package run.ratchet.store.sql;
 
 import jakarta.persistence.NoResultException;
+import jakarta.persistence.Query;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,11 +28,14 @@ import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.entity.ResourceLimitEntity;
+import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ResourcePermitStore.PermitSweepPage;
 
 /** Shared permit sweep and resource configuration reads. */
 public final class SqlResourcePermitOperations {
+  private static final int CLEANUP_CHUNK_SIZE = 500;
+
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
 
@@ -47,6 +52,144 @@ public final class SqlResourcePermitOperations {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("sweep unowned resource permits", e);
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  public List<String> findResourcesWithWaiters(@Nullable String after, int limit) {
+    String page =
+        switch (codec) {
+          case MYSQL, POSTGRESQL -> "LIMIT ?";
+          case ORACLE -> "FETCH FIRST ? ROWS ONLY";
+          case SQLSERVER -> "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
+        };
+    String sql =
+        "SELECT DISTINCT resource_name FROM scheduler_resource_waiter\n"
+            + (after == null ? "" : "WHERE resource_name > ?\n")
+            + "ORDER BY resource_name "
+            + page
+            + "\n";
+    try {
+      Query query = NativeQueries.create(ctx.em(), sql);
+      if (after != null) {
+        query.setParameter(1, after);
+        query.setParameter(2, limit);
+      } else {
+        query.setParameter(1, limit);
+      }
+      return query.getResultList();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("find resources with waiters", e);
+    }
+  }
+
+  public int deleteStaleWaiters(int limit) {
+    String page =
+        switch (codec) {
+          case MYSQL, POSTGRESQL -> " LIMIT ?\n";
+          case ORACLE -> " FETCH FIRST ? ROWS ONLY\n";
+          case SQLSERVER -> "\nORDER BY w.job_id OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY\n";
+        };
+    String sql =
+        """
+        SELECT w.job_id, w.lease_until FROM scheduler_resource_waiter w
+        LEFT JOIN scheduler_job_queue q ON q.job_id = w.job_id
+        """
+            + "WHERE q.job_id IS NULL OR q.status NOT IN ('PENDING', 'RUNNING', 'PAUSED')"
+            + page;
+    try {
+      List<?> ids = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
+      int deleted = 0;
+      // Fence on the observed lease so a subsequent renewal keeps its row.
+      for (Object value : ids) {
+        Object[] row = (Object[]) value;
+        deleted += deleteStaleWaiter(row[0], row[1]);
+      }
+      return deleted;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("delete stale resource waiters", e);
+    }
+  }
+
+  private int deleteStaleWaiter(Object jobId, Object leaseUntil) {
+    String sql =
+        """
+        DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND lease_until = ?
+        """;
+    return NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, jobId)
+        .setParameter(2, leaseUntil)
+        .executeUpdate();
+  }
+
+  public void releasePermit(String resource, UUID jobId, long claimSeq) {
+    try {
+      String sql =
+          """
+          DELETE FROM scheduler_resource_permit WHERE id = ? AND resource_name = ? AND job_id = ?
+          """;
+      NativeQueries.create(ctx.em(), sql)
+          .setParameter(1, codec.uuid(ResourcePermitEntity.idFor(resource, jobId, claimSeq)))
+          .setParameter(2, resource)
+          .setParameter(3, codec.uuid(jobId))
+          .executeUpdate();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("release resource permit", e);
+    }
+  }
+
+  public int cleanupOrphanedPermits(List<String> staleNodeIds) {
+    if (staleNodeIds.isEmpty()) {
+      return 0;
+    }
+    try {
+      int deleted = 0;
+      for (int start = 0; start < staleNodeIds.size(); start += CLEANUP_CHUNK_SIZE) {
+        List<String> chunk =
+            staleNodeIds.subList(start, Math.min(start + CLEANUP_CHUNK_SIZE, staleNodeIds.size()));
+        deleted += cleanupOrphanedPermitsChunk(chunk);
+      }
+      return deleted;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("cleanup orphaned permits", e);
+    }
+  }
+
+  private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
+    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
+    String sql =
+        permitDeletePrefix()
+            + """
+            WHERE p.node_id IN (%s) AND NOT EXISTS (
+              SELECT 1 FROM scheduler_job_queue q
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+            """
+                .formatted(placeholders);
+    Query query = NativeQueries.create(ctx.em(), sql);
+    int parameter = 1;
+    for (String nodeId : staleNodeIds) {
+      query.setParameter(parameter++, nodeId);
+    }
+    return query.executeUpdate();
+  }
+
+  public int cleanupPermitsOfMissingNodes(ExclusiveMicrosecondCutoff bound) {
+    String sql =
+        permitDeletePrefix()
+            + """
+            WHERE p.acquired_at %s ? AND NOT EXISTS (
+              SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
+            AND NOT EXISTS (
+              SELECT 1 FROM scheduler_job_queue q
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+            """
+                .formatted(bound.operator());
+    return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
+  }
+
+  private String permitDeletePrefix() {
+    return codec == SqlDialectCodec.SQLSERVER
+        ? "DELETE p FROM scheduler_resource_permit p\n"
+        : "DELETE FROM scheduler_resource_permit p\n";
   }
 
   public int getPermitRetryDelay(String resource) {

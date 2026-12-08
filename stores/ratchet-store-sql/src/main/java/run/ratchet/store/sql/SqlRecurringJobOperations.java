@@ -19,6 +19,7 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -344,6 +345,69 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   @Override
   public final boolean cancelRecurringJobByBusinessKey(String businessKey) {
     return cancelRecurringJobsByBusinessKeys(Set.of(businessKey)) > 0;
+  }
+
+  @Override
+  public final int cancelOrphanedRecurringAnnotationJobs(
+      Set<String> knownBusinessKeys, Instant nodeStartTime) {
+    String baseSql =
+        """
+        SELECT r.id FROM scheduler_recurring_job r
+        WHERE r.business_key IS NOT NULL AND r.created_at < ?
+          AND EXISTS (SELECT 1 FROM scheduler_job_tag t WHERE t.job_id = r.id AND t.tag = ?)
+        """;
+    String suffix =
+        knownBusinessKeys.isEmpty()
+            ? ""
+            : " AND r.business_key NOT IN ("
+                + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
+                + ")";
+    Query q = NativeQueries.create(context.em(), baseSql + suffix);
+    int p = 1;
+    q.setParameter(p++, orphanCutoff(nodeStartTime));
+    q.setParameter(p++, ANNOTATION_TAG);
+    for (String key : knownBusinessKeys) {
+      q.setParameter(p++, key);
+    }
+    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+  }
+
+  @Override
+  public final int cancelRecurringJobsByTag(String tag) {
+    String sql =
+        "SELECT r.id FROM scheduler_recurring_job r"
+            + " JOIN scheduler_job_tag t ON t.job_id = r.id"
+            + " WHERE t.tag = ?";
+    Query q = NativeQueries.create(context.em(), sql).setParameter(1, tag);
+    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+  }
+
+  @Override
+  public final int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
+    if (businessKeys.isEmpty()) {
+      return 0;
+    }
+    String placeholders = String.join(",", Collections.nCopies(businessKeys.size(), "?"));
+    String sql =
+        "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
+    Query q = NativeQueries.create(context.em(), sql);
+    int p = 1;
+    for (String key : businessKeys) {
+      q.setParameter(p++, key);
+    }
+    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+  }
+
+  protected Timestamp orphanCutoff(Instant nodeStartTime) {
+    return Timestamp.from(nodeStartTime);
+  }
+
+  protected List<UUID> archiveCandidateIds(List<?> raw) {
+    List<UUID> ids = new ArrayList<>(raw.size());
+    for (Object id : raw) {
+      ids.add(RowValues.uuidOrNull(id));
+    }
+    return ids;
   }
 
   protected final int archiveAndDelete(List<UUID> ids, ArchiveReason reason) {

@@ -21,7 +21,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import run.ratchet.api.NodeTagFilter;
@@ -138,66 +137,6 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  public int cancelOrphanedRecurringAnnotationJobs(
-      Set<String> knownBusinessKeys, Instant nodeStartTime) {
-    // language=PostgreSQL
-    String baseSql =
-        """
-        SELECT r.id FROM scheduler_recurring_job r
-        WHERE r.business_key IS NOT NULL AND r.created_at < ?
-          AND EXISTS (SELECT 1 FROM scheduler_job_tag t WHERE t.job_id = r.id AND t.tag = ?)
-        """;
-    String suffix =
-        knownBusinessKeys.isEmpty()
-            ? ""
-            : " AND r.business_key NOT IN ("
-                + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
-                + ")";
-    Query q = NativeQueries.create(ctx.em(), baseSql + suffix);
-    int p = 1;
-    q.setParameter(p++, Timestamp.from(nodeStartTime));
-    q.setParameter(p++, RecurringJobStore.ANNOTATION_TAG);
-    for (String key : knownBusinessKeys) {
-      q.setParameter(p++, key);
-    }
-    @SuppressWarnings("unchecked")
-    List<Object> raw = q.getResultList();
-    List<UUID> ids = toUuids(raw);
-    return archiveAndDelete(ids, ArchiveReason.CANCELED);
-  }
-
-  @Override
-  public int cancelRecurringJobsByTag(String tag) {
-    // language=PostgreSQL
-    String sql =
-        "SELECT r.id FROM scheduler_recurring_job r"
-            + " JOIN scheduler_job_tag t ON t.job_id = r.id"
-            + " WHERE t.tag = ?";
-    @SuppressWarnings("unchecked")
-    List<Object> raw = NativeQueries.create(ctx.em(), sql).setParameter(1, tag).getResultList();
-    return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
-  }
-
-  @Override
-  public int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
-    if (businessKeys.isEmpty()) {
-      return 0;
-    }
-    String placeholders = String.join(",", Collections.nCopies(businessKeys.size(), "?"));
-    // language=PostgreSQL
-    String sql =
-        "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
-    Query q = NativeQueries.create(ctx.em(), sql);
-    int p = 1;
-    for (String key : businessKeys) {
-      q.setParameter(p++, key);
-    }
-    @SuppressWarnings("unchecked")
-    List<Object> raw = q.getResultList();
-    return archiveAndDelete(toUuids(raw), ArchiveReason.CANCELED);
-  }
-
-  @Override
   protected int archiveAndDeleteChunk(List<UUID> ids, ArchiveReason reason) {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     // language=PostgreSQL
@@ -247,7 +186,8 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
     return deleteQ.executeUpdate();
   }
 
-  private static List<UUID> toUuids(List<Object> raw) {
+  @Override
+  protected List<UUID> archiveCandidateIds(List<?> raw) {
     List<UUID> ids = new ArrayList<>(raw.size());
     for (Object id : raw) {
       if (id instanceof UUID u) {
