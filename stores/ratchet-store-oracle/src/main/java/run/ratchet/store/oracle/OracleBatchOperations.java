@@ -15,16 +15,13 @@
  */
 package run.ratchet.store.oracle;
 
-import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
@@ -36,7 +33,9 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.BatchStore;
-import run.ratchet.store.util.BatchProgressRows;
+import run.ratchet.store.sql.SqlBatchStatements;
+import run.ratchet.store.sql.SqlBatchStatements.BatchCounter;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.util.RowValues;
 
 final class OracleBatchOperations implements BatchStore {
@@ -45,62 +44,21 @@ final class OracleBatchOperations implements BatchStore {
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
 
   private final OracleStoreContext ctx;
+  private final SqlBatchStatements statements;
 
   OracleBatchOperations(OracleStoreContext ctx) {
     this.ctx = ctx;
+    this.statements = new SqlBatchStatements(ctx, SqlDialectCodec.ORACLE, this::parseProgressHook);
   }
 
   @Override
   public List<ChildResult> findSucceededChildResults(UUID batchId, UUID afterJobId, int limit) {
-    if (limit <= 0) throw new IllegalArgumentException("limit must be positive");
-    try {
-      String cursor = afterJobId == null ? "" : " AND job_id > ?";
-      String sql =
-          """
-          SELECT job_id, job_result, result_type FROM scheduler_job
-          WHERE depends_on = ? AND job_type = 'BATCH_CHILD' AND terminal_status = 'SUCCEEDED'
-          %s ORDER BY job_id FETCH FIRST ? ROWS ONLY
-          """
-              .formatted(cursor);
-      var query =
-          NativeQueries.create(ctx.em(), sql).setParameter(1, UuidRawConverter.toBytes(batchId));
-      int parameter = 2;
-      if (afterJobId != null) query.setParameter(parameter++, UuidRawConverter.toBytes(afterJobId));
-      query.setParameter(parameter, limit);
-      List<?> rows = query.getResultList();
-      List<ChildResult> results = new ArrayList<>(rows.size());
-      for (Object value : rows) {
-        Object[] row = (Object[]) value;
-        results.add(
-            new ChildResult(
-                OracleJobRowMapper.uuidOrNull(row[0]),
-                RowValues.stringOrNull(row[1]),
-                RowValues.stringOrNull(row[2])));
-      }
-      return results;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("read batch partial results", ex);
-    }
+    return statements.findSucceededChildResults(batchId, afterJobId, limit);
   }
 
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
-    try {
-      return NativeQueries.create(
-                  ctx.em(),
-                  """
-                  UPDATE scheduler_batch SET fold_claimed_at = ?
-                  WHERE batch_id = ? AND completion_processed = FALSE
-                    AND (fold_claimed_at IS NULL OR fold_claimed_at < ?)
-                  """)
-              .setParameter(1, Timestamp.from(now))
-              .setParameter(2, UuidRawConverter.toBytes(batchId))
-              .setParameter(3, Timestamp.from(staleBefore))
-              .executeUpdate()
-          == 1;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("claim batch fold", ex);
-    }
+    return statements.claimFold(batchId, now, staleBefore);
   }
 
   @Override
@@ -242,19 +200,7 @@ final class OracleBatchOperations implements BatchStore {
 
   @Override
   public void closeBatch(UUID batchId) {
-    try {
-      NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_batch
-              SET completion_processed = TRUE
-              WHERE batch_id = ?
-              """)
-          .setParameter(1, UuidRawConverter.toBytes(batchId))
-          .executeUpdate();
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("close batch", ex);
-    }
+    statements.closeBatch(batchId);
   }
 
   @Override
@@ -311,100 +257,28 @@ final class OracleBatchOperations implements BatchStore {
 
   @Override
   public Optional<BatchEntity> findBatchById(UUID batchId) {
-    BatchEntity batch = ctx.em().find(BatchEntity.class, batchId);
-    refreshIfManaged(batch);
-    return Optional.ofNullable(batch);
+    return statements.findManagedBatchById(batchId);
   }
 
   @Override
   public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    if (batchIds == null || batchIds.isEmpty()) {
-      return List.of();
-    }
-    String placeholders = String.join(", ", Collections.nCopies(batchIds.size(), "?"));
-    // language=Oracle
-    String sql =
-        """
-        SELECT batch_id, total_items, completed_items, failed_items,
-               completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
-        FROM scheduler_batch
-        WHERE batch_id IN (%s)
-        """
-            .formatted(placeholders);
-    var query = NativeQueries.create(ctx.em(), sql);
-    for (int i = 0; i < batchIds.size(); i++) {
-      query.setParameter(i + 1, UuidRawConverter.toBytes(batchIds.get(i)));
-    }
-    @SuppressWarnings("unchecked")
-    List<Object[]> rows = query.getResultList();
-    List<BatchEntity> batches = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      batches.add(mapBatchRow(row));
-    }
-    return batches;
+    return statements.findBatchesByIds(batchIds);
   }
 
   @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.COMPLETED);
+    return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED);
   }
 
   @Override
   public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.FAILED);
-  }
-
-  private BatchProgress incrementAtomic(UUID batchId, BatchCounter counter) {
-    try {
-      // Oracle 8.0 does not support UPDATE ... RETURNING. Keep the row locked from the
-      // snapshot read through the counter update so the returned BatchProgress reflects
-      // the exact increment applied by this transaction.
-      // language=Oracle
-      String selectSql =
-          """
-          SELECT completed_items, failed_items, total_items, progress_hook
-          FROM scheduler_batch
-          WHERE batch_id = ?
-          FOR UPDATE
-          """;
-      Object[] locked =
-          (Object[])
-              NativeQueries.create(ctx.em(), selectSql)
-                  .setParameter(1, UuidRawConverter.toBytes(batchId))
-                  .getSingleResult();
-
-      int newValue = counter.nextValue(locked);
-      // language=Oracle
-      String updateSql =
-          "UPDATE scheduler_batch SET " + counter.columnName + " = ? WHERE batch_id = ?";
-      NativeQueries.create(ctx.em(), updateSql)
-          .setParameter(1, newValue)
-          .setParameter(2, UuidRawConverter.toBytes(batchId))
-          .executeUpdate();
-
-      return counter.progressAfterIncrement(batchId, locked, this::parseProgressHook);
-    } catch (NoResultException e) {
-      throw new IllegalStateException("Batch not found: " + batchId, e);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("increment batch counter", e);
-    }
+    return statements.incrementCounterWithLock(batchId, BatchCounter.FAILED);
   }
 
   @Override
   public boolean markBatchCompleteIfReady(UUID batchId) {
     try {
-      // language=Oracle
-      String sql =
-          """
-          UPDATE scheduler_batch SET completion_processed = TRUE
-          WHERE batch_id = ? AND completion_processed = FALSE
-            AND (completed_items + failed_items) >= total_items
-          """;
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidRawConverter.toBytes(batchId))
-              .executeUpdate();
-      return updated > 0;
+      return statements.markBatchCompleteIfReady(batchId);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("mark batch complete", e);
     }
@@ -413,17 +287,7 @@ final class OracleBatchOperations implements BatchStore {
   @Override
   public List<UUID> findRecoverableBatchIds(int limit) {
     try {
-      // language=Oracle
-      String sql =
-          """
-          SELECT batch_id FROM scheduler_batch
-          WHERE completion_processed = FALSE
-            AND (completed_items + failed_items) >= total_items
-          FETCH FIRST ? ROWS ONLY
-          """;
-      @SuppressWarnings("unchecked")
-      List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
-      return results.stream().map(OracleJobRowMapper::uuidOrNull).toList();
+      return statements.findRecoverableBatchIds(limit);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find recoverable batch ids", e);
     }
@@ -432,14 +296,7 @@ final class OracleBatchOperations implements BatchStore {
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
     try {
-      // language=Oracle
-      String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, totalItems)
-              .setParameter(2, UuidRawConverter.toBytes(batchId))
-              .executeUpdate();
-      return updated > 0;
+      return statements.updateBatchTotalItems(batchId, totalItems);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("update batch total items", e);
     }
@@ -447,37 +304,18 @@ final class OracleBatchOperations implements BatchStore {
 
   @Override
   public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    try {
-      if (ctx.em().find(BatchMetricsEntity.class, metrics.getBatchId()) == null) {
-        ctx.em().persist(metrics);
-        return metrics;
-      }
-      return ctx.em().merge(metrics);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("save batch metrics", e);
-    }
+    return statements.saveManagedBatchMetrics(metrics);
   }
 
   @Override
   public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return Optional.ofNullable(ctx.em().find(BatchMetricsEntity.class, batchId));
+    return statements.findBatchMetrics(batchId);
   }
 
   @Override
   public void addChildExecutionTime(UUID batchId, long durationMs) {
     try {
-      // language=Oracle
-      String sql =
-          """
-          UPDATE scheduler_batch_metrics
-          SET child_execution_ms = COALESCE(child_execution_ms, 0) + ?,
-              success_count = success_count + 1
-          WHERE batch_id = ?
-          """;
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, durationMs)
-          .setParameter(2, UuidRawConverter.toBytes(batchId))
-          .executeUpdate();
+      statements.addChildExecutionTime(batchId, durationMs);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("add child execution time", e);
     }
@@ -513,9 +351,7 @@ final class OracleBatchOperations implements BatchStore {
               + durMs
               + " - child_execution_ms, 0)"
               + " WHERE batch_id = ? AND completed_at IS NULL";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, UuidRawConverter.toBytes(batchId))
-          .executeUpdate();
+      statements.finalizeBatchMetrics(sql, batchId);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("finalize batch metrics", e);
     }
@@ -524,44 +360,10 @@ final class OracleBatchOperations implements BatchStore {
   @Override
   public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
     try {
-      // language=Oracle
-      String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, childCount)
-          .setParameter(2, UuidRawConverter.toBytes(batchId))
-          .executeUpdate();
+      statements.updateBatchMetricsChildCount(batchId, childCount);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("update batch metrics child count", e);
     }
-  }
-
-  private void refreshIfManaged(BatchEntity batch) {
-    if (batch != null && ctx.em().contains(batch)) {
-      ctx.em().refresh(batch);
-    }
-  }
-
-  private BatchEntity mapBatchRow(Object[] row) {
-    BatchEntity batch = new BatchEntity();
-    batch.setId(OracleJobRowMapper.uuidOrNull(row[0]));
-    batch.setTotalItems(((Number) row[1]).intValue());
-    batch.setCompletedItems(((Number) row[2]).intValue());
-    batch.setFailedItems(((Number) row[3]).intValue());
-    batch.setCompletionProcessed(asBoolean(row[4]));
-    batch.setVersion(row[5] == null ? null : ((Number) row[5]).intValue());
-    batch.setProgressHook(parseProgressHook(row[6]));
-    batch.setReducer(RowValues.stringOrNull(row[7]));
-    batch.setFoldClaimedAt(RowValues.instantOrNull(row[8]));
-    batch.setPartitionSetId(RowValues.uuidOrNull(row[9]));
-    batch.setGeneration(row[10] == null ? null : ((Number) row[10]).intValue());
-    return batch;
-  }
-
-  private static boolean asBoolean(Object value) {
-    if (value instanceof Boolean bool) {
-      return bool;
-    }
-    return value != null && ((Number) value).intValue() != 0;
   }
 
   private String progressHookJson(JobPayload progressHook) {
@@ -579,43 +381,5 @@ final class OracleBatchOperations implements BatchStore {
       log.warn("Failed to deserialize stored batch progress hook payload", e);
       throw new IllegalArgumentException("JobPayload deserialization error", e);
     }
-  }
-
-  private enum BatchCounter {
-    COMPLETED("completed_items") {
-      @Override
-      int nextValue(Object[] row) {
-        return BatchProgressRows.completedItems(row) + 1;
-      }
-
-      @Override
-      BatchProgress progressAfterIncrement(
-          UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser) {
-        return BatchProgressRows.afterCompletedIncrement(batchId, row, progressHookParser);
-      }
-    },
-    FAILED("failed_items") {
-      @Override
-      int nextValue(Object[] row) {
-        return BatchProgressRows.failedItems(row) + 1;
-      }
-
-      @Override
-      BatchProgress progressAfterIncrement(
-          UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser) {
-        return BatchProgressRows.afterFailedIncrement(batchId, row, progressHookParser);
-      }
-    };
-
-    private final String columnName;
-
-    BatchCounter(String columnName) {
-      this.columnName = columnName;
-    }
-
-    abstract int nextValue(Object[] row);
-
-    abstract BatchProgress progressAfterIncrement(
-        UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser);
   }
 }

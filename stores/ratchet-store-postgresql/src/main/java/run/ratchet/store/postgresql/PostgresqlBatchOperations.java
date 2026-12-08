@@ -19,8 +19,6 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -36,8 +34,9 @@ import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
-import run.ratchet.store.util.BatchProgressRows;
-import run.ratchet.store.util.RowValues;
+import run.ratchet.store.sql.SqlBatchStatements;
+import run.ratchet.store.sql.SqlBatchStatements.BatchCounter;
+import run.ratchet.store.sql.SqlDialectCodec;
 
 final class PostgresqlBatchOperations implements BatchStore {
 
@@ -45,65 +44,22 @@ final class PostgresqlBatchOperations implements BatchStore {
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
 
   private final PostgresqlStoreContext ctx;
+  private final SqlBatchStatements statements;
 
   PostgresqlBatchOperations(PostgresqlStoreContext ctx) {
     this.ctx = ctx;
+    this.statements =
+        new SqlBatchStatements(ctx, SqlDialectCodec.POSTGRESQL, this::parseProgressHook);
   }
 
   @Override
   public List<ChildResult> findSucceededChildResults(UUID batchId, UUID afterJobId, int limit) {
-    if (limit <= 0) throw new IllegalArgumentException("limit must be positive");
-    try {
-      String cursor = afterJobId == null ? "" : " AND job_id > ?";
-      String sql =
-          """
-          SELECT job_id, job_result, result_type FROM scheduler_job
-          WHERE depends_on = ? AND job_type = 'BATCH_CHILD' AND terminal_status = 'SUCCEEDED'
-          %s ORDER BY job_id LIMIT ?
-          """
-              .formatted(cursor);
-      var query = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId);
-      int parameter = 2;
-      if (afterJobId != null) query.setParameter(parameter++, afterJobId);
-      query.setParameter(parameter, limit);
-      List<?> rows = query.getResultList();
-      List<ChildResult> results = new ArrayList<>(rows.size());
-      for (Object value : rows) {
-        Object[] row = (Object[]) value;
-        results.add(
-            new ChildResult(
-                PostgresqlJobRowMapper.uuidOrNull(row[0]),
-                RowValues.stringOrNull(row[1]),
-                RowValues.stringOrNull(row[2])));
-      }
-      return results;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("read batch partial results", ex);
-    }
+    return statements.findSucceededChildResults(batchId, afterJobId, limit);
   }
 
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
-    try {
-      // Stored claims use microseconds. A fractional cutoff is strictly after its floor.
-      Instant cutoff = staleBefore.truncatedTo(ChronoUnit.MICROS);
-      String comparison = cutoff.equals(staleBefore) ? "<" : "<=";
-      return NativeQueries.create(
-                  ctx.em(),
-                  """
-                  UPDATE scheduler_batch SET fold_claimed_at = ?
-                  WHERE batch_id = ? AND completion_processed = FALSE
-                    AND (fold_claimed_at IS NULL OR fold_claimed_at %s ?)
-                  """
-                      .formatted(comparison))
-              .setParameter(1, Timestamp.from(now))
-              .setParameter(2, batchId)
-              .setParameter(3, Timestamp.from(cutoff))
-              .executeUpdate()
-          == 1;
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("claim batch fold", ex);
-    }
+    return statements.claimFold(batchId, now, staleBefore);
   }
 
   @Override
@@ -238,19 +194,7 @@ final class PostgresqlBatchOperations implements BatchStore {
 
   @Override
   public void closeBatch(UUID batchId) {
-    try {
-      NativeQueries.create(
-              ctx.em(),
-              """
-              UPDATE scheduler_batch
-              SET completion_processed = TRUE
-              WHERE batch_id = ?
-              """)
-          .setParameter(1, batchId)
-          .executeUpdate();
-    } catch (RuntimeException ex) {
-      throw ctx.translateTransientStoreException("close batch", ex);
-    }
+    statements.closeBatch(batchId);
   }
 
   @Override
@@ -292,7 +236,7 @@ final class PostgresqlBatchOperations implements BatchStore {
             .setParameter(10, batch.getGeneration());
     Object row =
         NativeQueries.prepareReturning(ctx.em(), query, "scheduler_batch").getSingleResult();
-    return row instanceof Object[] values ? mapBatchRow(values) : batch;
+    return row instanceof Object[] values ? statements.mapBatchRow(values) : batch;
   }
 
   @Override
@@ -303,31 +247,8 @@ final class PostgresqlBatchOperations implements BatchStore {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    if (batchIds == null || batchIds.isEmpty()) {
-      return List.of();
-    }
-    String placeholders = "?,".repeat(batchIds.size());
-    // language=PostgreSQL
-    String sql =
-        """
-        SELECT batch_id, total_items, completed_items, failed_items,
-               completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
-        FROM scheduler_batch
-        WHERE batch_id IN (%s)
-        """
-            .formatted(placeholders.substring(0, placeholders.length() - 1));
-    var query = NativeQueries.create(ctx.em(), sql);
-    for (int i = 0; i < batchIds.size(); i++) {
-      query.setParameter(i + 1, batchIds.get(i));
-    }
-    List<Object[]> rows = query.getResultList();
-    List<BatchEntity> batches = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      batches.add(mapBatchRow(row));
-    }
-    return batches;
+    return statements.findBatchesByIds(batchIds);
   }
 
   @Override
@@ -349,7 +270,7 @@ final class PostgresqlBatchOperations implements BatchStore {
             WHERE batch_id = ?
             RETURNING completed_items, failed_items, total_items, progress_hook
             """,
-            counter.columnName);
+            counter.columnName());
     try {
       Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId);
       Object result =
@@ -358,86 +279,28 @@ final class PostgresqlBatchOperations implements BatchStore {
     } catch (NoResultException e) {
       throw new IllegalStateException("Batch not found: " + batchId, e);
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("increment batch " + counter.operationName, e);
+      throw ctx.translateTransientStoreException("increment batch " + counter.operationName(), e);
     }
   }
 
   static BatchProgress mapIncrementResult(
       UUID batchId, Object result, Function<Object, JobPayload> progressHookParser) {
-    if (!(result instanceof Object[] row)) {
-      throw new IllegalStateException(
-          "Expected batch progress row for batch "
-              + batchId
-              + " to be Object[] but was "
-              + typeName(result));
-    }
-    if (row.length < 4) {
-      throw new IllegalStateException(
-          "Expected batch progress row for batch "
-              + batchId
-              + " to contain at least 4 columns but found "
-              + row.length);
-    }
-    requireNumber(batchId, row, 0, "completed_items");
-    requireNumber(batchId, row, 1, "failed_items");
-    requireNumber(batchId, row, 2, "total_items");
-    return BatchProgressRows.fromCurrentRow(batchId, row, progressHookParser);
-  }
-
-  private static void requireNumber(UUID batchId, Object[] row, int index, String columnName) {
-    if (!(row[index] instanceof Number)) {
-      throw new IllegalStateException(
-          "Expected batch progress column "
-              + columnName
-              + " for batch "
-              + batchId
-              + " to be numeric but was "
-              + typeName(row[index]));
-    }
-  }
-
-  private static String typeName(Object value) {
-    return value == null ? "null" : value.getClass().getName();
+    return SqlBatchStatements.mapCounterResult(batchId, result, progressHookParser);
   }
 
   @Override
   public boolean markBatchCompleteIfReady(UUID batchId) {
-    // language=PostgreSQL
-    String sql =
-        """
-        UPDATE scheduler_batch SET completion_processed = TRUE
-        WHERE batch_id = ? AND completion_processed = FALSE
-          AND (completed_items + failed_items) >= total_items
-        """;
-    int updated = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).executeUpdate();
-    return updated > 0;
+    return statements.markBatchCompleteIfReady(batchId);
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<UUID> findRecoverableBatchIds(int limit) {
-    // language=PostgreSQL
-    String sql =
-        """
-        SELECT batch_id FROM scheduler_batch
-        WHERE completion_processed = FALSE
-          AND (completed_items + failed_items) >= total_items
-        LIMIT ?
-        """;
-    List<?> results = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
-    return results.stream().map(PostgresqlJobRowMapper::uuidOrNull).toList();
+    return statements.findRecoverableBatchIds(limit);
   }
 
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
-    // language=PostgreSQL
-    String sql = "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?";
-    int updated =
-        NativeQueries.create(ctx.em(), sql)
-            .setParameter(1, totalItems)
-            .setParameter(2, batchId)
-            .executeUpdate();
-    return updated > 0;
+    return statements.updateBatchTotalItems(batchId, totalItems);
   }
 
   @Override
@@ -460,39 +323,17 @@ final class PostgresqlBatchOperations implements BatchStore {
           completed_at = EXCLUDED.completed_at,
           version = scheduler_batch_metrics.version + 1
         """;
-    Query query = NativeQueries.create(ctx.em(), sql);
-    query.setParameter(1, metrics.getBatchId());
-    query.setParameter(2, metrics.getTotalDurationMs());
-    query.setParameter(3, metrics.getChildExecutionMs());
-    query.setParameter(4, metrics.getOverheadMs());
-    query.setParameter(5, metrics.getChildCount());
-    query.setParameter(6, metrics.getSuccessCount());
-    query.setParameter(7, metrics.getFailureCount());
-    query.setParameter(8, timestampOrNull(metrics.getStartedAt()));
-    query.setParameter(9, timestampOrNull(metrics.getCompletedAt()));
-    query.executeUpdate();
-    return metrics;
+    return statements.saveNativeBatchMetrics(sql, metrics);
   }
 
   @Override
   public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return Optional.ofNullable(ctx.em().find(BatchMetricsEntity.class, batchId));
+    return statements.findBatchMetrics(batchId);
   }
 
   @Override
   public void addChildExecutionTime(UUID batchId, long durationMs) {
-    // language=PostgreSQL
-    String sql =
-        """
-        UPDATE scheduler_batch_metrics
-        SET child_execution_ms = COALESCE(child_execution_ms, 0) + ?,
-            success_count = success_count + 1
-        WHERE batch_id = ?
-        """;
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, durationMs)
-        .setParameter(2, batchId)
-        .executeUpdate();
+    statements.addChildExecutionTime(batchId, durationMs);
   }
 
   @Override
@@ -511,17 +352,12 @@ final class PostgresqlBatchOperations implements BatchStore {
               ELSE NULL END
         WHERE batch_id = ? AND completed_at IS NULL
         """;
-    NativeQueries.create(ctx.em(), sql).setParameter(1, batchId).executeUpdate();
+    statements.finalizeBatchMetrics(sql, batchId);
   }
 
   @Override
   public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    // language=PostgreSQL
-    String sql = "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?";
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, childCount)
-        .setParameter(2, batchId)
-        .executeUpdate();
+    statements.updateBatchMetricsChildCount(batchId, childCount);
   }
 
   private JobPayload parseProgressHook(Object jsonValue) {
@@ -536,47 +372,7 @@ final class PostgresqlBatchOperations implements BatchStore {
     }
   }
 
-  private static Timestamp timestampOrNull(Instant instant) {
-    return instant == null ? null : Timestamp.from(instant);
-  }
-
-  private BatchEntity mapBatchRow(Object[] row) {
-    BatchEntity batch = new BatchEntity();
-    batch.setId(PostgresqlJobRowMapper.uuidOrNull(row[0]));
-    batch.setTotalItems(((Number) row[1]).intValue());
-    batch.setCompletedItems(((Number) row[2]).intValue());
-    batch.setFailedItems(((Number) row[3]).intValue());
-    batch.setCompletionProcessed(asBoolean(row[4]));
-    batch.setVersion(row[5] == null ? null : ((Number) row[5]).intValue());
-    batch.setProgressHook(parseProgressHook(row[6]));
-    batch.setReducer(RowValues.stringOrNull(row[7]));
-    batch.setFoldClaimedAt(RowValues.instantOrNull(row[8]));
-    batch.setPartitionSetId(RowValues.uuidOrNull(row[9]));
-    batch.setGeneration(row[10] == null ? null : ((Number) row[10]).intValue());
-    return batch;
-  }
-
-  private static boolean asBoolean(Object value) {
-    if (value instanceof Boolean bool) {
-      return bool;
-    }
-    return value != null && ((Number) value).intValue() != 0;
-  }
-
   private String progressHookJson(JobPayload progressHook) {
     return JOB_PAYLOAD_CONVERTER.convertToDatabaseColumn(progressHook);
-  }
-
-  private enum BatchCounter {
-    COMPLETED("completed_items", "completed counter"),
-    FAILED("failed_items", "failed counter");
-
-    private final String columnName;
-    private final String operationName;
-
-    BatchCounter(String columnName, String operationName) {
-      this.columnName = columnName;
-      this.operationName = operationName;
-    }
   }
 }
