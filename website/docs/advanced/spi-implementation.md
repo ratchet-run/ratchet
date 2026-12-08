@@ -767,7 +767,7 @@ A store advertises each of these by implementing the interface; the engine probe
 | `ResourcePermitStore` | Resource permits and their waiting line | `tryAcquirePermit()`, `releasePermit()`, `wakeWaiters()` |
 | `EventOutboxStore` | Durable terminal delivery | `findEventsCreatedBefore()`, `deleteEvents()` (at most 500 IDs); insert `JobCompletionPlan.outboxEvents()` atomically only when completion wins |
 | `TransactionalCompletionStore` | Completion and checkpoint units in an existing SQL transaction | `terminalOutcome()`, `requireJoinedTransaction()`, `writeClaimState()`, and current planning reads (SQL stores only) |
-| `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()` |
+| `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()`, `releaseLeaseFromInactiveNode()` |
 | `ArchiveStore` | Job archiving | `archiveJob()`, `findArchivedJobs()` |
 | `JobQueryStore` | Read-only admin/query projections and tag lookups | `searchJobs()`, `countJobs()`, `findJobIdsByTag()` |
 | `JobAnalyticsStore` | Aggregate counts, rates, and percentiles | `countJobsByStatus()`, `getQueueWaitTimePercentile()` |
@@ -1045,6 +1045,11 @@ does not issue fencing tokens. Every implementation and caller must preserve the
 - `unlock()` must verify ownership and must be a no-op for a stale or different owner.
 - `renewLock()` must verify ownership atomically with the expiry update. A `false` result means the
   caller has lost the lease and must stop the protected work.
+- `releaseLeaseFromInactiveNode(name, storedOwner, cutoff)` is optional. The default returns
+  `Optional.empty()`. Supporting stores compare the exact stored lease name and owner ID. Check
+  that the owner's heartbeat is strictly before the cutoff and remove the exact lease in the
+  same write transaction. Return `Optional.of(true)` only when the lease was removed and
+  `Optional.of(false)` when the guard fails, including when the heartbeat is missing.
 - A previous holder can still commit after its lease expires and another node acquires it. Callers
   must therefore make protected writes idempotent under overlap with a later holder.
 - Implementations should derive expiry from the store's server-side clock, not a client clock that
