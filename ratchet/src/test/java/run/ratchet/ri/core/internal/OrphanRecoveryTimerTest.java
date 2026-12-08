@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
@@ -421,6 +422,43 @@ class OrphanRecoveryTimerTest {
     verify(jobBulkStore)
         .resetOrphanJobsBefore(FIXED_NOW.minusSeconds(60), 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     verify(locks).unlock("orphanRecovery", "node-1");
+  }
+
+  @Test
+  void skipsLegacyReleaseAfterGuardedMissOrForAnAlias() {
+    SingletonLeaseService leases = mock(SingletonLeaseService.class);
+    when(leases.tryAcquire("orphanRecovery", Duration.ofSeconds(120))).thenReturn(Optional.empty());
+    Instant cutoff = FIXED_NOW.minusSeconds(60);
+    NodeEntity guardedMiss = new NodeEntity();
+    guardedMiss.setId("dead");
+    NodeEntity unsupportedAlias = new NodeEntity();
+    unsupportedAlias.setId("alias ");
+    when(nodeStore.findInactiveNodesSince(cutoff))
+        .thenReturn(List.of(guardedMiss, unsupportedAlias));
+    when(leases.releaseHeldByInactiveNode("orphanRecovery", "dead", cutoff))
+        .thenReturn(Optional.of(false));
+    OrphanRecoveryTimer configured =
+        new OrphanRecoveryTimer(
+            jobBulkStore,
+            jobCrudStore,
+            nodeStore,
+            resourcePermitService,
+            leases,
+            lifecycleFacade,
+            callbackInvoker,
+            errorSanitizer,
+            3,
+            60,
+            120,
+            FIXED_CLOCK);
+
+    configured.recoverNow();
+
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "dead", cutoff);
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "alias ", cutoff);
+    verify(leases, never()).releaseHeldBy(anyString(), anyString());
+    verify(nodeStore, never()).findNodeById(anyString());
+    verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
   }
 
   @Test

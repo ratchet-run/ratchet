@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
@@ -293,16 +294,29 @@ public class OrphanRecoveryTimer {
     List<String> releasedNodeIds = new ArrayList<>();
     for (NodeEntity staleNode : nodeStore.findInactiveNodesSince(cutoff)) {
       String nodeId = staleNode.getId();
-      // Re-read to avoid releasing a restarted node's lease or a row another scan removed.
-      Optional<NodeEntity> current = nodeStore.findNodeById(nodeId);
-      if (current.isPresent()
-          && current.get().getLastHeartbeat() != null
-          && current.get().getLastHeartbeat().isBefore(cutoff)
-          && singletonLeaseService.releaseHeldBy(LEASE_NAME, nodeId)) {
+      if (singletonLeaseService
+          .releaseHeldByInactiveNode(LEASE_NAME, nodeId, cutoff)
+          .orElseGet(() -> releaseLegacyLeaseIfStillInactive(nodeId, cutoff))) {
         releasedNodeIds.add(nodeId);
       }
     }
     return releasedNodeIds;
+  }
+
+  private boolean releaseLegacyLeaseIfStillInactive(String nodeId, Instant cutoff) {
+    if (nodeId == null
+        || nodeId.isBlank()
+        || !nodeId.equals(KeyRule.NODE_ID.normalizeForLookup(nodeId))) {
+      return false;
+    }
+    // Custom stores without the guarded capability can still use the existing canonical-ID path.
+    return nodeStore
+            .findNodeById(nodeId)
+            .filter(node -> nodeId.equals(node.getId()))
+            .map(NodeEntity::getLastHeartbeat)
+            .filter(heartbeat -> heartbeat.isBefore(cutoff))
+            .isPresent()
+        && singletonLeaseService.releaseHeldBy(LEASE_NAME, nodeId);
   }
 
   private void recoverOrphansWithLease() {

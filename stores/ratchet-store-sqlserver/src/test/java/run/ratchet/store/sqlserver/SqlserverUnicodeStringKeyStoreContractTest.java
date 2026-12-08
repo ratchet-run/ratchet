@@ -27,6 +27,34 @@ class SqlserverUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKe
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Test
+  void historicalNodeCleanupUsesTheStoredIdentity() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalNodeCleanup(connection);
+    }
+  }
+
+  @Test
+  void historicalLeaseRenewalAndReleaseUseTheStoredOwner() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalLeaseOwner(connection);
+    }
+  }
+
+  @Test
+  void historicalLeaseCleanupUsesTheStoredName() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalLeaseName(connection);
+    }
+  }
+
+  @Test
+  void historicalPermitAndHoldCleanupKeepsTheExactOwner() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalReferencesStayWithTheirOwner(connection);
+    }
+  }
+
+  @Test
   void checksLegacyKeysBeforeStartup() {
     fixture.runInTransaction(
         () ->

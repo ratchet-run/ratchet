@@ -19,7 +19,6 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -154,20 +153,16 @@ public final class SqlResourcePermitOperations {
   }
 
   private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
-    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
     String sql =
         permitDeletePrefix()
             + """
-            WHERE p.node_id IN (%s) AND NOT EXISTS (
+            WHERE %s AND NOT EXISTS (
               SELECT 1 FROM scheduler_job_queue q
               WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
             """
-                .formatted(placeholders);
+                .formatted(codec.exactTextKeys("p.node_id", staleNodeIds.size()));
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (String nodeId : staleNodeIds) {
-      query.setParameter(parameter++, nodeId);
-    }
+    codec.bindExactTextKeys(query, 1, staleNodeIds);
     return query.executeUpdate();
   }
 

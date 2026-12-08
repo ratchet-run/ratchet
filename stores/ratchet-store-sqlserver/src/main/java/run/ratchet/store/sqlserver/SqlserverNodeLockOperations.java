@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Objects;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlNodeLockOperations;
 
 final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect {
@@ -38,7 +39,8 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
   }
 
   static SqlNodeLockOperations create(SqlserverStoreContext ctx) {
-    return new SqlNodeLockOperations(ctx, new SqlserverNodeLockOperations(ctx));
+    return new SqlNodeLockOperations(
+        ctx, SqlDialectCodec.SQLSERVER, new SqlserverNodeLockOperations(ctx));
   }
 
   @Override
@@ -59,8 +61,10 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
           USING (VALUES (?, ?, ?))
             AS src(lock_name, owner_node, ttl_micros)
             ON tgt.lock_name = src.lock_name
-          WHEN MATCHED AND (tgt.expires_at < SYSUTCDATETIME()
-                            OR tgt.owner_node = src.owner_node) THEN UPDATE SET
+          WHEN MATCHED AND DATALENGTH(tgt.lock_name) = DATALENGTH(src.lock_name)
+            AND (tgt.expires_at < SYSUTCDATETIME() OR (
+              tgt.owner_node = src.owner_node
+              AND DATALENGTH(tgt.owner_node) = DATALENGTH(src.owner_node))) THEN UPDATE SET
             owner_node = src.owner_node,
             locked_at = SYSUTCDATETIME(),
             expires_at = DATEADD(MICROSECOND, src.ttl_micros % 1000000,
@@ -96,18 +100,20 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
       String sql =
           """
           UPDATE scheduler_lock
-          SET expires_at = DATEADD(MICROSECOND, ? % 1000000,
+          SET expires_at = DATEADD(MICROSECOND, ? %% 1000000,
                                    DATEADD(SECOND, ? / 1000000, SYSUTCDATETIME()))
-          WHERE lock_name = ? AND owner_node = ?
-          """;
-      int updated =
+          WHERE %s AND %s
+          """
+              .formatted(
+                  SqlDialectCodec.SQLSERVER.exactTextKey("lock_name"),
+                  SqlDialectCodec.SQLSERVER.exactTextKey("owner_node"));
+      var update =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, extensionMicros)
-              .setParameter(2, extensionMicros)
-              .setParameter(3, name)
-              .setParameter(4, nodeId)
-              .executeUpdate();
-      return updated > 0;
+              .setParameter(2, extensionMicros);
+      var codec = SqlDialectCodec.SQLSERVER;
+      codec.bindExactTextKey(update, codec.bindExactTextKey(update, 3, name), nodeId);
+      return update.executeUpdate() > 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("renew lock", e);
     }
@@ -166,16 +172,16 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
     try {
       var bound = new ExclusiveMicrosecondCutoff(cutoff);
       String sql =
-          "SELECT 1 FROM scheduler_node"
+          "SELECT node_id FROM scheduler_node"
               + " WITH (REPEATABLEREAD, ROWLOCK, FORCESEEK(pk_scheduler_node(node_id)))"
               + " WHERE node_id = ? AND heartbeat_ts "
               + bound.operator()
               + " ?";
-      return !NativeQueries.create(ctx.em(), sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, bound.timestamp())
           .getResultList()
-          .isEmpty();
+          .contains(nodeId);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("lock inactive node", e);
     }

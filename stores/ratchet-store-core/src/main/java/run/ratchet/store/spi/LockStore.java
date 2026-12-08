@@ -16,6 +16,8 @@
 package run.ratchet.store.spi;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
 import run.ratchet.api.Incubating;
 
 /**
@@ -103,6 +105,21 @@ public interface LockStore {
    * @param nodeId identifier of the releasing node; MUST be non-null
    */
   void unlock(String name, String nodeId);
+
+  /**
+   * Releases one lease if the exact stored owner still has a heartbeat before the cutoff.
+   * Supporting stores check the heartbeat and remove the exact lease in the same write transaction.
+   * A missing heartbeat is not evidence for this operation.
+   *
+   * @param name exact stored lease name
+   * @param storedOwner exact node ID read from storage
+   * @param cutoff exclusive heartbeat cutoff
+   * @return empty if unsupported, otherwise whether the lease was removed
+   */
+  default Optional<Boolean> releaseLeaseFromInactiveNode(
+      String name, String storedOwner, Instant cutoff) {
+    return Optional.empty();
+  }
 
   /**
    * Extends the named lease's expiry by the given duration, if and only if it is currently held by

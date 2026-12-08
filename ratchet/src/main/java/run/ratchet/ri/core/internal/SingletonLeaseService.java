@@ -19,6 +19,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import org.jboss.logging.Logger;
@@ -107,6 +108,33 @@ public class SingletonLeaseService {
     } catch (RuntimeException e) {
       log.warnf(e, "Failed to release singleton lease %s held by node %s", normalizedName, nodeId);
       return false;
+    }
+  }
+
+  /** An empty result means this lock store cannot perform the guarded release. */
+  Optional<Boolean> releaseHeldByInactiveNode(
+      String leaseName, String storedOwner, Instant cutoff) {
+    if (storedOwner == null || storedOwner.isBlank()) {
+      return Optional.of(false);
+    }
+    if (lockStore == null) {
+      return Optional.empty();
+    }
+    try {
+      if (KeyRule.NODE_ID
+          .normalizeForLookup(storedOwner)
+          .equals(KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
+        return Optional.of(false);
+      }
+      return Objects.requireNonNull(
+          lockStore.releaseLeaseFromInactiveNode(leaseName, storedOwner, cutoff));
+    } catch (RuntimeException e) {
+      log.warnf(
+          e,
+          "Failed to release singleton lease %s held by inactive node %s",
+          leaseName,
+          storedOwner);
+      return Optional.of(false);
     }
   }
 

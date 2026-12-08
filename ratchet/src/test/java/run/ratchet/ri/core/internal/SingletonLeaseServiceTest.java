@@ -20,12 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,6 +50,35 @@ class SingletonLeaseServiceTest {
   @BeforeEach
   void setUp() {
     service = new SingletonLeaseService(lockStore, nodeIdentityProvider);
+  }
+
+  @Test
+  void distinguishesAnUnavailableGuardFromAnExactMiss() {
+    var guardedStore = mock(LockStore.class);
+    var guarded = new SingletonLeaseService(guardedStore, nodeIdentityProvider);
+    var cutoff = Instant.EPOCH;
+    when(nodeIdentityProvider.getNodeId()).thenReturn("local");
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "other", cutoff))
+        .thenReturn(Optional.of(false));
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "other ", cutoff))
+        .thenReturn(Optional.of(true));
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "invalid-result", cutoff))
+        .thenReturn(null);
+
+    assertEquals(
+        Optional.empty(), service.releaseHeldByInactiveNode("orphanRecovery", "other", cutoff));
+    assertEquals(
+        Optional.of(false), guarded.releaseHeldByInactiveNode("orphanRecovery", "other", cutoff));
+    assertEquals(
+        Optional.of(true), guarded.releaseHeldByInactiveNode("orphanRecovery", "other ", cutoff));
+    assertEquals(
+        Optional.of(false), guarded.releaseHeldByInactiveNode("orphanRecovery", "local ", cutoff));
+    assertEquals(
+        Optional.of(false), guarded.releaseHeldByInactiveNode("orphanRecovery", null, cutoff));
+    assertEquals(
+        Optional.of(false),
+        guarded.releaseHeldByInactiveNode("orphanRecovery", "invalid-result", cutoff));
+    verify(guardedStore).releaseLeaseFromInactiveNode("orphanRecovery", "other ", cutoff);
   }
 
   @Test

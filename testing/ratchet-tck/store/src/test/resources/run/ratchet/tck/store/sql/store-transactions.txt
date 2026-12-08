@@ -165,6 +165,7 @@ releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED
+releaseLeaseFromInactiveNode(String,String,Instant) REQUIRES_NEW
 renewLock(String,Duration,String) REQUIRES_NEW
 requireJoinedTransaction() MANDATORY
 resetFailedToPending(JobFilter,int) REQUIRED

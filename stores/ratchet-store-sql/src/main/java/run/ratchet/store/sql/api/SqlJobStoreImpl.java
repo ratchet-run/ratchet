@@ -723,6 +723,18 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public Optional<Boolean> releaseLeaseFromInactiveNode(
+      String name, String storedOwner, Instant cutoff) {
+    return operations
+        .nodeLocks()
+        .releaseLeaseFromInactiveNode(
+            StringKeyNormalizer.requiredStoredKey(name, "lock name"),
+            StringKeyNormalizer.requiredStoredKey(storedOwner, "node id"),
+            Objects.requireNonNull(cutoff, "cutoff"));
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean renewLock(String name, Duration extension, String nodeId) {
     nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
     name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
@@ -769,7 +781,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
-    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    nodeIds =
+        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
     return operations.nodeLocks().deleteInactiveNodesByIds(nodeIds, cutoff);
   }
 
@@ -1321,7 +1334,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   private List<String> lockInactiveNodes(List<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
     return nodeIds.stream()
-        .map(id -> StringKeyNormalizer.required(id, "node id"))
+        .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
         .distinct()
         .sorted()
         .filter(id -> operations.nodeLocks().lockInactiveNode(id, cutoff))
