@@ -116,7 +116,7 @@ public final class PostgresqlSqlDialectProvider implements SqlDialectProvider {
         new SqlJobLifecycleOperations(
             new PostgresqlJobStatusTransitions(ctx),
             new PostgresqlJobTerminalOperations(ctx, reservations, batches),
-            new PostgresqlJobRecurringAndResetOperations(ctx),
+            PostgresqlCancelJobsByTag.create(ctx),
             query);
     var nodeLocks = PostgresqlNodeLockOperations.create(ctx);
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);

@@ -31,14 +31,6 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
     boolean tryPickUpJob(UUID id, String nodeId);
   }
 
-  public interface RecurringAndReset {
-    boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq);
-
-    int resetRunningJobs(String nodeId);
-
-    int cancelJobsByTag(String tag);
-  }
-
   public interface Terminal extends JobRetryStore, SqlOperations.TerminalOutcomes {
     void updateJobStatus(UUID id, JobStatus status, String errorMessage);
 
@@ -49,17 +41,17 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
 
   private final StatusTransitions transitions;
   private final Terminal terminals;
-  private final RecurringAndReset recurring;
+  private final SqlJobResetAndTagCancellation resetAndCancel;
   private final SqlOperations.Queries query;
 
   public SqlJobLifecycleOperations(
       StatusTransitions transitions,
       Terminal terminals,
-      RecurringAndReset recurring,
+      SqlJobResetAndTagCancellation resetAndCancel,
       SqlOperations.Queries query) {
     this.transitions = transitions;
     this.terminals = terminals;
-    this.recurring = recurring;
+    this.resetAndCancel = resetAndCancel;
     this.query = query;
   }
 
@@ -163,17 +155,17 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
 
   @Override
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    return recurring.resetRunningJob(id, nodeId, expectedClaimSeq);
+    return resetAndCancel.resetRunningJob(id, nodeId, expectedClaimSeq);
   }
 
   @Override
   public int resetRunningJobs(String nodeId) {
-    return recurring.resetRunningJobs(nodeId);
+    return resetAndCancel.resetRunningJobs(nodeId);
   }
 
   @Override
   public int cancelJobsByTag(String tag) {
-    return recurring.cancelJobsByTag(tag);
+    return resetAndCancel.cancelJobsByTag(tag);
   }
 
   @Override

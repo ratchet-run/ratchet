@@ -22,14 +22,9 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
-import run.ratchet.store.sql.SqlRunningJobReset;
+import run.ratchet.store.sql.SqlJobResetAndTagCancellation;
 
-// Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
-// pause / resume / cancel / orphan-cleanup live on PostgresqlRecurringJobOperations against
-// scheduler_recurring_job.
-final class PostgresqlJobRecurringAndResetOperations
-    implements SqlJobLifecycleOperations.RecurringAndReset {
+final class PostgresqlCancelJobsByTag {
 
   private static final String RESET_ONE_SQL =
       """
@@ -58,35 +53,24 @@ final class PostgresqlJobRecurringAndResetOperations
       )
       """;
 
-  private final SqlRunningJobReset reset;
   private final PostgresqlStoreContext ctx;
 
-  PostgresqlJobRecurringAndResetOperations(PostgresqlStoreContext ctx) {
+  static SqlJobResetAndTagCancellation create(PostgresqlStoreContext ctx) {
+    var strategy = new PostgresqlCancelJobsByTag(ctx);
+    return new SqlJobResetAndTagCancellation(
+        ctx,
+        SqlDialectCodec.POSTGRESQL,
+        RESET_ONE_SQL,
+        RESET_ALL_SQL,
+        CLOSE_EXECUTIONS_SQL,
+        strategy::cancel);
+  }
+
+  private PostgresqlCancelJobsByTag(PostgresqlStoreContext ctx) {
     this.ctx = ctx;
-    reset =
-        new SqlRunningJobReset(
-            ctx, SqlDialectCodec.POSTGRESQL, RESET_ONE_SQL, RESET_ALL_SQL, CLOSE_EXECUTIONS_SQL);
   }
 
-  @Override
-  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    return reset.resetRunningJob(id, nodeId, expectedClaimSeq);
-  }
-
-  @Override
-  public int resetRunningJobs(String nodeId) {
-    return reset.resetRunningJobs(nodeId);
-  }
-
-  @Override
-  public int cancelJobsByTag(String tag) {
-    return ctx.timedStoreOperation(
-        "cancel_jobs_by_tag",
-        () -> doCancelJobsByTag(tag),
-        cancelled -> cancelled > 0 ? "updated" : "miss");
-  }
-
-  private int doCancelJobsByTag(String tag) {
+  private int cancel(String tag) {
     // Lock the candidate hot rows first, inside the method transaction, before touching the cold
     // row. PostgreSQL's UPDATE ... FROM does NOT lock the FROM-referenced rows, so a cold UPDATE
     // alone leaves the queue row free for a concurrent poller to claim into RUNNING between the

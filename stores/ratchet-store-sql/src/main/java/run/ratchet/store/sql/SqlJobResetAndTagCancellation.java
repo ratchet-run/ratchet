@@ -18,28 +18,32 @@ package run.ratchet.store.sql;
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
 
 import java.util.UUID;
+import java.util.function.ToIntFunction;
 import run.ratchet.store.context.AbstractSqlStoreContext;
 import run.ratchet.store.internal.NativeQueries;
 
-/** Releases running jobs using the existing dialect statements. */
-public final class SqlRunningJobReset {
+/** Resets running jobs and invokes the installed dialect's tag cancellation strategy. */
+public final class SqlJobResetAndTagCancellation {
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
   private final String resetOneSql;
   private final String resetAllSql;
   private final String closeExecutionsSql;
+  private final ToIntFunction<String> cancelByTag;
 
-  public SqlRunningJobReset(
+  public SqlJobResetAndTagCancellation(
       AbstractSqlStoreContext ctx,
       SqlDialectCodec codec,
       String resetOneSql,
       String resetAllSql,
-      String closeExecutionsSql) {
+      String closeExecutionsSql,
+      ToIntFunction<String> cancelByTag) {
     this.ctx = ctx;
     this.codec = codec;
     this.resetOneSql = resetOneSql;
     this.resetAllSql = resetAllSql;
     this.closeExecutionsSql = closeExecutionsSql;
+    this.cancelByTag = cancelByTag;
   }
 
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
@@ -68,5 +72,12 @@ public final class SqlRunningJobReset {
               .executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");
+  }
+
+  public int cancelJobsByTag(String tag) {
+    return ctx.timedStoreOperation(
+        "cancel_jobs_by_tag",
+        () -> cancelByTag.applyAsInt(tag),
+        cancelled -> cancelled > 0 ? "updated" : "miss");
   }
 }

@@ -157,7 +157,7 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
         new SqlJobLifecycleOperations(
             new SqlserverJobStatusTransitions(ctx),
             new SqlserverJobTerminalOperations(ctx, reservations, batches),
-            new SqlserverJobRecurringAndResetOperations(ctx, reservations),
+            SqlserverCancelJobsByTag.create(ctx, reservations),
             query);
     var nodeLocks = SqlserverNodeLockOperations.create(ctx);
     var archives = new SqlserverArchiveOperations(ctx, reads, deletes);

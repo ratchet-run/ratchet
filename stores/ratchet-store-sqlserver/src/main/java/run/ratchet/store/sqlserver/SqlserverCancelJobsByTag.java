@@ -24,15 +24,10 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
-import run.ratchet.store.sql.SqlRunningJobReset;
+import run.ratchet.store.sql.SqlJobResetAndTagCancellation;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 
-// Reset + cancel-by-tag operations against the executable scheduler_job table. Recurring-master
-// pause / resume / cancel / orphan-cleanup live on SqlserverRecurringJobOperations against
-// scheduler_recurring_job.
-final class SqlserverJobRecurringAndResetOperations
-    implements SqlJobLifecycleOperations.RecurringAndReset {
+final class SqlserverCancelJobsByTag {
 
   private static final String RESET_ONE_SQL =
       """
@@ -61,39 +56,29 @@ final class SqlserverJobRecurringAndResetOperations
       )
       """;
 
-  private final SqlRunningJobReset reset;
   private final SqlserverStoreContext ctx;
 
   private final SqlserverBusinessKeyReservations reservations;
 
-  SqlserverJobRecurringAndResetOperations(
+  static SqlJobResetAndTagCancellation create(
+      SqlserverStoreContext ctx, SqlserverBusinessKeyReservations reservations) {
+    var strategy = new SqlserverCancelJobsByTag(ctx, reservations);
+    return new SqlJobResetAndTagCancellation(
+        ctx,
+        SqlDialectCodec.SQLSERVER,
+        RESET_ONE_SQL,
+        RESET_ALL_SQL,
+        CLOSE_EXECUTIONS_SQL,
+        strategy::cancel);
+  }
+
+  private SqlserverCancelJobsByTag(
       SqlserverStoreContext ctx, SqlserverBusinessKeyReservations reservations) {
     this.ctx = ctx;
-    reset =
-        new SqlRunningJobReset(
-            ctx, SqlDialectCodec.SQLSERVER, RESET_ONE_SQL, RESET_ALL_SQL, CLOSE_EXECUTIONS_SQL);
     this.reservations = reservations;
   }
 
-  @Override
-  public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    return reset.resetRunningJob(id, nodeId, expectedClaimSeq);
-  }
-
-  @Override
-  public int resetRunningJobs(String nodeId) {
-    return reset.resetRunningJobs(nodeId);
-  }
-
-  @Override
-  public int cancelJobsByTag(String tag) {
-    return ctx.timedStoreOperation(
-        "cancel_jobs_by_tag",
-        () -> doCancelJobsByTag(tag),
-        cancelled -> cancelled > 0 ? "updated" : "miss");
-  }
-
-  private int doCancelJobsByTag(String tag) {
+  private int cancel(String tag) {
     // UPDATE ... FROM does not lock the queue row. Lock queue rows before the cold update so a
     // poller cannot claim one between the cold update and hot delete and strand it RUNNING. The
     // claim path's READPAST skips these locked rows. Read candidates without locks, then lock them
