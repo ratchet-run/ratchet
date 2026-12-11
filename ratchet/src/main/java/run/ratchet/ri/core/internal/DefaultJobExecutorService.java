@@ -431,7 +431,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
     Instant executionStartTime = timing.clock().instant();
     JobExecutionType jobType = job.getJobType();
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
-    Runnable release = permitRelease(jobType, poolName, handlesRef);
+    ThreadPoolManager pool = poolRegistry.pool(poolName);
+    Runnable release = permitRelease(jobType, pool, handlesRef);
     try {
       Attempt attempt =
           timeoutHandler.newAttempt(
@@ -451,8 +452,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
                 task.init(job);
                 bindAttempt(task, attempt);
               });
-      return execute(
-          job.getId(), attempt, executionStartTime, callable, handlesRef, poolName, release);
+      return execute(job.getId(), attempt, executionStartTime, callable, handlesRef, pool, release);
     } catch (RuntimeException | Error failure) {
       release.run();
       throw failure;
@@ -464,7 +464,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
     Instant executionStartTime = timing.clock().instant();
     JobExecutionType jobType = claim.jobType();
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
-    Runnable release = permitRelease(jobType, poolName, handlesRef);
+    ThreadPoolManager pool = poolRegistry.pool(poolName);
+    Runnable release = permitRelease(jobType, pool, handlesRef);
     try {
       Attempt attempt =
           timeoutHandler.newAttempt(
@@ -483,8 +484,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
                 task.initFromClaim(claim);
                 bindAttempt(task, attempt);
               });
-      return execute(
-          claim.id(), attempt, executionStartTime, callable, handlesRef, poolName, release);
+      return execute(claim.id(), attempt, executionStartTime, callable, handlesRef, pool, release);
     } catch (RuntimeException | Error failure) {
       release.run();
       throw failure;
@@ -503,17 +503,20 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   private Runnable permitRelease(
       JobExecutionType type,
-      String poolName,
+      ThreadPoolManager pool,
       AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef) {
     AtomicBoolean released = new AtomicBoolean();
     return () -> {
       if (released.compareAndSet(false, true)) {
         try {
-          poolRegistry.pool(poolName).releasePermit(type);
+          pool.releasePermit(type);
         } finally {
           cancelTimeoutHandles(handlesRef);
           if (pollerScheduler != null) {
-            pollerScheduler.wakeup();
+            // Admit the wakeup before touching CDI, but never hold a shutdown lock during it.
+            try (var permit = finalizationAdmission.enter()) {
+              if (permit != null) pollerScheduler.wakeup();
+            }
           }
         }
       }
@@ -526,7 +529,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       Instant executionStartTime,
       Callable<Void> callable,
       AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef,
-      String poolName,
+      ThreadPoolManager pool,
       Runnable release) {
     TrackingFutureTask task;
     try {
@@ -540,7 +543,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
       JobTimeoutHandler.TimeoutHandles handles =
           scheduleWatchdog(jobId, attempt, task, executionStartTime);
       handlesRef.set(handles);
-      submitToExecutor(task, poolName);
+      submitToExecutor(task, pool);
       if (task.isDone()) {
         cancelTimeoutHandles(handlesRef);
       }
@@ -596,8 +599,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
   /** Closes admission without waiting for already admitted work. */
   public void closeFinalizationAdmission() {
     synchronized (submissionLock) {
-      acceptingExecutions.set(false);
       int inFlight = finalizationAdmission.close();
+      acceptingExecutions.set(false);
       if (inFlight > 0) {
         log.debugf(
             "Shutdown closed finalization admission with %s operation(s) in flight", inFlight);
@@ -722,12 +725,12 @@ public class DefaultJobExecutorService implements JobExecutorService {
     }
   }
 
-  private void submitToExecutor(TrackingFutureTask task, String poolName) {
+  private void submitToExecutor(TrackingFutureTask task, ThreadPoolManager pool) {
     if (task.isCancelled()) {
       throw new RejectedExecutionException("Job execution was canceled before submission");
     }
     try {
-      ExecutorService executor = poolRegistry.pool(poolName).getExecutor();
+      ExecutorService executor = pool.getExecutor();
       executor.execute(task);
       if (task.isCancelled()) {
         throw new RejectedExecutionException("Job execution was canceled during submission");

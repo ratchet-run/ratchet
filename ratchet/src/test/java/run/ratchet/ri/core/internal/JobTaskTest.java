@@ -43,6 +43,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import java.io.Serializable;
 import java.lang.reflect.Field;
@@ -4565,7 +4566,7 @@ class JobTaskTest {
   private Runnable checkpointCommit;
 
   @Mock private AfterCommitRegistrar checkpointRegistrar;
-  @Mock private JobStateFlusher jobStateFlusher;
+  private final JobStateFlusher jobStateFlusher = mockStateFlusher();
   @Mock private JobStore jobStore;
   @Mock private ResourcePermitService resourcePermitService;
   @Mock private PostExecutionHandler lifecycleFacade;
@@ -6080,8 +6081,7 @@ class JobTaskTest {
   }
 
   private JobTask callbackTask(JobPayloadInvoker invoker) {
-    return callbackTask(
-        invoker, null, mock(AfterCommitRegistrar.class), mock(JobStateFlusher.class));
+    return callbackTask(invoker, null, mock(AfterCommitRegistrar.class), mockStateFlusher());
   }
 
   private JobTask callbackTask(

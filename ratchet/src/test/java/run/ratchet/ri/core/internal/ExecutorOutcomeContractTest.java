@@ -38,6 +38,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import jakarta.json.Json;
 import java.io.StringReader;
@@ -255,7 +256,7 @@ public class ExecutorOutcomeContractTest {
             null,
             serializer,
             afterCommit,
-            mock(JobStateFlusher.class),
+            mockStateFlusher(),
             options);
   }
 

@@ -28,6 +28,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +47,7 @@ class JobProgressWriterTest {
   private final Instant now = Instant.parse("2026-11-06T12:00:00Z");
   private final Attempt attempt = new Attempt(id, now.plusSeconds(30), 30, now, 0, 7L, "node");
   private final JobStateStore store = mock(JobStateStore.class);
-  private final JobStateFlusher flusher = mock(JobStateFlusher.class);
+  private final JobStateFlusher flusher = mockStateFlusher();
   private final JsonbTestPayloadSerializer serializer = new JsonbTestPayloadSerializer();
   private final JobProgressWriter writer =
       new JobProgressWriter(

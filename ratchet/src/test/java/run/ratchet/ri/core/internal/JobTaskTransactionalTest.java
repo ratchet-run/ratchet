@@ -43,6 +43,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import jakarta.transaction.Transactional;
 import java.sql.SQLTransientException;
@@ -126,7 +127,7 @@ class JobTaskTransactionalTest {
   private final ResilienceStrategy resilience = mock(ResilienceStrategy.class);
   private final ResultPersistenceStrategy results = mock(ResultPersistenceStrategy.class);
   private final RetryPolicy retries = mock(RetryPolicy.class);
-  private final JobStateFlusher flusher = mock(JobStateFlusher.class);
+  private final JobStateFlusher flusher = mockStateFlusher();
   private final TransactionalCompletion completion = new TransactionalCompletion(List.of());
   private final AtomicReference<CircuitBreakerExceptionFilter> callFilter = new AtomicReference<>();
   private final AtomicReference<Throwable> supplierFailure = new AtomicReference<>();
