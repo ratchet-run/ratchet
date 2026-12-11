@@ -1,18 +1,30 @@
 name: Snapshot
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   snapshot-deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 \
+            --jq '.workflow_runs[0].conclusion // "pending or missing"')
+          if [ "$conclusion" != success ]; then
+            echo "::error::CI must pass on main before publishing $GITHUB_SHA (found: $conclusion)."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
@@ -36,8 +48,7 @@ jobs:
       - uses: ./.github/actions/compatibility-baseline
 
       - name: Publish snapshot to GitHub Packages
-        # Each main push starts this deployment and the full CI matrix independently.
-        # Maven skips tests for the GitHub Packages snapshot.
+        # CI has already tested the commit, so Maven skips tests during deployment.
         run: mvn -B -ntp -Dstyle.color=always deploy -P github,sign,quarkus4-distribution -DskipTests -Dspotbugs.skip=true
         env:
           GITHUB_ACTOR: ${{ github.actor }}

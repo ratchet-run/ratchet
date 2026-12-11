@@ -220,7 +220,7 @@ Use the Mongo starter with Boot's usual Mongo configuration:
 
 ### Keep the MongoDB driver modules aligned
 
-The current MongoDB compatibility baseline requires driver **5.11.1**. Boot 4.1.1
+The current MongoDB compatibility baseline requires driver **5.16.0**. Boot 4.1.1
 selects 5.8.1 and Boot 3.5.16 selects 5.5.2 by default, so applications using either
 Boot BOM or parent must import the official MongoDB driver BOM in their
 `dependencyManagement`. It manages `bson`, `bson-record-codec`, `mongodb-driver-core`,
@@ -235,7 +235,7 @@ Applications that use the Spring Boot parent can add this import:
     <dependency>
       <groupId>org.mongodb</groupId>
       <artifactId>mongodb-driver-bom</artifactId>
-      <version>5.11.1</version>
+      <version>5.16.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -495,7 +495,7 @@ assertions remain in the JVM process.
 | Boot 3.5.16 and 4.1.1 | GraalVM 25 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | Native executable CI matrix |
 | EclipseLink 5.0.1 / JPA 3.2, both Boot versions | 17 and 21 | PostgreSQL | JVM; Hibernate excluded |
 
-MongoDB entries in this matrix select driver **5.11.1**, using the required
+MongoDB entries in this matrix select driver **5.16.0**, using the required
 [MongoDB BOM configuration](#keep-the-mongodb-driver-modules-aligned) above; they do not qualify
 the older drivers selected by the Boot BOMs.
 
