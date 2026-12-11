@@ -1042,6 +1042,9 @@ does not issue fencing tokens. Every implementation and caller must preserve the
 
 - Acquisition for one lease name is atomic. While a lease is live, at most one racing caller may
   observe success. An expired lease must be reclaimable without cooperation from the old holder.
+- The engine normalizes names for new leases. If a custom store previously retained outer Unicode
+  whitespace on lease names, let those leases expire before mixing old and new runtimes. Bundled
+  stores already remove that whitespace. Inactive-node cleanup uses the exact stored identity.
 - `unlock()` must verify ownership and must be a no-op for a stale or different owner.
 - `renewLock()` must verify ownership atomically with the expiry update. A `false` result means the
   caller has lost the lease and must stop the protected work.

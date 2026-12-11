@@ -62,6 +62,7 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
   }
 
   private static String lockName(String actionName) {
+    // Preserve action characters such as leading U+3000 after the startup prefix.
     String normalized = Objects.requireNonNull(actionName, "actionName must not be null").trim();
     if (normalized.isEmpty()) {
       throw new IllegalArgumentException("actionName must not be blank");
@@ -80,8 +81,7 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
   @Override
   public boolean tryAcquire(String actionName, Duration leaseTtl) {
     KeyCharacters.rejectControls(actionName, "Action name");
-    String lockName = lockName(actionName);
-    KeyCharacters.requireWidth(lockName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
+    String lockName = KeyRule.LOCK_NAME.normalize(lockName(actionName));
     Duration ttl = positiveLeaseTtl(leaseTtl);
     if (lockStore == null) {
       // No distributed lock: this node proceeds with the one-time action (single-node semantics).
@@ -99,7 +99,7 @@ public class StoreBackedStartupCoordinator implements StartupCoordinator {
       return;
     }
     lockStore.unlock(
-        lockName(actionName),
+        KeyRule.LOCK_NAME.normalizeForLookup(lockName(actionName)),
         KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()));
   }
 }

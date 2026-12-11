@@ -87,17 +87,22 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
-  void leaseNameRetainsUnicodePaddingWhileItsOwnerIsStripped() {
+  void leaseUsesTheSameCanonicalNameForAcquisitionRenewalAndRelease() {
     var ttl = Duration.ofMinutes(5);
-    String name = "\u3000Lease-A\u3000";
+    String name = "Lease-A";
     when(nodeIdentityProvider.getNodeId()).thenReturn("\u3000Node-A\u3000");
     when(lockStore.tryLock(name, ttl, "Node-A")).thenReturn(true);
+    when(lockStore.renewLock(name, ttl, "Node-A")).thenReturn(true);
 
-    var lease = service.tryAcquire(" " + name + " ", ttl).orElseThrow();
+    try (var lease = service.tryAcquire(" \u3000" + name + "\u3000 ", ttl).orElseThrow()) {
+      assertEquals(name, lease.name());
+      assertEquals("Node-A", lease.ownerNode());
+      assertTrue(lease.renew(ttl));
+    }
 
-    assertEquals(name, lease.name());
-    assertEquals("Node-A", lease.ownerNode());
     verify(lockStore).tryLock(name, ttl, "Node-A");
+    verify(lockStore).renewLock(name, ttl, "Node-A");
+    verify(lockStore).unlock(name, "Node-A");
   }
 
   @Test
@@ -109,8 +114,8 @@ class SingletonLeaseServiceTest {
     verifyNoInteractions(lockStore, nodeIdentityProvider);
     when(nodeIdentityProvider.getNodeId()).thenReturn("node");
     String padded = "\u3000" + maximum + "\u3000";
-    when(lockStore.tryLock(padded, ttl, "node")).thenReturn(true);
-    assertEquals(padded, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
+    when(lockStore.tryLock(maximum, ttl, "node")).thenReturn(true);
+    assertEquals(maximum, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
     when(lockStore.releaseLeaseFromInactiveNode(longName, "old-owner", Instant.EPOCH))
         .thenReturn(Optional.of(true));
     assertTrue(service.releaseHeldByInactiveNode(longName, "old-owner", Instant.EPOCH));
@@ -220,8 +225,10 @@ class SingletonLeaseServiceTest {
 
   @Test
   void tryAcquire_rejectsBlankLeaseName() {
-    assertThrows(
-        IllegalArgumentException.class, () -> service.tryAcquire("  ", Duration.ofMinutes(5)));
+    var ttl = Duration.ofMinutes(5);
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire("  ", ttl));
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire("\u3000 \u3000", ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
   }
 
   @Test

@@ -25,7 +25,6 @@ import java.util.Optional;
 import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.spi.LockStore;
@@ -69,14 +68,6 @@ public class SingletonLeaseService {
     return lockStore != null;
   }
 
-  static String requireLeaseName(String leaseName) {
-    String normalized = Objects.requireNonNull(leaseName, "leaseName must not be null").trim();
-    if (normalized.isEmpty()) {
-      throw new IllegalArgumentException("leaseName must not be blank");
-    }
-    return normalized;
-  }
-
   public static void requirePositiveDuration(Duration duration, String argumentName) {
     Objects.requireNonNull(duration, argumentName + " must not be null");
     if (duration.isZero() || duration.isNegative()) {
@@ -107,9 +98,9 @@ public class SingletonLeaseService {
   }
 
   public Optional<SingletonLease> tryAcquire(String leaseName, Duration ttl) {
-    KeyCharacters.rejectControls(leaseName, "Lease name");
-    String normalizedName = requireLeaseName(leaseName);
-    KeyCharacters.requireWidth(normalizedName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
+    String normalizedName =
+        KeyRule.LOCK_NAME.normalize(
+            Objects.requireNonNull(leaseName, "leaseName must not be null"));
     requirePositiveDuration(ttl, "ttl");
 
     String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());
