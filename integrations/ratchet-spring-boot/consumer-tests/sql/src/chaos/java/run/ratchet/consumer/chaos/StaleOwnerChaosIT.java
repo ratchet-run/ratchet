@@ -15,11 +15,20 @@
  */
 package run.ratchet.consumer.chaos;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class StaleOwnerChaosIT {
@@ -40,14 +49,7 @@ class StaleOwnerChaosIT {
       int owner = cluster.index(a.incarnation());
       cluster.stop(owner);
       long recoveryDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-      long staleAt = cluster.clock.now() + TimeUnit.NANOSECONDS.toMicros(ORPHAN_GRACE.toNanos());
-      while (cluster.clock.now() <= staleAt) {
-        if (System.nanoTime() >= recoveryDeadline) {
-          throw new AssertionError(
-              "Database clock did not pass the stopped owner's heartbeat grace");
-        }
-        Thread.sleep(50);
-      }
+      awaitStoppedOwnerGrace(cluster, recoveryDeadline);
       var b = recoverReplacement(cluster, a, owner, recoveryDeadline);
       cluster.resume(owner);
       cluster.gates.release(a.hitId());
@@ -80,6 +82,97 @@ class StaleOwnerChaosIT {
       assertEquals("false", stale.get(0).currentAttempt(), "Stale owner must observe supersession");
       assertEquals(
           "true", current.get(0).currentAttempt(), "New owner must observe its live claim");
+    }
+  }
+
+  @Test
+  void periodicRecoveryPreservesALiveReplacementClaim() throws Exception {
+    assumeTrue("mysql".equals(System.getProperty("store", "postgresql")), "MySQL incident fixture");
+    try (var cluster =
+        new ChaosCluster(
+            3,
+            Map.of(
+                "ratchet.node.orphan-grace-seconds", ORPHAN_GRACE.toSeconds(),
+                "ratchet.node.orphan-scan-interval-seconds", Duration.ofMinutes(5).toSeconds()))) {
+      String job = cluster.submitGated("periodic-after-takeover", 0, 0, "body", 2);
+      var original = cluster.gates.awaitHit("body", job, ignored -> true, Duration.ofSeconds(30));
+      int owner = cluster.index(original.incarnation());
+      var previous = cluster.probe.claim(job);
+      assertNotNull(previous, "original claim");
+      cluster.stop(owner);
+      long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+      awaitStoppedOwnerGrace(cluster, deadline);
+      var replacement = recoverReplacement(cluster, original, owner, deadline);
+      int replacementOwner = cluster.index(replacement.incarnation());
+      int scanner =
+          IntStream.range(0, cluster.nodes().size())
+              .filter(node -> node != owner && node != replacementOwner)
+              .findFirst()
+              .orElseThrow();
+      var claimed = cluster.probe.claim(job);
+      assertNotNull(claimed, "replacement claim");
+      assertEquals("RUNNING", claimed.status());
+      assertEquals(cluster.nodeId(replacementOwner), claimed.owner());
+      assertTrue(claimed.sequence() > previous.sequence());
+      long pickedAt = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.parse(claimed.pickedAt()));
+      long eligibleAfter = pickedAt + TimeUnit.SECONDS.toMicros(ORPHAN_GRACE.toSeconds());
+      await().atMost(Duration.ofSeconds(15)).until(() -> cluster.clock.now() > eligibleAfter);
+
+      // Only the third node starts periodic recovery. A remains stopped and B's body is gated.
+      String trace =
+          cluster
+              .node(scanner)
+              .post("/observe-periodic-recovery?jobId=" + job, Duration.ofSeconds(25));
+      var scan = new ObjectMapper().readValue(trace, StoreProbe.RecoveryScan.class);
+      assertClaim(scan.before(), claimed.owner(), claimed.sequence(), trace);
+      assertClaim(scan.after(), claimed.owner(), claimed.sequence(), trace);
+      Instant cutoff = Instant.parse(scan.cutoff());
+      assertTrue(Instant.parse(scan.before().pickedAt()).isBefore(cutoff), trace);
+      assertNotNull(scan.before().heartbeat(), trace);
+      assertFalse(Instant.parse(scan.before().heartbeat()).isBefore(cutoff), trace);
+      assertNotNull(scan.after().heartbeat(), trace);
+      assertFalse(Instant.parse(scan.after().heartbeat()).isBefore(cutoff), trace);
+
+      cluster.resume(owner);
+      cluster.gates.release(original.hitId());
+      await()
+          .atMost(Duration.ofSeconds(15))
+          .until(
+              () ->
+                  cluster.ledger().attempts().stream()
+                      .anyMatch(
+                          attempt ->
+                              attempt.jobId().equals(job)
+                                  && attempt.incarnation().equals(original.incarnation())
+                                  && "superseded".equals(attempt.checkpointResult())));
+      cluster.gates.release(replacement.hitId());
+      var violations = cluster.settle(Duration.ofSeconds(90));
+      var ledger = cluster.ledger();
+      RunReport.assertClean(
+          "periodic-after-takeover", cluster.store(), cluster.timeline, ledger, violations);
+      var commits = ledger.commits().stream().filter(commit -> commit.jobId().equals(job)).toList();
+      assertEquals(1, commits.size(), trace);
+      assertEquals("SUCCEEDED", commits.get(0).terminalStatus(), trace);
+      assertEquals(replacement.incarnation(), commits.get(0).incarnation(), trace);
+    }
+  }
+
+  private static void assertClaim(
+      StoreProbe.Claim claim, String owner, long sequence, String trace) {
+    assertNotNull(claim, trace);
+    assertEquals("RUNNING", claim.status(), trace);
+    assertEquals(owner, claim.owner(), trace);
+    assertEquals(sequence, claim.sequence(), trace);
+  }
+
+  private static void awaitStoppedOwnerGrace(ChaosCluster cluster, long deadline)
+      throws InterruptedException {
+    long staleAt = cluster.clock.now() + TimeUnit.NANOSECONDS.toMicros(ORPHAN_GRACE.toNanos());
+    while (cluster.clock.now() <= staleAt) {
+      if (System.nanoTime() >= deadline) {
+        throw new AssertionError("Database clock did not pass the stopped owner's heartbeat grace");
+      }
+      Thread.sleep(50);
     }
   }
 

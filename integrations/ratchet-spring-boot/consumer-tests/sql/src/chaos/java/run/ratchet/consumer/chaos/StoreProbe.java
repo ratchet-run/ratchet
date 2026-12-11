@@ -15,6 +15,7 @@
  */
 package run.ratchet.consumer.chaos;
 
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,21 +26,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Plain SQL observations of the cold jobs and cluster ownership tables. */
 public final class StoreProbe {
   private final JdbcTemplate jdbc;
-  private final String id;
+  private final boolean mysql;
   private final String now;
 
   public StoreProbe(JdbcTemplate jdbc, String store) {
     this.jdbc = jdbc;
     DbClock.expression(store);
-    id = store.equals("mysql") ? "BIN_TO_UUID(j.job_id)" : "cast(j.job_id as varchar(36))";
-    now = store.equals("mysql") ? "now(6)" : "clock_timestamp()";
+    mysql = store.equals("mysql");
+    now = mysql ? "now(6)" : "clock_timestamp()";
   }
 
   public Map<String, String> statuses(String run) {
     var result = new LinkedHashMap<String, String>();
     jdbc.query(
         "select "
-            + id
+            + jobId("j")
             + " as id, j.terminal_status from scheduler_job j join scheduler_job_tag t on t.job_id"
             + " = j.job_id where t.tag = ?",
         rs -> {
@@ -53,7 +54,7 @@ public final class StoreProbe {
     var result = new LinkedHashMap<String, Integer>();
     jdbc.query(
         "select "
-            + id
+            + jobId("j")
             + " as id, j.total_attempts from scheduler_job j"
             + " join scheduler_job_tag t on t.job_id = j.job_id where t.tag = ?",
         rs -> {
@@ -62,6 +63,41 @@ public final class StoreProbe {
         "run:" + run);
     return result;
   }
+
+  public Claim claim(String jobId) {
+    return jdbc.query(
+        """
+        select q.status, q.picked_by, q.claim_seq, q.picked_at, n.heartbeat_ts
+        from scheduler_job_queue q left join scheduler_node n on n.node_id = q.picked_by
+        where %s = ?
+        """
+            .formatted(jobId("q")),
+        rs ->
+            rs.next()
+                ? new Claim(
+                    rs.getString("status"),
+                    rs.getString("picked_by"),
+                    rs.getLong("claim_seq"),
+                    instant(rs.getTimestamp("picked_at")),
+                    instant(rs.getTimestamp("heartbeat_ts")))
+                : null,
+        jobId);
+  }
+
+  private String jobId(String tableAlias) {
+    return mysql
+        ? "BIN_TO_UUID(" + tableAlias + ".job_id)"
+        : "cast(" + tableAlias + ".job_id as varchar(36))";
+  }
+
+  private static String instant(Timestamp timestamp) {
+    return timestamp == null ? null : timestamp.toInstant().toString();
+  }
+
+  public record Claim(
+      String status, String owner, long sequence, String pickedAt, String heartbeat) {}
+
+  public record RecoveryScan(String cutoff, Claim before, Claim after) {}
 
   public List<String> quiescence(Set<String> live) {
     var evidence = new ArrayList<String>();
