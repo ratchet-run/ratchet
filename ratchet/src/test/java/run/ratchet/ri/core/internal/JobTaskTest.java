@@ -173,6 +173,7 @@ import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
@@ -8986,6 +8987,74 @@ class JobTaskTest {
     verify(observabilityFacade, never()).saveExecution(any());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void watchdogSettlesTheExactExecutionWithoutWaitingForTheAuditStartReply(boolean retry)
+      throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    var job = storedRow(JobStatus.RUNNING);
+    job.setMaxRetries(retry ? 3 : 0);
+    var timeoutRetries = mock(JobStore.class, withSettings().extraInterfaces(JobAuditStore.class));
+    var handler = realTimeoutHandler(new DefaultRetryPolicy(), null, timeoutRetries);
+    var future = new FutureTask<>(() -> null);
+    AtomicReference<UUID> executionId = new AtomicReference<>();
+    AtomicBoolean startReturned = new AtomicBoolean();
+    AtomicBoolean timeoutSettledBeforeAuditReply = new AtomicBoolean();
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenAnswer(
+            invocation -> {
+              executionId.set(invocation.getArgument(0));
+              runWatchdog(handler, scenario.attempt(), future);
+              startReturned.set(true);
+              return true;
+            });
+    when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(job));
+    if (retry) {
+      when(lifecycleFacade.retryClaimInCurrentTransaction(eq(timeoutRetries), retryRequest(7L, 0)))
+          .thenAnswer(
+              invocation -> {
+                timeoutSettledBeforeAuditReply.set(!startReturned.get());
+                return ClaimRetryResult.SCHEDULED;
+              });
+    } else {
+      when(lifecycleFacade.completeTimeoutFailure(
+              eq(job), eq(JobStatus.RUNNING), eq(false), any(), any()))
+          .thenReturn(true);
+      when(audit.finishFailedExecution(any(), eq(7L)))
+          .thenAnswer(
+              invocation -> {
+                timeoutSettledBeforeAuditReply.set(!startReturned.get());
+                return true;
+              });
+    }
+
+    jobTask.call();
+
+    Assertions.assertTrue(future.isCancelled());
+    Assertions.assertTrue(timeoutSettledBeforeAuditReply.get());
+    Assertions.assertFalse(bodyRan.get());
+    if (retry) {
+      var request = ArgumentCaptor.forClass(ClaimRetry.class);
+      verify(lifecycleFacade).retryClaimInCurrentTransaction(eq(timeoutRetries), request.capture());
+      Assertions.assertNotNull(request.getValue().failedExecution());
+      Assertions.assertEquals(executionId.get(), request.getValue().failedExecution().id());
+      Assertions.assertTrue(request.getValue().failedExecution().existingClaimOnly());
+      Assertions.assertEquals(
+          TimeoutException.class.getName(), request.getValue().failedExecution().errorClass());
+    } else {
+      var execution = ArgumentCaptor.forClass(FailedExecution.class);
+      verify(audit).finishFailedExecution(execution.capture(), eq(7L));
+      Assertions.assertEquals(executionId.get(), execution.getValue().id());
+      Assertions.assertEquals(TimeoutException.class.getName(), execution.getValue().errorClass());
+    }
+    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
   @Test
   void trackedAuditRecordsDirectFailureAfterTheClaimTransition() throws Exception {
     var failure = new IllegalArgumentException("payload failed");
@@ -11275,8 +11344,13 @@ class JobTaskTest {
     return realTimeoutHandler(new DefaultRetryPolicy(), null);
   }
 
-  @SuppressWarnings("unchecked")
   private JobTimeoutHandler realTimeoutHandler(RetryPolicy policy, InternalEventPublisher events) {
+    return realTimeoutHandler(policy, events, jobStore);
+  }
+
+  @SuppressWarnings("unchecked")
+  private JobTimeoutHandler realTimeoutHandler(
+      RetryPolicy policy, InternalEventPublisher events, JobStore timeoutRetries) {
     lenient()
         .when(lifecycleFacade.handleTimeoutTransition(any(), anyBoolean(), any(Supplier.class)))
         .thenAnswer(
@@ -11285,7 +11359,7 @@ class JobTaskTest {
     return new JobTimeoutHandler(
         action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION,
         jobStore,
-        jobStore,
+        timeoutRetries,
         jobStore,
         lifecycleFacade,
         80,

@@ -217,6 +217,40 @@ class MongoClaimExecutionAuditContractTest {
     assertEquals(job.getClaimSeq(), document(execution).getLong(CLAIM_SEQ));
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void timeoutRetryClosesAnExistingAuditWithoutInsertingAnUnstartedExecution(boolean started) {
+    var job = running(OWNER);
+    var time = startTime();
+    var id = started ? begin(job, time) : UUID.randomUUID();
+    var failure =
+        new FailedExecution(
+            id, job.getId(), 1, OWNER, time, time.plusSeconds(2), "timeout", "expired", true);
+    assertEquals(
+        RetryDisposition.SCHEDULED,
+        store
+            .retryClaim(
+                new ClaimRetry(
+                    job.getId(),
+                    job.getClaimSeq(),
+                    0,
+                    false,
+                    "timeout",
+                    time.plusSeconds(5),
+                    failure))
+            .disposition());
+    if (started) {
+      var saved = history(job);
+      assertEquals(ExecutionStatus.FAILED, saved.getStatus());
+      assertEquals("timeout", saved.getErrorClass());
+      assertEquals(2_000L, saved.getDurationMs());
+      assertEquals(job.getClaimSeq(), document(id).getLong(CLAIM_SEQ));
+    } else {
+      assertFalse(claims.beginClaimExecution(id, job.getId(), job.getClaimSeq(), OWNER, 1, time));
+      assertEquals(0, audit.countExecutionAttempts(job.getId()));
+    }
+  }
+
   @Test
   void cappedRecoveryPreservesLiveCanceledAuditAndClosesAnAbandonedOwner() {
     var live = running(OWNER);

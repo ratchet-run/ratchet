@@ -483,8 +483,13 @@ final class MongoJobLifecycleOperations
       // Nothing may commit the parent version fence without releasing the matching child.
       throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
     }
-    if (retry.failedExecution() != null) {
-      MongoExecutionAuditOperations.save(ctx, session, retry.failedExecution().toEntity());
+    var failedExecution = retry.failedExecution();
+    if (failedExecution != null) {
+      if (failedExecution.existingClaimOnly()) {
+        MongoExecutionAuditOperations.finishFailed(ctx, session, failedExecution, retry.claimSeq());
+      } else {
+        MongoExecutionAuditOperations.save(ctx, session, failedExecution.toEntity());
+      }
     }
     return ClaimRetryResult.SCHEDULED;
   }

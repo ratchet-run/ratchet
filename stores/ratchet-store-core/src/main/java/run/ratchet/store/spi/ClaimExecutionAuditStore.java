@@ -18,6 +18,7 @@ package run.ratchet.store.spi;
 import java.time.Instant;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /**
  * Optional audit capability for a worker's exact execution of a claim. Stores that record execution
@@ -76,6 +77,16 @@ public interface ClaimExecutionAuditStore {
    * @return whether the exact accepted cancellation has been recorded in execution history
    */
   boolean finishCanceledExecution(UUID executionId, UUID jobId, long claimSeq, Instant endedAt);
+
+  /**
+   * Records failure on the exact existing RUNNING execution of a completed claim. The watchdog can
+   * know this identity before the worker receives the audit start reply. A missing, mismatched,
+   * canceled, or already finished row is left alone. No row is inserted. Transaction attribute:
+   * {@code REQUIRED}. Store failures propagate.
+   *
+   * @return whether the matching execution was updated
+   */
+  boolean finishFailedExecution(FailedExecution execution, long claimSeq);
 
   /**
    * Closes a page of accepted canceled executions owned by a previous runtime using this node ID.

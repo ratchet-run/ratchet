@@ -24,6 +24,7 @@ import static com.mongodb.client.model.Filters.nin;
 import static com.mongodb.client.model.Filters.not;
 import static com.mongodb.client.model.Filters.type;
 import static com.mongodb.client.model.Sorts.ascending;
+import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPT;
 import static run.ratchet.store.mongodb.MongoFieldNames.AUDIT_START_FENCE;
@@ -58,6 +59,7 @@ import org.bson.conversions.Bson;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /** Coordinates exact audit identity and cancellation with the MongoDB queue claim. */
 final class MongoExecutionAuditOperations {
@@ -158,6 +160,35 @@ final class MongoExecutionAuditOperations {
             .projection(new Document(ID, 1))
             .first()
         != null;
+  }
+
+  static boolean finishFailed(
+      MongoStoreContext ctx,
+      @Nullable ClientSession session,
+      FailedExecution execution,
+      long claimSeq) {
+    if (claimSeq <= 0) return false;
+    var failed = execution.toEntity();
+    var filter =
+        and(
+            eq(ID, execution.id()),
+            eq(JOB_ID, execution.jobId()),
+            eq(CLAIM_SEQ, claimSeq),
+            eq(STATUS, RUNNING),
+            eq(CANCEL_ACCEPTED_AT, null));
+    var update =
+        combine(
+            set(STATUS, "FAILED"),
+            set(ENDED_AT, DocumentMapper.toDate(execution.endedAt())),
+            set(DURATION_MS, Math.max(0, failed.getDurationMs())),
+            set("error_class", failed.getErrorClass()),
+            set(ERROR_MESSAGE, failed.getErrorMessage()));
+    var executions = ctx.executions();
+    var result =
+        session == null
+            ? executions.updateOne(filter, update)
+            : executions.updateOne(session, filter, update);
+    return result.getMatchedCount() == 1;
   }
 
   static void save(

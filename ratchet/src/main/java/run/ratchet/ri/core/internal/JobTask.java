@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -166,7 +167,7 @@ public class JobTask implements Callable<Void> {
   // its terminal change and save run under this lock. A cancel the watchdog finds may upgrade a
   // discarded execution to CANCELED.
   private final ReentrantLock executionFinishLock = new ReentrantLock();
-  private JobExecutionEntity currentExecution;
+  private volatile JobExecutionEntity currentExecution;
   private @Nullable ClaimExecutionAuditStore claimAuditStore;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
@@ -506,12 +507,7 @@ public class JobTask implements Callable<Void> {
               if (permit == null) return null;
               currentExecution = beginClaimExecution(jobId, attemptNumber, nodeId, claimSeq);
             }
-            if (currentExecution == null) return null;
-            attempt.attachTimeoutHistory(
-                new Attempt.TimeoutHistory(
-                    this::snapshotFailedExecution,
-                    this::acknowledgeFailedExecution,
-                    (errorClass, error) -> saveAcceptedExecutionFailure(errorClass, error, null)));
+            if (currentExecution == null || attempt.isRevoked()) return null;
             observabilityFacade.recordJobStart(jobEntity);
           }
         } catch (Throwable executionRecordError) {
@@ -662,6 +658,26 @@ public class JobTask implements Callable<Void> {
       UUID jobId, int attemptNumber, String nodeId, long claimSeq) {
     UUID executionId = UuidV7Factory.create();
     Instant startedAt = effective().instant();
+    BiFunction<String, String, FailedExecution> timeoutFailure =
+        (errorClass, error) ->
+            new FailedExecution(
+                executionId,
+                jobId,
+                attemptNumber,
+                nodeId,
+                startedAt,
+                effective().instant(),
+                errorClass,
+                error,
+                true);
+    if (!attempt.reserveTimeoutHistory(
+        new Attempt.TimeoutHistory(
+            timeoutFailure,
+            this::acknowledgeFailedExecution,
+            (errorClass, error) ->
+                finishClaimTimeout(timeoutFailure.apply(errorClass, error), claimSeq)))) {
+      return null;
+    }
     if (!retryTransientStoreOperation(
         () ->
             claimAuditStore.beginClaimExecution(
@@ -672,6 +688,27 @@ public class JobTask implements Callable<Void> {
     execution.setId(executionId);
     execution.setStartedAt(startedAt);
     return execution;
+  }
+
+  private void finishClaimTimeout(FailedExecution failure, long claimSeq) {
+    try {
+      if (claimAuditStore.finishFailedExecution(failure, claimSeq)) {
+        acknowledgeFailedExecution(failure);
+      }
+    } catch (RuntimeException storeFailure) {
+      if (writes != null && AttemptCompletions.isTransientStoreFailure(storeFailure)) {
+        log.warnf(storeFailure, "Job %s timed-out execution will be retried", failure.jobId());
+        writes.deferGuardedOutcome(
+            "timed-out execution history for job " + failure.jobId(),
+            () ->
+                retryClaimHistory(
+                    attempt,
+                    failure.jobId(),
+                    () -> claimAuditStore.finishFailedExecution(failure, claimSeq)));
+      } else {
+        log.warnf(storeFailure, "Job %s timed-out execution left to recovery", failure.jobId());
+      }
+    }
   }
 
   private void closeStateWritersAndClearContext(@Nullable Throwable workerFailure) {
@@ -1241,24 +1278,24 @@ public class JobTask implements Callable<Void> {
         Attempt current = attempt;
         writes.deferGuardedOutcome(
             "canceled execution history for job " + jobId,
-            () -> retryClaimCancellation(current, jobId, finish));
+            () -> retryClaimHistory(current, jobId, finish));
       } else {
         log.warnf(failure, "Job %s canceled execution left to recovery", jobId);
       }
     }
   }
 
-  private static void retryClaimCancellation(
+  private static void retryClaimHistory(
       @Nullable Attempt attempt, UUID jobId, BooleanSupplier finish) {
     try (var permit =
         attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
-      // A closed runtime hands the durable accepted marker to abandoned-owner recovery.
+      // Recovery handles unfinished history once finalization has closed.
       if (permit == null) return;
       try {
         finish.getAsBoolean();
       } catch (RuntimeException failure) {
         if (AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-        log.warnf(failure, "Job %s canceled execution left to recovery", jobId);
+        log.warnf(failure, "Job %s claim-bound execution history left to recovery", jobId);
       }
     }
   }
@@ -1460,7 +1497,9 @@ public class JobTask implements Callable<Void> {
   private void acknowledgeFailedExecution(FailedExecution history) {
     executionFinishLock.lock();
     try {
-      if (currentExecution.getStatus() == ExecutionStatus.RUNNING)
+      if (currentExecution != null
+          && history.id().equals(currentExecution.getId())
+          && currentExecution.getStatus() == ExecutionStatus.RUNNING)
         currentExecution.markFailed(
             history.errorClass(), history.errorMessage(), history.endedAt());
     } finally {

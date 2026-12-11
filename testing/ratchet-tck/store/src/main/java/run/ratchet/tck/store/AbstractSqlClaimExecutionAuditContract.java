@@ -29,9 +29,63 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 
 /** Contract for exact execution auditing in the bundled SQL stores. */
 public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJobAuditStoreContract {
+  @Test
+  void timeoutRetryClosesAnExistingAudit() {
+    assertTimeoutRetryAudit(true);
+  }
+
+  @Test
+  void timeoutRetryDoesNotInsertAnUnstartedExecution() {
+    assertTimeoutRetryAudit(false);
+  }
+
+  private void assertTimeoutRetryAudit(boolean started) {
+    var job = claim("timeout-owner");
+    var time = Instant.now().minusSeconds(5).truncatedTo(ChronoUnit.SECONDS);
+    var id = started ? startExecution(job, time) : UUID.randomUUID();
+    var failure =
+        new FailedExecution(
+            id,
+            job.getId(),
+            1,
+            job.getPickedBy(),
+            time,
+            time.plusSeconds(2),
+            "timeout",
+            "expired",
+            true);
+    assertEquals(
+        RetryDisposition.SCHEDULED,
+        store()
+            .retryClaim(
+                new ClaimRetry(
+                    job.getId(),
+                    job.getClaimSeq(),
+                    0,
+                    false,
+                    "timeout",
+                    time.plusSeconds(5),
+                    failure))
+            .disposition());
+    if (started) {
+      var saved = execution(job.getId(), id);
+      assertEquals(ExecutionStatus.FAILED, saved.getStatus());
+      assertEquals("timeout", saved.getErrorClass());
+      assertEquals(2_000L, saved.getDurationMs());
+    } else {
+      assertFalse(
+          claimExecutionAuditStore()
+              .beginClaimExecution(id, job.getId(), job.getClaimSeq(), job.getPickedBy(), 1, time));
+      assertEquals(0, auditStore().countExecutionAttempts(job.getId()));
+    }
+  }
+
   private enum Cancellation {
     DIRECT,
     RUNNING,

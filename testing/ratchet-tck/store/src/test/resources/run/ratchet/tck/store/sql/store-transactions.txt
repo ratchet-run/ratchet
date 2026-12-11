@@ -130,6 +130,7 @@ findSucceededChildResults(UUID,UUID,int) REQUIRED
 findTimedOutSignalJobs(Instant,int) REQUIRED
 findUnsealedSets(UUID,int) REQUIRED
 finishCanceledExecution(UUID,UUID,long,Instant) REQUIRED
+finishFailedExecution(FailedExecution,long) REQUIRED
 getAverageBatchSize(Instant) REQUIRED
 getAverageProcessingTime(Instant) REQUIRED
 getDatabaseTime() REQUIRED

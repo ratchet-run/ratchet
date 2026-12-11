@@ -248,6 +248,15 @@ final class Attempt {
 
   private volatile @Nullable TimeoutHistory timeoutHistory;
 
+  /**
+   * Publishes the claim's audit identity before its start write, unless the worker lost ownership.
+   */
+  synchronized boolean reserveTimeoutHistory(TimeoutHistory history) {
+    if (authority != ClaimAuthority.CURRENT) return false;
+    attachTimeoutHistory(history);
+    return true;
+  }
+
   void attachTimeoutHistory(TimeoutHistory history) {
     timeoutHistory = history;
   }

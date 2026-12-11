@@ -65,6 +65,7 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -509,8 +510,14 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
     ClaimRetryResult result = operations.lifecycle().retryClaim(retry);
-    if (result.disposition() == RetryDisposition.SCHEDULED && retry.failedExecution() != null)
-      operations.auxiliary().saveExecution(retry.failedExecution().toEntity());
+    var failedExecution = retry.failedExecution();
+    if (result.disposition() == RetryDisposition.SCHEDULED && failedExecution != null) {
+      if (failedExecution.existingClaimOnly()) {
+        finishFailedExecution(failedExecution, retry.claimSeq());
+      } else {
+        operations.auxiliary().saveExecution(failedExecution.toEntity());
+      }
+    }
     return result;
   }
 
@@ -842,6 +849,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
         .auxiliary()
         .executionHistory()
         .finishCanceledExecution(executionId, jobId, claimSeq, endedAt);
+  }
+
+  @Override
+  public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
+    return operations.auxiliary().executionHistory().finishFailedExecution(execution, claimSeq);
   }
 
   @Override

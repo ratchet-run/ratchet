@@ -93,6 +93,7 @@ import run.ratchet.store.id.UuidV7EntityListener;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -875,6 +876,14 @@ class MongoJobStoreImpl implements MongoJobStore {
     return ctx.timedStoreOperation(
         "finish_canceled_execution",
         () -> MongoExecutionAuditOperations.finish(ctx, executionId, jobId, claimSeq, endedAt),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
+    return ctx.timedStoreOperation(
+        "finish_failed_execution",
+        () -> MongoExecutionAuditOperations.finishFailed(ctx, null, execution, claimSeq),
         recorded -> recorded ? "recorded" : "miss");
   }
 

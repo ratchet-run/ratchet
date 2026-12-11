@@ -28,6 +28,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.util.RowValues;
 
 /** Shared JPA operations for job executions and logs within the caller's transaction. */
@@ -127,6 +128,38 @@ public final class SqlExecutionHistory {
           == 1;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("begin claim execution", e);
+    }
+  }
+
+  public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    try {
+      var failed = execution.toEntity();
+      int updated =
+          NativeQueries.create(
+                  ctx.em(),
+                  """
+                  UPDATE scheduler_job_execution
+                  SET status = 'FAILED', ended_at = ?, duration_ms = ?,
+                      error_class = ?, error_message = ?
+                  WHERE id = ? AND job_id = ? AND claim_seq = ?
+                      AND status = 'RUNNING' AND cancel_accepted_at IS NULL
+                  """)
+              .setFlushMode(FlushModeType.COMMIT)
+              .setParameter(1, Timestamp.from(execution.endedAt()))
+              .setParameter(2, Math.max(0, failed.getDurationMs()))
+              .setParameter(3, failed.getErrorClass())
+              .setParameter(4, failed.getErrorMessage())
+              .setParameter(5, codec.uuid(execution.id()))
+              .setParameter(6, codec.uuid(execution.jobId()))
+              .setParameter(7, claimSeq)
+              .executeUpdate();
+      if (updated != 0) {
+        ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, execution.id()));
+      }
+      return updated == 1;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("finish failed execution", e);
     }
   }
 

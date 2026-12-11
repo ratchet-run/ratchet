@@ -114,8 +114,12 @@ final class AttemptTimeout {
         if (confirmed) {
           effects.invokeTerminalTimeoutCallback(
               pending.job(), pending.failure(), workerContextBound);
-          attempt.recordAcceptedTimeout(
-              pending.failure().getClass().getName(), pending.job().getLastError());
+          try (var permit = attempt.enterFreshFinalization()) {
+            if (permit != null) {
+              attempt.recordAcceptedTimeout(
+                  pending.failure().getClass().getName(), pending.job().getLastError());
+            }
+          }
           return;
         }
         // Watchdog ownership revokes the worker. A new write still needs admission and the claim.
