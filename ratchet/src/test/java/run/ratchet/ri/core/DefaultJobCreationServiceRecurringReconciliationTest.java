@@ -142,13 +142,19 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     var store = new FakeRecurringJobStore();
     var service = newService(store, new MutableClock(START));
     UUID id = registration(service, JobOptions.defaults()).virtual().submit().id();
+    String storedTarget = "\u2003virtual  ";
+    store.seedStoredExecutionTarget(storedTarget);
     var changed = JobOptions.defaults().withPriority(JobPriority.HIGH);
+
+    assertEquals(id, registration(service, JobOptions.defaults()).virtual().submit().id());
+    assertEquals(0, store.updateCount());
+    assertEquals(storedTarget, store.onlyDefinition().executionTarget());
 
     assertEquals(id, registration(service, changed).virtual().submit().id());
     assertEquals(1, store.preservedTargetUpdates);
     assertEquals(1, store.updateCount());
     assertEquals(JobPriority.HIGH.persistedCode(), store.onlyDefinition().priority());
-    assertEquals(ExecutorTargets.VIRTUAL, store.onlyDefinition().executionTarget());
+    assertEquals(storedTarget, store.onlyDefinition().executionTarget());
 
     assertEquals(id, registration(service, changed).platform().submit().id());
     assertEquals(ExecutorTargets.PLATFORM, store.onlyDefinition().executionTarget());
@@ -451,6 +457,34 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
 
     private RecurringJobDefinition onlyDefinition() {
       return new ArrayList<>(definitionsByBusinessKey.values()).get(0);
+    }
+
+    private void seedStoredExecutionTarget(String executionTarget) {
+      RecurringJobDefinition existing = onlyDefinition();
+      definitionsByBusinessKey.put(
+          existing.businessKey(),
+          new RecurringJobDefinition(
+              existing.id(),
+              existing.cronExpr(),
+              existing.zoneId(),
+              existing.nextFire(),
+              existing.paused(),
+              existing.pausedAt(),
+              existing.priority(),
+              existing.maxRetries(),
+              existing.backoffPolicy(),
+              existing.backoffParamMs(),
+              existing.timeoutSec(),
+              existing.payload(),
+              existing.onSuccessPayload(),
+              existing.onFailurePayload(),
+              existing.businessKey(),
+              existing.resourceName(),
+              executionTarget,
+              existing.createdAt(),
+              existing.callerPrincipal(),
+              existing.encryptedPayload(),
+              existing.misfirePolicy()));
     }
 
     private void reserveForSingleJob(String businessKey) {

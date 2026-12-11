@@ -43,6 +43,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSubmitter;
 import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRange;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
@@ -1223,12 +1224,20 @@ public class DefaultJobCreationService
 
   private RecurringJobDefinition reconcileRecurring(
       RecurringJobDefinition existing, RecurringJobDefinition candidate) {
-    RecurringJobDefinition replacement = reconciledDefinition(existing, candidate);
+    boolean preserveTarget =
+        Objects.equals(
+            KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(existing.executionTarget()),
+            candidate.executionTarget());
+    RecurringJobDefinition replacement =
+        reconciledDefinition(
+            existing,
+            candidate,
+            preserveTarget ? existing.executionTarget() : candidate.executionTarget());
     if (recurringDefinitionsMatch(existing, replacement)) {
       return existing;
     }
     boolean updated =
-        Objects.equals(existing.executionTarget(), replacement.executionTarget())
+        preserveTarget
             ? recurringJobStore.updateRecurringPreservingExecutionTarget(existing.id(), replacement)
             : recurringJobStore.updateRecurring(existing.id(), replacement);
     if (!updated) {
@@ -1239,7 +1248,7 @@ public class DefaultJobCreationService
   }
 
   private static RecurringJobDefinition reconciledDefinition(
-      RecurringJobDefinition existing, RecurringJobDefinition candidate) {
+      RecurringJobDefinition existing, RecurringJobDefinition candidate, String executionTarget) {
     boolean scheduleChanged =
         !Objects.equals(existing.cronExpr(), candidate.cronExpr())
             || !Objects.equals(existing.zoneId(), candidate.zoneId());
@@ -1261,7 +1270,7 @@ public class DefaultJobCreationService
         candidate.onFailurePayload(),
         existing.businessKey(),
         candidate.resourceName(),
-        candidate.executionTarget(),
+        executionTarget,
         existing.createdAt(),
         existing.callerPrincipal(),
         candidate.encryptedPayload(),

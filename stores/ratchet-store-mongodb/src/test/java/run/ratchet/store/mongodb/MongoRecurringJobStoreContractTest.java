@@ -37,7 +37,6 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobPayload;
@@ -95,7 +94,7 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     var filter = eq(ID, id);
     assertEquals(1, rows.updateOne(filter, set(EXECUTION_TARGET, literalTarget)).getMatchedCount());
     var desired = recurringStore().getRecurring(id).orElseThrow();
-    assertEquals(ExecutorTargets.VIRTUAL, desired.executionTarget());
+    assertEquals(literalTarget, desired.executionTarget());
     assertEquals(1, rows.updateOne(filter, set(CRON_EXPR, replacementCron)).getMatchedCount());
 
     assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
