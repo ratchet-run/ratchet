@@ -73,7 +73,7 @@ they are not a claim that every affected API is reachable through Ratchet.
 | CVE-2026-47886, CVE-2026-59282, CVE-2026-59283 | The default Spring starter platform is Boot 4.1.1, which selects the vendor-fixed Framework 7.0.9. Boot 3.5.16 compatibility tests still select affected Framework 6.2.19; the 6.2.20 fix is enterprise-only. Compatibility results do not certify that older platform's security. |
 | CVE-2026-47834 | Boot 4.1.1 selects the vendor-fixed Spring Data JPA 4.1.1. Boot 3.5.16 selects affected 3.5.13; its 3.5.14 fix is enterprise-only. Applications remaining on Boot 3 need the corresponding maintained platform fixes. |
 | CVE-2026-64607, CVE-2026-54399, CVE-2026-54428, CVE-2026-71290 | Apache HTTP code is embedded inside `docker-java-transport-zerodep`. The advisory tests report keeps these findings visible. In tooling, CVE-2026-54399 and CVE-2026-54428 on the Quarkus Dev Services copy (`docker-java-transport-zerodep` 3.4.1, `httpcore5` 5.0.2) are covered by the accepted-risk exception below. Dependency-management overrides for ordinary Apache artifacts cannot replace relocated classes. A replacement transport release must contain the patched bytes and be qualified. |
-| CVE-2026-88032, CVE-2026-88033 | The default reactor selects the vendor-fixed MongoDB driver family 5.11.1, including Quarkus's reactive-streams and crypt dependencies. Application BOMs can select older drivers; use the configuration below. No reachability suppression is used for encryption or GridFS code. |
+| CVE-2026-88032, CVE-2026-88033, CVE-2026-129931, CVE-2026-129932, CVE-2026-129933, CVE-2026-141347 | The default reactor selects the vendor-fixed MongoDB driver family 5.16.0, including Quarkus's reactive-streams and crypt dependencies. Application BOMs can select older drivers; use the configuration below. No reachability suppression is used for encryption or GridFS code. |
 | Artemis CVE-2026-49362, 49363, 49364, 57822, 57967, 67593, 75880 | The JMS test broker is updated to the vendor-fixed Artemis 2.57.0. |
 | CVE-2025-67030 | Quarkus test dependencies select Plexus Utils 3.6.1, which fixes the archive extraction path traversal. |
 | CVE-2026-54285 | Exact Java SDK 1.62.0 package controls correct a JavaScript product match. The affected npm package and separate Java CVEs remain visible. |
@@ -89,10 +89,10 @@ Test dependency sources: [Artemis security](https://artemis.apache.org/component
 [Plexus Utils fix](https://github.com/codehaus-plexus/plexus-utils/commit/6d780b3378829318ba5c2d29547e0012d5b29642),
 and [Tink timing issue](https://github.com/tink-crypto/tink-java/issues/75).
 
-The current MongoDB qualification configuration selects driver 5.11.1. Boot and
+The current MongoDB qualification configuration selects driver 5.16.0. Boot and
 Quarkus BOMs select older drivers unless applications explicitly override them.
 Keep `bson`, `bson-record-codec`, `mongodb-driver-core`, `mongodb-driver-sync`,
-`mongodb-driver-reactivestreams`, and `mongodb-crypt` aligned to 5.11.1 when present.
+`mongodb-driver-reactivestreams`, and `mongodb-crypt` aligned to 5.16.0 when present.
 The [Spring guide](../website/docs/deployment/spring-boot.md#keep-the-mongodb-driver-modules-aligned)
 and [Quarkus guide](../website/docs/deployment/quarkus.md#align-the-mongodb-driver-family)
 show the required MongoDB BOM configuration for this baseline. These compatibility
