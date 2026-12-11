@@ -16,7 +16,7 @@
     <consumer.aot>false</consumer.aot>
     <consumer.native>false</consumer.native>
     <native-build-tools.version>1.1.8</native-build-tools.version>
-    <mongodb-driver.version>5.11.1</mongodb-driver.version>
+    <mongodb-driver.version>5.16.0</mongodb-driver.version>
   </properties>
   <modules>
     <module>contracts</module>
