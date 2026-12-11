@@ -9005,11 +9005,14 @@ class JobTaskTest {
     AtomicReference<UUID> executionId = new AtomicReference<>();
     AtomicBoolean startReturned = new AtomicBoolean();
     AtomicBoolean timeoutSettledBeforeAuditReply = new AtomicBoolean();
+    CountDownLatch auditStarted = new CountDownLatch(1);
+    CountDownLatch watchdogDone = new CountDownLatch(1);
     when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
         .thenAnswer(
             invocation -> {
               executionId.set(invocation.getArgument(0));
-              runWatchdog(handler, scenario.attempt(), future);
+              auditStarted.countDown();
+              awaitLatch(watchdogDone);
               startReturned.set(true);
               return true;
             });
@@ -9033,8 +9036,26 @@ class JobTaskTest {
               });
     }
 
-    jobTask.call();
+    ExecutorService watchdog = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> watchdogRun =
+          watchdog.submit(
+              () -> {
+                awaitLatch(auditStarted);
+                try {
+                  runWatchdog(handler, scenario.attempt(), future);
+                } finally {
+                  watchdogDone.countDown();
+                }
+                return null;
+              });
+      jobTask.call();
+      watchdogRun.get(10, TimeUnit.SECONDS);
+    } finally {
+      watchdog.shutdownNow();
+    }
 
+    Assertions.assertTrue(startReturned.get(), "the audit reply must follow watchdog settlement");
     Assertions.assertTrue(future.isCancelled());
     Assertions.assertTrue(timeoutSettledBeforeAuditReply.get());
     Assertions.assertFalse(bodyRan.get());

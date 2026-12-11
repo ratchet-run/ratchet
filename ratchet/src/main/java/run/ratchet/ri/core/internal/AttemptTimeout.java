@@ -112,14 +112,12 @@ final class AttemptTimeout {
         boolean confirmed = pending.proof().confirm();
         pendingTerminal = null;
         if (confirmed) {
+          // The receipt proves this transition already won. Finish its exact audit row before
+          // calling application code, even when shutdown has closed admission to fresh writes.
+          attempt.recordAcceptedTimeout(
+              pending.failure().getClass().getName(), pending.job().getLastError());
           effects.invokeTerminalTimeoutCallback(
               pending.job(), pending.failure(), workerContextBound);
-          try (var permit = attempt.enterFreshFinalization()) {
-            if (permit != null) {
-              attempt.recordAcceptedTimeout(
-                  pending.failure().getClass().getName(), pending.job().getLastError());
-            }
-          }
           return;
         }
         // Watchdog ownership revokes the worker. A new write still needs admission and the claim.

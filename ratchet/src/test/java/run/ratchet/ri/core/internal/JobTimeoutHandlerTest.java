@@ -1466,8 +1466,11 @@ class JobTimeoutHandlerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void watchdogSettlesAnUnconfirmedTerminalWrite(boolean committed) throws Exception {
+  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+  void watchdogSettlesAnUnconfirmedTerminalWrite(boolean committed, boolean closeAdmission)
+      throws Exception {
+    boolean retriesTransition = !committed && !closeAdmission;
+    boolean settled = committed || retriesTransition;
     long claimSeq = 7L;
     JobEntity prepared = callbackJob(0);
     prepared.setClaimSeq(claimSeq);
@@ -1483,6 +1486,9 @@ class JobTimeoutHandlerTest {
     var releases = new ManualScheduler(Instant.EPOCH);
     Attempt attempt =
         callbackHandler.newAttempt(JOB_ID, (int) TIMEOUT_SEC, Instant.EPOCH, 0, claimSeq, "node-1");
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
     List<String> terminalHistory = new ArrayList<>();
     attempt.attachTimeoutHistory(
         new Attempt.TimeoutHistory(
@@ -1499,15 +1505,17 @@ class JobTimeoutHandlerTest {
     when(lifecycleFacade.completeTimeoutFailure(
             same(prepared), eq(JobStatus.RUNNING), eq(false), any(), any()))
         .thenThrow(unresolved);
-    if (!committed) {
+    if (retriesTransition) {
       when(lifecycleFacade.completeTimeoutFailure(
               same(fresh), eq(JobStatus.RUNNING), eq(false), any(), any()))
           .thenReturn(true);
     }
-    captureRuntimeCallback(
-        prepared,
-        TimeoutException.class,
-        JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage());
+    if (settled) {
+      captureRuntimeCallback(
+          prepared,
+          TimeoutException.class,
+          JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage());
+    }
 
     callbackHandler.scheduleTimeoutMonitoring(
         attempt,
@@ -1522,21 +1530,25 @@ class JobTimeoutHandlerTest {
     assertFalse(receiptRead.get());
     assertTrue(terminalHistory.isEmpty());
     verify(payloadInvoker, never()).invoke(any());
+    if (closeAdmission) assertEquals(0, admission.close());
 
     releases.advance(Duration.ofSeconds(5));
     releases.advance(Duration.ofMinutes(1));
 
     assertTrue(receiptRead.get());
     assertEquals(
-        List.of(JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage()), terminalHistory);
-    verify(payloadInvoker).invoke(any());
-    verify(jobCrudStore, times(committed ? 1 : 2)).findById(JOB_ID);
-    verify(lifecycleFacade, times(committed ? 1 : 2))
+        settled
+            ? List.of(JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage())
+            : List.of(),
+        terminalHistory);
+    verify(payloadInvoker, times(settled ? 1 : 0)).invoke(any());
+    verify(jobCrudStore, times(retriesTransition ? 2 : 1)).findById(JOB_ID);
+    verify(lifecycleFacade, times(retriesTransition ? 2 : 1))
         .completeTimeoutFailure(any(), eq(JobStatus.RUNNING), eq(false), any(), any());
     JobEntity completed = committed ? prepared : fresh;
-    assertEquals(JobStatus.FAILED, completed.getStatus());
+    assertEquals(settled ? JobStatus.FAILED : JobStatus.RUNNING, completed.getStatus());
     assertEquals(claimSeq, completed.getClaimSeq());
-    assertEquals(1, completed.getAttempts());
+    assertEquals(settled ? 1 : 0, completed.getAttempts());
     assertNull(JobContext.currentOrNull());
   }
 
