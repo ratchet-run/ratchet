@@ -108,8 +108,10 @@ public interface LockStore {
 
   /**
    * Releases one lease if the exact stored owner still has a heartbeat before the cutoff.
-   * Supporting stores check the heartbeat and remove the exact lease in the same write transaction.
-   * A missing heartbeat is not evidence for this operation.
+   * Supporting stores check the heartbeat and remove the exact lease in the same write transaction,
+   * serializing the check and deletion with heartbeat updates. For example, a store can lock the
+   * owner's node row until commit. A missing heartbeat is not evidence for this operation. Stores
+   * that leave this operation unsupported rely on normal lease expiry.
    *
    * @param name exact stored lease name
    * @param storedOwner exact node ID read from storage

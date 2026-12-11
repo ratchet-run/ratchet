@@ -84,57 +84,25 @@ public class SingletonLeaseService {
     }
   }
 
-  /**
-   * Releases the lease only if the given node holds it; {@link LockStore#unlock} is owner-scoped.
-   * Callers must only pass nodes they have established are dead, for example from a stale
-   * heartbeat. The leased work must tolerate a falsely-dead holder that is still running, as it
-   * already must after TTL expiry.
-   *
-   * @return {@code true} if the store's unlock ran without error; {@code false} if there is no lock
-   *     store, the node is this node, or the unlock failed
-   */
-  public boolean releaseHeldBy(String leaseName, String nodeId) {
-    String normalizedName = requireLeaseName(leaseName);
-    Objects.requireNonNull(nodeId, "nodeId must not be null");
-    String owner = KeyRule.NODE_ID.normalizeForLookup(nodeId);
-    if (lockStore == null
-        || owner.equals(
-            KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
+  /** Custom stores without guarded release rely on normal lease expiry. */
+  boolean releaseHeldByInactiveNode(String leaseName, String storedOwner, Instant cutoff) {
+    if (lockStore == null || storedOwner == null || storedOwner.isBlank()) {
       return false;
-    }
-    try {
-      lockStore.unlock(normalizedName, owner);
-      return true;
-    } catch (RuntimeException e) {
-      log.warnf(e, "Failed to release singleton lease %s held by node %s", normalizedName, nodeId);
-      return false;
-    }
-  }
-
-  /** An empty result means this lock store cannot perform the guarded release. */
-  Optional<Boolean> releaseHeldByInactiveNode(
-      String leaseName, String storedOwner, Instant cutoff) {
-    if (storedOwner == null || storedOwner.isBlank()) {
-      return Optional.of(false);
-    }
-    if (lockStore == null) {
-      return Optional.empty();
     }
     try {
       if (KeyRule.NODE_ID
           .normalizeForLookup(storedOwner)
           .equals(KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
-        return Optional.of(false);
+        return false;
       }
-      return Objects.requireNonNull(
-          lockStore.releaseLeaseFromInactiveNode(leaseName, storedOwner, cutoff));
+      return lockStore.releaseLeaseFromInactiveNode(leaseName, storedOwner, cutoff).orElse(false);
     } catch (RuntimeException e) {
       log.warnf(
           e,
           "Failed to release singleton lease %s held by inactive node %s",
           leaseName,
           storedOwner);
-      return Optional.of(false);
+      return false;
     }
   }
 

@@ -1046,10 +1046,12 @@ does not issue fencing tokens. Every implementation and caller must preserve the
 - `renewLock()` must verify ownership atomically with the expiry update. A `false` result means the
   caller has lost the lease and must stop the protected work.
 - `releaseLeaseFromInactiveNode(name, storedOwner, cutoff)` is optional. The default returns
-  `Optional.empty()`. Supporting stores compare the exact stored lease name and owner ID. Check
-  that the owner's heartbeat is strictly before the cutoff and remove the exact lease in the
-  same write transaction. Return `Optional.of(true)` only when the lease was removed and
-  `Optional.of(false)` when the guard fails, including when the heartbeat is missing.
+  `Optional.empty()`, and Ratchet waits for normal lease expiry. Supporting stores compare the
+  exact stored lease name and owner ID. Check that the owner's heartbeat is strictly before the
+  cutoff and remove the exact lease in the same write transaction. Serialize the check and deletion
+  with heartbeat updates, for example by locking the owner's node row until commit. Return
+  `Optional.of(true)` only when the lease was removed and `Optional.of(false)` when the guard
+  fails, including when the heartbeat is missing.
 - A previous holder can still commit after its lease expires and another node acquires it. Callers
   must therefore make protected writes idempotent under overlap with a later holder.
 - Implementations should derive expiry from the store's server-side clock, not a client clock that
