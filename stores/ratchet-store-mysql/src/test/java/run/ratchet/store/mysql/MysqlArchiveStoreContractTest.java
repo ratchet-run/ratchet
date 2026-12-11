@@ -34,6 +34,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -112,24 +114,45 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
     assertArchivedData(childId, JobExecutionType.BATCH_CHILD, "child");
   }
 
-  @Test
-  void committedArchiveMoveCopiesNormalCompletionAfterCallerRead() throws SQLException {
+  @ParameterizedTest
+  @EnumSource(
+      value = JobStatus.class,
+      names = {"RUNNING", "FAILED"})
+  void committedArchiveMoveCopiesCompletionAfterCallerRead(JobStatus initialStatus)
+      throws SQLException {
     UUID jobId = persist(newPendingJob()).getId();
     String owner = "archive-worker";
-    assertEquals(jobId, store().claimNextBatch(1, owner).get(0).getId());
+    var originalClaim = store().claimNextBatch(1, owner).get(0);
+    assertEquals(jobId, originalClaim.getId());
+    assertTrue(originalClaim.getClaimSeq() > 0);
+    if (initialStatus == JobStatus.FAILED) {
+      assertTrue(
+          store().markJobFailedTerminal(jobId, "first attempt", 1, originalClaim.getClaimSeq()));
+    }
     String value = "completed";
     var worker = Executors.newSingleThreadExecutor();
     try {
       fixture.runInTransaction(
           () -> {
-            var running = store().findById(jobId).orElseThrow();
-            assertEquals(JobStatus.RUNNING, running.getStatus());
-            assertEquals(owner, running.getPickedBy());
-            assertTrue(running.getClaimSeq() > 0);
+            var initial = store().findById(jobId).orElseThrow();
+            assertEquals(initialStatus, initial.getStatus());
+            if (initialStatus == JobStatus.RUNNING) {
+              assertEquals(owner, initial.getPickedBy());
+              assertEquals(originalClaim.getClaimSeq(), initial.getClaimSeq());
+            } else {
+              assertEquals("first attempt", initial.getLastError());
+            }
 
             var terminal =
                 CompletableFuture.supplyAsync(
                         () -> {
+                          if (initialStatus == JobStatus.FAILED) {
+                            assertTrue(store().resetFailedToPending(jobId));
+                            var retryClaim =
+                                store().claimNextBatch(1, "archive-retry-worker").get(0);
+                            assertEquals(jobId, retryClaim.getId());
+                            assertTrue(retryClaim.getClaimSeq() > originalClaim.getClaimSeq());
+                          }
                           fixture.runInTransaction(() -> completeRunningJob(jobId, value));
                           return readCompletedJob(jobId, value);
                         },
@@ -139,10 +162,9 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
 
             var ordinaryRead = store().findById(jobId).orElseThrow();
             assertEquals(
-                isReadCommitted() ? JobStatus.SUCCEEDED : JobStatus.RUNNING,
-                ordinaryRead.getStatus());
+                isReadCommitted() ? JobStatus.SUCCEEDED : initialStatus, ordinaryRead.getStatus());
             assertEquals(
-                isReadCommitted() ? terminal.getJobResult() : running.getJobResult(),
+                isReadCommitted() ? terminal.getJobResult() : initial.getJobResult(),
                 ordinaryRead.getJobResult());
             assertEquals(
                 1, archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "completed", "tck"));
