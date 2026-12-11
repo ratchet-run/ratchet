@@ -134,38 +134,45 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void signalWriteAndDeliveryUseTheTrimmedKey() {
+  void signalWriteAndDeliveryUseExactKeys() {
     var signals = signalStore();
-    var waiting = newPendingJob();
-    waiting.setStatus(JobStatus.WAITING);
-    waiting.setSignalKey(" k ");
-    waiting.setSignalTimeout(Instant.now().plusSeconds(600));
-    var job = persist(waiting);
-    assertEquals("k", store().findById(job.getId()).orElseThrow().getSignalKey());
+    String canonical = "sig-ā😀";
+    String historical = canonical + " ";
+    Instant now = Instant.now();
+    var canonicalWait = newPendingJob();
+    canonicalWait.setStatus(JobStatus.WAITING);
+    canonicalWait.setSignalKey(canonical);
+    canonicalWait.setSignalTimeout(now.minusSeconds(60));
+    var canonicalId = persist(canonicalWait).getId();
+    var historicalWait = newPendingJob();
+    historicalWait.setStatus(JobStatus.WAITING);
+    historicalWait.setSignalKey(historical);
+    historicalWait.setSignalTimeout(now.minusSeconds(60));
+    var historicalId = persist(historicalWait).getId();
+    assertEquals(historical, store().findById(historicalId).orElseThrow().getSignalKey());
     assertThrows(
         IllegalArgumentException.class,
         () ->
             signals.deliverSignalByKey(
-                " ",
-                null,
-                null,
-                "APPROVED",
-                null,
-                "caller",
-                Instant.now(),
-                UUID.randomUUID().toString()));
+                " ", null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
     assertEquals(
         1,
         signals.deliverSignalByKey(
-            "k ",
-            null,
-            null,
-            "APPROVED",
-            null,
-            "caller",
-            Instant.now(),
-            UUID.randomUUID().toString()));
-    assertEquals(JobStatus.PENDING, store().findById(job.getId()).orElseThrow().getStatus());
+            canonical, null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
+    assertEquals(JobStatus.PENDING, store().findById(canonicalId).orElseThrow().getStatus());
+    assertEquals(JobStatus.WAITING, store().findById(historicalId).orElseThrow().getStatus());
+
+    var expired = signals.findTimedOutSignalJobs(now, 10);
+    assertEquals(List.of(historicalId), expired.stream().map(JobEntity::getId).toList());
+    String storedKey = expired.get(0).getSignalKey();
+    assertEquals(historical, storedKey);
+    assertEquals(
+        1,
+        signals.deliverSignalByKey(
+            storedKey, null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
+    var delivered = store().findById(historicalId).orElseThrow();
+    assertEquals(JobStatus.PENDING, delivered.getStatus());
+    assertEquals(historical, delivered.getSignalKey());
   }
 
   @Test

@@ -750,7 +750,9 @@ public class InMemoryJobStore implements JobStore {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
-    signalKey = StringKeyNormalizer.required(signalKey, "signal key");
+    if (signalKey == null || signalKey.isBlank()) {
+      throw new IllegalArgumentException("signal key must not be null or blank");
+    }
     int delivered = 0;
     for (JobEntity job : jobs.values()) {
       if (job.getStatus() == JobStatus.WAITING && signalKey.equals(job.getSignalKey())) {

@@ -685,8 +685,12 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
     return signalKey;
   }
 
+  /**
+   * Sets the signal key verbatim. Normalize keys supplied for new waits with {@link
+   * run.ratchet.api.KeyRule#SIGNAL_KEY}.
+   */
   public void setSignalKey(String signalKey) {
-    this.signalKey = StringKeyNormalizer.optional(signalKey, "signal key");
+    restoreSignalKey(signalKey);
   }
 
   /**

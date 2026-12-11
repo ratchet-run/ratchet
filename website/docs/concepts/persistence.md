@@ -21,7 +21,7 @@ apply to rows written by `JobBulkStore.bulkInsert`. Date filters use the stored 
 ## Whitespace in keys
 
 Ratchet strips surrounding whitespace from node IDs, lock names and owners, execution targets and
-signal keys. A supplied key must contain at least one
+signal keys supplied through the scheduler. A supplied key must contain at least one
 non-whitespace character. An absent optional execution target still uses the default executor.
 Business keys, idempotency keys, resource names, partition keys and tags also trim their input.
 
@@ -41,7 +41,12 @@ a tab or newline at either end. After stripping other surrounding Unicode whites
 can contain up to 255 UTF-16 code units. Each supplementary character counts as two units. To
 deliver a signal to an older wait with a longer key or a control character, use its original key
 with either broadcast overload, or deliver by job ID. `KeyRule.SIGNAL_KEY.normalizeForLookup`
-accepts historical keys of any length and preserves embedded control characters.
+accepts historical keys of any length and preserves embedded control characters. Use delivery by
+job ID for a historical wait with stored surrounding whitespace.
+
+The signal store SPI stores and compares signal keys verbatim. Direct SPI callers creating a
+new wait should normalize its key with `KeyRule.SIGNAL_KEY.normalize`. To match a particular
+stored key through the SPI, use the spelling returned by the store.
 
 New node IDs also reject ISO control characters. Set a control-free ID before upgrading a
 node whose configured ID contains one, including when a custom provider supplies the ID.

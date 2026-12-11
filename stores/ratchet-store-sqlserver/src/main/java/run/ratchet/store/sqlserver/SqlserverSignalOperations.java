@@ -64,6 +64,7 @@ final class SqlserverSignalOperations implements SqlSignalOperations.Dialect {
   @Override
   public String deliverByKeySql() {
     // A scan can wait on row locks held by unrelated jobs. Keep the indexed seek.
+    // BIN2 equality ignores trailing spaces, so also check the stored length.
     return """
     UPDATE q
     SET status = 'PENDING',
@@ -76,8 +77,15 @@ final class SqlserverSignalOperations implements SqlSignalOperations.Dialect {
         signal_delivery_id = ?,
         updated_at = SYSUTCDATETIME(), version = q.version + 1
     FROM scheduler_job_queue q WITH (FORCESEEK, INDEX(idx_signal_key_status))
-    WHERE q.signal_key = ? AND q.status = 'WAITING'
+    WHERE q.signal_key = ? AND DATALENGTH(q.signal_key) = ? AND q.status = 'WAITING'
     """;
+  }
+
+  @Override
+  public Query bindDeliveryKey(Query query, int position, String signalKey) {
+    return query
+        .setParameter(position, signalKey)
+        .setParameter(position + 1, signalKey.length() * Character.BYTES);
   }
 
   @Override
