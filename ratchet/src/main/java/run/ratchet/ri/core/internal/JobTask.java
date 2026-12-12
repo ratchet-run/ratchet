@@ -753,7 +753,7 @@ public class JobTask implements Callable<Void> {
     }
     snapshot.setJobType(claim.jobType());
     snapshot.setPriority(claim.priority());
-    snapshot.setPickedBy(claim.pickedBy());
+    snapshot.restorePickedBy(claim.pickedBy());
     snapshot.setBusinessKey(claim.businessKey());
     snapshot.setAttempts(Math.max(0, claim.attempts()));
     snapshot.setMaxRetries(Math.max(0, claim.maxRetries()));

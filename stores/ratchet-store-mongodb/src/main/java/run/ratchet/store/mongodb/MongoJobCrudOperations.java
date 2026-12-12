@@ -866,7 +866,7 @@ final class MongoJobCrudOperations {
     snapshot.setDependsOn(doc.get(DEPENDS_ON, UUID.class));
     Number claim = doc.get(CLAIM_SEQ, Number.class);
     snapshot.setClaimSeq(claim == null ? 0L : claim.longValue());
-    snapshot.setPickedBy(doc.getString(PICKED_BY));
+    snapshot.restorePickedBy(doc.getString(PICKED_BY));
     snapshot.setAttempts(doc.getInteger(ATTEMPTS, 0));
     snapshot.setMaxRetries(doc.getInteger(MAX_RETRIES, 0));
     snapshot.setPriority(RowValues.safeJobPriority(doc.getInteger(PRIORITY, 0)));
