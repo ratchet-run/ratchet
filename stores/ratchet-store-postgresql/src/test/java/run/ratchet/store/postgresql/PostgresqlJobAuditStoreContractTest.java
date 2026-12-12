@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
@@ -35,6 +36,37 @@ import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @Test
+  void beginClaimExecutionPropagatesAnUnrelatedUniqueKeyViolation() {
+    String owner = "constraint-owner";
+    var firstId = store().create(newPendingJob()).getId();
+    var secondId = store().create(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(firstId, owner));
+    assertTrue(store().tryPickUpJob(secondId, owner));
+    var first = store().findById(firstId).orElseThrow();
+    var second = store().findById(secondId).orElseThrow();
+    var audit = claimExecutionAuditStore();
+    Instant now = Instant.now();
+    var failure =
+        assertThrows(
+            ConstraintViolationException.class,
+            () ->
+                fixture.runInTransaction(
+                    () -> {
+                      fixture.executeInCurrentTransaction(
+                          "CREATE UNIQUE INDEX execution_audit_test_attempt_key"
+                              + " ON scheduler_job_execution(attempt)");
+                      assertTrue(
+                          audit.beginClaimExecution(
+                              UUID.randomUUID(), firstId, first.getClaimSeq(), owner, 1, now));
+                      audit.beginClaimExecution(
+                          UUID.randomUUID(), secondId, second.getClaimSeq(), owner, 1, now);
+                    }));
+    assertEquals("execution_audit_test_attempt_key", failure.getConstraintName());
+    assertEquals(0, auditStore().countExecutionAttempts(firstId));
+    assertEquals(0, auditStore().countExecutionAttempts(secondId));
+  }
 
   @Test
   void rollingBackCancellationAlsoRollsBackExecutionAcceptance() {

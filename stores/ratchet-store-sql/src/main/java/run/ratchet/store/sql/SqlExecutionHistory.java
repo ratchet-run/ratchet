@@ -104,28 +104,31 @@ public final class SqlExecutionHistory {
         var recorded = (Object[]) existing.get(0);
         return executionId.equals(RowValues.uuidOrNull(recorded[0])) && nodeId.equals(recorded[1]);
       }
-      // A legacy audit row or an execution for another job can already own the supplied ID.
-      if (!NativeQueries.create(ctx.em(), "SELECT 1 FROM scheduler_job_execution WHERE id = ?")
-          .setParameter(1, codec.uuid(executionId))
-          .getResultList()
-          .isEmpty()) {
-        return false;
-      }
-      return NativeQueries.create(
-                  ctx.em(),
-                  """
-                  INSERT INTO scheduler_job_execution
-                      (id, job_id, claim_seq, node_id, attempt, started_at, status)
-                  VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')
-                  """)
-              .setParameter(1, codec.uuid(executionId))
+      // Different claims lock different queue rows. Resolve collisions in the insert itself.
+      Object storedId = codec.uuid(executionId);
+      var insert =
+          NativeQueries.create(ctx.em(), codec.claimExecutionInsertSql())
+              .setParameter(1, storedId)
               .setParameter(2, codec.uuid(jobId))
               .setParameter(3, claimSeq)
               .setParameter(4, nodeId)
               .setParameter(5, attempt)
-              .setParameter(6, Timestamp.from(startedAt))
-              .executeUpdate()
-          == 1;
+              .setParameter(6, Timestamp.from(startedAt));
+      if (codec == SqlDialectCodec.SQLSERVER) insert.setParameter(7, storedId);
+      int inserted = insert.executeUpdate();
+      if (codec != SqlDialectCodec.MYSQL) return inserted == 1;
+      // MySQL's only unique key on this table is id. The no-op upsert count depends on
+      // CLIENT_FOUND_ROWS. Read the locked row to see who owns the ID, even on an older snapshot.
+      var recorded =
+          (Object[])
+              NativeQueries.create(
+                      ctx.em(),
+                      codec.lockSql("scheduler_job_execution", "id", "job_id, claim_seq, node_id"))
+                  .setParameter(1, storedId)
+                  .getSingleResult();
+      return jobId.equals(RowValues.uuidOrNull(recorded[0]))
+          && Long.valueOf(claimSeq).equals(RowValues.longOrNull(recorded[1]))
+          && nodeId.equals(recorded[2]);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("begin claim execution", e);
     }
