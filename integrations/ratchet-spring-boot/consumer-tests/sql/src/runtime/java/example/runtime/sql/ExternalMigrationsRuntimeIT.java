@@ -156,7 +156,7 @@ class ExternalMigrationsRuntimeIT {
     String query =
         tool.equals("flyway")
             ? "select count(*) from flyway_schema_history where version::int in (20, 24) and"
-                  + " success"
+                + " success"
             : "select count(*) from databasechangelog where id in ('020', '024')";
     return jdbc.queryForObject(query, Integer.class);
   }
