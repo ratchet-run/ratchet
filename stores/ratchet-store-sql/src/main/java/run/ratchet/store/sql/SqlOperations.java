@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
@@ -80,7 +81,14 @@ public record SqlOperations(
   }
 
   public interface Lifecycle
-      extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {}
+      extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {
+    boolean releaseClaimAfter(
+        UUID id,
+        Instant scheduledTime,
+        int expectedAttempts,
+        long claimSeq,
+        BooleanSupplier beforeRelease);
+  }
 
   public interface TerminalOutcomes {
     boolean markJobSucceeded(

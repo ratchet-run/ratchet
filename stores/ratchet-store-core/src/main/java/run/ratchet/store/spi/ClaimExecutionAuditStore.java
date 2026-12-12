@@ -123,7 +123,8 @@ public interface ClaimExecutionAuditStore {
    * Releases the exact claim for a continuation without charging an attempt, and closes its
    * existing RUNNING audit as SUCCEEDED in the same transaction. Only the matching execution of the
    * released claim can change. Do not insert a row or overwrite a terminal or accepted-cancel
-   * execution. A missed release writes no audit history.
+   * execution. A missing, mismatched, or ineligible audit prevents the release. A missed release
+   * writes no audit history.
    *
    * <p>An empty result means this store does not support atomic continuation history and did not
    * modify the claim. Otherwise the result is whether the fenced release won. Transaction

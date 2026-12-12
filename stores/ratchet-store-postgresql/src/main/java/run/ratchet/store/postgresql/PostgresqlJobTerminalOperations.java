@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.internal.NativeQueries;
@@ -211,6 +212,17 @@ final class PostgresqlJobTerminalOperations
       int expectedAttempts,
       long claimSeq) {
     return transitions.releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq);
+  }
+
+  @Override
+  public boolean releaseClaimAfter(
+      UUID id,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      BooleanSupplier beforeRelease) {
+    return transitions.releaseClaimAfter(
+        id, scheduledTime, expectedAttempts, claimSeq, beforeRelease);
   }
 
   @Override

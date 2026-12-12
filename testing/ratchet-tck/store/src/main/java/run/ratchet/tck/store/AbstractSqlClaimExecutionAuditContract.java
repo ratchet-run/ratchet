@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -30,12 +31,79 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 
 /** Contract for exact execution auditing in the bundled SQL stores. */
 public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJobAuditStoreContract {
+  @Test
+  void continuationReleaseRejectsAnExhaustedOrphanWithTheSameLiveClaim() {
+    var claim = claim("exhausted-continuation-owner");
+    var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+    var executionId = startExecution(claim, now.minusSeconds(5));
+
+    var recovery = store().resetOrphanJobsBefore(now.plusSeconds(30), 0, 1);
+    assertEquals(1, recovery.exhausted().size());
+    assertEquals(claim.getId(), recovery.exhausted().get(0).jobId());
+    assertEquals(ExecutionStatus.FAILED, execution(claim.getId(), executionId).getStatus());
+    var before = store().currentClaim(claim.getId());
+    assertTrue(before.isPresent());
+    assertEquals(claim.getClaimSeq(), before.orElseThrow().claimSeq());
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(claim.getId()));
+
+    var success = new SucceededExecution(executionId, claim.getId(), now, 5_000L);
+    assertEquals(
+        Optional.of(false),
+        claimExecutionAuditStore()
+            .releaseClaimWithSucceededExecution(
+                success, now, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(claim.getId()));
+    assertEquals(before, store().currentClaim(claim.getId()));
+    assertEquals(ExecutionStatus.FAILED, execution(claim.getId(), executionId).getStatus());
+  }
+
+  @Test
+  void missingContinuationAuditRejectsTrackedReleaseAndStillAllowsPlainRelease() {
+    var claim = claim("untracked-continuation-owner");
+    var now = Instant.now();
+    var success = new SucceededExecution(UUID.randomUUID(), claim.getId(), now, 0);
+    assertEquals(
+        Optional.of(false),
+        claimExecutionAuditStore()
+            .releaseClaimWithSucceededExecution(
+                success, now, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(claim.getId()));
+    assertTrue(
+        store().releaseClaim(claim.getId(), null, now, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(claim.getId()));
+    assertEquals(0, auditStore().countExecutionAttempts(claim.getId()));
+  }
+
+  @Test
+  void continuationReleaseClosesAuditOnlyWhenTheAttemptFenceMatches() {
+    var claim = claim("continuation-attempt-owner");
+    var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+    var executionId = startExecution(claim, now.minusSeconds(5));
+    var success = new SucceededExecution(executionId, claim.getId(), now, 5_000L);
+    var audit = claimExecutionAuditStore();
+
+    assertEquals(
+        Optional.of(false),
+        audit.releaseClaimWithSucceededExecution(
+            success, now, claim.getAttempts() + 1, claim.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(claim.getId()));
+    assertEquals(ExecutionStatus.RUNNING, execution(claim.getId(), executionId).getStatus());
+
+    assertEquals(
+        Optional.of(true),
+        audit.releaseClaimWithSucceededExecution(
+            success, now, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(claim.getId()));
+    assertEquals(ExecutionStatus.SUCCEEDED, execution(claim.getId(), executionId).getStatus());
+  }
+
   @Test
   void succeededClaimsProvideDurableSupersessionProof() {
     assertTerminalClaimProof(JobStatus.SUCCEEDED);

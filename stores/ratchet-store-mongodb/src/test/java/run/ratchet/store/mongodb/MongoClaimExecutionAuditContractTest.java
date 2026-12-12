@@ -41,6 +41,7 @@ import com.mongodb.MongoTimeoutException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -368,6 +369,46 @@ class MongoClaimExecutionAuditContractTest {
     assertEquals("SUCCEEDED", document(id).getString(STATUS));
     if (nextId != null) assertEquals("RUNNING", document(nextId).getString(STATUS));
     assertEquals(cancelPending ? 1 : 2, audit.countExecutionAttempts(job.getId()));
+  }
+
+  @Test
+  void continuationReleaseRejectsAnExhaustedOrphanWithTheSameLiveClaim() {
+    var job = running(OWNER);
+    var now = Instant.now();
+    var id = begin(job, now.minusSeconds(5));
+
+    var recovery = store.resetOrphanJobsBefore(now.plusSeconds(30), 0, 1);
+    assertEquals(1, recovery.exhausted().size());
+    assertEquals(job.getId(), recovery.exhausted().get(0).jobId());
+    assertEquals("FAILED", document(id).getString(STATUS));
+    var before = store.currentClaim(job.getId());
+    assertTrue(before.isPresent());
+    assertEquals(job.getClaimSeq(), before.orElseThrow().claimSeq());
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+
+    var success = new SucceededExecution(id, job.getId(), now, 5_000L);
+    assertEquals(
+        Optional.of(false),
+        claims.releaseClaimWithSucceededExecution(
+            success, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals(before, store.currentClaim(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+  }
+
+  @Test
+  void missingContinuationAuditRejectsTrackedReleaseAndStillAllowsPlainRelease() {
+    var job = running(OWNER);
+    var now = Instant.now();
+    var success = new SucceededExecution(UUID.randomUUID(), job.getId(), now, 0);
+    assertEquals(
+        Optional.of(false),
+        claims.releaseClaimWithSucceededExecution(
+            success, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertTrue(store.releaseClaim(job.getId(), null, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals(0, audit.countExecutionAttempts(job.getId()));
   }
 
   @ParameterizedTest

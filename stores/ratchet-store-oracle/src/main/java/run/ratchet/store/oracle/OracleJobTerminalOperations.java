@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
@@ -236,6 +237,17 @@ final class OracleJobTerminalOperations
       int expectedAttempts,
       long claimSeq) {
     return transitions.releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq);
+  }
+
+  @Override
+  public boolean releaseClaimAfter(
+      UUID id,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      BooleanSupplier beforeRelease) {
+    return transitions.releaseClaimAfter(
+        id, scheduledTime, expectedAttempts, claimSeq, beforeRelease);
   }
 
   @Override

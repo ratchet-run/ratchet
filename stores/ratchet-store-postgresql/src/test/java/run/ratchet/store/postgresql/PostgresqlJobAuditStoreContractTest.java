@@ -149,6 +149,29 @@ class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAudit
   }
 
   @Test
+  void rejectedContinuationPreservesCallerTransaction() {
+    var jobId = store().create(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(jobId, "continuation-owner"));
+    var claim = store().findById(jobId).orElseThrow();
+    var now = Instant.now();
+    var history = new SucceededExecution(UUID.randomUUID(), jobId, now, 0);
+    var marker = newPendingJob();
+
+    fixture.runInTransaction(
+        () -> {
+          store().create(marker);
+          assertFalse(
+              claimExecutionAuditStore()
+                  .releaseClaimWithSucceededExecution(
+                      history, now, claim.getAttempts(), claim.getClaimSeq())
+                  .orElseThrow());
+        });
+
+    assertTrue(store().findById(marker.getId()).isPresent());
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(jobId));
+  }
+
+  @Test
   void continuationReleaseAndSuccessfulAuditRollBackTogether() {
     var job = store().create(newPendingJob());
     String owner = "continuation-release-owner";

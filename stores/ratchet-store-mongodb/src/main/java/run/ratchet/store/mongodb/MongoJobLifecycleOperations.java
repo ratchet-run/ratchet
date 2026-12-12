@@ -64,6 +64,7 @@ import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
+import java.io.Serial;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -72,9 +73,9 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -536,7 +537,7 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq,
-      @Nullable Consumer<ClientSession> afterRelease) {
+      @Nullable Predicate<ClientSession> afterRelease) {
     Bson filter =
         and(
             eq(ID, id),
@@ -561,7 +562,7 @@ final class MongoJobLifecycleOperations
       @Nullable String error,
       Instant newScheduledTime,
       @Nullable Integer attempts,
-      @Nullable Consumer<ClientSession> afterRelease) {
+      @Nullable Predicate<ClientSession> afterRelease) {
     return booleanMutation(
         operation,
         () -> {
@@ -593,12 +594,25 @@ final class MongoJobLifecycleOperations
                   boolean released =
                       rescheduleInSession(
                           session, filter, paused, error, newScheduledTime, attempts, 1);
-                  if (released && afterRelease != null) afterRelease.accept(session);
+                  if (released && afterRelease != null && !afterRelease.test(session)) {
+                    // Abort the job and any parent mutation before reporting a missed release.
+                    throw new ReleaseRejected();
+                  }
                   return released;
                 },
                 TRANSACTION_OPTIONS);
+          } catch (ReleaseRejected expected) {
+            return false;
           }
         });
+  }
+
+  private static final class ReleaseRejected extends RuntimeException {
+    @Serial private static final long serialVersionUID = 1L;
+
+    private ReleaseRejected() {
+      super(null, null, false, false);
+    }
   }
 
   private boolean rescheduleInSession(

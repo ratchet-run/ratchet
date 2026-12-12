@@ -905,7 +905,10 @@ class MongoJobStoreImpl implements MongoJobStore {
         scheduledTime,
         expectedAttempts,
         claimSeq,
-        session -> MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq));
+        session -> {
+          MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
+          return true;
+        });
   }
 
   @Override

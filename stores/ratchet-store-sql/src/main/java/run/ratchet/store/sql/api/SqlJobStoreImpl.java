@@ -524,11 +524,19 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public Optional<Boolean> releaseClaimWithSucceededExecution(
       SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
-    if (!releaseClaim(execution.jobId(), null, scheduledTime, expectedAttempts, claimSeq)) {
-      return Optional.of(false);
-    }
-    operations.auxiliary().executionHistory().finishSucceededExecution(execution, claimSeq);
-    return Optional.of(true);
+    return Optional.of(
+        operations
+            .lifecycle()
+            .releaseClaimAfter(
+                execution.jobId(),
+                scheduledTime,
+                expectedAttempts,
+                claimSeq,
+                () ->
+                    operations
+                        .auxiliary()
+                        .executionHistory()
+                        .finishSucceededExecution(execution, claimSeq)));
   }
 
   @Override

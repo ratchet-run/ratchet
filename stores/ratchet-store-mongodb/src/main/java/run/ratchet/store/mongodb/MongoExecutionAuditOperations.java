@@ -217,22 +217,24 @@ final class MongoExecutionAuditOperations {
     return result.getMatchedCount() == 1;
   }
 
-  static void finishSucceeded(
+  static boolean finishSucceeded(
       MongoStoreContext ctx, ClientSession session, SucceededExecution execution, long claimSeq) {
-    if (claimSeq <= 0) return;
-    ctx.executions()
-        .updateOne(
-            session,
-            and(
-                eq(ID, execution.id()),
-                eq(JOB_ID, execution.jobId()),
-                eq(CLAIM_SEQ, claimSeq),
-                eq(STATUS, RUNNING),
-                eq(CANCEL_ACCEPTED_AT, null)),
-            combine(
-                set(STATUS, "SUCCEEDED"),
-                set(ENDED_AT, DocumentMapper.toDate(execution.endedAt())),
-                set(DURATION_MS, execution.durationMs())));
+    if (claimSeq <= 0) return false;
+    return ctx.executions()
+            .updateOne(
+                session,
+                and(
+                    eq(ID, execution.id()),
+                    eq(JOB_ID, execution.jobId()),
+                    eq(CLAIM_SEQ, claimSeq),
+                    eq(STATUS, RUNNING),
+                    eq(CANCEL_ACCEPTED_AT, null)),
+                combine(
+                    set(STATUS, "SUCCEEDED"),
+                    set(ENDED_AT, DocumentMapper.toDate(execution.endedAt())),
+                    set(DURATION_MS, execution.durationMs())))
+            .getMatchedCount()
+        == 1;
   }
 
   static void save(
