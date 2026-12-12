@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -53,7 +54,7 @@ class JobCheckpointUnitTest {
       mock(TransactionalCompletionStore.class);
   private final AfterCommitRegistrar registrar = mock(AfterCommitRegistrar.class);
   private final PayloadSerializer serializer = mock(PayloadSerializer.class);
-  private final JobStateFlusher flusher = mock(JobStateFlusher.class);
+  private final JobStateFlusher flusher = mockStateFlusher();
   private final Attempt attempt =
       new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7, "node");
   private final List<String> events = Collections.synchronizedList(new ArrayList<>());

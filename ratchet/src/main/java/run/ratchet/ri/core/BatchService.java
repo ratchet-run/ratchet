@@ -778,11 +778,12 @@ public class BatchService {
   // Suspend it before reading counters or committing the synthetic parent's completion.
   @Transactional(Transactional.TxType.NOT_SUPPORTED)
   public boolean afterChildCompletion(BatchProgress progress) {
+    // Application callbacks may outlive shutdown. Start the store transaction after they return.
+    triggerWithProgress(progress.progressHook(), progress);
     return batchCompletionTransaction.complete(() -> afterChildCompletionNow(progress));
   }
 
   private boolean afterChildCompletionNow(BatchProgress progress) {
-    triggerWithProgress(progress.progressHook(), progress);
     BatchEntity current = completionSnapshot(progress.batchId(), progress);
     if (current.getCompletedItems() + current.getFailedItems() >= current.getTotalItems()) {
       if (readyForFold(current)) {

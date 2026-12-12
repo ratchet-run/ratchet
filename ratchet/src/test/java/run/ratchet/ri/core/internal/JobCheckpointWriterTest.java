@@ -36,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,7 +65,7 @@ class JobCheckpointWriterTest {
   private final JobStateStore store = mock(JobStateStore.class);
   private final AfterCommitRegistrar registrar = mock(AfterCommitRegistrar.class);
   private final PayloadSerializer serializer = mock(PayloadSerializer.class);
-  private final JobStateFlusher flusher = mock(JobStateFlusher.class);
+  private final JobStateFlusher flusher = mockStateFlusher();
   private final Attempt attempt =
       new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7, "node");
   private final List<Runnable> commits = new ArrayList<>();

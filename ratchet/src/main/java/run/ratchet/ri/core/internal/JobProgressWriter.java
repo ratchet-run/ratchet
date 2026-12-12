@@ -35,6 +35,7 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
   private final JobStateStore store;
   private final PayloadSerializer serializer;
   private final JobStateFlusher flusher;
+  private final Runnable removeFromFlusher;
   private final Clock clock;
   private final long intervalMs;
   private final Object ioLock = new Object();
@@ -57,6 +58,7 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
     this.flusher = flusher;
     this.clock = clock;
     this.intervalMs = flusher.progressFlushIntervalMs();
+    this.removeFromFlusher = flusher.removalFor(this);
   }
 
   @Override
@@ -153,7 +155,8 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
   }
 
   public synchronized void close() {
+    if (closed) return;
     closed = true;
-    flusher.remove(this);
+    removeFromFlusher.run();
   }
 }

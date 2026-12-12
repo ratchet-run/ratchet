@@ -49,6 +49,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,6 +109,60 @@ class JobStateFlusherTest {
     flusher.flushAll();
     verifyWritten(fixture);
     verifyWritten(late);
+  }
+
+  @Test
+  void writerCloseUsesLocalAccountingAfterFlusherProxyIsRevoked() {
+    var proxy = mock(JobStateFlusher.class);
+    var removals = new AtomicInteger();
+    when(proxy.checkpointFlushIntervalMs()).thenReturn(flusher.checkpointFlushIntervalMs());
+    when(proxy.progressFlushIntervalMs()).thenReturn(flusher.progressFlushIntervalMs());
+    when(proxy.removalFor(any(FlushableState.class)))
+        .thenAnswer(
+            call -> {
+              Runnable removal = flusher.removalFor(call.getArgument(0));
+              return (Runnable)
+                  () -> {
+                    removals.incrementAndGet();
+                    removal.run();
+                  };
+            });
+    doAnswer(
+            call -> {
+              flusher.markDirty(call.getArgument(0));
+              return null;
+            })
+        .when(proxy)
+        .markDirty(any(FlushableState.class));
+
+    WriterFixture checkpoint = writer(proxy);
+    UUID id = UUID.randomUUID();
+    JobStateStore progressStore = mock(JobStateStore.class);
+    var progress =
+        new JobProgressWriter(
+            id,
+            new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node"),
+            progressStore,
+            new JsonbTestPayloadSerializer(),
+            proxy,
+            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+    progress.report(1, 2);
+    assertTrue(checkpoint.writer().hasUnflushed());
+    assertTrue(progress.hasUnflushed());
+
+    doThrow(new IllegalStateException("flusher context inactive"))
+        .when(proxy)
+        .remove(any(FlushableState.class));
+    checkpoint.writer().close();
+    progress.close();
+    checkpoint.writer().close();
+    progress.close();
+
+    assertEquals(2, removals.get());
+    verify(proxy, never()).remove(any(FlushableState.class));
+    flusher.flushAll();
+    verify(checkpoint.store(), never()).initState(any(), anyString(), anyString(), anyLong());
+    verifyNoInteractions(progressStore);
   }
 
   @Test
@@ -712,6 +767,10 @@ class JobStateFlusherTest {
   }
 
   private WriterFixture writer() {
+    return writer(flusher);
+  }
+
+  private WriterFixture writer(JobStateFlusher stateFlusher) {
     UUID id = UUID.randomUUID();
     JobStateStore store = mock(JobStateStore.class);
     AfterCommitRegistrar registrar = mock(AfterCommitRegistrar.class);
@@ -729,7 +788,7 @@ class JobStateFlusherTest {
         new Attempt(id, Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node");
     JobCheckpointWriter writer =
         new JobCheckpointWriter(
-            id, attempt, store, registrar, new JsonbTestPayloadSerializer(), flusher);
+            id, attempt, store, registrar, new JsonbTestPayloadSerializer(), stateFlusher);
     writer.write("pending");
     commits.get(0).run();
     return new WriterFixture(writer, store, commits);

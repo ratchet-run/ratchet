@@ -42,6 +42,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
   private final AfterCommitRegistrar registrar;
   private final PayloadSerializer serializer;
   private final JobStateFlusher flusher;
+  private final Runnable removeFromFlusher;
   private final long intervalMs;
   // Store calls and knownVersion use ioLock; local state uses this monitor.
   private final Object ioLock = new Object();
@@ -106,6 +107,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
     this.serializer = serializer;
     this.flusher = flusher;
     this.intervalMs = flusher.checkpointFlushIntervalMs();
+    this.removeFromFlusher = flusher.removalFor(this);
   }
 
   @Override
@@ -467,8 +469,9 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
   }
 
   public synchronized void close() {
+    if (closed) return;
     closed = true;
-    flusher.remove(this);
+    removeFromFlusher.run();
   }
 
   private record Pending(long seq, String value, String json) {}

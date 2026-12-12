@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -35,6 +36,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -54,6 +56,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -65,6 +69,7 @@ import run.ratchet.ri.core.ExecutionResult;
 import run.ratchet.ri.core.JobStateManager;
 import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
+import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -324,6 +329,15 @@ class JobExecutorServiceTest {
       ResourcePermitService permits,
       ExecutionTiming timing,
       JobTimeoutHandler watchdog) {
+    return wiredReleaseService(store, permits, timing, watchdog, null);
+  }
+
+  private DefaultJobExecutorService wiredReleaseService(
+      JobStore store,
+      ResourcePermitService permits,
+      ExecutionTiming timing,
+      JobTimeoutHandler watchdog,
+      PollerScheduler poller) {
     return new DefaultJobExecutorService(
         timing,
         null,
@@ -342,7 +356,7 @@ class JobExecutorServiceTest {
         null,
         null,
         null,
-        null,
+        poller,
         null,
         null,
         null,
@@ -376,15 +390,37 @@ class JobExecutorServiceTest {
     verify(pool).releasePermit(JobExecutionType.SINGLE);
   }
 
-  @Test
-  void trackedRunnableQueuedBeforeClosureDoesNotHydrateAfterClosure() throws InterruptedException {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void trackedRunnerReleasesConcretePoolWithWakeupOnlyWhileAdmitted(boolean closeBeforeRun)
+      throws InterruptedException {
     JobStore store = mock(JobStore.class);
     ResourcePermitService permits = mock(ResourcePermitService.class);
-    var executor = wiredReleaseService(store, permits);
+    var poller = mock(PollerScheduler.class);
+    var executor =
+        wiredReleaseService(
+            store, permits, ExecutionTiming.system(FIXED_CLOCK), timeoutHandler, poller);
+    var idle = new AtomicInteger();
+    var quiescent = executor.onIdle(idle::incrementAndGet);
     var audit = mock(ClaimExecutionAuditStore.class);
     when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
-    when(poolRegistry.pool(any())).thenReturn(pool);
-    when(pool.getExecutor()).thenReturn(jobExecutor);
+    var concretePool =
+        new ThreadPoolManager(
+            "platform",
+            executorProvider,
+            null,
+            ThreadPoolManager.AccountingMode.SEMAPHORE,
+            Map.of(JobExecutionType.SINGLE, 2));
+    assertTrue(concretePool.tryAcquirePermit(JobExecutionType.SINGLE));
+    assertTrue(concretePool.tryAcquirePermit(JobExecutionType.SINGLE));
+    var active = new AtomicBoolean(true);
+    when(poolRegistry.pool("platform"))
+        .thenAnswer(
+            invocation -> {
+              assertTrue(active.get(), "pool registry was resolved after closing admission");
+              return concretePool;
+            });
+    when(executorProvider.getJobExecutor("platform")).thenReturn(Optional.of(jobExecutor));
     when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     var claim =
         new JobClaimDto(
@@ -411,13 +447,21 @@ class JobExecutorServiceTest {
     verify(jobExecutor).execute(runnable.capture());
     assertTrue(attempt.usesFinalizationAdmission());
 
-    executor.closeFinalizationAdmission();
+    if (closeBeforeRun) {
+      executor.closeFinalizationAdmission();
+      active.set(false);
+    }
     runnable.getValue().run();
 
     verify(store).capability(ClaimExecutionAuditStore.class);
+    verify(store, Mockito.times(closeBeforeRun ? 0 : 1)).findById(JOB_ID);
     Mockito.verifyNoMoreInteractions(store);
     Mockito.verifyNoInteractions(audit, permits);
-    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    verify(poolRegistry).pool("platform");
+    verify(poller, Mockito.times(closeBeforeRun ? 0 : 1)).wakeup();
+    assertEquals(1, concretePool.getAvailableCapacity(JobExecutionType.SINGLE));
+    assertTrue(quiescent.getAsBoolean());
+    assertEquals(1, idle.get());
     assertTrue(executor.awaitIdle(Duration.ZERO));
   }
 
@@ -619,6 +663,10 @@ class JobExecutorServiceTest {
 
   @Test
   void publicExecutionRejectionReleasesPermitExactlyOnce() {
+    var poller = mock(PollerScheduler.class);
+    service =
+        wiredReleaseService(
+            null, null, ExecutionTiming.system(FIXED_CLOCK), timeoutHandler, poller);
     when(poolRegistry.pool(any())).thenReturn(pool);
     when(pool.getExecutor()).thenReturn(jobExecutor);
     when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
@@ -629,7 +677,49 @@ class JobExecutorServiceTest {
     job.setClaimSeq(0L);
     job.setPickedBy("node-1");
     assertTrue(service.execute(job, "platform").isRejected());
+    verify(poolRegistry).pool("platform");
     verify(pool).releasePermit(JobExecutionType.SINGLE);
+    verify(poller).wakeup();
+  }
+
+  @Test
+  void closingAdmissionDoesNotWaitForAnAdmittedWakeup() throws Exception {
+    var poller = mock(PollerScheduler.class);
+    service =
+        wiredReleaseService(
+            null, null, ExecutionTiming.system(FIXED_CLOCK), timeoutHandler, poller);
+    when(poolRegistry.pool("platform")).thenReturn(pool);
+    when(pool.getExecutor()).thenReturn(jobExecutor);
+    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+    Mockito.doThrow(new RejectedExecutionException("full")).when(jobExecutor).execute(any());
+    var wakeupStarted = new CountDownLatch(1);
+    var finishWakeup = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              wakeupStarted.countDown();
+              assertTrue(finishWakeup.await(5, TimeUnit.SECONDS));
+              return null;
+            })
+        .when(poller)
+        .wakeup();
+    JobEntity job = new JobEntity();
+    job.setId(JOB_ID);
+    job.setJobType(JobExecutionType.SINGLE);
+    job.setClaimSeq(7L);
+    job.setPickedBy("node-1");
+    ExecutorService submitter = Executors.newSingleThreadExecutor();
+    try {
+      Future<ExecutionResult> rejected = submitter.submit(() -> service.execute(job, "platform"));
+      assertTrue(wakeupStarted.await(5, TimeUnit.SECONDS));
+      assertTimeoutPreemptively(Duration.ofSeconds(1), service::closeFinalizationAdmission);
+      finishWakeup.countDown();
+      assertTrue(rejected.get(5, TimeUnit.SECONDS).isRejected());
+      verify(pool).releasePermit(JobExecutionType.SINGLE);
+      verify(poller).wakeup();
+    } finally {
+      finishWakeup.countDown();
+      submitter.shutdownNow();
+    }
   }
 
   @Test
@@ -857,7 +947,7 @@ class JobExecutorServiceTest {
             Instant.class,
             Callable.class,
             AtomicReference.class,
-            String.class,
+            ThreadPoolManager.class,
             Runnable.class);
     method.setAccessible(true);
     return (ExecutionResult)
@@ -868,7 +958,7 @@ class JobExecutorServiceTest {
             FIXED_NOW,
             callable,
             handlesRef,
-            "platform",
+            poolRegistry.pool("platform"),
             (Runnable) () -> {});
   }
 }

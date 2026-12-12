@@ -91,7 +91,16 @@ public class JobStateFlusher {
     if (scheduleFailed) scheduleIfNeeded();
   }
 
+  /** Capture the local deregistration while the writer can resolve this flusher. */
+  public Runnable removalFor(FlushableState writer) {
+    return () -> removeLocal(writer);
+  }
+
   public void remove(FlushableState writer) {
+    removeLocal(writer);
+  }
+
+  private void removeLocal(FlushableState writer) {
     dirty.remove(writer);
     if (dirty.isEmpty()) {
       synchronized (this) {
