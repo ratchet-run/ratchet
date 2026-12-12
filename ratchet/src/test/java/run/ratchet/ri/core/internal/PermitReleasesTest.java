@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -228,6 +230,24 @@ class PermitReleasesTest {
     // A free worker releases its claim's permit inline and schedules nothing.
     assertTrue(releases().release(RESOURCE, JOB_ID, CLAIM_SEQ));
     verify(permits).release(RESOURCE, JOB_ID, CLAIM_SEQ);
+    verifyNoInteractions(scheduler);
+  }
+
+  @Test
+  void customServiceWithoutExactReleaseKeepsClosedAdmissionFallback() {
+    var custom = mock(ResourcePermitService.class, CALLS_REAL_METHODS);
+    var releases = new PermitReleases(2, custom, () -> scheduler, null, clock::get);
+    var attempt =
+        new Attempt(JOB_ID, Instant.EPOCH.plusSeconds(10), 10, Instant.EPOCH, 0, CLAIM_SEQ, "node");
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    attempt.enableClaimAudit();
+    gate.close();
+
+    assertFalse(releases.release(RESOURCE, JOB_ID, CLAIM_SEQ, attempt));
+
+    verify(custom).releaseWithoutWake(RESOURCE, JOB_ID, CLAIM_SEQ);
+    verify(custom, never()).release(anyString(), any(), anyLong());
     verifyNoInteractions(scheduler);
   }
 

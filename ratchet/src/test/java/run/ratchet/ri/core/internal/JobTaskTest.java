@@ -178,6 +178,7 @@ import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.util.EncryptionTarget;
@@ -10198,6 +10199,93 @@ class JobTaskTest {
     verify(jobStore, never()).currentClaim(JOB_UUID);
     verify(audit, never()).hasClaimAfter(JOB_UUID, 7L);
     verify(audit, never()).finishFailedExecution(any(), anyLong());
+  }
+
+  private enum ClosedAdmissionPermitRelease {
+    BODY_REJECTED,
+    COMPLETION_COMMITTED,
+    RELEASE_RETRY
+  }
+
+  @ParameterizedTest
+  @EnumSource(ClosedAdmissionPermitRelease.class)
+  void closedAdmissionReleasesExactPermitWithoutWakingWaiters(ClosedAdmissionPermitRelease exit)
+      throws Exception {
+    var gate = new FinalizationAdmission();
+    var permitStore = mock(ResourcePermitStore.class);
+    resourcePermitService =
+        new DefaultResourcePermitService(
+            permitStore,
+            mock(JobWakeupService.class),
+            action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION);
+    var bodyRan = new AtomicBoolean();
+    var scope = mock(TracingCollector.ExecutionScope.class);
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2, scope);
+    var job = scenario.job();
+    job.setResourceName("gpu");
+    job.setBusinessKey("reservation");
+    scenario.attempt().bindFinalizationAdmission(gate);
+    when(permitStore.tryAcquirePermit("gpu", JOB_UUID, 7L, "node-1"))
+        .thenReturn(AcquireResult.ACQUIRED);
+
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    var persistedStatus = new AtomicReference<>(JobStatus.RUNNING);
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> persistedStatus.get());
+    if (exit == ClosedAdmissionPermitRelease.BODY_REJECTED) {
+      when(observabilityFacade.startExecutionScope(job))
+          .thenAnswer(
+              call -> {
+                gate.close();
+                return scope;
+              });
+    } else {
+      when(scenario.results().serialize(any(), any())).thenReturn(SerializedJobResult.empty());
+      when(lifecycleFacade.completeSuccess(
+              eq(job), any(), any(), any(), any(), anyLong(), anyLong(), eq(0)))
+          .thenAnswer(
+              call -> {
+                persistedStatus.set(JobStatus.SUCCEEDED);
+                if (exit == ClosedAdmissionPermitRelease.COMPLETION_COMMITTED) gate.close();
+                return true;
+              });
+    }
+    if (exit == ClosedAdmissionPermitRelease.RELEASE_RETRY) {
+      doThrow(new RatchetTransientStoreException("permit release unavailable"))
+          .doNothing()
+          .when(permitStore)
+          .releasePermit("gpu", JOB_UUID, 7L);
+    }
+
+    jobTask.call();
+
+    boolean bodyExpected = exit != ClosedAdmissionPermitRelease.BODY_REJECTED;
+    Assertions.assertEquals(bodyExpected, bodyRan.get());
+    Assertions.assertEquals(
+        bodyExpected ? JobStatus.SUCCEEDED : JobStatus.RUNNING, persistedStatus.get());
+    if (exit == ClosedAdmissionPermitRelease.RELEASE_RETRY) {
+      var retry = ArgumentCaptor.forClass(Runnable.class);
+      verify(permitReleaseScheduler)
+          .schedule(
+              retry.capture(),
+              eq(PermitReleases.FIRST_RETRY_DELAY.toNanos()),
+              eq(TimeUnit.NANOSECONDS));
+      Assertions.assertEquals(0, gate.close());
+      outcomeClock.addAndGet(PermitReleases.FIRST_RETRY_DELAY.toNanos());
+      runOffWorker(() -> retry.getValue().run());
+    }
+
+    verify(permitStore, times(exit == ClosedAdmissionPermitRelease.RELEASE_RETRY ? 2 : 1))
+        .releasePermit("gpu", JOB_UUID, 7L);
+    verify(permitStore, never()).wakeWaiters(anyString());
+    verify(jobStore, never()).releaseBusinessKeyHold(any(), anyLong());
+    verify(jobStore, never()).wasCanceledUnderClaim(any(), anyLong());
+    verify(lifecycleFacade, never()).completeFailure(any(), any(), anyBoolean(), anyInt());
+    Assertions.assertEquals(0, gate.close());
   }
 
   @Test

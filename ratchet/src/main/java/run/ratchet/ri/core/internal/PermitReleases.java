@@ -18,9 +18,11 @@ package run.ratchet.ri.core.internal;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.ri.core.ResourcePermitService;
 
 /**
@@ -71,18 +73,34 @@ final class PermitReleases {
   /**
    * Releases the permit this claim holds on the resource. Never throws for a failed store call.
    *
-   * @return true when the permit was released on this thread; false when the release went to the
-   *     release executor
+   * @return true when the permit release was handled on this thread; a deferred or unsupported
+   *     release returns false
    */
   boolean release(String resource, UUID jobId, long claimSeq) {
+    return release(resource, jobId, claimSeq, null);
+  }
+
+  boolean release(String resource, UUID jobId, long claimSeq, @Nullable Attempt attempt) {
+    var handled = new AtomicBoolean();
     return retries.release(
-        new ReleaseRetries.Release(
-            new Key(resource, jobId, claimSeq),
-            "release of resource permit '%s' of job %s claim %s"
-                .formatted(resource, jobId, claimSeq),
-            "node clean-up after this node stops or restarts",
-            Logger.Level.WARN,
-            () -> permits.release(resource, jobId, claimSeq)));
+            new ReleaseRetries.Release(
+                new Key(resource, jobId, claimSeq),
+                "release of resource permit '%s' of job %s claim %s"
+                    .formatted(resource, jobId, claimSeq),
+                "node clean-up after this node stops or restarts",
+                Logger.Level.WARN,
+                () -> handled.set(releasePermit(resource, jobId, claimSeq, attempt))))
+        && handled.get();
+  }
+
+  private boolean releasePermit(
+      String resource, UUID jobId, long claimSeq, @Nullable Attempt attempt) {
+    try (var admission =
+        attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
+      if (admission == null) return permits.releaseWithoutWake(resource, jobId, claimSeq);
+      permits.release(resource, jobId, claimSeq);
+      return true;
+    }
   }
 
   private record Key(String resource, UUID jobId, long claimSeq) {}

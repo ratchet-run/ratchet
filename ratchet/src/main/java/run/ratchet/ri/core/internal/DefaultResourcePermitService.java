@@ -136,8 +136,15 @@ public class DefaultResourcePermitService implements ResourcePermitService {
     if (resourcePermitStore == null) {
       return;
     }
-    resourcePermitStore.releasePermit(resourceName, jobId, claimSeq);
+    releaseWithoutWake(resourceName, jobId, claimSeq);
     wakeAfterCommit(() -> wake(resourceName));
+  }
+
+  @Override
+  public boolean releaseWithoutWake(String resourceName, UUID jobId, long claimSeq) {
+    if (resourcePermitStore == null) return false;
+    resourcePermitStore.releasePermit(resourceName, jobId, claimSeq);
+    return true;
   }
 
   private void wakeAfterCommit(Runnable wake) {

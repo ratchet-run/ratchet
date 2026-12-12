@@ -628,11 +628,8 @@ public class JobTask implements Callable<Void> {
         runFreshFinalization(() -> handleFailureSafely(t));
       } finally {
         try {
-          runFreshFinalization(
-              () -> {
-                if (permitAcquired) releaseResourcePermit();
-                releaseHoldIfAttemptEnded(jobId, job.getBusinessKey());
-              });
+          if (permitAcquired) releaseResourcePermit();
+          runFreshFinalization(() -> releaseHoldIfAttemptEnded(jobId, job.getBusinessKey()));
         } finally {
           log.debugf("Job %s execution complete - cleaning up context", jobId);
           currentScope.close();
@@ -1190,7 +1187,11 @@ public class JobTask implements Callable<Void> {
     String resourceName = job.getResourceName();
     if (resourceName != null) {
       try {
-        if (permitReleases.release(resourceName, job.getId(), expectedClaimSeq())) {
+        boolean released =
+            attempt == null
+                ? permitReleases.release(resourceName, job.getId(), expectedClaimSeq())
+                : permitReleases.release(resourceName, job.getId(), expectedClaimSeq(), attempt);
+        if (released) {
           log.infof("Job %s released permit for resource '%s'", job.getId(), resourceName);
         }
       } catch (Exception e) {
