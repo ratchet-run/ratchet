@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Objects;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlNodeLockOperations;
 
 final class OracleNodeLockOperations implements SqlNodeLockOperations.Dialect {
@@ -35,7 +36,8 @@ final class OracleNodeLockOperations implements SqlNodeLockOperations.Dialect {
   }
 
   static SqlNodeLockOperations create(OracleStoreContext ctx) {
-    return new SqlNodeLockOperations(ctx, new OracleNodeLockOperations(ctx));
+    return new SqlNodeLockOperations(
+        ctx, SqlDialectCodec.ORACLE, new OracleNodeLockOperations(ctx));
   }
 
   @Override

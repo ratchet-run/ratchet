@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
@@ -53,6 +54,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -71,6 +73,7 @@ import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
+import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.NodeEntity;
@@ -397,8 +400,8 @@ class OrphanRecoveryTimerTest {
     staleNode.setLastHeartbeat(Instant.parse("2026-05-12T11:50:00Z"));
     when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60)))
         .thenReturn(List.of(staleNode));
-    when(nodeStore.findNodeById("dead")).thenReturn(Optional.of(staleNode));
-    when(leases.releaseHeldBy("orphanRecovery", "dead")).thenReturn(true);
+    when(leases.releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60)))
+        .thenReturn(true);
     OrphanRecoveryTimer configured =
         new OrphanRecoveryTimer(
             jobBulkStore,
@@ -416,11 +419,45 @@ class OrphanRecoveryTimerTest {
 
     configured.recoverNow();
 
-    verify(leases).releaseHeldBy("orphanRecovery", "dead");
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60));
     verify(leases, times(2)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
     verify(jobBulkStore)
         .resetOrphanJobsBefore(FIXED_NOW.minusSeconds(60), 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
     verify(locks).unlock("orphanRecovery", "node-1");
+  }
+
+  @Test
+  void guardedMissOrUnsupportedReleaseDoesNotRetryLeaseAcquisition() {
+    SingletonLeaseService leases = mock(SingletonLeaseService.class);
+    when(leases.tryAcquire("orphanRecovery", Duration.ofSeconds(120))).thenReturn(Optional.empty());
+    Instant cutoff = FIXED_NOW.minusSeconds(60);
+    NodeEntity guardedMiss = new NodeEntity();
+    guardedMiss.setId("dead");
+    NodeEntity unsupportedAlias = new NodeEntity();
+    unsupportedAlias.setId("alias ");
+    when(nodeStore.findInactiveNodesSince(cutoff))
+        .thenReturn(List.of(guardedMiss, unsupportedAlias));
+    OrphanRecoveryTimer configured =
+        new OrphanRecoveryTimer(
+            jobBulkStore,
+            jobCrudStore,
+            nodeStore,
+            resourcePermitService,
+            leases,
+            lifecycleFacade,
+            callbackInvoker,
+            errorSanitizer,
+            3,
+            60,
+            120,
+            FIXED_CLOCK);
+
+    configured.recoverNow();
+
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "dead", cutoff);
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "alias ", cutoff);
+    verify(nodeStore, never()).findNodeById(anyString());
+    verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
   }
 
   @Test
@@ -448,7 +485,6 @@ class OrphanRecoveryTimerTest {
 
     verify(resourcePermitService).sweepUnownedPermits("node-2");
 
-    verify(leases, never()).releaseHeldBy(any(String.class), any(String.class));
     verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
     verify(jobBulkStore, never())
         .resetOrphanJobsBefore(any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
@@ -456,18 +492,26 @@ class OrphanRecoveryTimerTest {
   }
 
   @Test
-  void freshHeartbeatOnRecheckIsNotReleased() {
-    SingletonLeaseService leases = mock(SingletonLeaseService.class);
-    when(leases.tryAcquire("orphanRecovery", Duration.ofSeconds(120))).thenReturn(Optional.empty());
-    NodeEntity staleNode = new NodeEntity();
-    staleNode.setId("restarted");
-    staleNode.setLastHeartbeat(Instant.parse("2026-05-12T11:50:00Z"));
-    when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60)))
-        .thenReturn(List.of(staleNode));
-    NodeEntity restartedNode = new NodeEntity();
-    restartedNode.setId("restarted");
-    restartedNode.setLastHeartbeat(Instant.parse("2026-05-12T11:59:30Z"));
-    when(nodeStore.findNodeById("restarted")).thenReturn(Optional.of(restartedNode));
+  void unsupportedGuardWaitsForNormalLeaseExpiry() {
+    String leaseName = "orphanRecovery";
+    String staleOwner = "dead";
+    String localOwner = "node-1";
+    Duration ttl = Duration.ofSeconds(120);
+    Instant cutoff = FIXED_NOW.minusSeconds(60);
+    Instant expiresAt = FIXED_NOW.plus(ttl);
+    var storeTime = new AtomicReference<>(FIXED_NOW);
+    LockStore locks = mock(LockStore.class);
+    when(locks.tryLock(leaseName, ttl, localOwner))
+        .thenAnswer(ignored -> !storeTime.get().isBefore(expiresAt));
+    when(locks.releaseLeaseFromInactiveNode(leaseName, staleOwner, cutoff)).thenCallRealMethod();
+    NodeIdentityProvider identity = mock(NodeIdentityProvider.class);
+    when(identity.getNodeId()).thenReturn(localOwner);
+    var leases = new SingletonLeaseService(locks, identity);
+    var staleNode = new NodeEntity();
+    staleNode.setId(staleOwner);
+    staleNode.setLastHeartbeat(cutoff.minusSeconds(1));
+    when(nodeStore.findInactiveNodesSince(cutoff)).thenReturn(List.of(staleNode));
+    lenient().when(nodeStore.findNodeById(staleOwner)).thenReturn(Optional.of(staleNode));
     OrphanRecoveryTimer configured =
         new OrphanRecoveryTimer(
             jobBulkStore,
@@ -485,45 +529,20 @@ class OrphanRecoveryTimerTest {
 
     configured.recoverNow();
 
-    verify(leases, never()).releaseHeldBy(any(String.class), any(String.class));
-    verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
+    verify(locks).tryLock(leaseName, ttl, localOwner);
+    verify(locks).releaseLeaseFromInactiveNode(leaseName, staleOwner, cutoff);
+    verify(locks, never()).unlock(anyString(), anyString());
+    verify(nodeStore, never()).findNodeById(anyString());
     verify(jobBulkStore, never())
         .resetOrphanJobsBefore(any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
-    verify(jobBulkStore, never()).closeStaleExecutions(any(Instant.class), eq(500));
-  }
 
-  @Test
-  void missingRowOnRecheckIsNotReleased() {
-    SingletonLeaseService leases = mock(SingletonLeaseService.class);
-    when(leases.tryAcquire("orphanRecovery", Duration.ofSeconds(120))).thenReturn(Optional.empty());
-    NodeEntity staleNode = new NodeEntity();
-    staleNode.setId("dead");
-    staleNode.setLastHeartbeat(Instant.parse("2026-05-12T11:50:00Z"));
-    when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60)))
-        .thenReturn(List.of(staleNode));
-    when(nodeStore.findNodeById("dead")).thenReturn(Optional.empty());
-    OrphanRecoveryTimer configured =
-        new OrphanRecoveryTimer(
-            jobBulkStore,
-            jobCrudStore,
-            nodeStore,
-            resourcePermitService,
-            leases,
-            lifecycleFacade,
-            callbackInvoker,
-            errorSanitizer,
-            3,
-            60,
-            120,
-            FIXED_CLOCK);
-
+    storeTime.set(expiresAt);
     configured.recoverNow();
 
-    verify(leases, never()).releaseHeldBy(any(String.class), any(String.class));
-    verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
-    verify(jobBulkStore, never())
-        .resetOrphanJobsBefore(any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
-    verify(jobBulkStore, never()).closeStaleExecutions(any(Instant.class), eq(500));
+    verify(locks, times(2)).tryLock(leaseName, ttl, localOwner);
+    verify(locks, never()).unlock(leaseName, staleOwner);
+    verify(locks).unlock(leaseName, localOwner);
+    verify(jobBulkStore).resetOrphanJobsBefore(cutoff, 3, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE);
   }
 
   @Test
@@ -535,8 +554,8 @@ class OrphanRecoveryTimerTest {
     staleNode.setLastHeartbeat(Instant.parse("2026-05-12T11:50:00Z"));
     when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60)))
         .thenReturn(List.of(staleNode));
-    when(nodeStore.findNodeById("dead")).thenReturn(Optional.of(staleNode));
-    when(leases.releaseHeldBy("orphanRecovery", "dead")).thenReturn(true);
+    when(leases.releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60)))
+        .thenReturn(true);
     OrphanRecoveryTimer configured =
         new OrphanRecoveryTimer(
             jobBulkStore,
@@ -554,7 +573,7 @@ class OrphanRecoveryTimerTest {
 
     configured.recoverNow();
 
-    verify(leases).releaseHeldBy("orphanRecovery", "dead");
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60));
     verify(leases, times(2)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
     verify(jobBulkStore, never())
         .resetOrphanJobsBefore(any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
@@ -570,8 +589,8 @@ class OrphanRecoveryTimerTest {
     staleNode.setLastHeartbeat(Instant.parse("2026-05-12T11:50:00Z"));
     when(nodeStore.findInactiveNodesSince(FIXED_NOW.minusSeconds(60)))
         .thenReturn(List.of(staleNode));
-    when(nodeStore.findNodeById("dead")).thenReturn(Optional.of(staleNode));
-    when(leases.releaseHeldBy("orphanRecovery", "dead")).thenReturn(false);
+    when(leases.releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60)))
+        .thenReturn(false);
     OrphanRecoveryTimer configured =
         new OrphanRecoveryTimer(
             jobBulkStore,
@@ -589,7 +608,7 @@ class OrphanRecoveryTimerTest {
 
     configured.recoverNow();
 
-    verify(leases).releaseHeldBy("orphanRecovery", "dead");
+    verify(leases).releaseHeldByInactiveNode("orphanRecovery", "dead", FIXED_NOW.minusSeconds(60));
     verify(leases, times(1)).tryAcquire("orphanRecovery", Duration.ofSeconds(120));
     verify(jobBulkStore, never())
         .resetOrphanJobsBefore(any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));

@@ -62,7 +62,11 @@ class SqlserverAuxiliaryOperationsTest {
                 assertTrue(sql.contains("q.job_id = p.job_id"));
                 assertTrue(sql.contains("q.status = 'RUNNING'"));
                 assertTrue(sql.contains("q.picked_by = p.node_id"));
-                assertTrue(sql.contains(missing ? "p.acquired_at < ?" : "p.node_id IN (?)"));
+                assertTrue(
+                    sql.contains(
+                        missing
+                            ? "p.acquired_at < ?"
+                            : "p.node_id = ? AND DATALENGTH(p.node_id) = ?"));
                 if (missing) assertTrue(sql.contains("scheduler_node"));
                 return query;
               });
@@ -72,7 +76,10 @@ class SqlserverAuxiliaryOperationsTest {
           missing
               ? operations.cleanupPermitsOfMissingNodes(Instant.EPOCH)
               : operations.cleanupOrphanedPermits(List.of("stale")));
-      if (!missing) verify(query).setParameter(1, "stale");
+      if (!missing) {
+        verify(query).setParameter(1, "stale");
+        verify(query).setParameter(2, 5 * Character.BYTES);
+      }
       verify(query).executeUpdate();
     }
   }

@@ -234,9 +234,7 @@ public abstract class SqlBusinessKeyReservations {
               List<String> chunk =
                   nodeIds.subList(start, Math.min(start + OWNER_PAGE_SIZE, nodeIds.size()));
               String predicate =
-                  "held_until IS NOT NULL AND held_by_node IN ("
-                      + String.join(",", Collections.nCopies(chunk.size(), "?"))
-                      + ")";
+                  "held_until IS NOT NULL AND " + codec.exactTextKeys("held_by_node", chunk.size());
               Query select =
                   NativeQueries.create(
                       ctx.em(),
@@ -246,12 +244,11 @@ public abstract class SqlBusinessKeyReservations {
                           WHERE %s
                           """
                           .formatted(predicate));
-              for (int i = 0; i < chunk.size(); i++) {
-                select.setParameter(i + 1, chunk.get(i));
-              }
+              codec.bindExactTextKeys(select, 1, chunk);
               List<?> keys = select.getResultList();
-              Map<String, Hold> locked = lockHolds(keys, predicate, chunk);
-              deleted += deleteLocked(locked, deleteHoldSql(predicate), chunk);
+              List<Object> ownerParameters = codec.exactTextKeyParameters(chunk);
+              Map<String, Hold> locked = lockHolds(keys, predicate, ownerParameters);
+              deleted += deleteLocked(locked, deleteHoldSql(predicate), ownerParameters);
             }
             return deleted;
           } catch (RuntimeException e) {

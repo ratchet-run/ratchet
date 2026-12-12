@@ -761,6 +761,19 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public Optional<Boolean> releaseLeaseFromInactiveNode(
+      String name, String storedOwner, Instant cutoff) {
+    String storedName = StringKeyNormalizer.requiredStoredKey(name, "lock name");
+    String owner = StringKeyNormalizer.requiredStoredKey(storedOwner, "node id");
+    return Optional.of(
+        cleanupInactiveNodes(
+                List.of(owner),
+                cutoff,
+                (session, inactive) -> nodeLocks.deleteLease(session, storedName, inactive.get(0)))
+            != 0);
+  }
+
+  @Override
   public boolean renewLock(String name, Duration extension, String nodeId) {
     nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
     name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
@@ -803,7 +816,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
-    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    nodeIds =
+        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds, cutoff);
   }
 
@@ -1407,7 +1421,7 @@ class MongoJobStoreImpl implements MongoJobStore {
     Objects.requireNonNull(cutoff, "cutoff");
     List<String> candidates =
         nodeIds.stream()
-            .map(id -> StringKeyNormalizer.required(id, "node id"))
+            .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
             .distinct()
             .sorted()
             .toList();
