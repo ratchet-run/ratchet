@@ -40,7 +40,7 @@ class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContr
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
   @Test
-  void startsOfUnrelatedClaimsDoNotDeadlockOnEmptyExecutionHistory() throws InterruptedException {
+  void startsOfUnrelatedClaimsDoNotDeadlockOnEmptyExecutionHistory() throws Exception {
     var first = claim("first-worker");
     var second = claim("second-worker");
     var firstExecution = UUID.randomUUID();
@@ -65,10 +65,19 @@ class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContr
 
     var workers = Executors.newFixedThreadPool(2);
     try {
-      var firstStart = workers.submit(() -> begin(first, firstExecution, startedAt));
-      var secondStart = workers.submit(() -> begin(second, secondExecution, startedAt));
-      assertTrue(await(firstStart));
-      assertTrue(await(secondStart));
+      // Each worker owns its transaction so the fixture cannot retry a deadlock victim.
+      var firstStart =
+          workers.submit(
+              () ->
+                  fixture.runInTransaction(
+                      () -> assertTrue(begin(first, firstExecution, startedAt))));
+      var secondStart =
+          workers.submit(
+              () ->
+                  fixture.runInTransaction(
+                      () -> assertTrue(begin(second, secondExecution, startedAt))));
+      firstStart.get(15, TimeUnit.SECONDS);
+      secondStart.get(15, TimeUnit.SECONDS);
     } finally {
       fixture.observeNativeQueries((sql, event) -> {});
       workers.shutdownNow();
