@@ -308,7 +308,7 @@ public final class SqlExecutionHistory {
     if (updated != 1) {
       throw new IllegalStateException("Lost locked canceled execution " + executionId);
     }
-    // Evict only this row so a cached execution cannot overwrite the accepted outcome.
+    // Detach only this row so the persistence context cannot flush over the accepted outcome.
     ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, executionId));
     return status;
   }
