@@ -475,6 +475,14 @@ class DefaultJobSchedulerServiceAuthorizationTest {
   }
 
   @Test
+  void unicodeOnlyTagCannotCancelTheHistoricalEmptyTagGroup() {
+    assertThrows(IllegalArgumentException.class, () -> service.cancelJobsByTag("\u3000"));
+    assertThrows(IllegalArgumentException.class, () -> service.cancelRecurringJobsByTag("\u3000"));
+    verify(jobBatchStatusStore, never()).cancelJobsByTag(any());
+    verify(recurringJobStore, never()).cancelRecurringJobsByTag(any());
+  }
+
+  @Test
   void cancelRecurringJobByBusinessKey_doesNotCheckAuthorization() {
     when(recurringJobStore.cancelRecurringJobByBusinessKey("key")).thenReturn(true);
     assertEquals(1, service.cancelRecurringJobByBusinessKey(" key "));

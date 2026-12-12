@@ -75,8 +75,8 @@ public enum KeyRule {
 
   /**
    * Returns the normal form for this key kind, preserving the existing handling of absent values. A
-   * supplied tag must have a nonblank spelling, contain no ISO controls, and fit its declared
-   * width.
+   * supplied tag must contain no ISO controls and fit its declared width. ASCII spaces alone keep
+   * their historical empty spelling. Other nonempty tags must stay nonempty after stripping.
    *
    * @param value supplied key
    * @return normalized key, or null for absent optional keys
@@ -122,17 +122,19 @@ public enum KeyRule {
    * Normalizes a lookup or cleanup key without applying write-time character or width limits. Use
    * this for existing data when a stricter input rule would prevent locating an older record.
    * Printable-ASCII key kinds apply {@link String#trim()} to a nonblank lookup while retaining a
-   * supplied blank filter. Tag lookups still remove legacy ASCII edge controls and fold case. The
-   * other key kinds require a nonblank value and strip surrounding Unicode whitespace.
+   * supplied blank filter. Tags also remove legacy ASCII edge controls and fold case. A nonempty
+   * legacy tag that would newly become empty after stripping requires a replacement. The other key
+   * kinds require a nonblank value and strip surrounding Unicode whitespace.
    *
    * @param value the key supplied for lookup
    * @return the lookup spelling, including null for an absent optional filter
-   * @throws IllegalArgumentException for a missing or blank required Unicode key
+   * @throws IllegalArgumentException for a missing or blank required Unicode key or a tag whose
+   *     legacy spelling becomes empty after stripping
    */
   public @Nullable String normalizeForLookup(@Nullable String value) {
     return switch (this) {
       case BUSINESS_KEY, IDEMPOTENCY_KEY, RESOURCE_NAME, PARTITION_SET_KEY -> trimForLookup(value);
-      case TAG -> value == null ? null : value.trim().strip().toLowerCase(Locale.ROOT);
+      case TAG -> value == null ? null : stripTag(value.trim());
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> requiredStripped(value);
     };
   }
@@ -154,6 +156,14 @@ public enum KeyRule {
 
   private String requiredStripped(@Nullable String value) {
     return KeyCharacters.requireStripped(value, label.toLowerCase(Locale.ROOT));
+  }
+
+  private static String stripTag(String value) {
+    String tag = value.strip().toLowerCase(Locale.ROOT);
+    if (tag.isEmpty() && !value.trim().isEmpty()) {
+      throw new IllegalArgumentException("Tag becomes empty after stripping Unicode whitespace");
+    }
+    return tag;
   }
 
   private static @Nullable String trimForLookup(@Nullable String value) {

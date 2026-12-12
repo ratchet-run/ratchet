@@ -171,6 +171,14 @@ remain eligible. Reconcile conflicting spellings with distinct names or rename t
 memberships and their worker settings deliberately while writers remain stopped. A recurring
 master must never acquire the reserved annotation tag solely because its spelling was stripped.
 
+The report labels a spelling such as U+3000 alone with `EMPTY` for a live owner or
+`EMPTY_WORKER_FILTER` for a worker setting. Give that placement group a distinct nonblank
+name, replace the exact spelling in the reported live memberships, and update the corresponding
+required and excluded filters. Keep the filter membership and routing restrictions intact.
+Rerun the report for every worker before resuming the migration. Existing empty tags keep
+their spelling on stores that support it. The migration refuses to turn a nonempty value into
+an empty one, which Oracle would store as NULL.
+
 The migration refuses ambiguous spellings, invalid tags and newly introduced annotation markers
 before rewriting the live memberships. Set `-Dratchet.migration.confirm-tag-routing=true` on
 the migration JVM after reviewing every worker's routing. This one-time acknowledgement is

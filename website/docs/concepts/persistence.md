@@ -23,18 +23,20 @@ apply to rows written by `JobBulkStore.bulkInsert`. Date filters use the stored 
 Ratchet strips surrounding whitespace from node IDs, lock names and owners, execution targets and
 signal keys supplied through the scheduler. A supplied key must contain at least one
 non-whitespace character. An absent optional execution target still uses the default executor.
-Business keys, idempotency keys, resource names, partition keys and tags also trim their input.
+Business keys, idempotency keys, resource names and partition keys trim their input.
 
 The incubating `run.ratchet.api.KeyRule` API exposes the normal form and declared width of each
-key kind. For example, `KeyRule.TAG.normalize(" GPU ")` returns `"gpu"`, and
-`KeyRule.NODE_ID.maxLength()` returns 64 UTF-16 code units. Tag normalization uses Java's
-`trim()` and root-locale lowercasing. It retains U+3000 around an otherwise nonblank tag and
-preserves distinct composed and decomposed Unicode spellings.
+key kind. `KeyRule.TAG` uses Java's `strip()` and root-locale lowercasing. Both `" GPU "` and
+`"\u3000GPU\u3000"` normalize to `"gpu"`. The rule preserves distinct composed and decomposed
+Unicode spellings. A new tag rejects ISO controls and can use at most 64 UTF-16 code units after
+lowercasing. ASCII spaces alone keep the historical empty spelling. A Unicode-only spelling
+that newly becomes empty must be replaced with a nonblank tag.
 
 Business keys, idempotency keys, partition keys, resource names, configured node IDs, new lock
-acquisitions and new signal waits enforce their width in Java. Tags can
-reach the store with a longer value. The [Oracle deployment guide](../deployment/oracle.md) describes Oracle's
-character set and column width settings.
+acquisitions and new signal waits also enforce their width in Java. For example,
+`KeyRule.NODE_ID.maxLength()` returns 64 UTF-16 code units. The
+[Oracle deployment guide](../deployment/oracle.md) describes Oracle's character set and column
+width settings.
 
 New signal waits reject ISO control characters (U+0000–U+001F and U+007F–U+009F), including
 a tab or newline at either end. After stripping other surrounding Unicode whitespace, the key
@@ -181,6 +183,9 @@ Enable INFO for that class and capture the configured log destination. Within ea
 canonical counterparts. `LEGACY_LOOKUP` adds the old application spelling before the proposed
 value. `WORKER_FILTER` lists the require/exclude setting, its input, its old and proposed spelling.
 
+- `EMPTY` and `EMPTY_WORKER_FILTER` mark nonempty spellings that become empty under the
+  new rule. Give each affected placement group its own nonblank tag and update its
+  worker filters before running the migration. An already empty stored spelling stays empty.
 - `SAME_OWNER_COLLISION` means two stored spellings on one owner would share a key.
   `CROSS_OWNER_SPELLINGS` means the group includes distinct owners and spellings. Compare
   their membership lines before deciding whether to merge placement groups or rename them

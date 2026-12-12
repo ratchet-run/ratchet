@@ -195,14 +195,14 @@ class MongoIndexConformanceTest {
     var jobs = database.getCollection("scheduler_job");
     var masters = database.getCollection("scheduler_recurring_job");
     var archive = database.getCollection("scheduler_job_archive");
-    var padded = List.of("\u3000gpu\u3000");
-    var canonical = List.of("gpu");
+    var padded = List.of("\u3000gpu\u3000", "");
+    var canonical = List.of("gpu", "");
     var job = new Document("_id", UUID.randomUUID());
     var other = new Document("_id", UUID.randomUUID());
     var master = new Document("_id", UUID.randomUUID());
     var archived = new Document("_id", UUID.randomUUID());
     try {
-      System.clearProperty(routingProperty);
+      System.setProperty(routingProperty, "true");
       migrations.deleteOne(marker);
       jobs.insertOne(new Document(job).append("tags", canonical).append("idempotency_key", "job"));
       jobs.insertOne(new Document(other).append("tags", padded).append("idempotency_key", "other"));
@@ -225,23 +225,36 @@ class MongoIndexConformanceTest {
       assertEquals(0, migrations.countDocuments(marker));
 
       jobs.deleteOne(job);
+      System.clearProperty(routingProperty);
       assertTrue(
           assertThrows(SchemaMigrationException.class, initializer::initialize)
               .getMessage()
               .contains(routingProperty));
       assertEquals(padded, masters.find(master).first().get("tags"));
 
+      System.setProperty(routingProperty, "true");
+      var emptySpellings = List.of("", "\u3000");
+      masters.updateOne(master, new Document("$set", new Document("tags", emptySpellings)));
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, initializer::initialize)
+              .getMessage()
+              .contains("rename it to a distinct nonblank tag"));
+      assertEquals(emptySpellings, masters.find(master).first().get("tags"));
+      assertEquals(padded, jobs.find(other).first().get("tags"));
+      assertEquals(0, migrations.countDocuments(marker));
+
+      var reviewed = List.of("", "reviewed");
+      masters.updateOne(master, new Document("$set", new Document("tags", reviewed)));
       // Persist the intermediate state produced by one atomically rewritten owner before a crash.
       jobs.updateOne(
           other,
           new Document(
               "$set", new Document("tags", canonical).append(MongoTagMigration.ORIGINAL, padded)));
-      System.setProperty(routingProperty, "true");
       initializer.initialize();
       initializer.initialize();
       initializer.validate();
       assertEquals(canonical, jobs.find(other).first().get("tags"));
-      assertEquals(canonical, masters.find(master).first().get("tags"));
+      assertEquals(reviewed, masters.find(master).first().get("tags"));
       assertFalse(jobs.find(other).first().containsKey(MongoTagMigration.ORIGINAL));
       assertEquals("\u3000gpu\u3000,a,b", archive.find(archived).first().get("tags"));
       assertEquals(1, migrations.countDocuments(marker));

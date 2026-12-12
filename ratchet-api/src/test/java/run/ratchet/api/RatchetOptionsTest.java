@@ -59,6 +59,9 @@ class RatchetOptionsTest {
             RatchetOptions.builder()
                 .node(node -> node.requireTags("gpu").excludeTags("\u3000gpu"))
                 .build());
+    NodeTagFilter existingOverlap = new NodeTagFilter(List.of(" GPU "), List.of("gpu"));
+    assertEquals(List.of("gpu"), existingOverlap.requireTags());
+    assertEquals(List.of("gpu"), existingOverlap.excludeTags());
     RatchetOptions options =
         RatchetOptions.builder()
             .node(node -> node.requireTags(" GPU ", "gpu").excludeTags(" BLUE ", "blue"))

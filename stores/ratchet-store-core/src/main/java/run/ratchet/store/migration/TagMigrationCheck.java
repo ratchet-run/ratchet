@@ -95,7 +95,11 @@ public final class TagMigrationCheck {
   // Keep the versioned transform independent of future runtime KeyRule changes.
   private static String migrateTag(String original) {
     String normalized = original.strip().toLowerCase(Locale.ROOT);
-    if (normalized.isEmpty()) throw new IllegalArgumentException("blank after stripping");
+    if (normalized.isEmpty() && !original.isEmpty()) {
+      throw new IllegalArgumentException(
+          "nonempty tag becomes empty after stripping; rename it to a distinct nonblank tag"
+              + " and update worker filters before retrying");
+    }
     if (normalized.length() > 64) throw new IllegalArgumentException("over 64 UTF-16 units");
     if (original.chars().anyMatch(Character::isISOControl)) {
       throw new IllegalArgumentException("contains an ISO control");

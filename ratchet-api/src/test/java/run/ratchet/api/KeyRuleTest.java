@@ -72,6 +72,8 @@ class KeyRuleTest {
     assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalize("İ".repeat(33)));
     assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalize("\u001bGPU\u001b"));
     assertEquals("gpu", KeyRule.TAG.normalizeForLookup("\u001b\u3000GPU\u3000\u001b"));
+    assertEquals("", KeyRule.TAG.normalizeForLookup(" "));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalizeForLookup("\u3000"));
   }
 
   @ParameterizedTest
