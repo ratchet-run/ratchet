@@ -64,13 +64,12 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       SqlDialectCodec codec,
       String projection,
       Function<Object[], JobEntity> mapRow,
-      Consumer<JobEntity> loadTags,
-      Consumer<List<JobEntity>> loadBatchTags) {
+      SqlTagOperations tags) {
     this.ctx = ctx;
     this.codec = codec;
     this.mapRow = mapRow;
-    this.loadTags = loadTags;
-    this.loadBatchTags = loadBatchTags;
+    this.loadTags = tags::hydrateTagsSingle;
+    this.loadBatchTags = tags::hydrateTagsBatch;
     String columnsAndFrom = projection + " " + HYDRATION_FROM;
     selectJobs = "SELECT " + columnsAndFrom;
     String whereKey = " WHERE c.idempotency_key = ?";

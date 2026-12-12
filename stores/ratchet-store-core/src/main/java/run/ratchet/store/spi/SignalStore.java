@@ -38,7 +38,7 @@ public interface SignalStore {
    *
    * <p>Every snapshot must carry the live queue version ({@link JobEntity#getVersion()}) from the
    * same read as its status and deadline. The scanner compares it to the reloaded job and uses it
-   * to fence its retry or terminal write.
+   * to fence its retry or terminal write. Keep the signal key spelling from storage.
    *
    * @param now current time used for deadline comparison
    * @param limit maximum number of jobs to return; must be positive
@@ -79,7 +79,7 @@ public interface SignalStore {
       String deliveryId);
 
   /**
-   * Delivers a signal to all WAITING jobs with the same signal key.
+   * Delivers a signal to all WAITING jobs with the exact supplied signal key.
    *
    * <p><b>Transaction attribute:</b> {@code REQUIRED}. Implementations must use one atomic bulk
    * update, or the store's closest equivalent, so concurrent deliveries cannot unblock the same
@@ -89,6 +89,9 @@ public interface SignalStore {
    * <p>{@code payloadType} carries the same {@code "RAW"}/{@code "DECISION"} marker contract
    * described on {@link #deliverSignalById}.
    *
+   * @param signalKey nonblank key in its canonical form for a new delivery, or the exact spelling
+   *     read from storage for an existing wait. The store compares the supplied value verbatim.
+   * @throws IllegalArgumentException if the key is null or blank
    * @throws RuntimeException when the store cannot complete the delivery atomically
    */
   int deliverSignalByKey(

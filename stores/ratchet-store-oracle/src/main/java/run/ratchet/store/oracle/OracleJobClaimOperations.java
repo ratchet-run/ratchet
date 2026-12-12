@@ -113,7 +113,8 @@ final class OracleJobClaimOperations implements JobClaimStore {
     }
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     String targetSql =
-        JobClaimSqlSupport.buildExecutionTargetFilterSql(executionTargetFilter, "execution_target");
+        JobClaimSqlSupport.buildExecutionTargetFilterSql(
+            executionTargetFilter, "execution_target", SqlDialectCodec.ORACLE);
     String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "scheduler_job_queue");
     // Phase A did not lock: recheck every eligibility condition and read current claim data.
     // language=Oracle
@@ -245,7 +246,7 @@ final class OracleJobClaimOperations implements JobClaimStore {
       String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "scheduler_job_queue");
       String executionTargetSql =
           JobClaimSqlSupport.buildExecutionTargetFilterSql(
-              executionTargetFilter, "execution_target");
+              executionTargetFilter, "execution_target", SqlDialectCodec.ORACLE);
       var query =
           NativeQueries.create(
               ctx.em(),

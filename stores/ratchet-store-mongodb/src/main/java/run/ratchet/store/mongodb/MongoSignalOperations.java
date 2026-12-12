@@ -139,6 +139,9 @@ final class MongoSignalOperations implements SignalStore {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
+    if (signalKey == null || signalKey.isBlank()) {
+      throw new IllegalArgumentException("signal key must not be null or blank");
+    }
     Bson filter = and(eq(SIGNAL_KEY, signalKey), eq(STATUS, JobStatus.WAITING.name()));
     Date updatedAt = Date.from(deliveredAt != null ? deliveredAt : Instant.now());
     Bson update =

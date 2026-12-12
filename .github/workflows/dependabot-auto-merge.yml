@@ -1,32 +1,143 @@
 name: Dependabot auto-merge
 
-# Auto-merges Dependabot PRs that touch only the /website directory.
-# Scope is enforced by matching dependabot/fetch-metadata's `directory`
-# output against the value configured in .github/dependabot.yml.
-# Major updates are excluded so breaking changes still require human review.
+on:
+  workflow_run:
+    workflows: [CI, CodeQL]
+    types: [completed]
 
-on: pull_request_target
+permissions: {}
 
-permissions:
-  contents: write
-  pull-requests: write
+concurrency:
+  group: dependabot-queue-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
-  automerge:
+  eligibility:
+    # Keep a visible skip for ordinary PRs without assigning a runner.
+    if: >-
+      github.repository == 'ratchet-run/ratchet' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.id == 49699333 &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/npm_and_yarn/website/') &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
     steps:
-      - name: Fetch Dependabot metadata
-        id: meta
-        uses: dependabot/fetch-metadata@v3
+      - uses: actions/checkout@v7
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Enable auto-merge for /website non-major updates
-        if: >-
-          steps.meta.outputs.directory == '/website' &&
-          steps.meta.outputs.update-type != 'version-update:semver-major'
+          # workflow_run's SHA is on the default branch, even for a PR run.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the Dependabot update and both required checks
+        id: pr
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --merge "$PR_URL"
+          GH_TOKEN: ${{ github.token }}
+        run: python3 infra/ci/dependabot_queue.py
+
+  enqueue:
+    needs: eligibility
+    if: needs.eligibility.outputs.number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    # Store the App private key here and restrict deployments to the main branch.
+    environment: dependabot-queue
+    steps:
+      - name: Recheck the pull request before minting the token
+        # An environment variable is available only after the job starts.
+        if: vars.DEPENDABOT_QUEUE_APP_CLIENT_ID != ''
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.eligibility.outputs.number }}
+          EXPECTED_HEAD: ${{ needs.eligibility.outputs.head }}
+        run: |
+          set -euo pipefail
+          pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          if jq -e --arg head "$EXPECTED_HEAD" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .draft == false and .user.id == 49699333 and
+            .base.repo.full_name == $repo and .base.ref == "main" and
+            .head.repo.full_name == $repo and .head.sha == $head
+          ' <<< "$pull" > /dev/null; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create a repository-scoped queue token
+        if: steps.current.outputs.eligible == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DEPENDABOT_QUEUE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_QUEUE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Add the verified head to the merge queue
+        if: steps.current.outputs.eligible == 'true'
+        id: submit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ needs.eligibility.outputs.number }}
+          EXPECTED_HEAD: ${{ needs.eligibility.outputs.head }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge-async"
+          result=0
+          output=$(gh api --include --method PUT -H 'X-GitHub-Api-Version: 2026-03-10' "$endpoint" \
+            -f sha="$EXPECTED_HEAD" -f merge_action=merge_queue -F bypass_rules=false) || result=$?
+          response=${output#*$'\r\n\r\n'}
+          if (( result != 0 )); then
+            status=${output%%$'\r\n'*}
+            if [[ $status != HTTP/*' 409 '* ]]; then
+              exit 1
+            fi
+            response=${output#*$'\r\n\r\n'}
+            if ! jq -e --arg head "$EXPECTED_HEAD" '
+              .status == "pending" and .details.expected_head_sha == $head and
+              .details.merge_action == "merge_queue" and .details.bypass_rules == false
+            ' <<< "$response" > /dev/null; then
+              echo "outcome=existing-request" >> "$GITHUB_OUTPUT"
+              echo "::notice::Another merge request is pending. This run did not submit or verify a queue entry."
+              exit 0
+            fi
+            echo "Waiting for an existing queue request for pull request #$PR_NUMBER at $EXPECTED_HEAD."
+          fi
+          for attempt in {0..12}; do
+            case "$(jq -r '.status' <<< "$response")" in
+              enqueued)
+                echo "outcome=enqueued" >> "$GITHUB_OUTPUT"
+                echo "Pull request #$PR_NUMBER entered the merge queue."
+                exit 0
+                ;;
+              merged)
+                echo "outcome=already-merged" >> "$GITHUB_OUTPUT"
+                echo "Pull request #$PR_NUMBER was already merged."
+                exit 0
+                ;;
+              pending)
+                if (( attempt == 12 )); then
+                  break
+                fi
+                request=$(jq -er '.details.uuid | select(test("^[0-9a-f-]{36}$"))' <<< "$response")
+                sleep 5
+                response=$(gh api -H 'X-GitHub-Api-Version: 2026-03-10' "$endpoint/$request")
+                ;;
+              *)
+                echo "::error::GitHub did not enqueue pull request #$PR_NUMBER."
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::The request did not reach a terminal state. Check the queue before retrying."
+          exit 1

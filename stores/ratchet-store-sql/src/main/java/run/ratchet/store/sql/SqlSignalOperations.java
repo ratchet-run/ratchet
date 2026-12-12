@@ -42,6 +42,10 @@ public final class SqlSignalOperations implements SignalStore {
 
     String deliverByKeySql();
 
+    default Query bindDeliveryKey(Query query, int position, String signalKey) {
+      return query.setParameter(position, signalKey);
+    }
+
     Object jobIdParameter(UUID jobId);
 
     UUID timeoutRowId(Object value);
@@ -111,7 +115,7 @@ public final class SqlSignalOperations implements SignalStore {
   private JobEntity timeoutJob(Object[] row) {
     JobEntity job = new JobEntity();
     job.setId(dialect.timeoutRowId(row[0]));
-    job.setSignalKey((String) row[1]);
+    job.restoreSignalKey((String) row[1]);
     job.setSignalTimeout(RowValues.instantOrNull(row[2]));
     job.setStatus(JobStatus.WAITING);
     job.setJobType(row[4] != null ? JobExecutionType.valueOf((String) row[4]) : null);
@@ -147,10 +151,9 @@ public final class SqlSignalOperations implements SignalStore {
       Instant deliveredAt,
       String deliveryId) {
     try {
-      int updated =
-          deliverSignal(
+      Query query =
+          deliveryQuery(
               dialect.deliverByIdSql(),
-              dialect.jobIdParameter(jobId),
               payload,
               payloadType,
               outcome,
@@ -158,6 +161,7 @@ public final class SqlSignalOperations implements SignalStore {
               deliveredBy,
               deliveredAt,
               deliveryId);
+      int updated = query.setParameter(8, dialect.jobIdParameter(jobId)).executeUpdate();
       log.debugf("deliverSignalById(%s): %s row(s) updated", jobId, updated);
       return updated;
     } catch (RuntimeException e) {
@@ -175,11 +179,13 @@ public final class SqlSignalOperations implements SignalStore {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
+    if (signalKey == null || signalKey.isBlank()) {
+      throw new IllegalArgumentException("signal key must not be null or blank");
+    }
     try {
-      int updated =
-          deliverSignal(
+      Query query =
+          deliveryQuery(
               dialect.deliverByKeySql(),
-              signalKey,
               payload,
               payloadType,
               outcome,
@@ -187,6 +193,7 @@ public final class SqlSignalOperations implements SignalStore {
               deliveredBy,
               deliveredAt,
               deliveryId);
+      int updated = dialect.bindDeliveryKey(query, 8, signalKey).executeUpdate();
       log.debugf("deliverSignalByKey('%s'): %s row(s) updated", signalKey, updated);
       return updated;
     } catch (RuntimeException e) {
@@ -194,9 +201,8 @@ public final class SqlSignalOperations implements SignalStore {
     }
   }
 
-  private int deliverSignal(
+  private Query deliveryQuery(
       String sql,
-      Object selectorValue,
       String payload,
       String payloadType,
       String outcome,
@@ -211,9 +217,7 @@ public final class SqlSignalOperations implements SignalStore {
         .setParameter(4, rejectionReason)
         .setParameter(5, deliveredAt != null ? Timestamp.from(deliveredAt) : null)
         .setParameter(6, deliveredBy)
-        .setParameter(7, deliveryId)
-        .setParameter(8, selectorValue)
-        .executeUpdate();
+        .setParameter(7, deliveryId);
   }
 
   @Override

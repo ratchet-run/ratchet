@@ -46,7 +46,7 @@ import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
-/** Dialect-owned operation objects used by the shared composite until their families move. */
+/** Operation objects used by one SQL store composite. */
 public record SqlOperations(
     Jobs jobs,
     Queries query,

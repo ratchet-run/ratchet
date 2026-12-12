@@ -479,6 +479,16 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
     this.executionTarget = StringKeyNormalizer.optional(executionTarget, "execution target");
   }
 
+  /**
+   * Restores an execution target read from storage without changing its spelling.
+   *
+   * @param executionTarget stored target, or null when the default applies
+   * @throws IllegalArgumentException if the stored target is blank
+   */
+  public void restoreExecutionTarget(String executionTarget) {
+    this.executionTarget = restoredKey(executionTarget, "execution target");
+  }
+
   public JobPayload getOnSuccessPayload() {
     return onSuccessPayload;
   }
@@ -525,6 +535,19 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
 
   public void setPickedBy(String pickedBy) {
     this.pickedBy = StringKeyNormalizer.optional(pickedBy, "node id");
+  }
+
+  /**
+   * Restores the exact claim owner read from storage or copied from an existing claim.
+   *
+   * @param pickedBy stored owner, or null when the job has no owner
+   * @throws IllegalArgumentException if the stored owner is blank
+   */
+  public void restorePickedBy(String pickedBy) {
+    if (pickedBy != null && pickedBy.isBlank()) {
+      throw new IllegalArgumentException("node id must not be null or blank");
+    }
+    this.pickedBy = pickedBy;
   }
 
   public Instant getPickedAt() {
@@ -675,8 +698,29 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
     return signalKey;
   }
 
+  /**
+   * Sets the signal key verbatim. Normalize keys supplied for new waits with {@link
+   * run.ratchet.api.KeyRule#SIGNAL_KEY}.
+   */
   public void setSignalKey(String signalKey) {
-    this.signalKey = StringKeyNormalizer.optional(signalKey, "signal key");
+    restoreSignalKey(signalKey);
+  }
+
+  /**
+   * Restores a signal key read from storage without changing its spelling.
+   *
+   * @param signalKey stored key, or null when the job does not wait for a signal
+   * @throws IllegalArgumentException if the stored key is blank
+   */
+  public void restoreSignalKey(String signalKey) {
+    this.signalKey = restoredKey(signalKey, "signal key");
+  }
+
+  private static String restoredKey(String value, String fieldName) {
+    if (value != null && value.isBlank()) {
+      throw new IllegalArgumentException(fieldName + " must not be null or blank");
+    }
+    return value;
   }
 
   public Instant getSignalTimeout() {

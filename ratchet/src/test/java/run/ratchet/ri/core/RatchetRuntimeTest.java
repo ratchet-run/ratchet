@@ -20,6 +20,8 @@ import static org.mockito.Mockito.*;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
@@ -36,6 +38,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.*;
 import run.ratchet.ri.core.internal.JobStateFlusher;
 import run.ratchet.spi.*;
+import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -55,28 +58,70 @@ class RatchetRuntimeTest {
     NodeIdentityProvider node = () -> id;
     var nodes = mock(NodeStore.class);
     var jobs = mock(JobBulkStore.class);
-    var liveness =
-        new NodeLiveness(
-            node,
-            nodes,
-            jobs,
-            mock(DynamicHeartbeatCalculator.class),
-            10,
-            60,
-            3,
-            false,
-            Clock.systemUTC());
+    var statuses = mock(JobBatchStatusStore.class);
+    var liveness = startupLiveness(node, nodes, jobs, Clock.systemUTC());
     var recovery = mock(OrphanRecoveryTimer.class);
     var poller = mock(Poller.class);
     var executors = mock(ExecutorProvider.class);
     var runtime =
-        runtimeWithNode(
-            node, liveness, recovery, poller, mock(JobExecutionCoordinator.class), executors);
+        runtimeWithNode(node, liveness, recovery, poller, startupClaims(node, statuses), executors);
     assertTrue(
         assertThrows(IllegalArgumentException.class, runtime::start)
             .getMessage()
             .contains(diagnostic));
-    verifyNoInteractions(nodes, jobs, executors, recovery, poller);
+    verifyNoInteractions(nodes, jobs, statuses, executors, recovery, poller);
+
+    // Framework adapters close the runtime after startup is rejected.
+    runtime.close();
+    runtime.onShutdown();
+    verifyNoInteractions(nodes, jobs, statuses);
+  }
+
+  @Test
+  void acceptsPaddedCustomNodeIdAtWidthLimitAndReleasesClaimsOnClose() {
+    String id = "🐈".repeat(32);
+    NodeIdentityProvider node = () -> "\u3000" + id + " ";
+    var nodes = mock(NodeStore.class);
+    var jobs = mock(JobBulkStore.class);
+    var statuses = mock(JobBatchStatusStore.class);
+    var clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
+    when(nodes.getDatabaseTime()).thenReturn(clock.instant());
+    when(jobs.resetOrphanJobsForNode(eq(id), anyInt(), anyInt())).thenReturn(OrphanRecovery.none());
+    when(jobs.resetOrphanJobsBefore(any(Instant.class), anyInt(), anyInt()))
+        .thenReturn(OrphanRecovery.none());
+    var runtime =
+        runtimeWithNode(
+            node,
+            startupLiveness(node, nodes, jobs, clock),
+            mock(OrphanRecoveryTimer.class),
+            mock(Poller.class),
+            startupClaims(node, statuses));
+
+    try (runtime) {
+      runtime.start();
+      var order = inOrder(nodes, jobs);
+      order.verify(nodes).validateStoredKeys();
+      order.verify(nodes).upsertHeartbeat(id, clock.instant());
+      order.verify(jobs).resetOrphanJobsForNode(eq(id), anyInt(), anyInt());
+      verifyNoInteractions(statuses);
+    }
+    verify(statuses).resetRunningJobs(id);
+  }
+
+  private static NodeLiveness startupLiveness(
+      NodeIdentityProvider node, NodeStore nodes, JobBulkStore jobs, Clock clock) {
+    return new NodeLiveness(
+        node, nodes, jobs, mock(DynamicHeartbeatCalculator.class), 10, 60, 3, false, clock);
+  }
+
+  private static JobExecutionCoordinator startupClaims(
+      NodeIdentityProvider node, JobBatchStatusStore statuses) {
+    return new JobExecutionCoordinator(
+        mock(JobSubmissionService.class),
+        new JobStateManager(statuses, node),
+        mock(RetryBufferDrainer.class),
+        mock(JobExecutorService.class),
+        mock(JobStateFlusher.class));
   }
 
   @Test

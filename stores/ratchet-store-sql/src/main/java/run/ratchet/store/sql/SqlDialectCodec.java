@@ -32,6 +32,7 @@ public enum SqlDialectCodec {
 
   private final String currentTimeSql;
   private final String dependencyPayloadUpdateSql;
+  private final String payloadParameter;
 
   private final SqlPartitionSetInsert partitionSetInsert;
 
@@ -39,6 +40,7 @@ public enum SqlDialectCodec {
       String currentTimeSql, String payloadParameter, SqlPartitionSetInsert partitionSetInsert) {
     this.partitionSetInsert = partitionSetInsert;
     this.currentTimeSql = currentTimeSql;
+    this.payloadParameter = payloadParameter;
     this.dependencyPayloadUpdateSql =
         """
         UPDATE scheduler_job SET row_version = row_version + 1, payload = %s, encryption_key_id = ? WHERE job_id = ?
@@ -54,12 +56,25 @@ public enum SqlDialectCodec {
     return currentTimeSql;
   }
 
+  String payloadParameter() {
+    return payloadParameter;
+  }
+
   String dependencyPayloadUpdateSql() {
     return dependencyPayloadUpdateSql;
   }
 
   public Object uuid(UUID id) {
     return this == POSTGRESQL ? id : binaryUuid(id);
+  }
+
+  /** Guards equality against a stripped input on dialects that ignore trailing spaces. */
+  String strippedTextKeyGuard(String column) {
+    return switch (this) {
+      case MYSQL -> "OCTET_LENGTH(" + column + ") = OCTET_LENGTH(RTRIM(" + column + "))";
+      case SQLSERVER -> "DATALENGTH(" + column + ") = DATALENGTH(RTRIM(" + column + "))";
+      default -> "";
+    };
   }
 
   public static byte[] binaryUuid(UUID id) {

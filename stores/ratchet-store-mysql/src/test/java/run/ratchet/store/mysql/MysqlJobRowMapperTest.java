@@ -59,10 +59,39 @@ class MysqlJobRowMapperTest {
   }
 
   @Test
+  void hydratesTheStoredClaimOwnerWithoutStrippingIt() {
+    Object[] row = liveRow();
+    String storedOwner = "legacy-owner ";
+    row[MysqlJobRowMapper.IDX_Q_STATUS] = "RUNNING";
+    row[MysqlJobRowMapper.IDX_Q_STATUS + 3] = storedOwner;
+    var job = new MysqlJobRowMapper().hydrateJobEntity(row);
+    assertEquals(storedOwner, job.getPickedBy());
+    job.setPickedBy(storedOwner);
+    assertEquals("legacy-owner", job.getPickedBy());
+  }
+
+  @Test
   void hydratesJobRowVersion() {
     Object[] row = liveRow();
     row[54] = 12;
     assertEquals(12, new MysqlJobRowMapper().hydrateJobEntity(row).getRowVersion());
+  }
+
+  @Test
+  void hydratesStoredSignalAndTargetWithoutStripping() {
+    Object[] row = liveRow();
+    row[MysqlJobRowMapper.IDX_Q_STATUS] = "WAITING";
+    row[43] = "approval ";
+    row[55] = "platform ";
+
+    var job = new MysqlJobRowMapper().hydrateJobEntity(row);
+    assertEquals("approval ", job.getSignalKey());
+    assertEquals("platform ", job.getExecutionTarget());
+
+    job.setSignalKey("replacement ");
+    job.setExecutionTarget("platform ");
+    assertEquals("replacement ", job.getSignalKey());
+    assertEquals("platform", job.getExecutionTarget());
   }
 
   private static Object[] liveRow() {

@@ -49,7 +49,15 @@ final class MysqlSignalOperations implements SqlSignalOperations.Dialect {
 
   @Override
   public String deliverByKeySql() {
-    return deliverySql("signal_key = ?");
+    // utf8mb4_bin ignores trailing spaces in equality. Keep the indexed predicate and check length.
+    return deliverySql("signal_key = ? AND CHAR_LENGTH(signal_key) = ?");
+  }
+
+  @Override
+  public Query bindDeliveryKey(Query query, int position, String signalKey) {
+    return query
+        .setParameter(position, signalKey)
+        .setParameter(position + 1, signalKey.codePointCount(0, signalKey.length()));
   }
 
   private static String deliverySql(String selectorPredicate) {

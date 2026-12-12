@@ -96,7 +96,7 @@ public final class JobClaimSqlSupport {
    * filtering.
    */
   public static String buildExecutionTargetFilterSql(
-      ExecutionTargetFilter filter, String columnName) {
+      ExecutionTargetFilter filter, String columnName, SqlDialectCodec dialect) {
     requireSafeSqlFragment(columnName, "columnName");
     if (filter == null || filter.isAny()) {
       return "";
@@ -104,37 +104,26 @@ public final class JobClaimSqlSupport {
     if (filter.matchesNothing()) {
       return "\n  AND 1 = 0";
     }
-    if (filter.isExclusion()) {
-      String excludedSql = "";
-      if (!filter.excludedTargets().isEmpty()) {
-        String placeholders = "?,".repeat(filter.excludedTargets().size());
-        excludedSql =
-            columnName + " NOT IN (" + placeholders.substring(0, placeholders.length() - 1) + ")";
-      }
-      if (filter.includeNull() && excludedSql.isEmpty()) {
-        return "";
-      }
-      if (filter.includeNull()) {
-        return "\n  AND (" + excludedSql + " OR " + columnName + " IS NULL)";
-      }
-      if (excludedSql.isEmpty()) {
-        return "\n  AND " + columnName + " IS NOT NULL";
-      }
-      return "\n  AND " + excludedSql;
+    boolean exclusion = filter.isExclusion();
+    List<String> targets = exclusion ? filter.excludedTargets() : filter.explicitTargets();
+    if (targets.isEmpty()) {
+      return "\n  AND " + columnName + (exclusion ? " IS NOT NULL" : " IS NULL");
     }
-    String explicitSql = "";
-    if (!filter.explicitTargets().isEmpty()) {
-      String placeholders = "?,".repeat(filter.explicitTargets().size());
-      explicitSql =
-          columnName + " IN (" + placeholders.substring(0, placeholders.length() - 1) + ")";
+    String paddedKeyGuard = dialect.strippedTextKeyGuard(columnName);
+    String placeholders = "?" + ",?".repeat(targets.size() - 1);
+    String predicate;
+    if (paddedKeyGuard.isEmpty()) {
+      predicate = columnName + (exclusion ? " NOT IN (" : " IN (") + placeholders + ")";
+    } else {
+      // Filter targets are stripped. Reject padded stored aliases without adding parameters.
+      predicate = "(" + columnName + " IN (" + placeholders + ") AND " + paddedKeyGuard + ")";
+      if (exclusion) {
+        predicate = "NOT " + predicate;
+      }
     }
-    if (filter.includeNull() && !explicitSql.isEmpty()) {
-      return "\n  AND (" + explicitSql + " OR " + columnName + " IS NULL)";
-    }
-    if (filter.includeNull()) {
-      return "\n  AND " + columnName + " IS NULL";
-    }
-    return "\n  AND " + explicitSql;
+    return filter.includeNull()
+        ? "\n  AND (" + predicate + " OR " + columnName + " IS NULL)"
+        : "\n  AND " + predicate;
   }
 
   public static int bindExecutionTargetFilter(
