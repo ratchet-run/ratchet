@@ -1146,7 +1146,7 @@ public class InMemoryJobStore implements JobStore {
     out.setBusinessKey(source.getBusinessKey());
     out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
     out.setResourceName(source.getResourceName());
-    out.setExecutionTarget(source.getExecutionTarget());
+    out.restoreExecutionTarget(source.getExecutionTarget());
     out.setOnSuccessPayload(source.getOnSuccessPayload());
     out.setOnFailurePayload(source.getOnFailurePayload());
     out.setRecurringMasterId(source.getRecurringMasterId());

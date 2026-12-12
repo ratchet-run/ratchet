@@ -188,7 +188,7 @@ final class SqlserverJobClaimOperations implements JobClaimStore {
       String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "scheduler_job_queue");
       String executionTargetSql =
           JobClaimSqlSupport.buildExecutionTargetFilterSql(
-              executionTargetFilter, "execution_target");
+              executionTargetFilter, "execution_target", SqlDialectCodec.SQLSERVER);
       // The driver binds strings as NVARCHAR. Cast the type so SQL Server can seek the claim
       // index. Without the cast, even an unboosted claim scans and U-locks every pending job of
       // the type until commit.

@@ -58,6 +58,15 @@ public enum SqlDialectCodec {
     return this == POSTGRESQL ? id : binaryUuid(id);
   }
 
+  /** Guards equality against a stripped input on dialects that ignore trailing spaces. */
+  String strippedTextKeyGuard(String column) {
+    return switch (this) {
+      case MYSQL -> "OCTET_LENGTH(" + column + ") = OCTET_LENGTH(RTRIM(" + column + "))";
+      case SQLSERVER -> "DATALENGTH(" + column + ") = DATALENGTH(RTRIM(" + column + "))";
+      default -> "";
+    };
+  }
+
   public static byte[] binaryUuid(UUID id) {
     if (id == null) return null;
     return ByteBuffer.allocate(16)

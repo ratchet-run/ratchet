@@ -689,6 +689,57 @@ public abstract class AbstractJobClaimStoreContract implements JobStoreContractF
   }
 
   @Test
+  void executionTargetAllowlistDoesNotClaimPaddedStoredAlias() {
+    JobEntity canonical = newPendingJob();
+    canonical.setExecutionTarget(ExecutorTargets.VIRTUAL);
+    UUID canonicalId = persist(canonical).getId();
+
+    JobEntity padded = newPendingJob();
+    padded.restoreExecutionTarget(ExecutorTargets.VIRTUAL + " ");
+    UUID paddedId = persist(padded).getId();
+    assertEquals(
+        ExecutorTargets.VIRTUAL + " ",
+        store().findById(paddedId).orElseThrow().getExecutionTarget());
+
+    List<JobClaimDto> claims =
+        store()
+            .claimNextBatchOptimized(
+                JobExecutionType.SINGLE,
+                10,
+                "target-worker",
+                NodeTagFilter.NONE,
+                ExecutionTargetFilter.matching(List.of(ExecutorTargets.VIRTUAL + " "), false));
+
+    assertEquals(List.of(canonicalId), claims.stream().map(JobClaimDto::id).toList());
+    assertEquals(JobStatus.PENDING, store().getJobStatus(paddedId));
+  }
+
+  @Test
+  void executionTargetExclusionClaimsDistinctPaddedTargetAndDefault() {
+    JobEntity canonical = newPendingJob();
+    canonical.setExecutionTarget(ExecutorTargets.VIRTUAL);
+    UUID canonicalId = persist(canonical).getId();
+
+    JobEntity padded = newPendingJob();
+    padded.restoreExecutionTarget(ExecutorTargets.VIRTUAL + " ");
+    UUID paddedId = persist(padded).getId();
+    UUID defaultId = persist(newPendingJob()).getId();
+
+    List<JobClaimDto> claims =
+        store()
+            .claimNextBatchOptimized(
+                JobExecutionType.SINGLE,
+                10,
+                "target-worker",
+                NodeTagFilter.NONE,
+                ExecutionTargetFilter.excluding(List.of(ExecutorTargets.VIRTUAL), true));
+
+    Set<UUID> claimedIds = claims.stream().map(JobClaimDto::id).collect(Collectors.toSet());
+    assertEquals(Set.of(paddedId, defaultId), claimedIds);
+    assertEquals(JobStatus.PENDING, store().getJobStatus(canonicalId));
+  }
+
+  @Test
   void claimNextBatchOptimized_nullExecutionTarget_claimsBackAsNull() {
     persist(newPendingJob());
 
