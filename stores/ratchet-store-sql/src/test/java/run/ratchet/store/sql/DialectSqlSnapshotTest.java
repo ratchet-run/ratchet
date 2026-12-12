@@ -111,9 +111,8 @@ class DialectSqlSnapshotTest {
     verify(em).createNativeQuery(sql.capture());
     String marker =
         switch (dialect) {
-          case MYSQL -> "CAST(? AS JSON)";
           case POSTGRESQL -> "CAST(? AS jsonb)";
-          case ORACLE, SQLSERVER -> "?";
+          case MYSQL, ORACLE, SQLSERVER -> "?";
         };
     assertEquals(
         "UPDATE scheduler_recurring_job SET priority = ?, max_retries = ?, backoff_policy = ?,"

@@ -96,6 +96,7 @@ Java version, including applications that enable virtual threads.
 | --- | --- | --- |
 | PostgreSQL | `ratchet-store-postgresql` | `org.postgresql:postgresql` |
 | MySQL | `ratchet-store-mysql` | `com.mysql:mysql-connector-j` |
+| MariaDB 10.11 | `ratchet-store-mysql` | `org.mariadb.jdbc:mariadb-java-client` |
 | Oracle | `ratchet-store-oracle` | `com.oracle.database.jdbc:ojdbc11` |
 | SQL Server | `ratchet-store-sqlserver` | `com.microsoft.sqlserver:mssql-jdbc` |
 
@@ -197,6 +198,12 @@ MySQL supports its default `REPEATABLE_READ` as well as `READ_COMMITTED`; the st
 ```properties
 spring.datasource.hikari.transaction-isolation=TRANSACTION_READ_COMMITTED
 spring.datasource.hikari.data-source-properties.connectionTimeZone=UTC
+```
+
+With MariaDB and Hibernate, configure binary UUID binding to match Ratchet's schema:
+
+```properties
+spring.jpa.properties.hibernate.type.preferred_uuid_jdbc_type=BINARY
 ```
 
 Oracle and SQL Server require UTC JDBC timestamp binding. The starter checks actual timestamp binding through read-only JPA queries on the selected persistence unit, including historical, winter, and summer dates. Set it explicitly as recommended below; otherwise Hibernate uses the JVM default, which must be UTC-equivalent:

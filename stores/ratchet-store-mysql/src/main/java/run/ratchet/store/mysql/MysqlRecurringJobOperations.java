@@ -59,16 +59,16 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
           + " on_success_payload, on_failure_payload, business_key, resource_name,"
           + " execution_target, created_at, caller_principal, encrypted_payload,"
           + " misfire_policy, max_catch_up_executions)"
-          + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON),"
-          + " CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?, ?, ?, ?, ?, ?)";
+          + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+          + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
   // language=MySQL
   private static final String UPDATE_DEFINITION =
       "UPDATE scheduler_recurring_job SET"
           + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
           + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
-          + " payload = CAST(? AS JSON),"
-          + " on_success_payload = CAST(? AS JSON), on_failure_payload = CAST(? AS JSON),"
+          + " payload = ?,"
+          + " on_success_payload = ?, on_failure_payload = ?,"
           + " resource_name = ?, execution_target = ?, encrypted_payload = ?,"
           + " misfire_policy = ?, max_catch_up_executions = ?"
           + " WHERE id = ?";
