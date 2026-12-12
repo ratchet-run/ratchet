@@ -171,7 +171,6 @@ public class JobTask implements Callable<Void> {
   private final ReentrantLock executionFinishLock = new ReentrantLock();
   private volatile JobExecutionEntity currentExecution;
   private @Nullable ClaimExecutionAuditStore claimAuditStore;
-  // Delayed failure settlement can read this before reading currentExecution.
   private volatile boolean auditStartUnacknowledged;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
@@ -1601,6 +1600,9 @@ public class JobTask implements Callable<Void> {
 
   private void saveAcceptedExecutionFailure(
       String errorClass, String errorMessage, @Nullable Instant endedAt) {
+    // Reading the published execution also makes its start flag visible.
+    JobExecutionEntity execution = currentExecution;
+    if (execution == null) return;
     if (auditStartUnacknowledged) {
       var failure = snapshotFailedExecution(errorClass, errorMessage, endedAt);
       if (failure != null) {
@@ -1612,13 +1614,11 @@ public class JobTask implements Callable<Void> {
     }
     executionFinishLock.lock();
     try {
-      if (currentExecution == null || currentExecution.getStatus() != ExecutionStatus.RUNNING) {
-        return;
-      }
-      currentExecution.markFailed(
+      if (execution.getStatus() != ExecutionStatus.RUNNING) return;
+      execution.markFailed(
           errorClass, errorMessage, endedAt == null ? executionEndTime() : endedAt);
       AttemptFailure.saveFailedHistory(
-          job.getId(), currentExecution, observabilityFacade, writes, executionFinishLock);
+          job.getId(), execution, observabilityFacade, writes, executionFinishLock);
     } finally {
       executionFinishLock.unlock();
     }
