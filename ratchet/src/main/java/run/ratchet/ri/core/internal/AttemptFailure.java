@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
@@ -34,6 +35,7 @@ import run.ratchet.api.exception.JobTimeoutException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.Attempt.FailureSource;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.ri.core.internal.AttemptOutcome.TerminalSettlement;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.NodeIdentityProvider;
@@ -515,7 +517,7 @@ final class AttemptFailure {
     job.setAttempts(failedAttempt);
     logIfTimeout(job.getId(), ex);
     if (!AttemptRetryRule.allows(services.policy, job.getMaxRetries(), failedAttempt, ex)) {
-      if (transitionToDlq(ex, failedAttempt, sanitized, failedAttempt)) {
+      if (transitionToDlq(ex, failedAttempt, sanitized, failedAttempt, null)) {
         log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), failedAttempt);
       }
       return;
@@ -1034,20 +1036,34 @@ final class AttemptFailure {
 
   boolean handleNonRetryableFailure(
       Throwable ex, int attempt, String sanitized, @Nullable Integer observedAttempt) {
+    return handleNonRetryableFailure(ex, attempt, sanitized, observedAttempt, null);
+  }
+
+  boolean handleNonRetryableFailure(
+      Throwable ex,
+      int attempt,
+      String sanitized,
+      @Nullable Integer observedAttempt,
+      @Nullable Consumer<TerminalDelivery> onAccepted) {
     log.warnf(
         "Job %s failed with non-retryable exception: %s - moving directly to DLQ",
         job.getId(), ex.getClass().getName());
-    return transitionToDlq(ex, attempt, sanitized, observedAttempt);
+    return transitionToDlq(ex, attempt, sanitized, observedAttempt, onAccepted);
   }
 
   private boolean transitionToDlq(
-      Throwable ex, int attempt, String sanitized, @Nullable Integer observedAttempt) {
+      Throwable ex,
+      int attempt,
+      String sanitized,
+      @Nullable Integer observedAttempt,
+      @Nullable Consumer<TerminalDelivery> onAccepted) {
     if (!effects.hasTrackedHistory()) {
       effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
       boolean committed = completeWorkerFailure(ex, attempt, sanitized);
       if (observedAttempt != null && !outcome.cancelHandled()) {
         recordWorkerFailure(ex, observedAttempt, sanitized);
       }
+      if (committed && onAccepted != null) onAccepted.accept(TerminalDelivery.INLINE);
       return committed;
     }
     job.setAttempts(attempt);
@@ -1060,7 +1076,7 @@ final class AttemptFailure {
             () ->
                 services.lifecycle.completeFailure(
                     snapshot, JobStatus.RUNNING, false, claimAttempts),
-            () -> {
+            delivery -> {
               outcome.recordWrite();
               job.setStatus(JobStatus.FAILED);
               effects.saveAcceptedHistory(ex.getClass().getName(), sanitized, null);
@@ -1075,16 +1091,24 @@ final class AttemptFailure {
                       job.getId());
                 }
               }
+              if (onAccepted != null) onAccepted.accept(delivery);
             },
-            () -> {
-              markAttemptSuperseded();
-              if (jobWasCanceled()) canceled();
-            });
+            this::rejectTrackedDlq);
     // The worker's tracing scope can be closed before a deferred write settles.
     if (settlement == TerminalSettlement.COMMITTED && observedAttempt != null) {
       effects.spanFailure(ex.getClass().getName(), sanitized, observedAttempt);
     }
     return settlement == TerminalSettlement.COMMITTED;
+  }
+
+  private void rejectTrackedDlq(TerminalDelivery delivery) {
+    markAttemptSuperseded();
+    if (!jobWasCanceled()) return;
+    if (delivery == TerminalDelivery.DEFERRED && attempt != null) {
+      attempt.finishCancelFoundByTimeout();
+    } else {
+      canceled();
+    }
   }
 
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {

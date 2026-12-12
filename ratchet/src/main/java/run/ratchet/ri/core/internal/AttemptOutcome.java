@@ -22,6 +22,7 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -262,6 +263,21 @@ final class AttemptOutcome {
     REFUSED
   }
 
+  enum TerminalDelivery {
+    INLINE,
+    DEFERRED
+  }
+
+  TerminalSettlement settleTrackedTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Runnable accepted,
+      Runnable rejected) {
+    return settleTrackedTerminal(
+        what, writes, write, delivery -> accepted.run(), delivery -> rejected.run());
+  }
+
   /**
    * Settles a tracked terminal write or hands its original receipt to the retry drain. A receipt
    * can prove earlier ownership even after revocation. Revocation only prevents a fresh write.
@@ -270,8 +286,8 @@ final class AttemptOutcome {
       String what,
       @Nullable AttemptWrites writes,
       BooleanSupplier write,
-      Runnable accepted,
-      Runnable rejected) {
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected) {
     boolean committed;
     try {
       committed = write.getAsBoolean();
@@ -287,7 +303,7 @@ final class AttemptOutcome {
                 boolean confirmed = proof.confirm();
                 proof = null;
                 if (confirmed) {
-                  accepted.run();
+                  accepted.accept(TerminalDelivery.DEFERRED);
                   return;
                 }
               }
@@ -301,8 +317,8 @@ final class AttemptOutcome {
                   proof = next;
                   throw next;
                 }
-                if (landed) accepted.run();
-                else rejected.run();
+                if (landed) accepted.accept(TerminalDelivery.DEFERRED);
+                else rejected.accept(TerminalDelivery.DEFERRED);
               }
             }
           };
@@ -313,10 +329,10 @@ final class AttemptOutcome {
       return TerminalSettlement.PENDING;
     }
     if (committed) {
-      accepted.run();
+      accepted.accept(TerminalDelivery.INLINE);
       return TerminalSettlement.COMMITTED;
     }
-    rejected.run();
+    rejected.accept(TerminalDelivery.INLINE);
     return TerminalSettlement.MISSED;
   }
 

@@ -9211,6 +9211,7 @@ class JobTaskTest {
               else throw failure;
             },
             2);
+    scenario.job().setBusinessKey("held");
     if (continuation) {
       when(scenario.store().getState(JOB_UUID, CONTINUATION_NS))
           .thenReturn(Optional.of(new JobStateStore.VersionedState("{\"count\":2}", 5)));
@@ -9232,14 +9233,50 @@ class JobTaskTest {
     jobTask.call();
 
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
     when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any())).thenReturn(true);
     runOutcomeRetryOffWorker();
 
     verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
     verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
     verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void deferredContinuationLimitResetsCounterOnlyAfterTerminalSettlement(boolean receiptConfirms)
+      throws Exception {
+    var scenario = continuationScenario(() -> JobContext.current().requestContinuation(), 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(scenario.store().getState(JOB_UUID, CONTINUATION_NS))
+        .thenReturn(Optional.of(new JobStateStore.VersionedState("{\"count\":2}", 5)));
+    lenient()
+        .when(scenario.store().updateState(JOB_UUID, CONTINUATION_NS, "{\"count\":0}", 5))
+        .thenReturn(true);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenThrow(
+            new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> receiptConfirms))
+        .thenReturn(true);
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
+    runOutcomeRetryOffWorker();
+
+    verify(lifecycleFacade, times(receiptConfirms ? 1 : 2))
+        .completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(scenario.store()).updateState(JOB_UUID, CONTINUATION_NS, "{\"count\":0}", 5);
+    Assertions.assertEquals(JobStatus.FAILED, scenario.job().getStatus());
   }
 
   @ParameterizedTest

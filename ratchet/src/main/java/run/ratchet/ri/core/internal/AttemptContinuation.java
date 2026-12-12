@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.ri.core.internal.AttemptRelease.ReleaseOutcome;
 import run.ratchet.ri.core.internal.JobTask.TerminalRetryWait;
 import run.ratchet.spi.PayloadSerializer;
@@ -245,22 +246,34 @@ final class AttemptContinuation {
                 + " reached (ratchet.execution.max-continuations)");
     String sanitized = worker.sanitizeError(failure);
     int failedAttempt = job.getAttempts() + 1;
-    boolean failed =
-        worker
-            .failures()
-            .handleNonRetryableFailure(failure, job.getAttempts(), sanitized, failedAttempt);
-    if (failed) {
-      try {
-        worker.recordInterrupt(Thread.interrupted());
-        if (!store.updateState(
-            job.getId(),
-            CONTINUATION_NAMESPACE,
-            continuationJson(0),
-            state.orElseThrow().version())) {
-          log.warnf("Job %s continuation counter reset lost a version race", job.getId());
-        }
-      } catch (RuntimeException resetFailure) {
-        log.warnf(resetFailure, "Job %s could not reset continuation counter", job.getId());
+    worker
+        .failures()
+        .handleNonRetryableFailure(
+            failure,
+            job.getAttempts(),
+            sanitized,
+            failedAttempt,
+            delivery -> resetCounter(store, state, delivery));
+  }
+
+  private void resetCounter(
+      JobStateStore store, Optional<VersionedState> state, TerminalDelivery delivery) {
+    boolean interrupted = Thread.interrupted();
+    try {
+      if (!store.updateState(
+          job.getId(),
+          CONTINUATION_NAMESPACE,
+          continuationJson(0),
+          state.orElseThrow().version())) {
+        log.warnf("Job %s continuation counter reset lost a version race", job.getId());
+      }
+    } catch (RuntimeException resetFailure) {
+      log.warnf(resetFailure, "Job %s could not reset continuation counter", job.getId());
+    } finally {
+      if (delivery == TerminalDelivery.INLINE) {
+        worker.recordInterrupt(interrupted);
+      } else if (interrupted) {
+        Thread.currentThread().interrupt();
       }
     }
   }
