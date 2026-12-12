@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import call, patch
 
 from affected_lanes import SERVERS
-from test_spring_cache_workflow import job_steps, setting
+from test_spring_cache_workflow import job_steps, setting, shared_cache_key
 
 
 def expected_call(server):
@@ -16,10 +16,14 @@ def expected_call(server):
 
 class WarmJakartaProfilesTest(unittest.TestCase):
     @patch("subprocess.run")
-    def test_warms_each_managed_profile(self, run):
+    def test_warms_managed_adapters_and_reactor_wide_ee11_profile(self, run):
         runpy.run_module("warm_jakarta_profiles", run_name="__main__")
 
-        self.assertEqual(run.call_args_list, [expected_call(server) for server in SERVERS])
+        self.assertEqual(run.call_args_list, [
+            *[expected_call(server) for server in SERVERS],
+            call(["mvn", "-B", "-ntp", "-P", "jakarta-ee11-verify", "clean", "test",
+                  "-Dtest=JobPageTest", "-Dsurefire.failIfNoSpecifiedTests=false"], check=True),
+        ])
 
     @patch("subprocess.run")
     def test_stops_after_second_profile_fails(self, run):
@@ -30,6 +34,29 @@ class WarmJakartaProfilesTest(unittest.TestCase):
 
         self.assertIs(raised.exception, failure)
         self.assertEqual(run.call_args_list, [expected_call(server) for server in SERVERS[:2]])
+
+
+class Ee11VerificationCacheWorkflowTest(unittest.TestCase):
+    def test_verifier_prefers_shared_fingerprint_and_never_saves_a_dedicated_cache(self):
+        steps = job_steps("ee11-verify")
+        restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
+        self.assertEqual(setting(restore, "key"), shared_cache_key())
+        self.assertEqual(setting(restore, "path"), "~/.m2/repository")
+        prefixes = restore.split("restore-keys: |\n", 1)[1].strip().splitlines()
+        self.assertEqual([prefix.strip() for prefix in prefixes], [
+            "m2-ee11-${{ hashFiles('**/pom.xml') }}", "m2-ee11-", "m2-shared-", "m2-",
+        ])
+        self.assertFalse(any(step.startswith("uses: actions/cache/save") for step in steps))
+
+    def test_shared_fingerprint_covers_ee11_warmup_before_pruning_and_saving(self):
+        steps = job_steps("cache-warm")
+        warmer = next(step for step in steps if "run: python3 infra/ci/warm_jakarta_profiles.py" in step)
+        prune = next(step for step in steps if "run: python3 infra/ci/compatibility_baseline.py prune" in step)
+        save, = [step for step in steps if step.startswith("uses: actions/cache/save")]
+        self.assertIn("'infra/ci/warm_jakarta_profiles.py'", shared_cache_key())
+        self.assertEqual(setting(warmer, "if"), "steps.m2.outputs.cache-hit != 'true'")
+        self.assertLess(steps.index(warmer), steps.index(prune))
+        self.assertLess(steps.index(prune), steps.index(save))
 
 
 class ServerDistributionCacheWorkflowTest(unittest.TestCase):

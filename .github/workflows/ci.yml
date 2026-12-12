@@ -81,7 +81,7 @@ jobs:
       - name: Warm Quarkus JVM dependency models
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_quarkus_jvm.py
-      - name: Warm managed server adapters and test plugins
+      - name: Warm Jakarta EE 11 verification and managed server profiles
         if: steps.m2.outputs.cache-hit != 'true'
         run: python3 infra/ci/warm_jakarta_profiles.py
       - name: Warm Spring runtime dependencies and formatters
@@ -403,11 +403,12 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
       - uses: actions/cache/restore@v6
-        id: m2
+        # A matching shared fingerprint includes the Jakarta EE 11 dependency model.
         with:
           path: ~/.m2/repository
-          key: m2-ee11-${{ hashFiles('**/pom.xml') }}
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
           restore-keys: |
+            m2-ee11-${{ hashFiles('**/pom.xml') }}
             m2-ee11-
             m2-shared-
             m2-
@@ -427,15 +428,6 @@ jobs:
               echo "No affected modules to test."
               ;;
           esac
-      - name: Keep Ratchet artifacts out of the saved cache
-        # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
-        run: rm -rf "$HOME/.m2/repository/run/ratchet"
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true'
-        with:
-          path: ~/.m2/repository
-          key: ${{ steps.m2.outputs.cache-primary-key }}
       - name: Retain Jakarta EE 11 test reports
         if: always()
         uses: actions/upload-artifact@v7
