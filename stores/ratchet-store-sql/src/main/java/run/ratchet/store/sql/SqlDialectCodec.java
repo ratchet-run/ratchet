@@ -129,6 +129,25 @@ public enum SqlDialectCodec {
     };
   }
 
+  /** Compares stored text columns without trailing-space aliases. */
+  public String exactTextColumnMatch(String left, String right) {
+    String equality = left + " = " + right;
+    return switch (this) {
+      case MYSQL -> equality + " AND OCTET_LENGTH(" + left + ") = OCTET_LENGTH(" + right + ")";
+      case SQLSERVER -> equality + " AND DATALENGTH(" + left + ") = DATALENGTH(" + right + ")";
+      default -> equality;
+    };
+  }
+
+  /** Groups stored text without merging trailing-space spellings. */
+  String exactTextGrouping(String column) {
+    return switch (this) {
+      case MYSQL -> column + ", OCTET_LENGTH(" + column + ")";
+      case SQLSERVER -> column + ", DATALENGTH(" + column + ")";
+      default -> column;
+    };
+  }
+
   /** Binds the text key and the extra length on dialects with padded equality. */
   public int bindExactTextKey(Query query, int parameter, String key) {
     query.setParameter(parameter++, key);

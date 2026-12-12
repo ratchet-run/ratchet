@@ -1183,7 +1183,7 @@ public class InMemoryJobStore implements JobStore {
   }
 
   private static String requiredNodeId(String nodeId) {
-    return StringKeyNormalizer.required(nodeId, "node id");
+    return StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
   }
 
   private void touch(JobEntity job) {

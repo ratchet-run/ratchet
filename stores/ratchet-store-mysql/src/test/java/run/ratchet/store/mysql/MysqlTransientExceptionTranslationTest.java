@@ -575,6 +575,7 @@ class MysqlTransientExceptionTranslationTest {
             "LEFT JOIN scheduler_job_queue",
             "DELETE FROM scheduler_resource_permit WHERE id IN")) {
       EntityManager em = mock(EntityManager.class);
+      Query missingNodes = mock(Query.class);
       Query discovery = mock(Query.class);
       Query keys = mock(Query.class);
       Query lock = mock(Query.class);
@@ -588,14 +589,18 @@ class MysqlTransientExceptionTranslationTest {
                   throw new RuntimeException("jpa", new SQLTransientException("deadlock"));
                 }
                 if (sql.contains("SELECT p.id")) return deletable;
+                if (sql.contains("LEFT JOIN scheduler_node")) return missingNodes;
                 if (sql.contains("SELECT DISTINCT")) return discovery;
                 if (sql.contains("WHERE resource_name IN")) return keys;
                 if (sql.contains("FOR UPDATE")) return lock;
                 return delete;
               });
-      for (Query query : List.of(discovery, keys, lock, deletable, delete)) {
+      for (Query query : List.of(missingNodes, discovery, keys, lock, deletable, delete)) {
         lenient().when(query.setParameter(anyInt(), any())).thenReturn(query);
       }
+      lenient()
+          .when(missingNodes.getResultList())
+          .thenReturn(List.<Object[]>of(new Object[] {"stale", 5}));
       lenient().when(discovery.getResultList()).thenReturn(List.of("api"));
       lenient().when(keys.getResultList()).thenReturn(List.of("api"));
       lenient().when(lock.getResultList()).thenReturn(List.of("api"));

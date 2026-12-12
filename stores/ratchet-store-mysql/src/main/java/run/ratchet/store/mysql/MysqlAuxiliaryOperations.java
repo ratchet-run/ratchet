@@ -577,14 +577,17 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                   NativeQueries.create(
                           ctx.em(),
                           """
-                          SELECT DISTINCT p.node_id FROM scheduler_resource_permit p
-                          LEFT JOIN scheduler_node n ON n.node_id = p.node_id
+                          SELECT DISTINCT p.node_id, OCTET_LENGTH(p.node_id) FROM scheduler_resource_permit p
+                          LEFT JOIN scheduler_node n ON %s
                           WHERE n.node_id IS NULL AND p.acquired_at %s ?
                           """
-                              .formatted(bound.operator()))
+                              .formatted(
+                                  SqlDialectCodec.MYSQL.exactTextColumnMatch(
+                                      "n.node_id", "p.node_id"),
+                                  bound.operator()))
                       .setParameter(1, bound.timestamp())
                       .getResultList())
-              .stream().map(Object::toString).toList();
+              .stream().map(row -> ((Object[]) row)[0].toString()).toList();
       return cleanupPermits(missing, bound);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
@@ -663,10 +666,12 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
               """
                   SELECT p.id FROM scheduler_resource_permit p
                   LEFT JOIN scheduler_job_queue q
-                    ON q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id
+                    ON q.job_id = p.job_id AND q.status = 'RUNNING' AND %s
                   WHERE %s
                   """
-                      .formatted(codec.exactTextKeys("p.node_id", chunk.size()))
+                      .formatted(
+                          codec.exactTextColumnMatch("q.picked_by", "p.node_id"),
+                          codec.exactTextKeys("p.node_id", chunk.size()))
                   + (acquiredBefore == null
                       ? ""
                       : "AND p.acquired_at " + acquiredBefore.operator() + " ?\n")

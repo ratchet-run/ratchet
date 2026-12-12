@@ -22,7 +22,12 @@ import java.util.Optional;
 import run.ratchet.api.Incubating;
 import run.ratchet.store.entity.NodeEntity;
 
-/** Cluster node registration and health monitoring operations. */
+/**
+ * Cluster node registration and health monitoring operations.
+ *
+ * <p>Node IDs are exact store keys. Application entry points normalize new IDs before calling the
+ * store. Lookups and cleanup of historical rows use the spelling stored in the database.
+ */
 @Incubating
 public interface NodeStore {
   /**
@@ -37,6 +42,8 @@ public interface NodeStore {
    *
    * @param nodeId stable identity of the heartbeating node; never {@code null} or blank
    * @param ts heartbeat timestamp recorded against the row; never {@code null}
+   * @throws IllegalArgumentException if a database with padded key equality has a different ID
+   *     colliding with the given ID
    */
   void upsertHeartbeat(String nodeId, Instant ts);
 

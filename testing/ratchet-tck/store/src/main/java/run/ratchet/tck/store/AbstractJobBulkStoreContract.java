@@ -24,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -32,10 +35,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -246,6 +251,62 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
     assertEquals(List.of("repeat-chunk"), tagged.getTags());
   }
 
+  /** Updates the legacy owner in SQL so the fixture exercises the persisted column. */
+  protected void verifyPaddedOwnersInOrphanRecovery(
+      Connection connection, Function<UUID, byte[]> binaryUuid) throws SQLException {
+    Instant now = Instant.now();
+    store().upsertHeartbeat("current-node", now);
+    UUID current = persist(newPendingJob()).getId();
+    UUID historical = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(current, "current-node"));
+    assertTrue(store().tryPickUpJob(historical, "current-node"));
+    try (var update =
+        connection.prepareStatement(
+            "UPDATE scheduler_job_queue SET picked_by = ?, picked_at = ? WHERE job_id = ?")) {
+      update.setString(1, "current-node ");
+      update.setTimestamp(2, Timestamp.from(now.minusSeconds(120)));
+      update.setBytes(3, binaryUuid.apply(historical));
+      assertEquals(1, update.executeUpdate());
+      update.setString(1, "current-node");
+      update.setBytes(3, binaryUuid.apply(current));
+      assertEquals(1, update.executeUpdate());
+    }
+
+    var historicalRow = store().findById(historical).orElseThrow();
+    assertEquals("current-node ", historicalRow.getPickedBy());
+    assertEquals(
+        List.of(current),
+        queryStore()
+            .searchJobs(JobFilter.builder().pickedBy("current-node").build(), 10, 0)
+            .stream()
+            .map(JobEntity::getId)
+            .toList());
+    assertEquals(
+        List.of(historical),
+        queryStore()
+            .searchJobs(JobFilter.builder().pickedBy("current-node ").build(), 10, 0)
+            .stream()
+            .map(JobEntity::getId)
+            .toList());
+    long claimSeq = historicalRow.getClaimSeq();
+    assertFalse(store().resetRunningJob(historical, "current-node", claimSeq));
+    assertEquals(1, store().resetOrphanJobsForNode("current-node", 3, 10).reset());
+    assertEquals(JobStatus.PENDING, store().findById(current).orElseThrow().getStatus());
+    assertEquals(JobStatus.RUNNING, store().findById(historical).orElseThrow().getStatus());
+
+    assertTrue(store().tryPickUpJob(current, "current-node"));
+    try (var update =
+        connection.prepareStatement(
+            "UPDATE scheduler_job_queue SET picked_at = ? WHERE job_id = ?")) {
+      update.setTimestamp(1, Timestamp.from(now.minusSeconds(120)));
+      update.setBytes(2, binaryUuid.apply(current));
+      assertEquals(1, update.executeUpdate());
+    }
+    assertEquals(1, store().resetOrphanJobsBefore(now.minusSeconds(30), 3, 10).reset());
+    assertEquals(JobStatus.RUNNING, store().findById(current).orElseThrow().getStatus());
+    assertEquals(JobStatus.PENDING, store().findById(historical).orElseThrow().getStatus());
+  }
+
   @Test
   void resetOrphanJobs_honorsSubMinuteGrace() {
     var job = newPendingJob();
@@ -310,7 +371,7 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
     // still heartbeating; the other's node is gone. Only the dead-node job is an orphan — a live
     // node whose job is merely slow must NOT be reclaimed, even past the picked_at cutoff. Every
     // other orphan test uses phantom node ids absent from scheduler_node, so this is the only test
-    // that drives the heartbeat-join branch (PG NOT EXISTS / MySQL NOT IN / Mongo nin) to true.
+    // that drives the heartbeat-join branch (SQL NOT EXISTS / Mongo nin) to true.
     Instant now = Instant.now();
 
     var liveOwned = persist(newPendingJob());
