@@ -10786,6 +10786,103 @@ class JobTaskTest {
     verify(resilienceStrategy, never()).execute(anyString(), any(), any(Callable.class));
   }
 
+  private enum UnboundSettlement {
+    ACCEPTED,
+    CANCELED,
+    CANCELED_AFTER_READ_RETRY,
+    REPLACED,
+    STOPPING
+  }
+
+  @ParameterizedTest
+  @EnumSource(UnboundSettlement.class)
+  void deferredUnboundDlqSettlesOnlyItsExactClaim(UnboundSettlement settlement) throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    JobEntity job = scenario.job();
+    job.setBusinessKey("held");
+    JobPayload original = job.getPayload();
+    job.setPayload(
+        new JobPayload(
+            original.target(),
+            original.method(),
+            original.methodDescriptor(),
+            original.isStatic(),
+            Arrays.asList((Object) null),
+            List.of(0)));
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    boolean accepted = settlement == UnboundSettlement.ACCEPTED;
+    boolean canceled =
+        settlement == UnboundSettlement.CANCELED
+            || settlement == UnboundSettlement.CANCELED_AFTER_READ_RETRY;
+    var unavailable = new RatchetTransientStoreException("unbound terminal reply unavailable");
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(eq(job), any(), eq(0)))
+        .thenThrow(new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> accepted))
+        .thenReturn(false);
+    if (settlement == UnboundSettlement.STOPPING) {
+      doReturn(ReleaseRetries.Result.STOPPING)
+          .when(writes)
+          .deferGuardedOutcome(anyString(), any(Runnable.class));
+    } else {
+      recordOutcomeRetries();
+    }
+
+    jobTask.call();
+
+    Assertions.assertFalse(bodyRan.get());
+    verify(observabilityFacade, never()).saveExecution(any());
+    verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+    if (settlement == UnboundSettlement.STOPPING) {
+      Assertions.assertTrue(outcomePending.isEmpty());
+      Assertions.assertTrue(scenario.attempt().claimTimeoutForWatchdog());
+    } else {
+      Assertions.assertEquals(1, outcomePending.size());
+      if (canceled) {
+        lenient().when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.CANCELED);
+        var read = when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L));
+        if (settlement == UnboundSettlement.CANCELED_AFTER_READ_RETRY) {
+          read.thenThrow(unavailable).thenReturn(true);
+        } else {
+          read.thenReturn(true);
+        }
+      }
+      runOutcomeRetryOffWorker();
+      if (settlement == UnboundSettlement.CANCELED_AFTER_READ_RETRY) {
+        verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
+        Assertions.assertEquals(1, outcomePending.size(), "Only the cancel read is pending");
+        runOutcomeRetryOffWorker();
+      }
+      Assertions.assertTrue(outcomePending.isEmpty());
+    }
+
+    verify(lifecycleFacade, times(accepted || settlement == UnboundSettlement.STOPPING ? 1 : 2))
+        .moveToDlqAndHandlePermanentFailure(eq(job), any(), eq(0));
+    var executionId = ArgumentCaptor.forClass(UUID.class);
+    verify(audit)
+        .beginClaimExecution(
+            executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    verify(audit, times(canceled ? 1 : 0))
+        .finishCanceledExecution(executionId.getValue(), JOB_UUID, 7L, FIXED_NOW);
+    verify(jobStore, times(canceled ? 1 : 0)).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(observabilityFacade, times(canceled ? 1 : 0)).recordJobCancellation(job);
+    if (accepted) {
+      verify(observabilityFacade)
+          .saveExecution(
+              argThat(
+                  execution ->
+                      execution.getId().equals(executionId.getValue())
+                          && execution.getStatus() == ExecutionStatus.FAILED));
+    } else {
+      verify(observabilityFacade, never()).saveExecution(any());
+    }
+  }
+
   @Test
   @SuppressWarnings("unchecked")
   void unboundArgumentDlqMoveThatLosesItsWriteToACancel_endsCanceled() throws Exception {

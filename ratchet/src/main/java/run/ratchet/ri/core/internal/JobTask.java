@@ -30,6 +30,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
@@ -55,6 +56,7 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.TransactionalCompletion;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.ri.core.internal.AttemptRelease.ReleaseOutcome;
 import run.ratchet.ri.core.internal.AttemptSuccess.TransactionState;
 import run.ratchet.ri.core.internal.JobPayloadInvoker.ResilienceTarget;
@@ -1404,10 +1406,19 @@ public class JobTask implements Callable<Void> {
     return claimAttempts;
   }
 
-  void settleTrackedTerminal(BooleanSupplier write, Runnable accepted, Runnable rejected) {
+  void settleTrackedTerminal(
+      BooleanSupplier write, Runnable accepted, Consumer<TerminalDelivery> rejected) {
     workerOutcome()
         .settleTrackedTerminal(
-            "completion for job " + getJobId(), writes, write, accepted, rejected);
+            "completion for job " + getJobId(),
+            writes,
+            write,
+            delivery -> accepted.run(),
+            rejected);
+  }
+
+  void finishCancellationAfterTerminalMiss() {
+    AttemptOutcome.finishTimeoutMiss(jobStore, attempt, Miss.WRITE_MISSED);
   }
 
   boolean hasTrackedExecution() {
