@@ -325,17 +325,18 @@ class InMemoryCoreContractsTest {
   }
 
   @Test
-  void startupOrphanRecoveryNormalizesTheClaimOwner() {
+  void startupOrphanRecoveryPreservesTheExactClaimOwner() {
     var job = memory.create(new JobEntity());
     var other = memory.create(new JobEntity());
     assertTrue(memory.tryPickUpJob(job.getId(), "  worker  "));
-    assertTrue(memory.tryPickUpJob(other.getId(), "worker-other"));
-    assertEquals("worker", memory.findById(job.getId()).orElseThrow().getPickedBy());
+    assertTrue(memory.tryPickUpJob(other.getId(), "worker"));
+    assertEquals("  worker  ", memory.findById(job.getId()).orElseThrow().getPickedBy());
 
     assertEquals(
         new OrphanRecovery(1, 1, 0, List.of()), memory.resetOrphanJobsForNode("  worker  ", 2, 10));
     assertEquals(JobStatus.PENDING, memory.getJobStatus(job.getId()));
     assertEquals(JobStatus.RUNNING, memory.getJobStatus(other.getId()));
+    assertEquals("worker", memory.findById(other.getId()).orElseThrow().getPickedBy());
   }
 
   @ParameterizedTest
