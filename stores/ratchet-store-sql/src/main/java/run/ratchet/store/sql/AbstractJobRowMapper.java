@@ -143,7 +143,7 @@ public abstract class AbstractJobRowMapper {
     JobEntity j = new JobEntity();
     UUID jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
     j.setId(jobId);
-    j.setExecutionTarget((String) row[IDX_EXECUTION_TARGET]);
+    j.restoreExecutionTarget((String) row[IDX_EXECUTION_TARGET]);
     j.setRowVersion(
         row[IDX_ROW_VERSION] == null ? null : ((Number) row[IDX_ROW_VERSION]).intValue());
     // Surfaces are decrypted in place; decryption is marker-driven, so an unencrypted (unframed)
@@ -210,7 +210,7 @@ public abstract class AbstractJobRowMapper {
         JSON_MAP_CONVERTER.convertToEntityAttribute(
             RowValues.stringOrNull(row[IDX_TRACE_CONTEXT])));
     j.setRecurringMasterId(RowValues.uuidOrNull(row[IDX_RECURRING_MASTER_ID]));
-    j.setSignalKey((String) row[IDX_Q_SIGNAL_KEY]);
+    j.restoreSignalKey((String) row[IDX_Q_SIGNAL_KEY]);
     j.setSignalTimeout(RowValues.instantOrNull(row[IDX_Q_SIGNAL_TIMEOUT]));
     j.setSignalPayload(RowValues.stringOrNull(row[IDX_Q_SIGNAL_PAYLOAD]));
     j.setSignalPayloadType(RowValues.stringOrNull(row[IDX_Q_SIGNAL_PAYLOAD_TYPE]));
@@ -235,7 +235,7 @@ public abstract class AbstractJobRowMapper {
     if (live != null) {
       j.setScheduledTime(RowValues.instantOrNull(row[IDX_Q_SCHEDULED_TIME]));
       j.setAttempts(requiredNumber(row, IDX_Q_ATTEMPTS, "q.attempts").intValue());
-      j.setPickedBy((String) row[IDX_Q_PICKED_BY]);
+      j.restorePickedBy((String) row[IDX_Q_PICKED_BY]);
       j.setPickedAt(RowValues.instantOrNull(row[IDX_Q_PICKED_AT]));
       // The claim writes only the queue row, so a running attempt's start is its claim time.
       if (resolved == JobStatus.RUNNING && j.getPickedAt() != null) {

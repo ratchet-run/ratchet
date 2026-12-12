@@ -592,18 +592,16 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   private List<String> discoverPermitResources(List<String> staleNodeIds) {
-    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
+    var codec = SqlDialectCodec.MYSQL;
     Query discovery =
         NativeQueries.create(
             ctx.em(),
             """
                 SELECT DISTINCT resource_name FROM scheduler_resource_permit
-                WHERE node_id IN (%s)
+                WHERE %s
                 """
-                .formatted(placeholders));
-    for (int i = 0; i < staleNodeIds.size(); i++) {
-      discovery.setParameter(i + 1, staleNodeIds.get(i));
-    }
+                .formatted(codec.exactTextKeys("node_id", staleNodeIds.size())));
+    codec.bindExactTextKeys(discovery, 1, staleNodeIds);
     return ((List<?>) discovery.getResultList()).stream().map(Object::toString).toList();
   }
 
@@ -658,7 +656,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     List<Object> deletableIds = new ArrayList<>();
     String resourcePlaceholders = String.join(",", Collections.nCopies(resources.size(), "?"));
     for (List<String> chunk : chunks) {
-      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      var codec = SqlDialectCodec.MYSQL;
       Query deletable =
           NativeQueries.create(
               ctx.em(),
@@ -666,9 +664,9 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                   SELECT p.id FROM scheduler_resource_permit p
                   LEFT JOIN scheduler_job_queue q
                     ON q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id
-                  WHERE p.node_id IN (%s)
+                  WHERE %s
                   """
-                      .formatted(placeholders)
+                      .formatted(codec.exactTextKeys("p.node_id", chunk.size()))
                   + (acquiredBefore == null
                       ? ""
                       : "AND p.acquired_at " + acquiredBefore.operator() + " ?\n")
@@ -676,10 +674,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                       AND p.resource_name IN (%s) AND q.job_id IS NULL
                       """
                       .formatted(resourcePlaceholders));
-      int parameter = 1;
-      for (String nodeId : chunk) {
-        deletable.setParameter(parameter++, nodeId);
-      }
+      int parameter = codec.bindExactTextKeys(deletable, 1, chunk);
       if (acquiredBefore != null) {
         deletable.setParameter(parameter++, acquiredBefore.timestamp());
       }

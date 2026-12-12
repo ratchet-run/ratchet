@@ -19,8 +19,11 @@ import example.ratchet.ConsumerApplication;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.ApplicationRunner;
@@ -49,7 +52,9 @@ import run.ratchet.api.event.JobDlqEvent;
 import run.ratchet.api.exception.AttemptSupersededException;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.consumer.chaos.DbClock;
+import run.ratchet.consumer.chaos.StoreProbe;
 import run.ratchet.ri.core.internal.OrphanRecoveryTimer;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
@@ -130,17 +135,26 @@ public class ChaosNodeApplication {
             bean.getClass().getClassLoader(),
             ClassUtils.getAllInterfaces(bean),
             (proxy, method, args) -> {
-              if (method.getName().equals("commitCompletion")) {
+              String operation = method.getName();
+              if (operation.equals("commitCompletion")) {
                 worker.getObject().gate("before-commit", ((JobCompletionPlan) args[0]).jobId());
               }
+              boolean recover = operation.equals("resetOrphanJobsBefore");
+              boolean finishScan = operation.equals("closeStaleExecutions");
+              var scan = recover || finishScan ? worker.getObject().observedRecovery : null;
+              if (scan != null && recover) scan.before((Instant) args[0]);
               Object result;
               try {
                 result = method.invoke(bean, args);
               } catch (InvocationTargetException failure) {
                 throw failure.getCause();
               }
-              if (method.getName().equals("claimNextBatch")
-                  || method.getName().equals("claimNextBatchOptimized")) {
+              if (scan != null) {
+                if (recover) scan.scanned = true;
+                if (finishScan) scan.finish();
+              }
+              if (operation.equals("claimNextBatch")
+                  || operation.equals("claimNextBatchOptimized")) {
                 for (Object claimed : (List<?>) result) {
                   UUID id =
                       claimed instanceof JobClaimDto dto ? dto.id() : ((JobEntity) claimed).getId();
@@ -159,22 +173,39 @@ public class ChaosNodeApplication {
     private final Worker worker;
     private final JdbcTemplate jdbc;
     private final OrphanRecoveryTimer orphanRecovery;
+    private final ExecutorProvider executors;
 
     Control(
         JobSchedulerService scheduler,
         Worker worker,
         JdbcTemplate jdbc,
-        OrphanRecoveryTimer orphanRecovery) {
+        OrphanRecoveryTimer orphanRecovery,
+        ExecutorProvider executors) {
       this.scheduler = scheduler;
       this.worker = worker;
       this.jdbc = jdbc;
       this.orphanRecovery = orphanRecovery;
+      this.executors = executors;
     }
 
     /** Run the real recovery scan without racing the fault controller's process stop. */
     @PostMapping("/recover-orphans")
     public void recoverOrphans() {
       orphanRecovery.recoverNow();
+    }
+
+    @PostMapping("/observe-periodic-recovery")
+    public StoreProbe.RecoveryScan observePeriodicRecovery(
+        @RequestParam(name = "jobId") String jobId) throws Exception {
+      var scan = new ObservedRecovery(worker.storeProbe, jobId);
+      worker.observedRecovery = scan;
+      try {
+        orphanRecovery.start(executors.getScheduledExecutor(), 1);
+        return scan.result.get(20, TimeUnit.SECONDS);
+      } finally {
+        orphanRecovery.stop();
+        worker.observedRecovery = null;
+      }
     }
 
     @PostMapping("/submit")
@@ -234,12 +265,47 @@ public class ChaosNodeApplication {
     }
   }
 
+  private static final class ObservedRecovery {
+    private final StoreProbe probe;
+    private final String jobId;
+    private final CompletableFuture<StoreProbe.RecoveryScan> result = new CompletableFuture<>();
+    private Instant cutoff;
+    private StoreProbe.Claim before;
+    private boolean scanned;
+
+    private ObservedRecovery(StoreProbe probe, String jobId) {
+      this.probe = probe;
+      this.jobId = jobId;
+    }
+
+    private void before(Instant scanCutoff) {
+      if (!scanCutoff.equals(cutoff)) {
+        cutoff = scanCutoff;
+        before = probe.claim(jobId);
+        scanned = false;
+        System.out.println("Periodic recovery cutoff " + cutoff + " for " + jobId + ": " + before);
+      }
+    }
+
+    private void finish() {
+      // The timer closes stale executions after its orphan and node cleanup operations.
+      if (scanned) {
+        var observation =
+            new StoreProbe.RecoveryScan(cutoff.toString(), before, probe.claim(jobId));
+        System.out.println("Observed periodic recovery for " + jobId + ": " + observation);
+        result.complete(observation);
+      }
+    }
+  }
+
   public static class Worker {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final String node;
     private final String incarnation;
     private final String clock;
+    private final StoreProbe storeProbe;
+    private volatile ObservedRecovery observedRecovery;
 
     Worker(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment env) {
       this.jdbc = jdbc;
@@ -247,7 +313,9 @@ public class ChaosNodeApplication {
       transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
       node = env.getRequiredProperty("ratchet.node.id");
       incarnation = env.getRequiredProperty("chaos.incarnation");
-      clock = DbClock.expression(env.getRequiredProperty("chaos.store"));
+      String store = env.getRequiredProperty("chaos.store");
+      clock = DbClock.expression(store);
+      storeProbe = new StoreProbe(jdbc, store);
     }
 
     @TransactionalJob

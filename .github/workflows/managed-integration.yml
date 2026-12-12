@@ -1,0 +1,14 @@
+name: Managed integration evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  managed:
+    uses: ./.github/workflows/ci.yml
+    with:
+      managed-only: true

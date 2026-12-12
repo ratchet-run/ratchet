@@ -59,7 +59,7 @@ public final class SqlOrphanMaintenance {
     snapshot.setJobType(JobExecutionType.valueOf(row[0].toString()));
     snapshot.setDependsOn(decodeUuid.apply(row[1]));
     snapshot.setClaimSeq(((Number) row[2]).longValue());
-    snapshot.setPickedBy(row[3] == null ? null : row[3].toString());
+    snapshot.restorePickedBy(row[3] == null ? null : row[3].toString());
     snapshot.setAttempts(((Number) row[4]).intValue());
     snapshot.setMaxRetries(((Number) row[5]).intValue());
     snapshot.setPriority(RowValues.safeJobPriority(((Number) row[6]).intValue()));

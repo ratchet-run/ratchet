@@ -27,6 +27,34 @@ class MysqlUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
   @Test
+  void historicalNodeCleanupUsesTheStoredIdentity() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalNodeCleanup(connection);
+    }
+  }
+
+  @Test
+  void historicalLeaseRenewalAndReleaseUseTheStoredOwner() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalLeaseOwner(connection);
+    }
+  }
+
+  @Test
+  void historicalLeaseCleanupUsesTheStoredName() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalLeaseName(connection);
+    }
+  }
+
+  @Test
+  void historicalPermitAndHoldCleanupKeepsTheExactOwner() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyHistoricalReferencesStayWithTheirOwner(connection);
+    }
+  }
+
+  @Test
   void checksLegacyKeysBeforeStartup() {
     fixture.runInTransaction(
         () ->

@@ -119,7 +119,7 @@ public final class RatchetJpaAotProcessor implements BeanFactoryInitializationAo
       registerStore(hints, store);
       hints
           .resources()
-          .registerPattern("META-INF/services/run.ratchet.store.sql.SqlDialectProvider");
+          .registerPattern("META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap");
       hints
           .reflection()
           .registerType(

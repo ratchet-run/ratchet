@@ -496,7 +496,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public UUID createRecurring(RecurringJobDefinition definition) {
+    public synchronized UUID createRecurring(RecurringJobDefinition definition) {
       createCount++;
       String businessKey = definition.businessKey();
       if (raceWinner != null) {
@@ -513,14 +513,41 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public boolean updateRecurringPreservingExecutionTarget(
+    public synchronized boolean updateRecurringPreservingExecutionTarget(
         UUID id, RecurringJobDefinition definition) {
       preservedTargetUpdates++;
-      return RecurringJobStore.super.updateRecurringPreservingExecutionTarget(id, definition);
+      var existing = getRecurring(id).orElse(null);
+      if (existing == null) {
+        return false;
+      }
+      return updateRecurring(
+          id,
+          new RecurringJobDefinition(
+              definition.id(),
+              definition.cronExpr(),
+              definition.zoneId(),
+              definition.nextFire(),
+              definition.paused(),
+              definition.pausedAt(),
+              definition.priority(),
+              definition.maxRetries(),
+              definition.backoffPolicy(),
+              definition.backoffParamMs(),
+              definition.timeoutSec(),
+              definition.payload(),
+              definition.onSuccessPayload(),
+              definition.onFailurePayload(),
+              definition.businessKey(),
+              definition.resourceName(),
+              existing.executionTarget(),
+              definition.createdAt(),
+              definition.callerPrincipal(),
+              definition.encryptedPayload(),
+              definition.misfirePolicy()));
     }
 
     @Override
-    public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
+    public synchronized boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
       Optional<RecurringJobDefinition> existing = getRecurring(id);
       if (existing.isEmpty()) {
         return false;
@@ -531,19 +558,20 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public Optional<RecurringJobDefinition> getRecurring(UUID id) {
+    public synchronized Optional<RecurringJobDefinition> getRecurring(UUID id) {
       return definitionsByBusinessKey.values().stream()
           .filter(definition -> definition.id().equals(id))
           .findFirst();
     }
 
     @Override
-    public Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
+    public synchronized Optional<RecurringJobDefinition> findRecurringByBusinessKey(
+        String businessKey) {
       return Optional.ofNullable(definitionsByBusinessKey.get(businessKey));
     }
 
     @Override
-    public List<RecurringJobDefinition> listAll() {
+    public synchronized List<RecurringJobDefinition> listAll() {
       return List.copyOf(definitionsByBusinessKey.values());
     }
 
@@ -595,7 +623,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public boolean cancelRecurringJobByBusinessKey(String businessKey) {
+    public synchronized boolean cancelRecurringJobByBusinessKey(String businessKey) {
       return definitionsByBusinessKey.remove(businessKey) != null;
     }
 

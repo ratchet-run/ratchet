@@ -58,10 +58,12 @@ import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.security.CallerPrincipalProvider;
+import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
@@ -74,6 +76,8 @@ import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.PayloadEncryptor;
 
 @ExtendWith(MockitoExtension.class)
 class DefaultJobSchedulerServiceSignalTest {
@@ -193,6 +197,36 @@ class DefaultJobSchedulerServiceSignalTest {
   @BeforeEach
   void setUp() {
     service = newService(payloadSerializer);
+  }
+
+  @Test
+  void targetedEncryptedDeliveryRetainsHistoricalBindingForStoredPaddedKey() {
+    EncryptionTestKit.install(true);
+    try {
+      JobEntity job = job(JOB_ID, "approval");
+      job.restoreSignalKey("approval ");
+      when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+      when(payloadSerializer.serialize("payload")).thenReturn("serialized-payload");
+      ArgumentCaptor<String> ciphertext = ArgumentCaptor.forClass(String.class);
+      when(signalStore.deliverSignalById(
+              eq(JOB_ID),
+              ciphertext.capture(),
+              eq(DefaultJobSchedulerService.SIGNAL_PAYLOAD_TYPE_RAW),
+              eq("APPROVED"),
+              isNull(),
+              eq("bob"),
+              eq(FIXED_NOW),
+              anyString()))
+          .thenReturn(1);
+
+      assertEquals(1, service.deliverSignal(JOB_ID, "payload"));
+      assertEquals(
+          "serialized-payload",
+          PayloadEncryptor.decryptValue(
+              ciphertext.getValue(), EncryptionTarget.signal("approval")));
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   @Test

@@ -89,7 +89,7 @@ public final class RatchetJpaNativeFeature implements Feature {
       NativeImageSupport.registerResources(
           access,
           getClass().getModule(),
-          name -> name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"));
+          name -> name.equals("META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap"));
       // Every entry, not only the store JARs' own: ratchet.schema.migration-prefix may point at
       // a folder the application ships, as Quarkus and Spring Boot already allow.
       NativeImageSupport.registerResources(

@@ -21,25 +21,14 @@ import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates MySQL store operations and runs its database-specific startup checks. */
-public final class MysqlSqlDialectProvider implements SqlDialectProvider {
-  @Override
-  public SqlDialectCodec codec() {
-    return SqlDialectCodec.MYSQL;
-  }
-
+public final class MysqlSqlDialectProvider implements SqlStoreBootstrap {
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
     IsolationCheck.verifySupported(
@@ -51,11 +40,6 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
         options.store().isolationCheckMode());
   }
 
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.MYSQL);
-  }
-
   static SqlJobReadOperations reads(
       MysqlStoreContext ctx, MysqlJobRowMapper mapper, MysqlTagOperations tags) {
     return new SqlJobReadOperations(
@@ -63,12 +47,11 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
         SqlDialectCodec.MYSQL,
         MysqlJobRowMapper.HYDRATION_SELECT,
         mapper::hydrateJobEntity,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
-  public SqlOperations operations(
+  public SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,
@@ -79,42 +62,30 @@ public final class MysqlSqlDialectProvider implements SqlDialectProvider {
     MysqlBusinessKeyReservations reservations = new MysqlBusinessKeyReservations(ctx);
     var tags = new MysqlTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, mapper, tags);
-    var jobs =
-        new SqlJobCrudOperations(
-            reads,
-            new SqlJobCountOperations(new MysqlCountScalars(ctx)),
-            new MysqlJobDeleteOperations(ctx, reservations),
-            new MysqlJobWriteOperations(ctx, reservations, tags),
-            tags);
-    var query = new MysqlJobQueryOperations(ctx, mapper, tags);
-    var batches = new MysqlBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.MYSQL, jobs, batches);
-    var claims = new MysqlJobClaimOperations(ctx, jobs);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new MysqlJobStatusTransitions(ctx),
-            new MysqlJobTerminalOperations(ctx, reservations, batches),
-            MysqlCancelJobsByTag.create(ctx, reservations),
-            query);
-    var nodeLocks = MysqlNodeLockOperations.create(ctx);
-    var archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
-    var auxiliary = new MysqlAuxiliaryOperations(ctx);
-    var signals = MysqlSignalOperations.create(ctx);
-    var recurringJobs = new MysqlRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new MysqlExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
-        query,
-        claims,
-        lifecycle,
-        partitions,
-        batches,
-        nodeLocks,
-        archives,
-        auxiliary,
+    return new SqlOperationAssembly(
+        ctx,
+        SqlDialectCodec.MYSQL,
+        reads,
+        new MysqlCountScalars(ctx),
+        new MysqlJobDeleteOperations(ctx, reservations),
+        new MysqlJobWriteOperations(ctx, reservations, tags),
         tags,
-        signals,
-        recurringJobs,
-        extensions);
+        jobs -> {
+          var query = new MysqlJobQueryOperations(ctx, mapper, tags);
+          var batches = new MysqlBatchOperations(ctx);
+          return new SqlOperationAssembly.Strategies(
+              query,
+              batches,
+              new MysqlJobClaimOperations(ctx, jobs),
+              new MysqlJobStatusTransitions(ctx),
+              new MysqlJobTerminalOperations(ctx, reservations, batches),
+              MysqlCancelJobsByTag.create(ctx, reservations),
+              MysqlNodeLockOperations.create(ctx),
+              new MysqlArchiveOperations(ctx, mapper, tags, jobs),
+              new MysqlAuxiliaryOperations(ctx),
+              MysqlSignalOperations.create(ctx),
+              new MysqlRecurringJobOperations(ctx, reservations, tags, insertChildren),
+              new MysqlExtensionOperations(ctx));
+        });
   }
 }
