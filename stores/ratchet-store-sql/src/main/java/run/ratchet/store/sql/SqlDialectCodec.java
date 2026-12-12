@@ -130,6 +130,15 @@ public enum SqlDialectCodec {
     };
   }
 
+  /** Groups stored text without merging trailing-space spellings. */
+  String exactTextGrouping(String column) {
+    return switch (this) {
+      case MYSQL -> column + ", OCTET_LENGTH(" + column + ")";
+      case SQLSERVER -> column + ", DATALENGTH(" + column + ")";
+      default -> column;
+    };
+  }
+
   /** Binds the text key and the extra length on dialects with padded equality. */
   public int bindExactTextKey(Query query, int parameter, String key) {
     query.setParameter(parameter++, key);

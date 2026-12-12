@@ -206,7 +206,13 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         String heldSql =
             "SELECT held_by_node FROM scheduler_business_key_reservation"
                 + " WHERE held_until IS NOT NULL AND ";
-        var heldQuery = nodeIdsQuery(heldSql, "held_by_node", ids.subList(offset, end), null);
+        var heldQuery =
+            nodeIdsQuery(
+                heldSql,
+                "held_by_node",
+                ids.subList(offset, end),
+                null,
+                " GROUP BY " + codec.exactTextGrouping("held_by_node"));
         for (Object heldByNode : heldQuery.getResultList()) {
           remaining.remove(String.valueOf(heldByNode));
         }
@@ -219,7 +225,11 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         int end = offset + Math.min(chunkSize, ids.size() - offset);
         var query =
             nodeIdsQuery(
-                "DELETE FROM scheduler_node WHERE ", "node_id", ids.subList(offset, end), bound);
+                "DELETE FROM scheduler_node WHERE ",
+                "node_id",
+                ids.subList(offset, end),
+                bound,
+                "");
         deleted += query.executeUpdate();
         offset = end;
       }
@@ -233,10 +243,14 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
       String sqlPrefix,
       String column,
       List<String> ids,
-      @Nullable ExclusiveMicrosecondCutoff cutoff) {
+      @Nullable ExclusiveMicrosecondCutoff cutoff,
+      String suffix) {
     String match = codec.exactTextKeys(column, ids.size());
     String sql =
-        sqlPrefix + match + (cutoff == null ? "" : " AND heartbeat_ts " + cutoff.operator() + " ?");
+        sqlPrefix
+            + match
+            + (cutoff == null ? "" : " AND heartbeat_ts " + cutoff.operator() + " ?")
+            + suffix;
     Query query = NativeQueries.create(ctx.em(), sql);
     int parameter = codec.bindExactTextKeys(query, 1, ids);
     if (cutoff != null) {
