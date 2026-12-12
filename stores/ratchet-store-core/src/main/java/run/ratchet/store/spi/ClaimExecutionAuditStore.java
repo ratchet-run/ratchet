@@ -18,6 +18,7 @@ package run.ratchet.store.spi;
 import java.time.Instant;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /**
@@ -87,6 +88,20 @@ public interface ClaimExecutionAuditStore {
    * @return whether the matching execution was updated
    */
   boolean finishFailedExecution(FailedExecution execution, long claimSeq);
+
+  /**
+   * Releases the job named by the execution under the given claim and attempt-count fence, without
+   * charging an attempt. Close its exact audit row as FAILED in the same backing-store transaction
+   * when the release wins. A missed release writes no execution history. Use the same release
+   * semantics as {@link JobRetryStore#releaseClaim(UUID, String, Instant, int, long)}. Transaction
+   * attribute: {@code REQUIRED}.
+   */
+  boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq);
 
   /**
    * Closes a page of accepted canceled executions owned by a previous runtime using this node ID.

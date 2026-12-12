@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -215,6 +216,34 @@ class MongoClaimExecutionAuditContractTest {
     assertEquals(1, saved.getAttempt());
     assertEquals(startedAt, saved.getStartedAt());
     assertEquals(job.getClaimSeq(), document(execution).getLong(CLAIM_SEQ));
+  }
+
+  @Test
+  void trackedClaimReleaseClosesOnlyTheReleasedClaim() {
+    var job = running(OWNER);
+    var time = startTime();
+    var id = begin(job, time);
+    var releaseAt = time.plusSeconds(2);
+    var failure =
+        new FailedExecution(id, job.getId(), 1, OWNER, time, releaseAt, "circuit", "open", true);
+
+    assertTrue(
+        claims.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+    assertTrue(store.tryPickUpJob(job.getId(), OTHER));
+    var nextClaim = store.findById(job.getId()).orElseThrow();
+    var nextId = begin(nextClaim, time.plusSeconds(3));
+
+    assertFalse(
+        claims.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, job.getAttempts(), job.getClaimSeq()));
+
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+    assertEquals("RUNNING", document(nextId).getString(STATUS));
+    assertEquals(2, audit.countExecutionAttempts(job.getId()));
   }
 
   @ParameterizedTest

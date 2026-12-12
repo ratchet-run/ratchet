@@ -72,6 +72,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -526,13 +527,33 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null);
+  }
+
+  boolean releaseClaim(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      @Nullable FailedExecution execution) {
     Bson filter =
         and(
             eq(ID, id),
             eq(STATUS, "RUNNING"),
             eq(ATTEMPTS, expectedAttempts),
             eq(CLAIM_SEQ, claimSeq));
-    return reschedule("release_claim", filter, reason, scheduledTime, null);
+    return reschedule(
+        "release_claim",
+        filter,
+        reason,
+        scheduledTime,
+        null,
+        session -> {
+          if (execution != null) {
+            MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
+          }
+        });
   }
 
   private boolean reschedule(
@@ -541,6 +562,16 @@ final class MongoJobLifecycleOperations
       String error,
       Instant newScheduledTime,
       @Nullable Integer attempts) {
+    return reschedule(operation, filter, error, newScheduledTime, attempts, null);
+  }
+
+  private boolean reschedule(
+      String operation,
+      Bson filter,
+      @Nullable String error,
+      Instant newScheduledTime,
+      @Nullable Integer attempts,
+      @Nullable Consumer<ClientSession> afterRelease) {
     return booleanMutation(
         operation,
         () -> {
@@ -569,8 +600,11 @@ final class MongoJobLifecycleOperations
                                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
                     paused = parent != null && "PAUSED".equals(parent.getString(STATUS));
                   }
-                  return rescheduleInSession(
-                      session, filter, paused, error, newScheduledTime, attempts, 1);
+                  boolean released =
+                      rescheduleInSession(
+                          session, filter, paused, error, newScheduledTime, attempts, 1);
+                  if (released && afterRelease != null) afterRelease.accept(session);
+                  return released;
                 },
                 TRANSACTION_OPTIONS);
           }

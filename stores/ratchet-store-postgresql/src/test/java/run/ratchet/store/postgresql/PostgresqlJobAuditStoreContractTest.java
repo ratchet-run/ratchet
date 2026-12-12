@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.postgresql;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -23,8 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 
@@ -58,6 +62,57 @@ class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAudit
     assertFalse(audit.finishCanceledExecution(execution, job.getId(), claim.getClaimSeq(), start));
     assertTrue(
         audit.beginClaimExecution(execution, job.getId(), claim.getClaimSeq(), nodeId, 1, start));
+  }
+
+  @Test
+  void trackedClaimReleaseAndItsAuditRollBackTogether() {
+    var job = store().create(newPendingJob());
+    String nodeId = "rollback-release-owner";
+    assertTrue(store().tryPickUpJob(job.getId(), nodeId));
+    var claim = store().findById(job.getId()).orElseThrow();
+    UUID execution = UUID.randomUUID();
+    Instant start = Instant.now().minusSeconds(5);
+    Instant releaseAt = start.plusSeconds(2);
+    var audit = claimExecutionAuditStore();
+    assertTrue(
+        audit.beginClaimExecution(execution, job.getId(), claim.getClaimSeq(), nodeId, 1, start));
+    var failure =
+        new FailedExecution(
+            execution, job.getId(), 1, nodeId, start, releaseAt, "circuit", "open", true);
+
+    var rollback = new IllegalStateException("rollback tracked release");
+    assertSame(
+        rollback,
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                fixture.runInTransaction(
+                    () -> {
+                      assertTrue(
+                          audit.releaseClaimWithFailedExecution(
+                              failure,
+                              "open",
+                              releaseAt,
+                              claim.getAttempts(),
+                              claim.getClaimSeq()));
+                      throw rollback;
+                    })));
+
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(job.getId()));
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        auditStore().findExecutionsByJobId(job.getId(), 1, 0).get(0).getStatus());
+    assertTrue(
+        audit.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(job.getId()));
+    assertEquals(
+        ExecutionStatus.FAILED,
+        auditStore().findExecutionsByJobId(job.getId(), 1, 0).get(0).getStatus());
+    assertFalse(
+        audit.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(1, auditStore().countExecutionAttempts(job.getId()));
   }
 
   @Override

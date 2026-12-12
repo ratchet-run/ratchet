@@ -505,9 +505,9 @@ public class JobTask implements Callable<Void> {
             attempt.enableClaimAudit();
             try (var permit = attempt.enterFreshFinalization()) {
               if (permit == null) return null;
-              currentExecution = beginClaimExecution(jobId, attemptNumber, nodeId, claimSeq);
+              if (!beginClaimExecution(jobId, attemptNumber, nodeId, claimSeq)) return null;
             }
-            if (currentExecution == null || attempt.isRevoked()) return null;
+            if (attempt.isRevoked()) return null;
             observabilityFacade.recordJobStart(jobEntity);
           }
         } catch (Throwable executionRecordError) {
@@ -654,8 +654,7 @@ public class JobTask implements Callable<Void> {
     @Serial private static final long serialVersionUID = 1L;
   }
 
-  private @Nullable JobExecutionEntity beginClaimExecution(
-      UUID jobId, int attemptNumber, String nodeId, long claimSeq) {
+  private boolean beginClaimExecution(UUID jobId, int attemptNumber, String nodeId, long claimSeq) {
     UUID executionId = UuidV7Factory.create();
     Instant startedAt = effective().instant();
     BiFunction<String, String, FailedExecution> timeoutFailure =
@@ -676,18 +675,24 @@ public class JobTask implements Callable<Void> {
             this::acknowledgeFailedExecution,
             (errorClass, error) ->
                 finishClaimTimeout(timeoutFailure.apply(errorClass, error), claimSeq)))) {
-      return null;
+      return false;
     }
-    if (!retryTransientStoreOperation(
-        () ->
-            claimAuditStore.beginClaimExecution(
-                executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt))) {
-      return null;
-    }
-    JobExecutionEntity execution = JobExecutionEntity.start(jobId, attemptNumber, nodeId);
-    execution.setId(executionId);
-    execution.setStartedAt(startedAt);
-    return execution;
+    boolean recorded =
+        retryTransientStoreOperation(
+            () ->
+                claimAuditStore.beginClaimExecution(
+                    executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt));
+    boolean canceled =
+        !recorded
+            && retryTransientStoreOperation(() -> jobStore.wasCanceledUnderClaim(jobId, claimSeq));
+    if (!recorded && !canceled) return false;
+    currentExecution = JobExecutionEntity.start(jobId, attemptNumber, nodeId);
+    currentExecution.setId(executionId);
+    currentExecution.setStartedAt(startedAt);
+    // A previous start write may have committed before returning an error. The store can
+    // close that exact row if it exists and bears the accepted cancellation marker.
+    if (canceled) handleCanceledDuringExecution(startedAt);
+    return recorded;
   }
 
   private void finishClaimTimeout(FailedExecution failure, long claimSeq) {
@@ -1005,13 +1010,21 @@ public class JobTask implements Callable<Void> {
 
   private AttemptRelease claimRelease(
       UUID jobId, String reason, Instant scheduledTime, int attempts, long claimSeq) {
-    return workerOutcome()
-        .release(
-            this,
-            attempt,
-            jobStore,
-            writes,
-            new AttemptRelease.Request(jobId, reason, scheduledTime, attempts, claimSeq));
+    return claimRelease(
+        new AttemptRelease.Request(jobId, reason, scheduledTime, attempts, claimSeq));
+  }
+
+  private AttemptRelease claimRelease(AttemptRelease.Request request) {
+    return workerOutcome().release(this, attempt, jobStore, writes, request);
+  }
+
+  boolean releaseTrackedClaim(AttemptRelease.Request request) {
+    return claimAuditStore.releaseClaimWithFailedExecution(
+        Objects.requireNonNull(request.failedExecution()),
+        request.reason(),
+        request.scheduledTime(),
+        request.attempts(),
+        request.claimSeq());
   }
 
   private ReleaseOutcome rescheduleWithoutChargingAttempt(
@@ -1162,25 +1175,28 @@ public class JobTask implements Callable<Void> {
     long delayMs = resilienceStrategy.getRetryDelay(serviceName).toMillis();
     Instant newScheduledTime = effective().instant().plusMillis(delayMs);
 
-    Runnable afterAccepted = null;
+    FailedExecution trackedFailure = null;
     if (currentExecution != null) {
       String errorClass = rejection.getClass().getName();
       String error = sanitizeError(rejection);
       if (hasTrackedExecution()) {
-        afterAccepted = () -> saveAcceptedExecutionFailure(errorClass, error, null);
+        trackedFailure = snapshotFailedExecution(errorClass, error);
       } else {
         currentExecution.markFailed(errorClass, error);
         observabilityFacade.saveExecution(currentExecution);
       }
     }
 
+    FailedExecution execution = trackedFailure;
     claimRelease(
-            jobEntity.getId(),
-            "Circuit breaker OPEN for service: " + serviceName,
-            newScheduledTime,
-            claimAttempts,
-            expectedClaimSeq())
-        .forOpenCircuit(afterAccepted);
+            new AttemptRelease.Request(
+                jobEntity.getId(),
+                "Circuit breaker OPEN for service: " + serviceName,
+                newScheduledTime,
+                claimAttempts,
+                expectedClaimSeq(),
+                execution))
+        .forOpenCircuit(execution == null ? null : () -> acknowledgeFailedExecution(execution));
   }
 
   boolean wasJobCanceledDuringExecution() {

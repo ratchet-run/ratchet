@@ -9038,6 +9038,95 @@ class JobTaskTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void cancellationBeatsAuditStartAndReleasesTheExactClaimHold(boolean startReplyLost)
+      throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    scenario.job().setBusinessKey("held");
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    var start =
+        when(
+            audit.beginClaimExecution(
+                any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)));
+    if (startReplyLost) {
+      start
+          .thenThrow(new RatchetTransientStoreException("lost audit start reply"))
+          .thenReturn(false);
+    } else {
+      start.thenReturn(false);
+    }
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+
+    jobTask.call();
+
+    Assertions.assertFalse(bodyRan.get());
+    var ids = ArgumentCaptor.forClass(UUID.class);
+    verify(audit, times(startReplyLost ? 2 : 1))
+        .beginClaimExecution(
+            ids.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    Assertions.assertEquals(1, ids.getAllValues().stream().distinct().count());
+    verify(audit).finishCanceledExecution(ids.getValue(), JOB_UUID, 7L, FIXED_NOW);
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(observabilityFacade, never()).recordJobStart(any());
+    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void trackedCircuitReleaseKeepsTheSameAtomicWriteAfterALostReply(boolean handedOff)
+      throws Exception {
+    continuationScenario(() -> {}, 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    failBody(() -> new CircuitBreakerOpenException("Circuit breaker OPEN"));
+    when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofMillis(250));
+    if (handedOff) recordOutcomeRetries();
+    int lostReplies = handedOff ? JobTask.TRANSIENT_STORE_TRIES : 1;
+    AtomicInteger calls = new AtomicInteger();
+    when(audit.releaseClaimWithFailedExecution(any(), anyString(), any(), eq(0), eq(7L)))
+        .thenAnswer(
+            invocation -> {
+              if (calls.incrementAndGet() <= lostReplies) {
+                throw new RatchetTransientStoreException("lost circuit release reply");
+              }
+              return false;
+            });
+
+    jobTask.call();
+
+    if (handedOff) {
+      Assertions.assertEquals(1, outcomePending.size());
+      runOutcomeRetryOffWorker();
+      Assertions.assertTrue(outcomePending.isEmpty());
+    }
+    var ids = ArgumentCaptor.forClass(UUID.class);
+    verify(audit)
+        .beginClaimExecution(
+            ids.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    var failures = ArgumentCaptor.forClass(FailedExecution.class);
+    verify(audit, times(lostReplies + 1))
+        .releaseClaimWithFailedExecution(
+            failures.capture(), anyString(), eq(FIXED_NOW.plusMillis(250)), eq(0), eq(7L));
+    for (var failure : failures.getAllValues()) {
+      Assertions.assertEquals(ids.getValue(), failure.id());
+      Assertions.assertEquals(JOB_UUID, failure.jobId());
+      Assertions.assertEquals(CircuitBreakerOpenException.class.getName(), failure.errorClass());
+    }
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(audit, never()).finishFailedExecution(any(), anyLong());
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void watchdogSettlesTheExactExecutionWithoutWaitingForTheAuditStartReply(boolean retry)
       throws Exception {
     AtomicBoolean bodyRan = new AtomicBoolean();

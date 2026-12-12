@@ -254,6 +254,32 @@ class AttemptWrites {
       Runnable afterRejected,
       Runnable afterDropped,
       @Nullable Attempt attempt) {
+    return handOffClaim(
+        jobId,
+        claimSeq,
+        reason,
+        scheduledTime,
+        attempts,
+        revoked,
+        afterAccepted,
+        afterRejected,
+        afterDropped,
+        attempt,
+        null);
+  }
+
+  boolean handOffClaim(
+      UUID jobId,
+      long claimSeq,
+      String reason,
+      Instant scheduledTime,
+      int attempts,
+      BooleanSupplier revoked,
+      Runnable afterAccepted,
+      Runnable afterRejected,
+      Runnable afterDropped,
+      @Nullable Attempt attempt,
+      @Nullable BooleanSupplier writeOverride) {
     Key key = new Key(jobId, claimSeq);
     Pending item =
         new Pending(
@@ -265,6 +291,7 @@ class AttemptWrites {
             afterRejected,
             afterDropped,
             attempt,
+            writeOverride,
             clock.getAsLong());
     RetryDrain.Submission result =
         claims.submit(
@@ -307,8 +334,10 @@ class AttemptWrites {
       }
       item.tries++;
       boolean accepted =
-          store.releaseClaim(
-              key.jobId(), item.reason, item.scheduledTime, item.attempts, key.claimSeq());
+          item.writeOverride != null
+              ? item.writeOverride.getAsBoolean()
+              : store.releaseClaim(
+                  key.jobId(), item.reason, item.scheduledTime, item.attempts, key.claimSeq());
       claims.finish(entry);
       if (accepted) {
         claimLog.infof(
@@ -372,6 +401,7 @@ class AttemptWrites {
     final Runnable afterRejected;
     final Runnable afterDropped;
     final @Nullable Attempt attempt;
+    final @Nullable BooleanSupplier writeOverride;
     final long started;
     long due;
     long lastWarn;
@@ -387,6 +417,7 @@ class AttemptWrites {
         Runnable afterRejected,
         Runnable afterDropped,
         @Nullable Attempt attempt,
+        @Nullable BooleanSupplier writeOverride,
         long now) {
       this.reason = reason;
       this.scheduledTime = scheduledTime;
@@ -396,6 +427,7 @@ class AttemptWrites {
       this.afterRejected = afterRejected;
       this.afterDropped = afterDropped;
       this.attempt = attempt;
+      this.writeOverride = writeOverride;
       this.started = now;
       this.due = now + TimeUnit.SECONDS.toNanos(1);
       this.lastWarn = now;

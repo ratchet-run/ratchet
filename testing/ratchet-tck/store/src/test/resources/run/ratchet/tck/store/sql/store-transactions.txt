@@ -168,6 +168,7 @@ releaseBusinessKeyHolds(List,Instant) REQUIRES_NEW
 releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
+releaseClaimWithFailedExecution(FailedExecution,String,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED
 renewLock(String,Duration,String) REQUIRES_NEW
 requireJoinedTransaction() MANDATORY

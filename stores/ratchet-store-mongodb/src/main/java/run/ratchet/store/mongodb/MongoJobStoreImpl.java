@@ -888,6 +888,17 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq) {
+    return lifecycle.releaseClaim(
+        execution.jobId(), reason, scheduledTime, expectedAttempts, claimSeq, execution);
+  }
+
+  @Override
   public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
     return ctx.timedStoreOperation(
         "close_canceled_executions_for_node",
