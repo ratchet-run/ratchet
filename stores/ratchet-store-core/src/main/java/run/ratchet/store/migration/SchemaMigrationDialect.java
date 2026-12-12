@@ -82,6 +82,15 @@ public interface SchemaMigrationDialect {
   }
 
   /**
+   * Returns the SQL to execute for a migration. The engine still validates and records the checksum
+   * of the original resource.
+   */
+  default String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
+      throws SQLException {
+    return script.sql();
+  }
+
+  /**
    * Whether the migration lock must be held on a dedicated connection separate from the one that
    * runs the migration DDL.
    *
