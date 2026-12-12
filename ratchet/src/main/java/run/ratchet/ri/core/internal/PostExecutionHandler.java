@@ -847,7 +847,7 @@ public class PostExecutionHandler {
     snapshot.setDependsOn(source.getDependsOn());
     snapshot.setBusinessKey(source.getBusinessKey());
     snapshot.setRecurringMasterId(source.getRecurringMasterId());
-    snapshot.setPickedBy(source.getPickedBy());
+    snapshot.restorePickedBy(source.getPickedBy());
     snapshot.setAttempts(source.getAttempts());
     snapshot.setLastError(source.getLastError());
     snapshot.setExecutionStartTime(source.getExecutionStartTime());

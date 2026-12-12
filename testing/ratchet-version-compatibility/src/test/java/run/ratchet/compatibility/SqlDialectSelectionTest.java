@@ -57,7 +57,7 @@ class SqlDialectSelectionTest {
         new ClassLoader(previous) {
           @Override
           public Enumeration<URL> getResources(String name) throws IOException {
-            return name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider")
+            return name.equals("META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap")
                 ? Collections.enumeration(List.of(descriptor))
                 : super.getResources(name);
           }

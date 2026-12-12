@@ -21,16 +21,16 @@ import java.util.ServiceLoader;
 public final class SqlDialects {
   private SqlDialects() {}
 
-  public static SqlDialectProvider requireSingle(Class<?> anchor) {
+  public static SqlStoreBootstrap requireSingle(Class<?> anchor) {
     var context = Thread.currentThread().getContextClassLoader();
     var layer = anchor.getModule().getLayer();
     // A public factory can be called from a child ModuleLayer without changing the caller's
     // context loader. That loader cannot enumerate the child's installed service providers.
     var services =
         layer != null && !visibleFrom(anchor, context)
-            ? ServiceLoader.load(layer, SqlDialectProvider.class)
+            ? ServiceLoader.load(layer, SqlStoreBootstrap.class)
             : ServiceLoader.load(
-                SqlDialectProvider.class, context == null ? anchor.getClassLoader() : context);
+                SqlStoreBootstrap.class, context == null ? anchor.getClassLoader() : context);
     var providers = services.stream().toList();
     if (providers.size() != 1)
       throw new IllegalStateException(

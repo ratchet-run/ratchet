@@ -1162,7 +1162,8 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   }
 
   private static String signalKeyOf(JobEntity job) {
-    return job != null ? job.getSignalKey() : null;
+    // Targeted delivery retains the same normalized encryption binding as broadcast delivery.
+    return job != null ? KeyRule.SIGNAL_KEY.normalizeOptionalForLookup(job.getSignalKey()) : null;
   }
 
   /** Targeted delivery: encrypt iff the global switch is on or the target job opted in. */

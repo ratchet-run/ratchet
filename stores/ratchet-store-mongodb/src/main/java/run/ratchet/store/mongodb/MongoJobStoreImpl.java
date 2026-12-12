@@ -764,9 +764,10 @@ class MongoJobStoreImpl implements MongoJobStore {
   public Optional<Boolean> releaseLeaseFromInactiveNode(
       String name, String storedOwner, Instant cutoff) {
     String storedName = StringKeyNormalizer.requiredStoredKey(name, "lock name");
+    String owner = StringKeyNormalizer.requiredStoredKey(storedOwner, "node id");
     return Optional.of(
         cleanupInactiveNodes(
-                List.of(storedOwner),
+                List.of(owner),
                 cutoff,
                 (session, inactive) -> nodeLocks.deleteLease(session, storedName, inactive.get(0)))
             != 0);
@@ -1245,6 +1246,12 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
     return recurringJobs.updateRecurring(id, definition);
+  }
+
+  @Override
+  public boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition);
   }
 
   @Override

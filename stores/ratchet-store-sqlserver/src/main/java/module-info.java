@@ -25,7 +25,7 @@ module run.ratchet.store.sqlserver {
   requires java.sql;
   requires org.jboss.logging;
 
-  provides run.ratchet.store.sql.SqlDialectProvider with
+  provides run.ratchet.store.sql.SqlStoreBootstrap with
       run.ratchet.store.sqlserver.SqlserverSqlDialectProvider;
 
   exports run.ratchet.store.sqlserver;

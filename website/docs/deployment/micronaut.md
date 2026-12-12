@@ -163,7 +163,9 @@ ratchet:
 
 Ratchet uses the database named in `ratchet.mongodb.database`, or else the database in `mongodb.uri`.
 
-Ratchet's MongoDB store is built against MongoDB Java driver 5.11. Pin `bson`, `mongodb-driver-core`, and `mongodb-driver-sync` to that version in `dependencyManagement`, after the Micronaut platform import. Ratchet's own test lanes do this on both Micronaut lines.
+Ratchet's MongoDB store is built against MongoDB Java driver **5.16.0**. Import
+`org.mongodb:mongodb-driver-bom:5.16.0` before the Micronaut platform BOM in
+`dependencyManagement` to keep all resolved MongoDB driver modules on that version.
 
 ## Metrics and tracing
 

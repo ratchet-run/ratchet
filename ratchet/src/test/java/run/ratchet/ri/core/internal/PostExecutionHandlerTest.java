@@ -95,6 +95,15 @@ class PostExecutionHandlerTest {
     return job;
   }
 
+  @Test
+  void completionSnapshotKeepsTheExactStoredClaimOwner() {
+    JobEntity source = job(JobExecutionType.SINGLE);
+    source.restorePickedBy("legacy-owner ");
+    JobEntity snapshot = PostExecutionHandler.completionSnapshot(source, JobStatus.SUCCEEDED);
+
+    assertEquals("legacy-owner ", snapshot.getPickedBy());
+  }
+
   @BeforeEach
   void setUp() {
     handler =
