@@ -222,7 +222,7 @@ public final class DocumentMapper {
     job.setDependsOn(doc.get("depends_on", UUID.class));
     job.setSupersededBy(doc.get("superseded_by", UUID.class));
     job.setRecurringMasterId(doc.get("recurring_master_id", UUID.class));
-    job.setPickedBy(doc.getString("picked_by"));
+    job.restorePickedBy(doc.getString("picked_by"));
     job.setPickedAt(toInstant(doc.getDate("picked_at")));
     job.setLastError(doc.getString("last_error"));
     job.setCreatedAt(toInstant(doc.getDate("created_at")));

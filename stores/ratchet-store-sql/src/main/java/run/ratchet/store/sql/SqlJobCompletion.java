@@ -39,7 +39,7 @@ import run.ratchet.store.util.RowValues;
 public final class SqlJobCompletion {
   private SqlJobCompletion() {}
 
-  static void writeDependencyPayload(
+  public static void writeDependencyPayload(
       EntityManager em,
       JobCompletionPlan.DependencyTransition dependency,
       SqlDialectCodec dialect) {

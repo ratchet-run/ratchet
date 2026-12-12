@@ -20,23 +20,13 @@ import java.util.List;
 import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 
-/** Internal bootstrap and statements supplied by exactly one installed SQL dialect. */
-public interface SqlDialectProvider {
-  SqlDialectCodec codec();
-
+/** Installed dialect's startup check and strategy bindings for the shared SQL store. */
+public interface SqlStoreBootstrap {
   void checkIsolation(EntityManager em, RatchetOptions options);
 
-  void validateStoredKeys(EntityManager em);
-
-  default void writeDependencyPayload(
-      EntityManager em, JobCompletionPlan.DependencyTransition dependency) {
-    SqlJobCompletion.writeDependencyPayload(em, dependency, codec());
-  }
-
-  SqlOperations operations(
+  SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,

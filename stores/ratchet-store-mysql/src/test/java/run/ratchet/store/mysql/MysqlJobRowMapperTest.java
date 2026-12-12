@@ -59,6 +59,18 @@ class MysqlJobRowMapperTest {
   }
 
   @Test
+  void hydratesTheStoredClaimOwnerWithoutStrippingIt() {
+    Object[] row = liveRow();
+    String storedOwner = "legacy-owner ";
+    row[MysqlJobRowMapper.IDX_Q_STATUS] = "RUNNING";
+    row[MysqlJobRowMapper.IDX_Q_STATUS + 3] = storedOwner;
+    var job = new MysqlJobRowMapper().hydrateJobEntity(row);
+    assertEquals(storedOwner, job.getPickedBy());
+    job.setPickedBy(storedOwner);
+    assertEquals("legacy-owner", job.getPickedBy());
+  }
+
+  @Test
   void hydratesJobRowVersion() {
     Object[] row = liveRow();
     row[54] = 12;

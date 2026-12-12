@@ -129,7 +129,7 @@ public class RetryBufferManager {
     job.setPriority(claim.priority());
     job.setScheduledTime(claim.scheduledTime());
     job.setTimeoutSec(claim.timeoutSec());
-    job.setPickedBy(claim.pickedBy());
+    job.restorePickedBy(claim.pickedBy());
     job.setClaimSeq(claim.claimSeq());
     job.setPickedAt(claim.pickedAt());
     job.setBusinessKey(claim.businessKey());

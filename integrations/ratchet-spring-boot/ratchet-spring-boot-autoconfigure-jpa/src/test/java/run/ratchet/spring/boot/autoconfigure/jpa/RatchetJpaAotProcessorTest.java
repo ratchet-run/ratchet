@@ -100,7 +100,7 @@ class RatchetJpaAotProcessorTest {
         .isNull();
     assertThat(
             RuntimeHintsPredicates.resource()
-                .forResource("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"))
+                .forResource("META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap"))
         .accepts(hints);
     assertThat(hints.reflection().getTypeHint(SqlJobStoreImpl.class)).isNotNull();
     assertThat(hints.proxies().jdkProxyHints().map(proxy -> proxy.getProxiedInterfaces()))
