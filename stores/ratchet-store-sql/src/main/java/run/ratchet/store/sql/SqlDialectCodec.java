@@ -64,6 +64,18 @@ public enum SqlDialectCodec {
     return dependencyPayloadUpdateSql;
   }
 
+  String lockClaimExecutionSql() {
+    if (this == SQLSERVER) {
+      // A clustered scan can take update locks on execution rows belonging to other jobs.
+      return """
+          SELECT id, node_id FROM scheduler_job_execution
+          WITH (UPDLOCK, ROWLOCK, FORCESEEK (idx_job_execution_job (job_id)))
+          WHERE job_id = CAST(? AS BINARY(16)) AND claim_seq = ?
+          """;
+    }
+    return lockSqlWhere("scheduler_job_execution", "job_id = ? AND claim_seq = ?", "id, node_id");
+  }
+
   String claimExecutionInsertSql() {
     String columns = " (id, job_id, claim_seq, node_id, attempt, started_at, status) ";
     String values = "VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')";
