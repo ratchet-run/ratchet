@@ -23,7 +23,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -126,7 +125,14 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
   @Override
   public Optional<NodeEntity> findNodeById(String nodeId) {
     try {
-      return Optional.ofNullable(ctx.em().find(NodeEntity.class, nodeId));
+      var query =
+          NativeQueries.create(
+              ctx.em(),
+              "SELECT * FROM scheduler_node WHERE " + codec.exactTextKey("node_id"),
+              NodeEntity.class);
+      codec.bindExactTextKey(query, 1, nodeId);
+      List<?> nodes = query.getResultList();
+      return nodes.isEmpty() ? Optional.empty() : Optional.of((NodeEntity) nodes.get(0));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find node by id", e);
     }
@@ -198,11 +204,9 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
       for (int offset = 0; offset < ids.size(); ) {
         int end = offset + Math.min(chunkSize, ids.size() - offset);
         String heldSql =
-            (cutoff == null ? "SELECT DISTINCT" : "SELECT")
-                + " held_by_node FROM scheduler_business_key_reservation"
+            "SELECT held_by_node FROM scheduler_business_key_reservation"
                 + " WHERE held_until IS NOT NULL AND ";
-        var heldQuery =
-            nodeIdsQuery(heldSql, "held_by_node", ids.subList(offset, end), cutoff != null, null);
+        var heldQuery = nodeIdsQuery(heldSql, "held_by_node", ids.subList(offset, end), null);
         for (Object heldByNode : heldQuery.getResultList()) {
           remaining.remove(String.valueOf(heldByNode));
         }
@@ -215,11 +219,7 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         int end = offset + Math.min(chunkSize, ids.size() - offset);
         var query =
             nodeIdsQuery(
-                "DELETE FROM scheduler_node WHERE ",
-                "node_id",
-                ids.subList(offset, end),
-                cutoff != null,
-                bound);
+                "DELETE FROM scheduler_node WHERE ", "node_id", ids.subList(offset, end), bound);
         deleted += query.executeUpdate();
         offset = end;
       }
@@ -233,23 +233,12 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
       String sqlPrefix,
       String column,
       List<String> ids,
-      boolean exact,
       @Nullable ExclusiveMicrosecondCutoff cutoff) {
-    String match =
-        exact
-            ? codec.exactTextKeys(column, ids.size())
-            : column + " IN (" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")";
+    String match = codec.exactTextKeys(column, ids.size());
     String sql =
         sqlPrefix + match + (cutoff == null ? "" : " AND heartbeat_ts " + cutoff.operator() + " ?");
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    if (exact) {
-      parameter = codec.bindExactTextKeys(query, parameter, ids);
-    } else {
-      for (String id : ids) {
-        query.setParameter(parameter++, id);
-      }
-    }
+    int parameter = codec.bindExactTextKeys(query, 1, ids);
     if (cutoff != null) {
       query.setParameter(parameter, cutoff.timestamp());
     }

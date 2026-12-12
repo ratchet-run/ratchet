@@ -48,12 +48,12 @@ public final class SqlJobResetAndTagCancellation {
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
     return ctx.timedStoreOperation(
             "reset_running_job",
-            () ->
-                NativeQueries.create(ctx.em(), resetOneSql)
-                    .setParameter(1, codec.uuid(id))
-                    .setParameter(2, nodeId)
-                    .setParameter(3, expectedClaimSeq)
-                    .executeUpdate(),
+            () -> {
+              var reset =
+                  NativeQueries.create(ctx.em(), resetOneSql).setParameter(1, codec.uuid(id));
+              int claimSeqParameter = codec.bindExactTextKey(reset, 2, nodeId);
+              return reset.setParameter(claimSeqParameter, expectedClaimSeq).executeUpdate();
+            },
             updated -> updated > 0 ? "updated" : "miss")
         > 0;
   }
@@ -62,13 +62,14 @@ public final class SqlJobResetAndTagCancellation {
     return ctx.timedStoreOperation(
         "reset_running_jobs",
         () -> {
-          NativeQueries.create(ctx.em(), closeExecutionsSql)
-              .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE)
-              .setParameter(2, nodeId)
-              .executeUpdate();
-          return NativeQueries.create(ctx.em(), resetAllSql)
-              .setParameter(1, nodeId)
-              .executeUpdate();
+          var close =
+              NativeQueries.create(ctx.em(), closeExecutionsSql)
+                  .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE);
+          codec.bindExactTextKey(close, 2, nodeId);
+          close.executeUpdate();
+          var reset = NativeQueries.create(ctx.em(), resetAllSql);
+          codec.bindExactTextKey(reset, 1, nodeId);
+          return reset.executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");
   }

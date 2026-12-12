@@ -330,13 +330,13 @@ final class MysqlJobClaimOperations implements JobClaimStore {
       String selectSql =
           """
           SELECT job_id, claim_seq FROM scheduler_job_queue
-          WHERE job_id IN (%s) AND status = 'RUNNING' AND picked_by = ?
+          WHERE job_id IN (%s) AND status = 'RUNNING' AND %s
           ORDER BY job_id ASC
           """
-              .formatted(placeholders);
+              .formatted(placeholders, SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
       Query selectQuery = NativeQueries.create(ctx.em(), selectSql);
       int parameter = JobClaimSqlSupport.bindJobIds(selectQuery, jobIds, SqlDialectCodec.MYSQL, 1);
-      selectQuery.setParameter(parameter, nodeId);
+      SqlDialectCodec.MYSQL.bindExactTextKey(selectQuery, parameter, nodeId);
       @SuppressWarnings("unchecked")
       List<?> claimedRows = selectQuery.getResultList();
 

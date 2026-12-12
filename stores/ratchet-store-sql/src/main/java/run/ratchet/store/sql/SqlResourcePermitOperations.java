@@ -158,9 +158,11 @@ public final class SqlResourcePermitOperations {
             + """
             WHERE %s AND NOT EXISTS (
               SELECT 1 FROM scheduler_job_queue q
-              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND %s)
             """
-                .formatted(codec.exactTextKeys("p.node_id", staleNodeIds.size()));
+                .formatted(
+                    codec.exactTextKeys("p.node_id", staleNodeIds.size()),
+                    codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
     Query query = NativeQueries.create(ctx.em(), sql);
     codec.bindExactTextKeys(query, 1, staleNodeIds);
     return query.executeUpdate();
@@ -171,12 +173,15 @@ public final class SqlResourcePermitOperations {
         permitDeletePrefix()
             + """
             WHERE p.acquired_at %s ? AND NOT EXISTS (
-              SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
+              SELECT 1 FROM scheduler_node n WHERE %s)
             AND NOT EXISTS (
               SELECT 1 FROM scheduler_job_queue q
-              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND %s)
             """
-                .formatted(bound.operator());
+                .formatted(
+                    bound.operator(),
+                    codec.exactTextColumnMatch("n.node_id", "p.node_id"),
+                    codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
     return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
   }
 

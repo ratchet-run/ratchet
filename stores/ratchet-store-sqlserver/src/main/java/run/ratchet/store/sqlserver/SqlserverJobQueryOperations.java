@@ -221,7 +221,10 @@ final class SqlserverJobQueryOperations extends SqlJobQueryOperations {
     appendStringEq("c.idempotency_key", filter.idempotencyKey(), where, params);
     appendStringEq("c.target_class", filter.targetClass(), where, params);
     appendStringEq("c.caller_principal", filter.callerPrincipal(), where, params);
-    appendStringEq("q.picked_by", filter.pickedBy(), where, params);
+    if (filter.pickedBy() != null && !filter.pickedBy().isEmpty()) {
+      and(where, SqlDialectCodec.SQLSERVER.exactTextKey("q.picked_by"));
+      params.addAll(SqlDialectCodec.SQLSERVER.exactTextKeyParameters(List.of(filter.pickedBy())));
+    }
     appendStringEq("c.resource_name", filter.resourceName(), where, params);
     appendStringEq(
         "JSON_VALUE(c.trace_context, '$.traceparent')", filter.traceCorrelationId(), where, params);

@@ -524,7 +524,8 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   }
 
   public void setPickedBy(String pickedBy) {
-    this.pickedBy = StringKeyNormalizer.optional(pickedBy, "node id");
+    this.pickedBy =
+        pickedBy == null ? null : StringKeyNormalizer.requiredStoredKey(pickedBy, "node id");
   }
 
   public Instant getPickedAt() {

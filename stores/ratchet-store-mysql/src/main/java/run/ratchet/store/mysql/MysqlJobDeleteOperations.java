@@ -125,11 +125,11 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
     String predicate =
         """
         status = 'RUNNING'
-            AND (
-              picked_by IS NULL OR picked_by NOT IN (
-                SELECT node_id FROM scheduler_node
-                WHERE heartbeat_ts >= ?
-              )
+            AND NOT EXISTS (
+              SELECT 1 FROM scheduler_node n
+              WHERE n.node_id = scheduler_job_queue.picked_by
+                AND OCTET_LENGTH(n.node_id) = OCTET_LENGTH(scheduler_job_queue.picked_by)
+                AND n.heartbeat_ts >= ?
             )
             AND picked_at < ?
         """;
@@ -149,8 +149,8 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
       return OrphanRecovery.none();
     }
     return recoverOrphans(
-        "status = 'RUNNING' AND picked_by = ?",
-        List.of(nodeId),
+        "status = 'RUNNING' AND " + SqlDialectCodec.MYSQL.exactTextKey("picked_by"),
+        SqlDialectCodec.MYSQL.exactTextKeyParameters(List.of(nodeId)),
         maxCrashRedeliveries,
         limit,
         true,
@@ -192,7 +192,9 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
               ? """
               EXISTS (
                 SELECT 1 FROM scheduler_node n FORCE INDEX (PRIMARY)
-                WHERE n.node_id = scheduler_job_queue.picked_by AND n.heartbeat_ts >= ?
+                WHERE n.node_id = scheduler_job_queue.picked_by
+                  AND OCTET_LENGTH(n.node_id) = OCTET_LENGTH(scheduler_job_queue.picked_by)
+                  AND n.heartbeat_ts >= ?
                 LOCK IN SHARE MODE
               ) AS owner_live
               """
