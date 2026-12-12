@@ -200,13 +200,14 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertTrue(lockStore().tryLock(current, ttl, owner));
     try (var update =
         connection.prepareStatement(
-            "UPDATE scheduler_lock SET lock_name = ? WHERE lock_name = ?")) {
+            "UPDATE scheduler_lock SET lock_name = ?, expires_at = ? WHERE lock_name = ?")) {
       update.setString(1, historical);
-      update.setString(2, current);
+      update.setTimestamp(2, Timestamp.from(Instant.EPOCH));
+      update.setString(3, current);
       assertEquals(1, update.executeUpdate());
     }
     assertFalse(lockStore().renewLock(current, ttl, owner));
-    assertFalse(lockStore().tryLock(current, ttl, owner));
+    assertFalse(lockStore().tryLock(current, ttl, owner), "an expired alias must remain distinct");
     lockStore().unlock(current, owner);
     try (var query =
         connection.prepareStatement("SELECT lock_name FROM scheduler_lock WHERE owner_node = ?")) {
@@ -216,6 +217,11 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
         assertEquals(historical, rows.getString(1));
       }
     }
+    assertTrue(
+        lockStore().tryLock(historical, ttl, "next"),
+        "an expired lease remains reclaimable by its exact name");
+    lockStore().unlock(historical, "next");
+    assertTrue(lockStore().tryLock(current, ttl, owner));
   }
 
   protected void verifyHistoricalReferencesStayWithTheirOwner(Connection connection)
@@ -278,14 +284,27 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void lockNamesAndOwnersUseTheTrimmedKey() {
+  void lockNamesAndOwnersRetainTheirExactSpelling() {
     var locks = lockStore();
     var ttl = Duration.ofMinutes(5);
-    assertTrue(locks.tryLock(" key ", ttl, " owner "));
-    assertFalse(locks.tryLock("key", ttl, "other"));
-    assertTrue(locks.renewLock("key ", ttl, "owner"));
-    locks.unlock("key", "owner ");
-    assertTrue(locks.tryLock("key ", ttl, "other"));
+    String historicalName = " key ";
+    String historicalOwner = "owner ";
+
+    assertTrue(locks.tryLock(historicalName, ttl, historicalOwner));
+    assertTrue(locks.tryLock("key", ttl, "other"));
+
+    assertFalse(locks.tryLock(historicalName, ttl, "owner"));
+    assertFalse(locks.renewLock(historicalName, ttl, "owner"));
+    assertFalse(locks.renewLock("key", ttl, historicalOwner));
+    locks.unlock("key", historicalOwner);
+    locks.unlock(historicalName, "owner");
+
+    assertFalse(locks.tryLock(historicalName, ttl, "owner"));
+    assertTrue(locks.renewLock("key", ttl, "other"));
+    assertTrue(locks.renewLock(historicalName, ttl, historicalOwner));
+    locks.unlock(historicalName, historicalOwner);
+    assertTrue(locks.tryLock(historicalName, ttl, "other"));
+
     assertThrows(IllegalArgumentException.class, () -> locks.tryLock(" ", ttl, "owner"));
     assertThrows(IllegalArgumentException.class, () -> locks.renewLock("key", ttl, " "));
     assertThrows(IllegalArgumentException.class, () -> locks.unlock(" ", "other"));
