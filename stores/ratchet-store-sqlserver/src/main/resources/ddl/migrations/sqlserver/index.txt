@@ -24,3 +24,4 @@ V023__stored_key_check.sql
 V024__unicode_job_property_values.sql
 V025__guarded_completion_receipts.sql
 V026__claim_execution_audit.sql
+V027__strip_job_tags.sql

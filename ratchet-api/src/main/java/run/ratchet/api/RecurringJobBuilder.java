@@ -47,8 +47,8 @@ public interface RecurringJobBuilder {
   /**
    * Replaces the recurring job tags.
    *
-   * <p>The builder copies the supplied list, skips blank tags, and trims and lowercases each tag
-   * using the root locale. Passing null clears the tags. Backing stores may collapse duplicate tags
+   * <p>The builder copies the supplied list, skips blank tags, and applies {@link KeyRule#TAG} to
+   * each remaining tag. Passing null clears the tags. Backing stores may collapse duplicate tags
    * when persisting them.
    *
    * @param tags replacement tags, or null for no tags

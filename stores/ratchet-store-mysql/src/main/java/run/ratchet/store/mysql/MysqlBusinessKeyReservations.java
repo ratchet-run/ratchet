@@ -19,6 +19,7 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.util.Objects;
 import java.util.UUID;
+import run.ratchet.api.KeyRule;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
@@ -29,10 +30,6 @@ import run.ratchet.store.util.BusinessKeyReservations;
 final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
 
   static final int DELETE_RESERVATIONS_CHUNK_SIZE = OWNER_PAGE_SIZE;
-
-  // The scheduler_business_key_reservation.business_key column width, which is also the API's
-  // business-key limit. INSERT IGNORE would truncate a longer key instead of failing.
-  private static final int MAX_BUSINESS_KEY_LENGTH = 255;
 
   static final String OWNER_TABLE_QUEUE = BusinessKeyReservations.OWNER_TABLE_QUEUE;
   static final String OWNER_TABLE_RECURRING = BusinessKeyReservations.OWNER_TABLE_RECURRING;
@@ -52,9 +49,10 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   @Override
   public boolean tryReserve(String businessKey, UUID ownerJobId, String ownerTable) {
     Objects.requireNonNull(businessKey, "businessKey");
-    if (businessKey.length() > MAX_BUSINESS_KEY_LENGTH) {
+    int maxLength = KeyRule.BUSINESS_KEY.maxLength();
+    if (businessKey.length() > maxLength) {
       throw new IllegalArgumentException(
-          "Business key must be at most " + MAX_BUSINESS_KEY_LENGTH + " characters");
+          "Business key must be at most " + maxLength + " characters");
     }
     // IGNORE is safe: truncation is prevented by the length check, the owner is a generated
     // UUID, and ownerTable is a constant; NULL and bad enum values cannot occur here.
@@ -105,10 +103,10 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   @Override
   protected String heldOwnersSql(String placeholders) {
     return """
-        SELECT owner_job_id FROM scheduler_business_key_reservation
-        WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
-        FOR UPDATE
-        """
+    SELECT owner_job_id FROM scheduler_business_key_reservation
+    WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
+    FOR UPDATE
+    """
         .formatted(placeholders);
   }
 
@@ -116,11 +114,11 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   @Override
   protected String lockHoldsSql(String placeholders, String predicate) {
     return """
-        SELECT business_key, owner_job_id, held_claim_seq
-        FROM scheduler_business_key_reservation FORCE INDEX (PRIMARY)
-        WHERE business_key IN (%s) AND %s
-        FOR UPDATE SKIP LOCKED
-        """
+    SELECT business_key, owner_job_id, held_claim_seq
+    FROM scheduler_business_key_reservation FORCE INDEX (PRIMARY)
+    WHERE business_key IN (%s) AND %s
+    FOR UPDATE SKIP LOCKED
+    """
         .formatted(placeholders, predicate);
   }
 }

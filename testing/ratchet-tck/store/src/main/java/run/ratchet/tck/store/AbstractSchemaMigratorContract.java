@@ -41,7 +41,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import run.ratchet.store.migration.SchemaMigrationDialect;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
 
 /**
@@ -133,6 +136,80 @@ public abstract class AbstractSchemaMigratorContract {
       assertEquals(legacy, rows.getString(1));
     }
     assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+  }
+
+  @Test
+  @ResourceLock(Resources.SYSTEM_PROPERTIES)
+  void tagCutoverRefusesAliasesAndRequiresRoutingConfirmationBeforeWriting() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "strip_job_tags");
+    String routingProperty = "ratchet.migration.confirm-tag-routing";
+    String previous = System.getProperty(routingProperty);
+    try {
+      System.clearProperty(routingProperty);
+      try (var connection = newJdbcConnection();
+          var statement = connection.createStatement();
+          var pending =
+              connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?");
+          var insertMaster =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_recurring_job (id, cron_expr, next_fire, payload, created_at)"
+                      + " VALUES (?, '0 0 0 * * ?', CURRENT_TIMESTAMP, '{}', CURRENT_TIMESTAMP)");
+          var insertTag =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_job_tag (job_id, tag) VALUES (?, ?)")) {
+        pending.setString(1, version);
+        pending.executeUpdate();
+        statement.executeUpdate(
+            "DELETE FROM ratchet_upgrade_check WHERE check_name = 'normalize-job-tags-v2'");
+        for (int i = 1; i <= 2; i++) {
+          Object id =
+              dialect().id().equals("postgresql")
+                  ? new UUID(0, i)
+                  : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
+          insertMaster.setObject(1, id);
+          insertMaster.executeUpdate();
+          insertTag.setObject(1, id);
+          insertTag.setString(2, i == 1 ? "gpu" : "\u3000gpu\u3000");
+          insertTag.executeUpdate();
+        }
+      }
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, migrator::migrate)
+              .getMessage()
+              .contains("would both become"));
+      assertEquals(Set.of("gpu", "\u3000gpu\u3000"), liveTagSpellings());
+      assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+      try (var connection = newJdbcConnection();
+          var statement = connection.createStatement()) {
+        statement.executeUpdate("DELETE FROM scheduler_job_tag WHERE tag = 'gpu'");
+      }
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, migrator::migrate)
+              .getMessage()
+              .contains(routingProperty));
+      assertEquals(Set.of("\u3000gpu\u3000"), liveTagSpellings());
+      assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+
+      System.setProperty(routingProperty, "true");
+      assertEquals(1, migrator.migrate().appliedCount());
+      assertEquals(Set.of("gpu"), liveTagSpellings());
+      assertEquals(0, migrator.migrate().appliedCount());
+    } finally {
+      if (previous == null) System.clearProperty(routingProperty);
+      else System.setProperty(routingProperty, previous);
+    }
+  }
+
+  private Set<String> liveTagSpellings() throws SQLException {
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows = statement.executeQuery("SELECT tag FROM scheduler_job_tag")) {
+      var tags = new HashSet<String>();
+      while (rows.next()) tags.add(rows.getString(1));
+      return tags;
+    }
   }
 
   @Test

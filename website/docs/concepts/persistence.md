@@ -148,12 +148,12 @@ Connector/J, set `useCursorFetch=true` in the JDBC URL. Connector/J buffers a fu
 default. Keep adaptive response buffering enabled with the Microsoft SQL Server JDBC driver.
 The fetch size is a hint for JDBC drivers that manage buffering differently.
 
-### Preview a proposed change to tag matching
+### Preview the tag migration
 
 The `--tag-report` option is unreleased. For Ratchet 0.6.0 or 0.6.1, use the stored-key
 check described above.
 
-The optional tag report compares stored tags with Java `strip().toLowerCase(Locale.ROOT)`.
+The tag report compares stored tags with the 0.7.0 rule, Java `strip().toLowerCase(Locale.ROOT)`.
 Run it against a stopped database, using the JDBC or MongoDB environment variables documented
 above and a read-only account. SQL needs SELECT access to `scheduler_job_tag`, `scheduler_job`
 and `scheduler_recurring_job`. MongoDB needs permission to list collections and read the two
@@ -174,7 +174,7 @@ stored data only. The report cannot discover deployment settings. Keep writers s
 collects their memberships if the first pass or supplied filters produce findings.
 
 `CLEAN` with exit code zero means the scanned memberships and supplied configuration need
-no review under this proposal. `REVIEW` exits nonzero. A connection or schema error also exits nonzero and makes the report incomplete.
+no review under the new rule. `REVIEW` exits nonzero. A connection or schema error also exits nonzero and makes the report incomplete.
 The command emits one INFO log message per tab-separated record through the CLI class logger.
 Enable INFO for that class and capture the configured log destination. Within each message, strings are quoted, with whitespace, controls and non-ASCII UTF-16 units escaped.
 `MEMBERSHIP` lists the owner kind, ID, stored value and proposed value, including already

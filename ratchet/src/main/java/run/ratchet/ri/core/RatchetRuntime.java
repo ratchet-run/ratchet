@@ -25,9 +25,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
-import run.ratchet.api.internal.NodeIdNormalizer;
 import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.core.internal.BatchRecoveryTimer;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
@@ -145,7 +145,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
       return;
     }
     startupAttempted = true;
-    String nodeId = NodeIdNormalizer.normalize(nodeIdentityProvider.getNodeId());
+    String nodeId = KeyRule.NODE_ID.normalize(nodeIdentityProvider.getNodeId());
     ScheduledExecutorService durableExecutor = null;
     if (options.events().durable()) {
       if (durable == null)

@@ -18,6 +18,12 @@ package run.ratchet.store.mysql;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -47,6 +53,22 @@ class MysqlBusinessKeyReservationsTest {
                 "k".repeat(256),
                 UUID.randomUUID(),
                 MysqlBusinessKeyReservations.OWNER_TABLE_QUEUE));
+  }
+
+  @Test
+  void tryReserveBindsRawKeyAtTheWidthLimit() {
+    EntityManager em = mock(EntityManager.class);
+    Query query = mock(Query.class, RETURNS_SELF);
+    when(em.createNativeQuery(anyString())).thenReturn(query);
+    when(query.executeUpdate()).thenReturn(1);
+    var reservations = new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
+    String rawKey = " " + "k".repeat(253) + "é";
+
+    assertTrue(
+        reservations.tryReserve(
+            rawKey, UUID.randomUUID(), MysqlBusinessKeyReservations.OWNER_TABLE_QUEUE));
+
+    verify(query).setParameter(1, rawKey);
   }
 
   @Test

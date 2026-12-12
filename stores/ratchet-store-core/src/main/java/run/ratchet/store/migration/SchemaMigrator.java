@@ -754,8 +754,12 @@ public final class SchemaMigrator {
     try {
       boolean batch = dialect.executesMigrationAsBatch();
       List<String> statements;
-      if (script.sql().lines().findFirst().orElse("").equals(JobTagMigration.DIRECTIVE)) {
+      String directive = script.sql().lines().findFirst().orElse("");
+      if (directive.equals(JobTagMigration.DIRECTIVE)) {
         JobTagMigration.migrate(connection);
+        statements = List.of();
+      } else if (directive.equals(JobTagMigration.STRIP_DIRECTIVE)) {
+        JobTagMigration.migrateV2(connection);
         statements = List.of();
       } else {
         String sql = dialect.migrationExecutionSql(connection, script);

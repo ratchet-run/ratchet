@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import run.ratchet.api.Incubating;
 import run.ratchet.store.migration.internal.LegacyTagNormalization;
 
@@ -31,6 +32,8 @@ import run.ratchet.store.migration.internal.LegacyTagNormalization;
 @Incubating
 public final class JobTagMigration {
   static final String DIRECTIVE = "-- ratchet:normalize-job-tags-v1";
+  static final String STRIP_DIRECTIVE = "-- ratchet:normalize-job-tags-v2";
+  static final String STRIP_CHECK = "normalize-job-tags-v2";
   private static final int OWNERS_PER_PAGE = 256;
 
   private JobTagMigration() {}
@@ -44,9 +47,46 @@ public final class JobTagMigration {
    * @throws SQLException if the migration cannot be completed
    */
   public static void migrate(Connection connection) throws SQLException {
+    requireTransaction(connection);
+    rewrite(connection, LegacyTagNormalization::normalize);
+  }
+
+  /**
+   * Applies the 0.7.0 tag rule after validating all live memberships. Stop all Ratchet writers and
+   * reconcile worker configuration before calling it. The caller owns the transaction.
+   *
+   * @param connection migration connection with auto-commit disabled
+   * @throws SQLException if the migration cannot be completed
+   */
+  public static void migrateV2(Connection connection) throws SQLException {
+    requireTransaction(connection);
+    TagMigrationCheck.requireSafe(
+        (receiver, malformed) -> SqlStoredKeyCheck.scanTagOwners(connection, receiver));
+    rewrite(connection, TagMigrationCheck::normalize);
+    try (var existing =
+        connection.prepareStatement(
+            "SELECT completed FROM ratchet_upgrade_check WHERE check_name = ?")) {
+      existing.setString(1, STRIP_CHECK);
+      try (var rows = existing.executeQuery()) {
+        if (rows.next() && rows.getInt(1) == 1) return;
+      }
+    }
+    try (var insert =
+        connection.prepareStatement(
+            "INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES (?, 1)")) {
+      insert.setString(1, STRIP_CHECK);
+      insert.executeUpdate();
+    }
+  }
+
+  private static void requireTransaction(Connection connection) throws SQLException {
     if (connection.getAutoCommit()) {
       throw new SQLException("Job tag migration requires an explicit transaction");
     }
+  }
+
+  private static void rewrite(Connection connection, Function<List<String>, List<String>> normalize)
+      throws SQLException {
     try (var verify =
             connection.prepareStatement("SELECT tag FROM scheduler_job_tag WHERE job_id = ?");
         var delete = connection.prepareStatement("DELETE FROM scheduler_job_tag WHERE job_id = ?");
@@ -57,7 +97,7 @@ public final class JobTagMigration {
       Object end;
       while ((end = lastOwnerInPage(connection, after)) != null) {
         for (OwnerTags owner : readPage(connection, after, end)) {
-          List<String> normalized = LegacyTagNormalization.normalize(owner.tags());
+          List<String> normalized = normalize.apply(owner.tags());
           if (!owner.tags().equals(normalized)) {
             delete.setObject(1, owner.id());
             delete.executeUpdate();

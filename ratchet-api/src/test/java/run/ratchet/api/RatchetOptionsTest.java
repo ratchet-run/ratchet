@@ -41,20 +41,34 @@ class RatchetOptionsTest {
     assertEquals(List.of("gpu", "i\u0307"), filter.requireTags());
     assertEquals(List.of("blue", "ος"), filter.excludeTags());
     assertEquals(
-        List.of("\u2003gpu\u2003"),
-        new NodeTagFilter(List.of("\u2003GPU\u2003"), List.of()).requireTags());
+        List.of("gpu"), new NodeTagFilter(List.of("\u2003GPU\u2003"), List.of()).requireTags());
     NodeTagFilter blanks = new NodeTagFilter(List.of(" "), List.of());
     assertFalse(blanks.isUnfiltered());
+    assertEquals(List.of(""), blanks.requireTags());
+    assertThrows(
+        IllegalArgumentException.class, () -> new NodeTagFilter(List.of("\u3000"), List.of()));
     assertThrows(NullPointerException.class, () -> new NodeTagFilter(null, List.of()));
     assertThrows(
         NullPointerException.class, () -> new NodeTagFilter(List.of(), Arrays.asList("gpu", null)));
-    assertEquals(List.of(""), blanks.requireTags());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new NodeTagFilter(List.of("gpu", "cpu"), List.of("\u3000gpu")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RatchetOptions.builder()
+                .node(node -> node.requireTags("gpu").excludeTags("\u3000gpu"))
+                .build());
     RatchetOptions options =
         RatchetOptions.builder()
-            .node(node -> node.requireTags(" GPU ").excludeTags(" BLUE "))
+            .node(node -> node.requireTags(" GPU ", "gpu").excludeTags(" BLUE ", "blue"))
             .build();
-    assertEquals(List.of("gpu"), options.node().tagFilter().requireTags());
-    assertEquals(List.of("blue"), options.node().tagFilter().excludeTags());
+    assertEquals(List.of("gpu"), options.node().requireTags());
+    assertEquals(List.of("blue"), options.node().excludeTags());
+    assertEquals(new NodeTagFilter(List.of("gpu"), List.of("blue")), options.node().tagFilter());
+    assertThrows(
+        UnsupportedOperationException.class, () -> options.node().requireTags().add("new"));
+    assertThrows(UnsupportedOperationException.class, () -> filter.excludeTags().add("new"));
   }
 
   @Test

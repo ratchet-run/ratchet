@@ -13,17 +13,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.api.internal;
+package example.runtime.sql.flyway;
 
-import run.ratchet.api.KeyRule;
+import org.flywaydb.core.api.migration.BaseJavaMigration;
+import org.flywaydb.core.api.migration.Context;
+import run.ratchet.store.migration.JobTagMigration;
 
-/** Normalizes the scheduler node id at configuration and runtime boundaries. */
-public final class NodeIdNormalizer {
-  public static final int MAX_LENGTH = KeyRule.NODE_ID.maxLength();
-
-  private NodeIdNormalizer() {}
-
-  public static String normalize(String id) {
-    return KeyRule.NODE_ID.normalize(id);
+public class V024__StripJobTags extends BaseJavaMigration {
+  @Override
+  public void migrate(Context context) throws Exception {
+    JobTagMigration.migrateV2(context.getConnection());
   }
 }

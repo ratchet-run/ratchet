@@ -243,6 +243,7 @@ class MongoCollectionInitializer {
       backfillBusinessKeyReservations();
       backfillIdempotencyKeys();
       normalizeJobTags();
+      MongoTagMigration.migrate(database, sessions);
     } else {
       validateDataMigrations();
     }
@@ -287,7 +288,8 @@ class MongoCollectionInitializer {
         database
             .withReadPreference(ReadPreference.primary())
             .getCollection("scheduler_store_migration");
-    for (String id : List.of("permanent-idempotency-v1", JOB_TAG_MIGRATION)) {
+    for (String id :
+        List.of("permanent-idempotency-v1", JOB_TAG_MIGRATION, MongoTagMigration.MARKER)) {
       if (migrations.find(eq("_id", id)).first() == null) {
         throw new IllegalStateException(
             "MongoDB Ratchet schema validation requires completed data migration "

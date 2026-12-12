@@ -17,9 +17,19 @@ package run.ratchet.api.internal;
 
 import run.ratchet.api.Nullable;
 
-/** Character and storage-width validation for new keys. */
+/** Shared character, whitespace and storage-width checks for API key rules. */
 public final class KeyCharacters {
   private KeyCharacters() {}
+
+  /** Strips surrounding whitespace from a required API or wire value. */
+  public static String requireStripped(@Nullable String value, String label) {
+    if (value == null) throw new IllegalArgumentException(label + " must not be null or blank");
+    String stripped = value.strip();
+    if (stripped.isEmpty()) {
+      throw new IllegalArgumentException(label + " must not be null or blank");
+    }
+    return stripped;
+  }
 
   /**
    * Checks a supplied key for ISO control characters without changing its spelling.

@@ -42,7 +42,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
-import run.ratchet.spi.internal.StringKeyNormalizer;
+import run.ratchet.api.KeyRule;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.JobPriorityConverter;
 import run.ratchet.store.converter.JsonMapColumns;
@@ -476,7 +476,7 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   }
 
   public void setExecutionTarget(String executionTarget) {
-    this.executionTarget = StringKeyNormalizer.optional(executionTarget, "execution target");
+    this.executionTarget = KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(executionTarget);
   }
 
   /**
@@ -534,8 +534,7 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   }
 
   public void setPickedBy(String pickedBy) {
-    this.pickedBy =
-        pickedBy == null ? null : StringKeyNormalizer.requiredStoredKey(pickedBy, "node id");
+    assignPickedBy(pickedBy);
   }
 
   /**
@@ -545,6 +544,10 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
    * @throws IllegalArgumentException if the stored owner is blank
    */
   public void restorePickedBy(String pickedBy) {
+    assignPickedBy(pickedBy);
+  }
+
+  private void assignPickedBy(String pickedBy) {
     if (pickedBy != null && pickedBy.isBlank()) {
       throw new IllegalArgumentException("node id must not be null or blank");
     }

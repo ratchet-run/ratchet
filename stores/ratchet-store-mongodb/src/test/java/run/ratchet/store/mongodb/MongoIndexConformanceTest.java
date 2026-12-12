@@ -63,10 +63,13 @@ import org.bson.types.Decimal128;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.utility.MountableFile;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
@@ -180,6 +183,73 @@ class MongoIndexConformanceTest {
     assertTrue(failure.getMessage().contains("Reconcile"));
     assertEquals(0, markers.countDocuments(marker));
     assertEquals(legacy, masters.find(id).first().get("tags"));
+  }
+
+  @Test
+  @ResourceLock(Resources.SYSTEM_PROPERTIES)
+  void tagCutoverBlocksAliasesThenResumesAfterAPartialRewrite() throws Exception {
+    String routingProperty = "ratchet.migration.confirm-tag-routing";
+    String previous = System.getProperty(routingProperty);
+    var migrations = database.getCollection("scheduler_store_migration");
+    var marker = new Document("_id", MongoTagMigration.MARKER);
+    var jobs = database.getCollection("scheduler_job");
+    var masters = database.getCollection("scheduler_recurring_job");
+    var archive = database.getCollection("scheduler_job_archive");
+    var padded = List.of("\u3000gpu\u3000");
+    var canonical = List.of("gpu");
+    var job = new Document("_id", UUID.randomUUID());
+    var other = new Document("_id", UUID.randomUUID());
+    var master = new Document("_id", UUID.randomUUID());
+    var archived = new Document("_id", UUID.randomUUID());
+    try {
+      System.clearProperty(routingProperty);
+      migrations.deleteOne(marker);
+      jobs.insertOne(new Document(job).append("tags", canonical).append("idempotency_key", "job"));
+      jobs.insertOne(new Document(other).append("tags", padded).append("idempotency_key", "other"));
+      masters.insertOne(new Document(master).append("tags", padded));
+      archive.insertOne(new Document(archived).append("tags", "\u3000gpu\u3000,a,b"));
+      var initializer = new MongoCollectionInitializer(database, client);
+      assertTrue(
+          assertThrows(IllegalStateException.class, initializer::validate)
+              .getMessage()
+              .contains(MongoTagMigration.MARKER));
+      var manual = runManualBootstrap();
+      assertTrue(manual.getExitCode() != 0);
+      assertTrue(manual.getStderr().contains(MongoTagMigration.MARKER), manual::getStderr);
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, initializer::initialize)
+              .getMessage()
+              .contains("would both become"));
+      assertEquals(padded, jobs.find(other).first().get("tags"));
+      assertEquals(padded, masters.find(master).first().get("tags"));
+      assertEquals(0, migrations.countDocuments(marker));
+
+      jobs.deleteOne(job);
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, initializer::initialize)
+              .getMessage()
+              .contains(routingProperty));
+      assertEquals(padded, masters.find(master).first().get("tags"));
+
+      // Persist the intermediate state produced by one atomically rewritten owner before a crash.
+      jobs.updateOne(
+          other,
+          new Document(
+              "$set", new Document("tags", canonical).append(MongoTagMigration.ORIGINAL, padded)));
+      System.setProperty(routingProperty, "true");
+      initializer.initialize();
+      initializer.initialize();
+      initializer.validate();
+      assertEquals(canonical, jobs.find(other).first().get("tags"));
+      assertEquals(canonical, masters.find(master).first().get("tags"));
+      assertFalse(jobs.find(other).first().containsKey(MongoTagMigration.ORIGINAL));
+      assertEquals("\u3000gpu\u3000,a,b", archive.find(archived).first().get("tags"));
+      assertEquals(1, migrations.countDocuments(marker));
+      assertTrue(migrations.find(marker).first().getBoolean(MongoTagMigration.ORIGINALS_REMOVED));
+    } finally {
+      if (previous == null) System.clearProperty(routingProperty);
+      else System.setProperty(routingProperty, previous);
+    }
   }
 
   private ExecResult runManualBootstrap() throws Exception {

@@ -24,10 +24,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
-import run.ratchet.api.internal.NodeIdNormalizer;
 import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.spi.CallerPrincipalResolver;
-import run.ratchet.spi.internal.TagNormalizer;
 
 /**
  * Immutable CDI-producible runtime options for Ratchet.
@@ -698,11 +696,15 @@ public class RatchetOptions {
 
     public NodeOptions {
       if (nodeId != null && !nodeId.isBlank()) {
-        nodeId = NodeIdNormalizer.normalize(nodeId);
+        nodeId = KeyRule.NODE_ID.normalize(nodeId);
       }
       atLeast("maxCrashRedeliveries", maxCrashRedeliveries, 0);
-      requireTags = requireTags == null ? List.of() : TagNormalizer.normalizeTags(requireTags);
-      excludeTags = excludeTags == null ? List.of() : TagNormalizer.normalizeTags(excludeTags);
+      NodeTagFilter filter =
+          new NodeTagFilter(
+              requireTags == null ? List.of() : requireTags,
+              excludeTags == null ? List.of() : excludeTags);
+      requireTags = filter.requireTags();
+      excludeTags = filter.excludeTags();
     }
 
     public Optional<String> explicitNodeId() {

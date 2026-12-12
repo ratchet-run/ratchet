@@ -625,3 +625,5 @@ CREATE TABLE IF NOT EXISTS ratchet_upgrade_check (
 );
 
 INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0) ON CONFLICT (check_name) DO NOTHING;
+
+INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('normalize-job-tags-v2', 1) ON CONFLICT (check_name) DO NOTHING;

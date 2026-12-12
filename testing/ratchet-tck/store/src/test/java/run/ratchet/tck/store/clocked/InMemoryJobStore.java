@@ -47,7 +47,6 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
@@ -1183,7 +1182,10 @@ public class InMemoryJobStore implements JobStore {
   }
 
   private static String requiredNodeId(String nodeId) {
-    return StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    if (nodeId == null || nodeId.isBlank()) {
+      throw new IllegalArgumentException("node id must not be null or blank");
+    }
+    return nodeId;
   }
 
   private void touch(JobEntity job) {

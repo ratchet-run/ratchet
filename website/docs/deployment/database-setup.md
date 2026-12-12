@@ -310,7 +310,7 @@ jar xf "$RATCHET_MONGODB_STORE_JAR" ddl/mongodb-init.js
 mongosh "mongodb://localhost:27017/ratchet?authSource=ratchet" --username ratchet --file ddl/mongodb-init.js
 ```
 
-The script creates the required collections and indexes and records `permanent-idempotency-v1` and `normalize-job-tags-v1` in `scheduler_store_migration`. Validation-only startup requires both markers. For a populated Ratchet database with unmigrated idempotency keys or job tags, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and rewrites legacy one-off and recurring tags before recording completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
+The script creates the required collections and indexes and records `permanent-idempotency-v1`, `normalize-job-tags-v1`, and `normalize-job-tags-v2` in `scheduler_store_migration`. Validation-only startup requires all three markers. For a populated Ratchet database with unmigrated idempotency keys or job tags, run the store initializer with migration enabled during a coordinated upgrade. It backfills idempotency reservations and rewrites legacy one-off and recurring tags before recording completion. See [MongoDB collection setup](/deployment/mongodb#collection-setup).
 
 ### Connection Configuration
 

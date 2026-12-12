@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class KeyRuleTest {
   @ParameterizedTest
@@ -61,12 +62,16 @@ class KeyRuleTest {
   }
 
   @Test
-  void tagsUseRootLocaleTrimAndKeepExistingEmptyAndOverwidthValues() {
+  void tagsStripUnicodeWhitespaceAndValidateNewWrites() {
     assertNull(KeyRule.TAG.normalize(null));
-    assertEquals("", KeyRule.TAG.normalize("  "));
-    assertEquals("\u3000i\u0307e\u0301\u3000", KeyRule.TAG.normalize(" \u3000İE\u0301\u3000 "));
-    String longTag = "t".repeat(65);
-    assertEquals(longTag, KeyRule.TAG.normalize(longTag));
+    assertEquals("", KeyRule.TAG.normalize("   "));
+    assertEquals("i\u0307e\u0301", KeyRule.TAG.normalize(" \u3000İE\u0301\u3000 "));
+    assertEquals("\u00a0gpu\u00a0", KeyRule.TAG.normalize("\u00a0GPU\u00a0"));
+    assertEquals("t".repeat(64), KeyRule.TAG.normalize("t".repeat(64)));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalize(" \u3000 "));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalize("İ".repeat(33)));
+    assertThrows(IllegalArgumentException.class, () -> KeyRule.TAG.normalize("\u001bGPU\u001b"));
+    assertEquals("gpu", KeyRule.TAG.normalizeForLookup("\u001b\u3000GPU\u3000\u001b"));
   }
 
   @ParameterizedTest
@@ -150,5 +155,91 @@ class KeyRuleTest {
     assertThrows(
         IllegalArgumentException.class, () -> KeyRule.EXECUTION_TARGET.normalize("x".repeat(65)));
     assertEquals(historical, KeyRule.EXECUTION_TARGET.normalizeForLookup(historical));
+  }
+
+  @Test
+  void idempotencyKeyIsTrimmed() {
+    assertEquals("batch-42", KeyRule.IDEMPOTENCY_KEY.normalize("  batch-42 "));
+  }
+
+  @Test
+  void nullOrBlankIdempotencyKeyIsAbsent() {
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize(null));
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize(""));
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize(" \t\n"));
+  }
+
+  @Test
+  void idempotencyKeyThatTrimsToNothingIsAbsent() {
+    // Not blank by isBlank(), but trim() strips every character below U+0021.
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize("\u0000"));
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize(" \u0001\u001f "));
+    // Blank by isBlank(), but trim() leaves it in place.
+    assertNull(KeyRule.IDEMPOTENCY_KEY.normalize("\u2003"));
+  }
+
+  @Test
+  void idempotencyKeyAccepts36CharactersAfterTrimming() {
+    String key = "k".repeat(36);
+    assertEquals(key, KeyRule.IDEMPOTENCY_KEY.normalize(" " + key + " "));
+  }
+
+  @Test
+  void idempotencyKeyRejects37CharactersWithExistingMessage() {
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> KeyRule.IDEMPOTENCY_KEY.normalize(" " + "k".repeat(37) + " "));
+    assertEquals("Idempotency key must be at most 36 characters, got 37", exception.getMessage());
+  }
+
+  @Test
+  void idempotencyKeyAcceptsPrintableAscii() {
+    assertEquals("a b~!", KeyRule.IDEMPOTENCY_KEY.normalize(" a b~! "));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"invoice-😀", "café", "key\u007f", "a\u0001b", "a b"})
+  void idempotencyKeyRejectsCharactersOutsidePrintableAscii(String key) {
+    IllegalArgumentException exception =
+        assertThrows(IllegalArgumentException.class, () -> KeyRule.IDEMPOTENCY_KEY.normalize(key));
+    assertEquals(
+        "Idempotency key must contain only printable ASCII characters (U+0020-U+007E)",
+        exception.getMessage());
+  }
+
+  @Test
+  void resourceNameIsTrimmedAndNullOrBlankIsAbsent() {
+    assertEquals("gpu", KeyRule.RESOURCE_NAME.normalize("  gpu \t"));
+    assertNull(KeyRule.RESOURCE_NAME.normalize(null));
+    assertNull(KeyRule.RESOURCE_NAME.normalize(" \t"));
+    // Not blank by isBlank(), but trim() strips every character below U+0021.
+    assertNull(KeyRule.RESOURCE_NAME.normalize("\u0000"));
+  }
+
+  @Test
+  void resourceNameMayBeOneHundredPrintableAsciiCharacters() {
+    String longest = "r".repeat(100);
+    assertEquals(longest, KeyRule.RESOURCE_NAME.normalize(longest));
+    assertEquals("a b~!", KeyRule.RESOURCE_NAME.normalize("a b~!"));
+  }
+
+  @Test
+  void resourceNameLongerThanOneHundredCharactersIsRejected() {
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class, () -> KeyRule.RESOURCE_NAME.normalize("r".repeat(101)));
+    assertEquals("Resource name must be at most 100 characters, got 101", exception.getMessage());
+  }
+
+  @Test
+  void resourceNameOutsidePrintableAsciiIsRejected() {
+    for (String name : new String[] {"gpü", "gpu\u0001pool", "gpu-😀"}) {
+      IllegalArgumentException exception =
+          assertThrows(IllegalArgumentException.class, () -> KeyRule.RESOURCE_NAME.normalize(name));
+      assertEquals(
+          "Resource name must contain only printable ASCII characters (U+0020-U+007E)",
+          exception.getMessage());
+    }
   }
 }

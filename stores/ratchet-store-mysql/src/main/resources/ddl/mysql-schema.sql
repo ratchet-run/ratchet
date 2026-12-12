@@ -642,3 +642,5 @@ CREATE TABLE IF NOT EXISTS ratchet_upgrade_check (
 );
 
 INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0) ON DUPLICATE KEY UPDATE completed = completed;
+
+INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('normalize-job-tags-v2', 1) ON DUPLICATE KEY UPDATE completed = completed;

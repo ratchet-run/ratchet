@@ -602,3 +602,6 @@ IF OBJECT_ID('ratchet_upgrade_check', 'U') IS NULL
 
 IF NOT EXISTS (SELECT 1 FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1')
     INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('strip-stored-keys-v1', 0);
+
+IF NOT EXISTS (SELECT 1 FROM ratchet_upgrade_check WHERE check_name = 'normalize-job-tags-v2')
+    INSERT INTO ratchet_upgrade_check (check_name, completed) VALUES ('normalize-job-tags-v2', 1);

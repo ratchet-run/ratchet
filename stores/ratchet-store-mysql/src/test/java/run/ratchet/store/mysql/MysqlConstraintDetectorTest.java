@@ -33,6 +33,8 @@ import com.mysql.cj.exceptions.CJCommunicationsException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
@@ -50,6 +52,23 @@ class MysqlConstraintDetectorTest {
     JobEntity job = new JobEntity();
     job.setIdempotencyKey("k".repeat(37));
     assertThrows(IllegalArgumentException.class, () -> writes.tryReserveIdempotencyKey(job, null));
+  }
+
+  @Test
+  void idempotencyInsertBindsRawKeyAtTheWidthLimit() {
+    EntityManager em = mock(EntityManager.class);
+    Query query = mock(Query.class, RETURNS_SELF);
+    when(em.createNativeQuery(anyString())).thenReturn(query);
+    when(query.executeUpdate()).thenReturn(1);
+    var writes = new MysqlJobWriteOperations(new MysqlStoreContext(em, null), null, null);
+    String rawKey = " " + "k".repeat(34) + "é";
+    JobEntity job = new JobEntity();
+    job.setId(UUID.randomUUID());
+    job.setIdempotencyKey(rawKey);
+
+    assertTrue(writes.tryReserveIdempotencyKey(job, Timestamp.from(Instant.EPOCH)));
+
+    verify(query).setParameter(1, rawKey);
   }
 
   @Test

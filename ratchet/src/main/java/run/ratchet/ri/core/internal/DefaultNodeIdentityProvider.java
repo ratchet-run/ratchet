@@ -21,7 +21,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.jboss.logging.Logger;
-import run.ratchet.api.internal.NodeIdNormalizer;
+import run.ratchet.api.KeyRule;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
 
@@ -41,8 +41,7 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
 
   public DefaultNodeIdentityProvider(ExecutorProvider executorProvider, String explicitNodeId) {
     this.executorProvider = executorProvider;
-    this.explicitNodeId =
-        explicitNodeId == null ? null : NodeIdNormalizer.normalize(explicitNodeId);
+    this.explicitNodeId = explicitNodeId == null ? null : KeyRule.NODE_ID.normalize(explicitNodeId);
   }
 
   @Override
@@ -68,7 +67,7 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
       String host = resolveHostnameWithTimeout();
       String suffix =
           "-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID().toString().substring(0, 8);
-      int hostLength = Math.min(host.length(), NodeIdNormalizer.MAX_LENGTH - suffix.length());
+      int hostLength = Math.min(host.length(), KeyRule.NODE_ID.maxLength() - suffix.length());
       if (hostLength > 0 && Character.isHighSurrogate(host.charAt(hostLength - 1))) {
         hostLength--;
       }
@@ -77,7 +76,7 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
       log.warnf(e, "Hostname resolution error, using UUID fallback: %s", e.getMessage());
       return UUID.randomUUID().toString();
     }
-    return NodeIdNormalizer.normalize(generated);
+    return KeyRule.NODE_ID.normalize(generated);
   }
 
   private String resolveHostnameWithTimeout() throws Exception {

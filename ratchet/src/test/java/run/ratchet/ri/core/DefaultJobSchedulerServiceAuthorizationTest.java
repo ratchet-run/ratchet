@@ -467,8 +467,10 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void cancelRecurringJobsByTag_doesNotCheckAuthorization() {
-    when(recurringJobStore.cancelRecurringJobsByApplicationTag(eq("tag"), any())).thenReturn(2);
-    service.cancelRecurringJobsByTag("tag");
+    when(recurringJobStore.cancelRecurringJobsByTag("tag")).thenReturn(2);
+    assertEquals(2, service.cancelRecurringJobsByTag("\u3000TAG\u3000"));
+    verify(recurringJobStore).cancelRecurringJobsByTag("tag");
+    verify(recurringJobStore, never()).cancelRecurringJobsByApplicationTag(any(), any());
     verify(authorizationPolicy, never()).checkCancel(any(), any(), any());
   }
 
