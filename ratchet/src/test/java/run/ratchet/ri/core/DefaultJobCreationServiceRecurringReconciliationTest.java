@@ -17,6 +17,7 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
@@ -133,6 +135,40 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     assertEquals(BackoffPolicy.FIXED, updated.backoffPolicy());
     assertEquals(5_000, updated.backoffParamMs());
     assertEquals(30, updated.timeoutSec());
+  }
+
+  @Test
+  void reRegistrationPreservesOnlyAnUnchangedTargetAndKeepsCustomStoreUpdates() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    UUID id = registration(service, JobOptions.defaults()).virtual().submit().id();
+    var changed = JobOptions.defaults().withPriority(JobPriority.HIGH);
+
+    assertEquals(id, registration(service, changed).virtual().submit().id());
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(1, store.updateCount());
+    assertEquals(JobPriority.HIGH.persistedCode(), store.onlyDefinition().priority());
+    assertEquals(ExecutorTargets.VIRTUAL, store.onlyDefinition().executionTarget());
+
+    assertEquals(id, registration(service, changed).platform().submit().id());
+    assertEquals(ExecutorTargets.PLATFORM, store.onlyDefinition().executionTarget());
+    assertEquals(id, registration(service, changed).submit().id());
+    assertNull(store.onlyDefinition().executionTarget());
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(3, store.updateCount());
+  }
+
+  private static DefaultRecurringJobBuilder registration(
+      DefaultJobCreationService service, JobOptions options) {
+    var builder =
+        new DefaultRecurringJobBuilder(
+            "0 * * * * ?",
+            ZoneOffset.UTC,
+            DefaultJobCreationServiceRecurringReconciliationTest::noopTask,
+            service);
+    builder.withBusinessKey(BUSINESS_KEY);
+    builder.withOptions(options);
+    return builder;
   }
 
   @Test
@@ -399,6 +435,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     private RecurringJobDefinition raceWinner;
     private int createCount;
     private int updateCount;
+    private int preservedTargetUpdates;
 
     private int size() {
       return definitionsByBusinessKey.size();
@@ -425,7 +462,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public UUID createRecurring(RecurringJobDefinition definition) {
+    public synchronized UUID createRecurring(RecurringJobDefinition definition) {
       createCount++;
       String businessKey = definition.businessKey();
       if (raceWinner != null) {
@@ -442,7 +479,41 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
+    public synchronized boolean updateRecurringPreservingExecutionTarget(
+        UUID id, RecurringJobDefinition definition) {
+      preservedTargetUpdates++;
+      var existing = getRecurring(id).orElse(null);
+      if (existing == null) {
+        return false;
+      }
+      return updateRecurring(
+          id,
+          new RecurringJobDefinition(
+              definition.id(),
+              definition.cronExpr(),
+              definition.zoneId(),
+              definition.nextFire(),
+              definition.paused(),
+              definition.pausedAt(),
+              definition.priority(),
+              definition.maxRetries(),
+              definition.backoffPolicy(),
+              definition.backoffParamMs(),
+              definition.timeoutSec(),
+              definition.payload(),
+              definition.onSuccessPayload(),
+              definition.onFailurePayload(),
+              definition.businessKey(),
+              definition.resourceName(),
+              existing.executionTarget(),
+              definition.createdAt(),
+              definition.callerPrincipal(),
+              definition.encryptedPayload(),
+              definition.misfirePolicy()));
+    }
+
+    @Override
+    public synchronized boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
       Optional<RecurringJobDefinition> existing = getRecurring(id);
       if (existing.isEmpty()) {
         return false;
@@ -453,19 +524,20 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public Optional<RecurringJobDefinition> getRecurring(UUID id) {
+    public synchronized Optional<RecurringJobDefinition> getRecurring(UUID id) {
       return definitionsByBusinessKey.values().stream()
           .filter(definition -> definition.id().equals(id))
           .findFirst();
     }
 
     @Override
-    public Optional<RecurringJobDefinition> findRecurringByBusinessKey(String businessKey) {
+    public synchronized Optional<RecurringJobDefinition> findRecurringByBusinessKey(
+        String businessKey) {
       return Optional.ofNullable(definitionsByBusinessKey.get(businessKey));
     }
 
     @Override
-    public List<RecurringJobDefinition> listAll() {
+    public synchronized List<RecurringJobDefinition> listAll() {
       return List.copyOf(definitionsByBusinessKey.values());
     }
 
@@ -517,7 +589,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public boolean cancelRecurringJobByBusinessKey(String businessKey) {
+    public synchronized boolean cancelRecurringJobByBusinessKey(String businessKey) {
       return definitionsByBusinessKey.remove(businessKey) != null;
     }
 

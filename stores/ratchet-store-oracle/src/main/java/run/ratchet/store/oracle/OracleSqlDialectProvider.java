@@ -21,27 +21,14 @@ import java.util.function.Consumer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.migration.SchemaMigrationException;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates Oracle store operations and runs its database-specific startup checks. */
-public final class OracleSqlDialectProvider implements SqlDialectProvider {
-  @Override
-  public SqlDialectCodec codec() {
-    return SqlDialectCodec.ORACLE;
-  }
-
+public final class OracleSqlDialectProvider implements SqlStoreBootstrap {
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
     // Oracle exposes no privilege-free way to read the current session isolation level outside an
@@ -65,22 +52,6 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         options.store().isolationCheckMode());
   }
 
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    String charset =
-        (String)
-            NativeQueries.create(
-                    em,
-                    "SELECT value FROM nls_database_parameters WHERE parameter ="
-                        + " 'NLS_CHARACTERSET'")
-                .getSingleResult();
-    if (!"AL32UTF8".equals(charset)) {
-      throw new SchemaMigrationException(
-          "Ratchet scheduler keys require AL32UTF8. Current database character set: " + charset);
-    }
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.ORACLE);
-  }
-
   static SqlJobReadOperations reads(
       OracleStoreContext ctx, OracleJobRowMapper mapper, OracleTagOperations tags) {
     return new SqlJobReadOperations(
@@ -88,12 +59,11 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
         SqlDialectCodec.ORACLE,
         OracleJobRowMapper.HYDRATION_SELECT,
         mapper::hydrateJobEntity,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
-  public SqlOperations operations(
+  public SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,
@@ -105,42 +75,30 @@ public final class OracleSqlDialectProvider implements SqlDialectProvider {
     OracleBusinessKeyReservations reservations = new OracleBusinessKeyReservations(ctx);
     var tags = new OracleTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, mapper, tags);
-    var jobs =
-        new SqlJobCrudOperations(
-            reads,
-            new SqlJobCountOperations(new OracleCountScalars(ctx)),
-            new OracleJobDeleteOperations(ctx, reservations),
-            new OracleJobWriteOperations(ctx, reservations, tags),
-            tags);
-    var query = new OracleJobQueryOperations(ctx, mapper, tags);
-    var batches = new OracleBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.ORACLE, jobs, batches);
-    var claims = new OracleJobClaimOperations(ctx, jobs);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new OracleJobStatusTransitions(ctx),
-            new OracleJobTerminalOperations(ctx, reservations, batches),
-            OracleCancelJobsByTag.create(ctx, reservations),
-            query);
-    var nodeLocks = OracleNodeLockOperations.create(ctx);
-    var archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
-    var auxiliary = new OracleAuxiliaryOperations(ctx);
-    var signals = OracleSignalOperations.create(ctx);
-    var recurringJobs = new OracleRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new OracleExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
-        query,
-        claims,
-        lifecycle,
-        partitions,
-        batches,
-        nodeLocks,
-        archives,
-        auxiliary,
+    return new SqlOperationAssembly(
+        ctx,
+        SqlDialectCodec.ORACLE,
+        reads,
+        new OracleCountScalars(ctx),
+        new OracleJobDeleteOperations(ctx, reservations),
+        new OracleJobWriteOperations(ctx, reservations, tags),
         tags,
-        signals,
-        recurringJobs,
-        extensions);
+        jobs -> {
+          var query = new OracleJobQueryOperations(ctx, mapper, tags);
+          var batches = new OracleBatchOperations(ctx);
+          return new SqlOperationAssembly.Strategies(
+              query,
+              batches,
+              new OracleJobClaimOperations(ctx, jobs),
+              new OracleJobStatusTransitions(ctx),
+              new OracleJobTerminalOperations(ctx, reservations, batches),
+              OracleCancelJobsByTag.create(ctx, reservations),
+              OracleNodeLockOperations.create(ctx),
+              new OracleArchiveOperations(ctx, mapper, tags, jobs),
+              new OracleAuxiliaryOperations(ctx),
+              OracleSignalOperations.create(ctx),
+              new OracleRecurringJobOperations(ctx, reservations, tags, insertChildren),
+              new OracleExtensionOperations(ctx));
+        });
   }
 }

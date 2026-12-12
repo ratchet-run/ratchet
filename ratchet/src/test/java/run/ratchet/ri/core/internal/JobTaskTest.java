@@ -8411,9 +8411,11 @@ class JobTaskTest {
         .completeFailure(eq(job), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   @SuppressWarnings("unchecked")
-  void call_deserializesRawSerializableSignalIntoJobContext() throws Exception {
+  void call_deserializesRawSerializableSignalIntoJobContext(boolean encryptedLegacyKey)
+      throws Exception {
     // Real Yasson: deserializing to Serializable.class (the old form) throws because the abstract
     // target cannot be instantiated, which is how the payload was silently lost. Object.class
     // round-trips the JSON-native value, so the executing job observes it.
@@ -8457,7 +8459,14 @@ class JobTaskTest {
             true,
             List.of(),
             null));
-    job.setSignalPayload(signalSerializer.serialize("hello"));
+    String serialized = signalSerializer.serialize("hello");
+    if (encryptedLegacyKey) {
+      EncryptionTestKit.install(true);
+      job.restoreSignalKey("approval ");
+      serialized =
+          PayloadEncryptor.encryptValue(serialized, true, EncryptionTarget.signal("approval"));
+    }
+    job.setSignalPayload(serialized);
     // Any non-DECISION marker drives the raw-Serializable branch.
     job.setSignalPayloadType("RAW");
     initJobTaskWithDefaultStubs(signalTask, job);

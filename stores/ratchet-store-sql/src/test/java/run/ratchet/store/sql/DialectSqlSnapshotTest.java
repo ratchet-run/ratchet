@@ -29,9 +29,14 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventType;
@@ -39,6 +44,8 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.RowValues;
 
 class DialectSqlSnapshotTest {
@@ -53,6 +60,88 @@ class DialectSqlSnapshotTest {
       assertNotNull(file);
       assertEquals(new String(file.readAllBytes(), StandardCharsets.UTF_8), record(dialect));
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
+  void recurringPreservationOmitsOnlyTheTargetAssignmentAndBinding(SqlDialectCodec dialect) {
+    var context = mock(AbstractSqlStoreContext.class);
+    var em = mock(EntityManager.class);
+    var query = mock(Query.class, RETURNS_SELF);
+    when(context.em()).thenReturn(em);
+    when(em.createNativeQuery(anyString())).thenReturn(query);
+    when(query.executeUpdate()).thenReturn(1);
+    BiConsumer<String, UUID> reserve = (key, id) -> {};
+    Consumer<List<JobEntity>> insertChildren = jobs -> {};
+    var recurring =
+        mock(
+            SqlRecurringJobOperations.class,
+            withSettings()
+                .useConstructor(
+                    context, dialect, "id", "", "", reserve, mock(TagStore.class), insertChildren)
+                .defaultAnswer(CALLS_REAL_METHODS));
+    var misfire = RecurringMisfirePolicy.catchUp(4);
+    var definition =
+        new RecurringJobDefinition(
+            JOB,
+            "0 * * * * ?",
+            "UTC",
+            NOW,
+            false,
+            null,
+            2,
+            3,
+            BackoffPolicy.FIXED,
+            42,
+            21,
+            null,
+            null,
+            null,
+            null,
+            "resource-a",
+            "virtual",
+            NOW,
+            null,
+            false,
+            misfire);
+
+    assertTrue(recurring.updateRecurringPreservingExecutionTarget(JOB, definition));
+
+    var sql = ArgumentCaptor.forClass(String.class);
+    verify(em).createNativeQuery(sql.capture());
+    String marker =
+        switch (dialect) {
+          case MYSQL -> "CAST(? AS JSON)";
+          case POSTGRESQL -> "CAST(? AS jsonb)";
+          case ORACLE, SQLSERVER -> "?";
+        };
+    assertEquals(
+        "UPDATE scheduler_recurring_job SET priority = ?, max_retries = ?, backoff_policy = ?,"
+            + " backoff_param_ms = ?, timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
+            + " payload = %s, on_success_payload = %s, on_failure_payload = %s,"
+                .formatted(marker, marker, marker)
+            + " resource_name = ?, encrypted_payload = ?, misfire_policy = ?,"
+            + " max_catch_up_executions = ? WHERE id = ?",
+        sql.getValue());
+    var sequence = inOrder(query);
+    sequence.verify(query).setParameter(1, 2);
+    sequence.verify(query).setParameter(2, 3);
+    sequence.verify(query).setParameter(3, "FIXED");
+    sequence.verify(query).setParameter(4, 42);
+    sequence.verify(query).setParameter(5, 21);
+    sequence.verify(query).setParameter(6, "0 * * * * ?");
+    sequence.verify(query).setParameter(7, "UTC");
+    sequence.verify(query).setParameter(8, Timestamp.from(NOW));
+    sequence.verify(query).setParameter(9, (Object) null);
+    sequence.verify(query).setParameter(10, (Object) null);
+    sequence.verify(query).setParameter(11, (Object) null);
+    sequence.verify(query).setParameter(12, "resource-a");
+    sequence.verify(query).setParameter(13, false);
+    sequence.verify(query).setParameter(14, misfire.action().name());
+    sequence.verify(query).setParameter(15, 4);
+    verify(query).setParameter(eq(16), argThat(value -> JOB.equals(RowValues.uuidOrNull(value))));
+    verify(query, times(16)).setParameter(anyInt(), nullable(Object.class));
+    sequence.verify(query).executeUpdate();
   }
 
   private static String record(SqlDialectCodec dialect) {

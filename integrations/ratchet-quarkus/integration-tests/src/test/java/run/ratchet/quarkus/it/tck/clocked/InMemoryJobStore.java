@@ -125,13 +125,49 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
 
   @Override
   public synchronized boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    if (!recurringJobs.containsKey(id)) {
+    return updateRecurring(id, definition, false);
+  }
+
+  @Override
+  public synchronized boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return updateRecurring(id, definition, true);
+  }
+
+  private boolean updateRecurring(
+      UUID id, RecurringJobDefinition definition, boolean preserveTarget) {
+    RecurringJobDefinition existing = recurringJobs.get(id);
+    if (existing == null) {
       return false;
     }
     if (!id.equals(definition.id())) {
       throw new IllegalArgumentException("recurring definition id must match update id");
     }
-    putRecurring(definition);
+    putRecurring(
+        preserveTarget
+            ? new RecurringJobDefinition(
+                id,
+                definition.cronExpr(),
+                definition.zoneId(),
+                definition.nextFire(),
+                definition.paused(),
+                definition.pausedAt(),
+                definition.priority(),
+                definition.maxRetries(),
+                definition.backoffPolicy(),
+                definition.backoffParamMs(),
+                definition.timeoutSec(),
+                definition.payload(),
+                definition.onSuccessPayload(),
+                definition.onFailurePayload(),
+                definition.businessKey(),
+                definition.resourceName(),
+                existing.executionTarget(),
+                definition.createdAt(),
+                definition.callerPrincipal(),
+                definition.encryptedPayload(),
+                definition.misfirePolicy())
+            : definition);
     return true;
   }
 

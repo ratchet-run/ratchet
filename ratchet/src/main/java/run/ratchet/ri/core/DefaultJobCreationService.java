@@ -1227,7 +1227,11 @@ public class DefaultJobCreationService
     if (recurringDefinitionsMatch(existing, replacement)) {
       return existing;
     }
-    if (!recurringJobStore.updateRecurring(existing.id(), replacement)) {
+    boolean updated =
+        Objects.equals(existing.executionTarget(), replacement.executionTarget())
+            ? recurringJobStore.updateRecurringPreservingExecutionTarget(existing.id(), replacement)
+            : recurringJobStore.updateRecurring(existing.id(), replacement);
+    if (!updated) {
       throw new IllegalStateException(
           "Recurring master " + existing.id() + " disappeared during business-key reconciliation");
     }
