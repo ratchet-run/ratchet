@@ -37,10 +37,13 @@ class PostgresqlSignalOperationsTest {
   @Test
   void findTimedOutSignalJobsMapsOffsetDateTimeTimeouts() {
     OffsetDateTime timeout = OffsetDateTime.of(2026, 5, 12, 14, 30, 0, 0, ZoneOffset.UTC);
-    var operations = PostgresqlSignalOperations.create(contextReturning(row(timeout, 2)));
+    Object[] stored = row(timeout, 2);
+    stored[1] = "approval ";
+    var operations = PostgresqlSignalOperations.create(contextReturning(stored));
 
     var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10);
 
+    assertEquals("approval ", jobs.get(0).getSignalKey());
     assertEquals(timeout.toInstant(), jobs.get(0).getSignalTimeout());
     assertEquals(4, jobs.get(0).getRowVersion());
     assertEquals(7, jobs.get(0).getVersion());

@@ -208,7 +208,7 @@ public final class DocumentMapper {
     job.setBusinessKey(doc.getString("business_key"));
     job.setTags(doc.getList("tags", String.class));
     job.setResourceName(doc.getString("resource_name"));
-    job.setExecutionTarget(doc.getString("execution_target"));
+    job.restoreExecutionTarget(doc.getString("execution_target"));
     job.setOnSuccessPayload(
         storedValueToPayload(
             decryptArgsValue(
@@ -237,7 +237,7 @@ public final class DocumentMapper {
     job.setResultType(doc.getString("result_type"));
     job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
     job.setClaimSeq(((Number) doc.getOrDefault(CLAIM_SEQ, 0L)).longValue());
-    job.setSignalKey(doc.getString("signal_key"));
+    job.restoreSignalKey(doc.getString("signal_key"));
     job.setSignalTimeout(toInstant(doc.getDate("signal_timeout")));
     job.setSignalPayload(doc.getString("signal_payload"));
     job.setSignalPayloadType(doc.getString("signal_payload_type"));

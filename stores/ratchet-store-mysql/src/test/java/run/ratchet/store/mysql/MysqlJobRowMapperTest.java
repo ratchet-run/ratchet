@@ -65,6 +65,23 @@ class MysqlJobRowMapperTest {
     assertEquals(12, new MysqlJobRowMapper().hydrateJobEntity(row).getRowVersion());
   }
 
+  @Test
+  void hydratesStoredSignalAndTargetWithoutStripping() {
+    Object[] row = liveRow();
+    row[MysqlJobRowMapper.IDX_Q_STATUS] = "WAITING";
+    row[43] = "approval ";
+    row[55] = "platform ";
+
+    var job = new MysqlJobRowMapper().hydrateJobEntity(row);
+    assertEquals("approval ", job.getSignalKey());
+    assertEquals("platform ", job.getExecutionTarget());
+
+    job.setSignalKey("approval ");
+    job.setExecutionTarget("platform ");
+    assertEquals("approval", job.getSignalKey());
+    assertEquals("platform", job.getExecutionTarget());
+  }
+
   private static Object[] liveRow() {
     Object[] row = new Object[MysqlJobRowMapper.HYDRATION_COL_COUNT];
     row[53] = 0L;

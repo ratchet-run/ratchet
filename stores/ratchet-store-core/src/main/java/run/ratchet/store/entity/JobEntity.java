@@ -479,6 +479,16 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
     this.executionTarget = StringKeyNormalizer.optional(executionTarget, "execution target");
   }
 
+  /**
+   * Restores an execution target read from storage without changing its spelling.
+   *
+   * @param executionTarget stored target, or null when the default applies
+   * @throws IllegalArgumentException if the stored target is blank
+   */
+  public void restoreExecutionTarget(String executionTarget) {
+    this.executionTarget = restoredKey(executionTarget, "execution target");
+  }
+
   public JobPayload getOnSuccessPayload() {
     return onSuccessPayload;
   }
@@ -677,6 +687,23 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
 
   public void setSignalKey(String signalKey) {
     this.signalKey = StringKeyNormalizer.optional(signalKey, "signal key");
+  }
+
+  /**
+   * Restores a signal key read from storage without changing its spelling.
+   *
+   * @param signalKey stored key, or null when the job does not wait for a signal
+   * @throws IllegalArgumentException if the stored key is blank
+   */
+  public void restoreSignalKey(String signalKey) {
+    this.signalKey = restoredKey(signalKey, "signal key");
+  }
+
+  private static String restoredKey(String value, String fieldName) {
+    if (value != null && value.isBlank()) {
+      throw new IllegalArgumentException(fieldName + " must not be null or blank");
+    }
+    return value;
   }
 
   public Instant getSignalTimeout() {
