@@ -1,13 +1,15 @@
+import json
 import os
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import call, patch
 
-from affected_lanes import BOOT
+from affected_lanes import BOOT, LANES
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] / '.github/workflows/ci.yml').read_text()
@@ -32,6 +34,26 @@ def setting(step, name):
 
 
 class SpringCacheWorkflowTest(unittest.TestCase):
+    def test_ci_workflow_changes_use_all_spring_runtime_pairs(self):
+        changes = job_block('changes')
+        self.assertEqual(setting(changes, 'spring_runtime'),
+                         '${{ steps.runtime-ci.outputs.spring_runtime || steps.select.outputs.spring_runtime }}')
+        step = next(s for s in job_steps('changes') if 'id: runtime-ci' in s)
+        self.assertEqual(setting(step, 'if'), "github.event_name == 'pull_request'")
+        script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as work:
+            changed = Path(work) / 'changed-files.txt'
+            output = Path(work) / 'outputs'
+            env = os.environ | {'RUNNER_TEMP': work, 'GITHUB_OUTPUT': str(output)}
+            changed.write_text('ratchet/pom.xml\n')
+            subprocess.run(['bash', '-c', script], env=env, check=True)
+            self.assertFalse(output.exists())
+            changed.write_text('.github/workflows/ci.yml\n')
+            subprocess.run(['bash', '-c', script], env=env, check=True)
+            key, matrix = output.read_text().strip().split('=', 1)
+            self.assertEqual(key, 'spring_runtime')
+            self.assertEqual(json.loads(matrix), LANES['spring_runtime'])
+
     def test_main_warmers_queue_by_exact_shared_restore_key(self):
         guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
         key_output = '${{ needs.changes.outputs.m2_shared_key }}'
@@ -132,7 +154,10 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertEqual(order, sorted(order))
                 elif lane == 'runtime':
                     boot_35 = "startsWith(matrix.boot, '3.5.')"
-                    writer_guard += ' && !' + boot_35
+                    writer_guard = (
+                        "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                        + exact_miss + " && steps.m2.outputs.cache-hit != 'true' && !" + boot_35
+                    )
                     exact = restores[0]
                     clear = next(s for s in steps if s.startswith('name: Clear a nonexact shared restore'))
                     purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
@@ -141,8 +166,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertEqual(setting(exact, 'key'), shared_cache_key())
                     self.assertEqual(setting(exact, 'path'), setting(shared, 'path'))
                     self.assertNotIn('restore-keys:', exact)
-                    self.assertEqual(setting(exact, 'if'), boot_35)
-                    self.assertEqual(setting(clear, 'if'), boot_35 + ' && ' + exact_miss)
+                    self.assertNotIn('if:', exact)
+                    self.assertEqual(setting(clear, 'if'), exact_miss)
                     self.assertEqual(setting(primary, 'if'), exact_miss)
                     self.assertEqual(setting(primary, 'key'), prefix + "${{ hashFiles('**/pom.xml') }}")
                     order = [steps.index(s) for s in (exact, clear, primary, shared, move, purge, stage, verify,

@@ -16,10 +16,19 @@ class QuarkusCacheWorkflowTest(unittest.TestCase):
         restore, = [step for step in steps if step.startswith("uses: actions/cache/restore")]
         self.assertEqual(
             setting(restore, "key"),
-            "m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}",
+            "m2-quarkus-ext-v4-mysql-v2-${{ hashFiles('**/pom.xml', "
+            "'!/integrations/ratchet-spring-boot/consumer-tests/**', '.mvn/**', 'mvnw', "
+            "'infra/ci/affected_lanes.py', 'infra/ci/verify_quarkus4_jvm.py', "
+            "'infra/ci/warm_quarkus4_mysql.py') }}",
         )
         fallbacks = restore.split("restore-keys: |\n", 1)[1].strip().splitlines()
-        self.assertEqual(fallbacks[0], "m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}")
+        self.assertEqual(
+            [entry.strip() for entry in fallbacks[:2]],
+            [
+                "m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}",
+                "m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}",
+            ],
+        )
         verify = next(step for step in steps if "run: python3 infra/ci/verify_quarkus4_jvm.py" in step)
         warm = next(step for step in steps if "run: python3 infra/ci/warm_quarkus4_mysql.py" in step)
         purge = next(step for step in steps if "name: Keep Ratchet artifacts out" in step)

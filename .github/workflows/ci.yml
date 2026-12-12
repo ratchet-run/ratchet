@@ -178,7 +178,7 @@ jobs:
       has_spring_native: ${{ steps.select.outputs.has_spring_native }}
       spring_micrometer: ${{ steps.select.outputs.spring_micrometer }}
       has_spring_micrometer: ${{ steps.select.outputs.has_spring_micrometer }}
-      spring_runtime: ${{ steps.select.outputs.spring_runtime }}
+      spring_runtime: ${{ steps.runtime-ci.outputs.spring_runtime || steps.select.outputs.spring_runtime }}
       has_spring_runtime: ${{ steps.select.outputs.has_spring_runtime }}
       micronaut_consumer: ${{ steps.select.outputs.micronaut_consumer }}
       has_micronaut_consumer: ${{ steps.select.outputs.has_micronaut_consumer }}
@@ -214,6 +214,17 @@ jobs:
             python3 infra/ci/affected_lanes.py --changed-files "$RUNNER_TEMP/changed-files.txt"
           else
             python3 infra/ci/affected_lanes.py --full
+          fi
+      - name: Verify all Spring runtime pairs for CI workflow changes
+        if: github.event_name == 'pull_request'
+        id: runtime-ci
+        shell: bash
+        run: |
+          set -o pipefail
+          changed="$RUNNER_TEMP/changed-files.txt"
+          if [ -f "$changed" ] && grep -Fxq '.github/workflows/ci.yml' "$changed"; then
+            env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY python3 infra/ci/affected_lanes.py --full |
+              awk -F= '$1 == "spring_runtime"' >> "$GITHUB_OUTPUT"
           fi
 
   # Gate the integration matrix on compilation, aggregate Javadoc, formatting, and a focused
@@ -752,8 +763,10 @@ jobs:
         id: m2
         with:
           path: ~/.m2/repository
-          key: m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}
+          # The standalone Spring consumers are outside the Quarkus reactor.
+          key: m2-quarkus-ext-v4-mysql-v2-${{ hashFiles('**/pom.xml', '!/integrations/ratchet-spring-boot/consumer-tests/**', '.mvn/**', 'mvnw', 'infra/ci/affected_lanes.py', 'infra/ci/verify_quarkus4_jvm.py', 'infra/ci/warm_quarkus4_mysql.py') }}
           restore-keys: |
+            m2-quarkus-ext-v4-mysql-v1-${{ hashFiles('**/pom.xml', 'infra/ci/warm_quarkus4_mysql.py') }}
             m2-quarkus-ext-v4-${{ hashFiles('**/pom.xml') }}
             m2-quarkus-ext-v4-
             m2-quarkus-ext-
@@ -1093,15 +1106,14 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
       - uses: actions/cache/restore@v6
-        # Boot 3.5 has passed both runtimes with the shared archive as the only cache.
-        if: startsWith(matrix.boot, '3.5.')
+        # An exact shared archive can seed the same isolated repository as the lane cache.
         id: exact-shared-m2
         with:
           path: ~/.m2/repository
           key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
       - name: Clear a nonexact shared restore before trying fallback keys
         # The cache action can extract a prefix match even without restore-keys.
-        if: startsWith(matrix.boot, '3.5.') && steps.exact-shared-m2.outputs.cache-hit != 'true'
+        if: steps.exact-shared-m2.outputs.cache-hit != 'true'
         run: rm -rf "$HOME/.m2/repository"
       # Cache third-party dependencies only. A fresh repository per cell downloads the whole
       # tree from Maven Central on every run, and Central now answers that load with HTTP 429.
@@ -1161,10 +1173,10 @@ jobs:
           exit "$guard_status"
       - name: Keep Ratchet artifacts out of the saved cache
         # Save only successful main-push dependencies, never locally installed snapshots.
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.exact-shared-m2.outputs.cache-hit != 'true' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
         run: rm -rf "$RUNNER_TEMP/ratchet-runtime-repository/run/ratchet"
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.exact-shared-m2.outputs.cache-hit != 'true' && steps.m2.outputs.cache-hit != 'true' && !startsWith(matrix.boot, '3.5.')
         with:
           path: ${{ runner.temp }}/ratchet-runtime-repository
           key: ${{ steps.m2.outputs.cache-primary-key }}
