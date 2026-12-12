@@ -75,6 +75,8 @@ final class AttemptFailure {
 
     void saveDeferredHistory(@Nullable String errorClass, String error, @Nullable Instant endedAt);
 
+    void finishDiscardedHistory();
+
     @Nullable FailedExecution failedHistory(String errorClass, String error);
 
     void acknowledgeFailedHistory(FailedExecution history);
@@ -139,10 +141,13 @@ final class AttemptFailure {
       canceled();
       return;
     }
-    // Watchdog ownership is claimed before the interrupt marker is published. A superseded
-    // worker must defer every failure, including checkpoint exceptions, throughout that window
-    // and after the marker is removed. The owner flushes checkpoints before changing the outcome.
+    // Watchdog ownership is claimed before the interrupt marker is published. Tracked history
+    // can finish only after the worker confirms a newer durable claim.
     if (source == FailureSource.SUPERSEDED) {
+      if (effects.hasTrackedHistory()) {
+        effects.finishDiscardedHistory();
+        return;
+      }
       log.infof("Job %s attempt superseded — deferring failure to its owner", job.getId());
       saveDeferredExecutionFailure(
           isWatchdogOwnedInterrupt(ex)

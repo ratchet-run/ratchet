@@ -8930,6 +8930,55 @@ class JobTaskTest {
   }
 
   @ParameterizedTest
+  @CsvSource(
+      value = {"7, false", "8, false", "8, true", "absent, false"},
+      nullValues = "absent")
+  void trackedDiscardRequiresDurableClaimLossAndNoLocalRevocation(
+      Long liveClaim, boolean watchdogOwnsOutcome) throws Exception {
+    var scenario = continuationScenario(() -> {}, 2);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    if (!watchdogOwnsOutcome) {
+      lenient()
+          .when(jobStore.currentClaim(JOB_UUID))
+          .thenReturn(
+              Optional.ofNullable(liveClaim)
+                  .map(sequence -> new ClaimState(JobStatus.RUNNING, sequence, 0)));
+    }
+    failBody(
+        () -> {
+          if (watchdogOwnsOutcome) {
+            Assertions.assertTrue(scenario.attempt().claimTimeoutForWatchdog());
+          } else {
+            scenario.attempt().markSuperseded();
+          }
+          return new AttemptSupersededException("checkpoint fenced");
+        });
+
+    jobTask.call();
+
+    if (liveClaim != null && liveClaim > 7 && !watchdogOwnsOutcome) {
+      var executionId = ArgumentCaptor.forClass(UUID.class);
+      var discarded = ArgumentCaptor.forClass(FailedExecution.class);
+      verify(audit)
+          .beginClaimExecution(
+              executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+      verify(audit).finishFailedExecution(discarded.capture(), eq(7L));
+      Assertions.assertEquals(executionId.getValue(), discarded.getValue().id());
+      Assertions.assertEquals(JOB_UUID, discarded.getValue().jobId());
+      Assertions.assertEquals(
+          JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, discarded.getValue().errorMessage());
+    } else {
+      verify(audit, never()).finishFailedExecution(any(), anyLong());
+    }
+    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void transientCanceledAuditWriteRetriesTheSameClaimUntilAdmissionCloses(boolean stop)
       throws Exception {

@@ -691,22 +691,23 @@ public class JobTask implements Callable<Void> {
   }
 
   private void finishClaimTimeout(FailedExecution failure, long claimSeq) {
+    finishClaimFailure(
+        failure, "timed-out", () -> claimAuditStore.finishFailedExecution(failure, claimSeq));
+  }
+
+  private void finishClaimFailure(FailedExecution failure, String reason, BooleanSupplier finish) {
     try {
-      if (claimAuditStore.finishFailedExecution(failure, claimSeq)) {
+      if (finish.getAsBoolean()) {
         acknowledgeFailedExecution(failure);
       }
     } catch (RuntimeException storeFailure) {
       if (writes != null && AttemptCompletions.isTransientStoreFailure(storeFailure)) {
-        log.warnf(storeFailure, "Job %s timed-out execution will be retried", failure.jobId());
+        log.warnf(storeFailure, "Job %s %s execution will be retried", failure.jobId(), reason);
         writes.deferGuardedOutcome(
-            "timed-out execution history for job " + failure.jobId(),
-            () ->
-                retryClaimHistory(
-                    attempt,
-                    failure.jobId(),
-                    () -> claimAuditStore.finishFailedExecution(failure, claimSeq)));
+            reason + " execution history for job " + failure.jobId(),
+            () -> retryClaimHistory(attempt, failure.jobId(), finish));
       } else {
-        log.warnf(storeFailure, "Job %s timed-out execution left to recovery", failure.jobId());
+        log.warnf(storeFailure, "Job %s %s execution left to recovery", failure.jobId(), reason);
       }
     }
   }
@@ -1444,6 +1445,11 @@ public class JobTask implements Callable<Void> {
     }
 
     @Override
+    public void finishDiscardedHistory() {
+      finishDiscardedClaimExecution();
+    }
+
+    @Override
     public boolean hasTrackedHistory() {
       return hasTrackedExecution();
     }
@@ -1474,7 +1480,8 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  private @Nullable FailedExecution snapshotFailedExecution(String errorClass, String error) {
+  private @Nullable FailedExecution snapshotFailedExecution(
+      @Nullable String errorClass, String error) {
     executionFinishLock.lock();
     try {
       if (currentExecution == null
@@ -1556,7 +1563,31 @@ public class JobTask implements Callable<Void> {
   }
 
   void discardExecution() {
-    saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+    if (hasTrackedExecution()) {
+      finishDiscardedClaimExecution();
+    } else {
+      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+    }
+  }
+
+  private void finishDiscardedClaimExecution() {
+    if (attempt == null || attempt.isRevoked()) return;
+    var discarded =
+        snapshotFailedExecution(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+    if (discarded == null) return;
+    long claimSeq = expectedClaimSeq();
+    finishClaimFailure(
+        discarded,
+        "discarded",
+        () -> {
+          // An absent live row can mean the original claim already accepted a terminal result.
+          // Require a newer durable sequence before recording a discard.
+          var liveClaim = jobStore.currentClaim(discarded.jobId()).orElse(null);
+          return !attempt.isRevoked()
+              && liveClaim != null
+              && liveClaim.claimSeq() > claimSeq
+              && claimAuditStore.finishFailedExecution(discarded, claimSeq);
+        });
   }
 
   void endContinuationSpan(Instant start) {
@@ -1862,7 +1893,7 @@ public class JobTask implements Callable<Void> {
   void handleSupersededSuccess() {
     markAttemptSuperseded();
     log.infof("Job %s already in terminal state, skipping success handling", job.getId());
-    saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+    discardExecution();
   }
 
   void publishTransactionalSuccess(Instant start, AttemptSuccess.TransactionResult outcome) {
