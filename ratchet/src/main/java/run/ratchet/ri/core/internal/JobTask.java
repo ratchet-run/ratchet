@@ -171,7 +171,8 @@ public class JobTask implements Callable<Void> {
   private final ReentrantLock executionFinishLock = new ReentrantLock();
   private volatile JobExecutionEntity currentExecution;
   private @Nullable ClaimExecutionAuditStore claimAuditStore;
-  private boolean auditStartUnacknowledged;
+  // Delayed failure settlement can read this before reading currentExecution.
+  private volatile boolean auditStartUnacknowledged;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
