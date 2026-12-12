@@ -748,7 +748,7 @@ public class JobTask implements Callable<Void> {
     snapshot.setStatus(JobStatus.RUNNING);
     snapshot.setClaimSeq(expectedClaimSeq());
     if (claim == null) {
-      snapshot.setPickedBy(nodeIdProvider.getNodeId());
+      snapshot.setPickedBy(KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId()));
       return snapshot;
     }
     snapshot.setJobType(claim.jobType());

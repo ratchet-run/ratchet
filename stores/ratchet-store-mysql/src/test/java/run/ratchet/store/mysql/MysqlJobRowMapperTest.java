@@ -66,8 +66,8 @@ class MysqlJobRowMapperTest {
     row[MysqlJobRowMapper.IDX_Q_STATUS + 3] = storedOwner;
     var job = new MysqlJobRowMapper().hydrateJobEntity(row);
     assertEquals(storedOwner, job.getPickedBy());
-    job.setPickedBy(storedOwner);
-    assertEquals("legacy-owner", job.getPickedBy());
+    job.setPickedBy(" replacement ");
+    assertEquals(" replacement ", job.getPickedBy());
   }
 
   @Test

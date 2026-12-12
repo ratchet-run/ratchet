@@ -15,13 +15,23 @@
  */
 package run.ratchet.store.sqlserver;
 
+import java.sql.SQLException;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractJobBulkStoreContract;
 
 class SqlserverJobBulkStoreContractTest extends AbstractJobBulkStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void orphanRecoveryDoesNotAliasPaddedOwners() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyPaddedOwnersInOrphanRecovery(connection, SqlDialectCodec::binaryUuid);
+    }
+  }
 
   @Override
   public JobStore store() {

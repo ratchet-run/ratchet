@@ -45,7 +45,7 @@ public final class StringKeyNormalizer {
     return normalized;
   }
 
-  /** Validates a required key read from storage and returns its exact spelling. */
+  /** Validates a required store key and returns its exact spelling. */
   public static String requiredStoredKey(@Nullable String key, String name) {
     if (key == null || key.isBlank()) {
       throw new IllegalArgumentException(name + " must not be null or blank");

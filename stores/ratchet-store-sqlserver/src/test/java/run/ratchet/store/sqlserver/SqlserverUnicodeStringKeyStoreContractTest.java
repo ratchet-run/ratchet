@@ -27,6 +27,18 @@ class SqlserverUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKe
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Test
+  void paddedHeartbeatCannotRefreshAnotherNode() {
+    verifyPaddedHeartbeatCollision();
+  }
+
+  @Test
+  void cleanupChecksWhetherTheExactPermitOwnerIsAlive() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyPaddedPermitOwners(connection);
+    }
+  }
+
+  @Test
   void historicalNodeCleanupUsesTheStoredIdentity() throws SQLException {
     try (var connection = fixture.openConnection()) {
       verifyHistoricalNodeCleanup(connection);

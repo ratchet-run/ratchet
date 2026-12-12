@@ -126,13 +126,30 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
           """
           INSERT INTO scheduler_node (node_id, heartbeat_ts, started_at)
           VALUES (?, ?, ?)
-          ON DUPLICATE KEY UPDATE heartbeat_ts = VALUES(heartbeat_ts)
+          ON DUPLICATE KEY UPDATE heartbeat_ts =
+            IF(OCTET_LENGTH(node_id) = OCTET_LENGTH(VALUES(node_id)), VALUES(heartbeat_ts), heartbeat_ts)
           """;
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, nodeId)
-          .setParameter(2, tsTs)
-          .setParameter(3, tsTs)
-          .executeUpdate();
+      int affected =
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, nodeId)
+              .setParameter(2, tsTs)
+              .setParameter(3, tsTs)
+              .executeUpdate();
+      // Only a duplicate-key update that changed the heartbeat reports two affected rows.
+      if (affected == 2) {
+        return;
+      }
+      // Inserts and unchanged rows can report the same count, and connectors can normalize it.
+      // Confirm the exact key while the upsert still holds the primary key lock.
+      String exactNode =
+          "SELECT node_id FROM scheduler_node WHERE "
+              + SqlDialectCodec.MYSQL.exactTextKey("node_id")
+              + " LOCK IN SHARE MODE";
+      var query = NativeQueries.create(ctx.em(), exactNode);
+      SqlDialectCodec.MYSQL.bindExactTextKey(query, 1, nodeId);
+      if (query.getResultList().isEmpty()) {
+        throw new IllegalArgumentException("node id collides with a stored node id");
+      }
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("upsert heartbeat", e);
     }

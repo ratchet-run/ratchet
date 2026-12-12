@@ -131,15 +131,20 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
           USING (VALUES (?, ?, ?))
             AS src(node_id, heartbeat_ts, started_at)
             ON tgt.node_id = src.node_id
-          WHEN MATCHED THEN UPDATE SET heartbeat_ts = src.heartbeat_ts
+          WHEN MATCHED AND DATALENGTH(tgt.node_id) = DATALENGTH(CAST(src.node_id AS NVARCHAR(MAX)))
+            THEN UPDATE SET heartbeat_ts = src.heartbeat_ts
           WHEN NOT MATCHED THEN INSERT (node_id, heartbeat_ts, started_at)
             VALUES (src.node_id, src.heartbeat_ts, src.started_at);
           """;
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, nodeId)
-          .setParameter(2, Timestamp.from(ts))
-          .setParameter(3, Timestamp.from(ts))
-          .executeUpdate();
+      int updated =
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, nodeId)
+              .setParameter(2, Timestamp.from(ts))
+              .setParameter(3, Timestamp.from(ts))
+              .executeUpdate();
+      if (updated == 0) {
+        throw new IllegalArgumentException("node id collides with a stored node id");
+      }
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("upsert heartbeat", e);
     }

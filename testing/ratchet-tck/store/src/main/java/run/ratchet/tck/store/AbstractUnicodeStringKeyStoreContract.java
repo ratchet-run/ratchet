@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.ByteBuffer;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -282,6 +283,54 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertEquals(1, store().deleteInactiveNodesByIds(List.of(current), cutoff));
   }
 
+  protected void verifyPaddedPermitOwners(Connection connection) throws SQLException {
+    String current = "permit-owner";
+    String historical = current + " ";
+    Instant now = Instant.now();
+    Instant cutoff = now.minusSeconds(30);
+    Instant old = now.minusSeconds(120);
+    store().upsertHeartbeat(current, now);
+    UUID liveJob = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(liveJob, current));
+    var permits = resourcePermitStore();
+    permits.configureResource("permit-cleanup", 10, 1000, "");
+    try (var permit =
+        connection.prepareStatement(
+            """
+            INSERT INTO scheduler_resource_permit (id, resource_name, job_id, node_id, acquired_at)
+            VALUES (?, 'permit-cleanup', ?, ?, ?)
+            """)) {
+      insertOwnerPermit(permit, liveJob, historical, old);
+      insertOwnerPermit(permit, liveJob, historical, now);
+      insertOwnerPermit(permit, liveJob, current, old);
+      assertEquals(1, permits.cleanupPermitsOfMissingNodes(cutoff));
+      assertEquals(0, permits.cleanupPermitsOfMissingNodes(cutoff));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(current)));
+      assertEquals(1, permits.cleanupOrphanedPermits(List.of(historical)));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(historical)));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(current)));
+    }
+  }
+
+  private static void insertOwnerPermit(
+      PreparedStatement permit, UUID job, String owner, Instant acquiredAt) throws SQLException {
+    permit.setBytes(1, uuidBytes(UUID.randomUUID()));
+    permit.setBytes(2, uuidBytes(job));
+    permit.setString(3, owner);
+    permit.setTimestamp(4, Timestamp.from(acquiredAt));
+    assertEquals(1, permit.executeUpdate());
+  }
+
+  protected void verifyPaddedHeartbeatCollision() {
+    Instant now = Instant.parse("2026-05-12T12:00:00Z");
+    store().upsertHeartbeat("current-node ", now);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> store().upsertHeartbeat("current-node", now.plusSeconds(1)));
+    assertTrue(store().findNodeById("current-node").isEmpty());
+    assertEquals(now, store().findNodeById("current-node ").orElseThrow().getLastHeartbeat());
+  }
+
   private static byte[] uuidBytes(UUID id) {
     return ByteBuffer.allocate(16)
         .putLong(id.getMostSignificantBits())
@@ -334,13 +383,17 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void nodeHeartbeatAndLookupUseTheTrimmedKey() {
+  void nodeHeartbeatLookupAndCleanupUseTheExactKey() {
     Instant now = Instant.parse("2026-05-12T12:00:00Z");
     store().upsertHeartbeat(" k ", now);
-    store().upsertHeartbeat("k", now.plusSeconds(1));
-    assertEquals("k", store().findNodeById("k ").orElseThrow().getId());
-    assertEquals(now.plusSeconds(1), store().findNodeById("k").orElseThrow().getLastHeartbeat());
+    store().upsertHeartbeat(" k ", now.plusSeconds(1));
+    assertEquals(" k ", store().findNodeById(" k ").orElseThrow().getId());
+    assertEquals(now.plusSeconds(1), store().findNodeById(" k ").orElseThrow().getLastHeartbeat());
     assertEquals(1, store().findAllNodes(10).size());
+    assertTrue(store().findNodeById(" k").isEmpty());
+    assertTrue(store().findNodeById("k").isEmpty());
+    assertEquals(0, store().deleteInactiveNodesByIds(List.of(" k", "k")));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(" k ")));
     assertThrows(IllegalArgumentException.class, () -> store().upsertHeartbeat(" ", now));
     assertThrows(IllegalArgumentException.class, () -> store().findNodeById(" "));
   }
@@ -407,7 +460,7 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void claimFiltersUseTheTrimmedExecutionTargetAndNodeId() {
+  void optimizedClaimPreservesTheExactNodeId() {
     var job = newPendingJob();
     assertThrows(IllegalArgumentException.class, () -> job.setExecutionTarget(" "));
     job.setExecutionTarget(" target ");
@@ -426,7 +479,7 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
                 ExecutionTargetFilter.matching(List.of("target "), false));
     assertEquals(List.of(saved.getId()), claimed.stream().map(claim -> claim.id()).toList());
     assertEquals("target", claimed.get(0).executionTarget());
-    assertEquals("node", store().findById(saved.getId()).orElseThrow().getPickedBy());
+    assertEquals(" node ", store().findById(saved.getId()).orElseThrow().getPickedBy());
   }
 
   @Test

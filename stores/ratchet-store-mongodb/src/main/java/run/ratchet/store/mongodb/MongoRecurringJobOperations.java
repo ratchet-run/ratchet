@@ -74,6 +74,7 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
@@ -439,7 +440,10 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                 set(CLAIM_TOKEN, null),
                 set(CLAIM_EXPIRES_AT, UNCLAIMED)));
     if (!preserveTarget) {
-      updates.add(set(EXECUTION_TARGET, d.executionTarget()));
+      updates.add(
+          set(
+              EXECUTION_TARGET,
+              KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(d.executionTarget())));
     }
     UpdateResult result =
         ctx.recurringJobs()

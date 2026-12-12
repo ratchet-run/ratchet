@@ -32,6 +32,7 @@ import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.spi.ProtectedSurface;
@@ -298,7 +299,9 @@ public final class DocumentMapper {
             definition.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id));
     doc.append("business_key", definition.businessKey());
     doc.append("resource_name", definition.resourceName());
-    doc.append("execution_target", definition.executionTarget());
+    doc.append(
+        "execution_target",
+        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
     doc.append(
         "created_at",
         toDate(definition.createdAt() != null ? definition.createdAt() : Instant.now()));
