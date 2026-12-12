@@ -94,10 +94,7 @@ public final class SqlExecutionHistory {
       // Some SQL collations ignore trailing spaces even on binary-collated columns.
       if (owner.isEmpty() || !nodeId.equals(owner.get(0))) return false;
       var existing =
-          NativeQueries.create(
-                  ctx.em(),
-                  codec.lockSqlWhere(
-                      "scheduler_job_execution", "job_id = ? AND claim_seq = ?", "id, node_id"))
+          NativeQueries.create(ctx.em(), codec.lockClaimExecutionSql())
               .setParameter(1, codec.uuid(jobId))
               .setParameter(2, claimSeq)
               .getResultList();
