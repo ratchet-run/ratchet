@@ -25,20 +25,14 @@ import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.migration.SqlStoredKeyCheck;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
-import run.ratchet.store.sql.SqlDialectProvider;
-import run.ratchet.store.sql.SqlExtensionOperations;
-import run.ratchet.store.sql.SqlJobCountOperations;
-import run.ratchet.store.sql.SqlJobCrudOperations;
-import run.ratchet.store.sql.SqlJobLifecycleOperations;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.sql.SqlOperations;
-import run.ratchet.store.sql.SqlPartitionOperations;
+import run.ratchet.store.sql.SqlOperationAssembly;
+import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates SQL Server store operations and runs its database-specific startup checks. */
-public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
+public final class SqlserverSqlDialectProvider implements SqlStoreBootstrap {
   static final String STARTUP_PROBE_SQL =
       """
       SELECT CASE transaction_isolation_level
@@ -52,11 +46,6 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
 
   private static final Logger log =
       Logger.getLogger("run.ratchet.store.sqlserver.SqlserverJobStoreImpl");
-
-  @Override
-  public SqlDialectCodec codec() {
-    return SqlDialectCodec.SQLSERVER;
-  }
 
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
@@ -95,23 +84,17 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
         mode);
   }
 
-  @Override
-  public void validateStoredKeys(EntityManager em) {
-    SqlStoredKeyCheck.validateOnce(em, SqlStoredKeyCheck.Dialect.SQLSERVER);
-  }
-
   static SqlJobReadOperations reads(SqlserverStoreContext ctx, SqlserverTagOperations tags) {
     return new SqlJobReadOperations(
         ctx,
         SqlDialectCodec.SQLSERVER,
         SqlserverJobRowMapper.hydrationSelect(),
         SqlserverJobRowMapper::hydrate,
-        tags::hydrateTagsSingle,
-        tags::hydrateTagsBatch);
+        tags);
   }
 
   @Override
-  public SqlOperations operations(
+  public SqlOperationAssembly bind(
       EntityManager em,
       RatchetOptions options,
       MetricsCollector metricsCollector,
@@ -123,43 +106,30 @@ public final class SqlserverSqlDialectProvider implements SqlDialectProvider {
     var tags = new SqlserverTagOperations(ctx);
     SqlJobReadOperations reads = reads(ctx, tags);
     SqlserverJobDeleteOperations deletes = new SqlserverJobDeleteOperations(ctx, reservations);
-    var jobs =
-        new SqlJobCrudOperations(
-            reads,
-            new SqlJobCountOperations(new SqlserverCountScalars(ctx)),
-            deletes,
-            new SqlserverJobWriteOperations(ctx, reservations, tags),
-            tags);
-    var query = new SqlserverJobQueryOperations(ctx, tags);
-    var batches = new SqlserverBatchOperations(ctx);
-    var partitions = new SqlPartitionOperations(ctx, SqlDialectCodec.SQLSERVER, jobs, batches);
-    var claims = new SqlserverJobClaimOperations(ctx, reads);
-    var lifecycle =
-        new SqlJobLifecycleOperations(
-            new SqlserverJobStatusTransitions(ctx),
-            new SqlserverJobTerminalOperations(ctx, reservations, batches),
-            SqlserverCancelJobsByTag.create(ctx, reservations),
-            query);
-    var nodeLocks = SqlserverNodeLockOperations.create(ctx);
-    var archives = new SqlserverArchiveOperations(ctx, reads, deletes);
-    var auxiliary = new SqlserverAuxiliaryOperations(ctx);
-    var signals = SqlserverSignalOperations.create(ctx);
-    var recurringJobs =
-        new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren);
-    var extensions = new SqlExtensionOperations(new SqlserverExtensionOperations(ctx));
-    return new SqlOperations(
-        jobs,
-        query,
-        claims,
-        lifecycle,
-        partitions,
-        batches,
-        nodeLocks,
-        archives,
-        auxiliary,
+    return new SqlOperationAssembly(
+        ctx,
+        SqlDialectCodec.SQLSERVER,
+        reads,
+        new SqlserverCountScalars(ctx),
+        deletes,
+        new SqlserverJobWriteOperations(ctx, reservations, tags),
         tags,
-        signals,
-        recurringJobs,
-        extensions);
+        ignored -> {
+          var query = new SqlserverJobQueryOperations(ctx, tags);
+          var batches = new SqlserverBatchOperations(ctx);
+          return new SqlOperationAssembly.Strategies(
+              query,
+              batches,
+              new SqlserverJobClaimOperations(ctx, reads),
+              new SqlserverJobStatusTransitions(ctx),
+              new SqlserverJobTerminalOperations(ctx, reservations, batches),
+              SqlserverCancelJobsByTag.create(ctx, reservations),
+              SqlserverNodeLockOperations.create(ctx),
+              new SqlserverArchiveOperations(ctx, reads, deletes),
+              new SqlserverAuxiliaryOperations(ctx),
+              SqlserverSignalOperations.create(ctx),
+              new SqlserverRecurringJobOperations(ctx, reservations, tags, insertChildren),
+              new SqlserverExtensionOperations(ctx));
+        });
   }
 }

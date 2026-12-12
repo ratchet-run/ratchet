@@ -96,7 +96,7 @@ class RatchetSqlProcessor {
         new ExcludedTypeBuildItem("run.ratchet.store.sql.api.SqlEntityManagerProvider"));
     providers.produce(
         new ServiceProviderBuildItem(
-            "run.ratchet.store.sql.SqlDialectProvider", store.providerClass()));
+            "run.ratchet.store.sql.SqlStoreBootstrap", store.providerClass()));
     beans.produce(
         AdditionalBeanBuildItem.builder()
             .addBeanClass(store.dialectClass())

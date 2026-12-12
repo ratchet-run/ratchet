@@ -25,7 +25,7 @@ module run.ratchet.store.postgresql {
   requires java.sql;
   requires org.jboss.logging;
 
-  provides run.ratchet.store.sql.SqlDialectProvider with
+  provides run.ratchet.store.sql.SqlStoreBootstrap with
       run.ratchet.store.postgresql.PostgresqlSqlDialectProvider;
 
   exports run.ratchet.store.postgresql;
