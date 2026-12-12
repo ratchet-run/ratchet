@@ -36,6 +36,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ERROR_MESSAGE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.NODE_ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_BY;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
@@ -43,8 +44,10 @@ import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.ClientSession;
+import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.UpdateOptions;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -157,6 +160,28 @@ final class MongoExecutionAuditOperations {
     }
     return executions
             .find(and(identity, eq(STATUS, CANCELED), type(CANCEL_ACCEPTED_AT, BsonType.DATE_TIME)))
+            .projection(new Document(ID, 1))
+            .first()
+        != null;
+  }
+
+  static boolean hasClaimAfter(MongoStoreContext ctx, UUID jobId, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    var newer = gt(CLAIM_SEQ, claimSeq);
+    try {
+      return hasCommittedMatch(ctx.jobs(), and(eq(ID, jobId), newer))
+          || hasCommittedMatch(ctx.archives(), and(eq(ORIGINAL_JOB_ID, jobId), newer))
+          || hasCommittedMatch(ctx.executions(), and(eq(JOB_ID, jobId), newer));
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("check for a newer claim", e);
+    }
+  }
+
+  private static boolean hasCommittedMatch(MongoCollection<Document> collection, Bson filter) {
+    return collection
+            .withReadPreference(ReadPreference.primary())
+            .withReadConcern(ReadConcern.MAJORITY)
+            .find(filter)
             .projection(new Document(ID, 1))
             .first()
         != null;

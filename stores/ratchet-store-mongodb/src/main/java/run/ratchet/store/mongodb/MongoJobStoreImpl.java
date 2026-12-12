@@ -880,6 +880,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return MongoExecutionAuditOperations.hasClaimAfter(ctx, jobId, claimSeq);
+  }
+
+  @Override
   public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
     return ctx.timedStoreOperation(
         "finish_failed_execution",

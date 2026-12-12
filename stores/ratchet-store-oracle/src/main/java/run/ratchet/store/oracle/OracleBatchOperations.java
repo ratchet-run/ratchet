@@ -147,8 +147,11 @@ final class OracleBatchOperations implements BatchStore {
       if (operation.equals("cancel")) {
         sql =
             """
-            UPDATE scheduler_job SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL, terminated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
-            WHERE terminal_status IS NULL AND job_id IN (%s)
+            UPDATE scheduler_job c
+            SET row_version = row_version + 1, terminal_status = 'CANCELED',
+                claim_seq = (SELECT q.claim_seq FROM scheduler_job_queue q WHERE q.job_id = c.job_id),
+                canceled_claim_seq = NULL, terminated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
+            WHERE c.terminal_status IS NULL AND c.job_id IN (%s)
             """
                 .formatted(placeholders);
       } else {

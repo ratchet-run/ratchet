@@ -354,6 +354,7 @@ final class PostgresqlJobTerminalOperations
           """
           UPDATE scheduler_job c
           SET row_version = row_version + 1, terminal_status = 'CANCELED',
+              claim_seq = q.claim_seq,
               canceled_claim_seq = CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END,
               terminated_at = statement_timestamp(),
               execution_start_time =

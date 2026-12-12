@@ -143,6 +143,7 @@ getQueueWaitTimePercentile(double) REQUIRED
 getRecurring(UUID) REQUIRED
 getRetryRateStats(Instant) REQUIRED
 getState(UUID,String) REQUIRED
+hasClaimAfter(UUID,long) REQUIRES_NEW
 incrementCompletedAtomic(UUID) REQUIRED
 incrementFailedAtomic(UUID) REQUIRED
 incrementRetryAttempt(UUID,Long,Integer) REQUIRED

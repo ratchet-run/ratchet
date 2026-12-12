@@ -28,6 +28,7 @@ import static com.mongodb.client.model.Sorts.ascending;
 import static com.mongodb.client.model.Sorts.descending;
 import static run.ratchet.store.mongodb.MongoFieldNames.ARCHIVED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.BUSINESS_KEY;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ENCRYPTED_STATE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ENCRYPTION_KEY_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
@@ -57,6 +58,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
@@ -131,15 +133,17 @@ final class MongoArchiveOperations implements ArchiveStore {
                     .getOrDefault(job.getId(), Map.of()),
                 extensionStates(session, List.of(job.getId()))
                     .getOrDefault(job.getId(), List.of()));
-            Document doc = DocumentMapper.toDocument(archive);
-            ctx.archives().insertOne(session, doc);
+            var terminal =
+                and(eq(ID, job.getId()), in(STATUS, MongoStoreContext.TERMINAL_STATUSES));
+            // The caller's job snapshot can predate a retry. Only the exact terminal document
+            // removed by this transaction supplies durable claim evidence.
+            Document stored =
+                ctx.jobs().find(session, terminal).projection(new Document(CLAIM_SEQ, 1)).first();
+            Number claimSeq = stored == null ? null : stored.get(CLAIM_SEQ, Number.class);
+            ctx.archives().insertOne(session, archiveDocument(archive, claimSeq));
             // Only delete a job that is still terminal: a concurrent reset to PENDING must not be
             // archived away. If nothing was deleted, the snapshot is stale, so roll back.
-            DeleteResult deleted =
-                ctx.jobs()
-                    .deleteOne(
-                        session,
-                        and(eq(ID, job.getId()), in(STATUS, MongoStoreContext.TERMINAL_STATUSES)));
+            DeleteResult deleted = ctx.jobs().deleteOne(session, terminal);
             if (deleted.getDeletedCount() == 0) {
               throw new RatchetTransientStoreException(
                   "Archive raced a status change on job " + job.getId() + "; rolling back");
@@ -220,10 +224,17 @@ final class MongoArchiveOperations implements ArchiveStore {
           archive,
           propertiesByJobId.getOrDefault(job.getId(), Map.of()),
           statesByJobId.getOrDefault(job.getId(), List.of()));
-      docs.add(DocumentMapper.toDocument(archive));
+      docs.add(archiveDocument(archive, job.getClaimSeq()));
     }
     ctx.archives().insertMany(session, docs);
     return docs.size();
+  }
+
+  private static Document archiveDocument(ArchivedJobEntity archive, @Nullable Number claimSeq) {
+    Document doc = DocumentMapper.toDocument(archive);
+    // The metadata stays internal to Mongo archives and survives deletion of the job document.
+    if (claimSeq != null && claimSeq.longValue() > 0) doc.append(CLAIM_SEQ, claimSeq.longValue());
+    return doc;
   }
 
   @Override

@@ -131,6 +131,33 @@ public final class SqlExecutionHistory {
     }
   }
 
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    try {
+      return !NativeQueries.create(
+              ctx.em(),
+              """
+              SELECT 1 FROM scheduler_job j
+              LEFT JOIN scheduler_job_queue q ON q.job_id = j.job_id
+              WHERE j.job_id = ?
+                AND (q.claim_seq > ? OR j.claim_seq > ? OR j.canceled_claim_seq > ?
+                  OR EXISTS (
+                    SELECT 1 FROM scheduler_job_execution e
+                    WHERE e.job_id = j.job_id AND e.claim_seq > ?
+                  ))
+              """)
+          .setParameter(1, codec.uuid(jobId))
+          .setParameter(2, claimSeq)
+          .setParameter(3, claimSeq)
+          .setParameter(4, claimSeq)
+          .setParameter(5, claimSeq)
+          .getResultList()
+          .isEmpty();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("check for a newer claim", e);
+    }
+  }
+
   public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
     if (claimSeq <= 0) return false;
     try {

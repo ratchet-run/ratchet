@@ -866,6 +866,12 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return operations.auxiliary().executionHistory().hasClaimAfter(jobId, claimSeq);
+  }
+
+  @Override
   public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
     return operations.auxiliary().executionHistory().finishFailedExecution(execution, claimSeq);
   }

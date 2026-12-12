@@ -80,6 +80,18 @@ public interface ClaimExecutionAuditStore {
   boolean finishCanceledExecution(UUID executionId, UUID jobId, long claimSeq, Instant endedAt);
 
   /**
+   * Checks durable evidence that this job advanced beyond the given claim. The evidence may be a
+   * live, terminal, or archived job record, or the recorded identity of a newer execution. Missing
+   * records and evidence for the same claim return false.
+   *
+   * <p>Reads committed metadata without loading or decrypting the job payload. Transaction
+   * attribute: {@code REQUIRES_NEW}. Store failures propagate.
+   */
+  default boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return false;
+  }
+
+  /**
    * Records failure on the exact existing RUNNING execution of a completed claim. The watchdog can
    * know this identity before the worker receives the audit start reply. A missing, mismatched,
    * canceled, or already finished row is left alone. No row is inserted. Transaction attribute:

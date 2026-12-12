@@ -29,12 +29,118 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
 
 /** Contract for exact execution auditing in the bundled SQL stores. */
 public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJobAuditStoreContract {
+  @Test
+  void succeededClaimsProvideDurableSupersessionProof() {
+    assertTerminalClaimProof(JobStatus.SUCCEEDED);
+  }
+
+  @Test
+  void failedClaimsProvideDurableSupersessionProof() {
+    assertTerminalClaimProof(JobStatus.FAILED);
+  }
+
+  @Test
+  void canceledClaimsProvideDurableSupersessionProof() {
+    assertTerminalClaimProof(JobStatus.CANCELED);
+  }
+
+  private void assertTerminalClaimProof(JobStatus status) {
+    String owner = "terminal-owner";
+    Instant start = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS);
+    var old = claim(owner);
+    startExecution(old, start);
+    assertTrue(
+        store().releaseClaim(old.getId(), null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store().tryPickUpJob(old.getId(), owner));
+    var current = store().findById(old.getId()).orElseThrow();
+    switch (status) {
+      case SUCCEEDED ->
+          assertTrue(
+              store().markJobSucceededMinimal(old.getId(), start, start.plusSeconds(1), 1000L, 0L));
+      case FAILED ->
+          assertTrue(
+              store()
+                  .markJobFailedTerminal(
+                      old.getId(), "failed", current.getAttempts(), current.getClaimSeq()));
+      case CANCELED -> assertTrue(store().cancelJob(old.getId()));
+      default -> throw new AssertionError(status);
+    }
+
+    assertTrue(store().currentClaim(old.getId()).isEmpty());
+    assertTrue(claimExecutionAuditStore().hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claimExecutionAuditStore().hasClaimAfter(old.getId(), current.getClaimSeq()));
+    assertFalse(claimExecutionAuditStore().hasClaimAfter(UUID.randomUUID(), old.getClaimSeq()));
+    assertEquals(1, auditStore().countExecutionAttempts(old.getId()));
+    var terminal = store().findById(old.getId()).orElseThrow();
+    assertEquals(
+        1, archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "retention", "test"));
+    assertEquals(0, auditStore().countExecutionAttempts(old.getId()));
+    assertFalse(claimExecutionAuditStore().hasClaimAfter(old.getId(), old.getClaimSeq()));
+  }
+
+  private enum QueuedCancel {
+    DIRECT,
+    TAG,
+    BATCH
+  }
+
+  @Test
+  void directQueuedCancellationPreservesClaimProof() {
+    assertQueuedCancellationClaimProof(QueuedCancel.DIRECT);
+  }
+
+  @Test
+  void cancelByTagPreservesQueuedClaimProof() {
+    assertQueuedCancellationClaimProof(QueuedCancel.TAG);
+  }
+
+  @Test
+  void cancelBatchChildrenPreservesQueuedClaimProof() {
+    assertQueuedCancellationClaimProof(QueuedCancel.BATCH);
+  }
+
+  private void assertQueuedCancellationClaimProof(QueuedCancel cancellation) {
+    String owner = "released-owner";
+    Instant start = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS);
+    var pending = newPendingJob();
+    UUID parentId = null;
+    if (cancellation == QueuedCancel.TAG) {
+      pending.setTags(List.of("audit-proof-tag"));
+    } else if (cancellation == QueuedCancel.BATCH) {
+      parentId = persist(newBatchParentJob()).getId();
+      persistBatch(parentId, 1);
+      pending.setJobType(JobExecutionType.BATCH_CHILD);
+      pending.setDependsOn(parentId);
+    }
+    var jobId = persist(pending).getId();
+    assertTrue(store().tryPickUpJob(jobId, owner));
+    var old = store().findById(jobId).orElseThrow();
+    startExecution(old, start);
+    assertTrue(store().releaseClaim(jobId, null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store().tryPickUpJob(jobId, owner));
+    var current = store().findById(jobId).orElseThrow();
+    assertTrue(
+        store().releaseClaim(jobId, null, start, current.getAttempts(), current.getClaimSeq()));
+    switch (cancellation) {
+      case DIRECT -> assertTrue(store().cancelJob(jobId));
+      case TAG -> assertEquals(1, store().cancelJobsByTag("audit-proof-tag"));
+      case BATCH -> assertEquals(1, batchStore().cancelBatchChildren(parentId));
+    }
+
+    assertTrue(store().currentClaim(jobId).isEmpty());
+    assertFalse(store().wasCanceledUnderClaim(jobId, current.getClaimSeq()));
+    assertTrue(claimExecutionAuditStore().hasClaimAfter(jobId, old.getClaimSeq()));
+    assertFalse(claimExecutionAuditStore().hasClaimAfter(jobId, current.getClaimSeq()));
+    assertEquals(1, auditStore().countExecutionAttempts(jobId));
+  }
+
   @Test
   void timeoutRetryClosesAnExistingAudit() {
     assertTimeoutRetryAudit(true);

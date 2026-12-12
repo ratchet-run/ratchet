@@ -117,9 +117,11 @@ final class MysqlCancelJobsByTag {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       String coldSql =
           """
-          UPDATE scheduler_job
-          SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL, terminated_at = NOW(3)
-          WHERE job_id IN (%s) AND terminal_status IS NULL
+          UPDATE scheduler_job c
+          JOIN scheduler_job_queue q FORCE INDEX (PRIMARY) ON q.job_id = c.job_id
+          SET c.row_version = c.row_version + 1, c.terminal_status = 'CANCELED',
+              c.claim_seq = q.claim_seq, c.canceled_claim_seq = NULL, c.terminated_at = NOW(3)
+          WHERE c.job_id IN (%s) AND c.terminal_status IS NULL
           """
               .formatted(placeholders);
       int updated = bindIds(coldSql, chunk).executeUpdate();

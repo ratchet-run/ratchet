@@ -9048,10 +9048,16 @@ class JobTaskTest {
 
   @ParameterizedTest
   @CsvSource(
-      value = {"7, false", "8, false", "8, true", "absent, false"},
+      value = {
+        "7, false, false",
+        "8, false, false",
+        "8, true, true",
+        "absent, false, false",
+        "absent, true, false"
+      },
       nullValues = "absent")
   void trackedDiscardRequiresDurableClaimLossAndNoLocalRevocation(
-      Long liveClaim, boolean watchdogOwnsOutcome) throws Exception {
+      Long liveClaim, boolean durableProof, boolean watchdogOwnsOutcome) throws Exception {
     var scenario = continuationScenario(() -> {}, 2);
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
@@ -9066,6 +9072,9 @@ class JobTaskTest {
               Optional.ofNullable(liveClaim)
                   .map(sequence -> new ClaimState(JobStatus.RUNNING, sequence, 0)));
     }
+    if (durableProof && !watchdogOwnsOutcome) {
+      lenient().when(audit.hasClaimAfter(JOB_UUID, 7L)).thenReturn(true);
+    }
     failBody(
         () -> {
           if (watchdogOwnsOutcome) {
@@ -9078,7 +9087,7 @@ class JobTaskTest {
 
     jobTask.call();
 
-    if (liveClaim != null && liveClaim > 7 && !watchdogOwnsOutcome) {
+    if (!watchdogOwnsOutcome && (durableProof || (liveClaim != null && liveClaim > 7))) {
       var executionId = ArgumentCaptor.forClass(UUID.class);
       var discarded = ArgumentCaptor.forClass(FailedExecution.class);
       verify(audit)

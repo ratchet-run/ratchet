@@ -16,6 +16,7 @@
 package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 
 import java.time.Instant;
@@ -47,6 +49,7 @@ import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
@@ -73,6 +76,74 @@ class MongoClaimExecutionAuditContractTest {
   @AfterAll
   static void close() {
     FIXTURE.close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void newlyArchivedJobProvesANewerClaimThatNeverStartedAudit(boolean batch) {
+    var old = running(OWNER);
+    var start = startTime();
+    assertTrue(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), old.getId(), old.getClaimSeq(), OWNER, 1, start));
+    assertTrue(store.releaseClaim(old.getId(), null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store.tryPickUpJob(old.getId(), OTHER));
+    var current = store.findById(old.getId()).orElseThrow();
+    assertTrue(
+        store.markJobFailedTerminal(
+            current.getId(), "failed", current.getAttempts(), current.getClaimSeq()));
+    assertTrue(store.currentClaim(old.getId()).isEmpty());
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+
+    var terminal = store.findById(current.getId()).orElseThrow();
+    // Neither archive API can establish proof from a caller-provided sequence.
+    terminal.setClaimSeq(current.getClaimSeq() + 10);
+    var archives = store.capability(ArchiveStore.class).orElseThrow();
+    if (batch) {
+      assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(terminal), "retention", "test"));
+    } else {
+      archives.archiveJob(terminal, "retention", "test");
+    }
+
+    assertTrue(store.findById(old.getId()).isEmpty());
+    assertEquals(1, audit.countExecutionAttempts(old.getId()));
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(UUID.randomUUID(), old.getClaimSeq()));
+  }
+
+  @Test
+  void historicalArchiveNeedsIndependentEvidenceOfTheNewerClaim() {
+    var old = running(OWNER);
+    var start = startTime();
+    assertTrue(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), old.getId(), old.getClaimSeq(), OWNER, 1, start));
+    assertTrue(store.releaseClaim(old.getId(), null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store.tryPickUpJob(old.getId(), OTHER));
+    var current = store.findById(old.getId()).orElseThrow();
+    UUID newerExecution = UUID.randomUUID();
+    assertTrue(
+        claims.beginClaimExecution(
+            newerExecution,
+            current.getId(),
+            current.getClaimSeq(),
+            OTHER,
+            1,
+            start.plusSeconds(1)));
+    assertTrue(store.cancelJob(current.getId()));
+    var terminal = store.findById(old.getId()).orElseThrow();
+    store.capability(ArchiveStore.class).orElseThrow().archiveJob(terminal, "retention", "test");
+
+    FIXTURE
+        .database()
+        .getCollection("scheduler_job_archive")
+        .updateOne(eq(ORIGINAL_JOB_ID, old.getId()), unset(CLAIM_SEQ));
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+    FIXTURE.database().getCollection("scheduler_job_execution").deleteOne(eq(ID, newerExecution));
+    assertFalse(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
   }
 
   @Test

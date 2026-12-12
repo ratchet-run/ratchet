@@ -376,6 +376,7 @@ final class SqlserverJobTerminalOperations
           """
           UPDATE c
           SET row_version = row_version + 1, terminal_status = 'CANCELED',
+              claim_seq = q.claim_seq,
               canceled_claim_seq = CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END,
               %s
           WHERE c.job_id = ?

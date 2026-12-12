@@ -410,6 +410,7 @@ final class OracleJobTerminalOperations
         """
         UPDATE scheduler_job c
         SET c.row_version = c.row_version + 1, c.terminal_status = 'CANCELED',
+            c.claim_seq = (SELECT q.claim_seq FROM scheduler_job_queue q WHERE q.job_id = c.job_id),
             c.canceled_claim_seq = (
                 SELECT CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END
                 FROM scheduler_job_queue q WHERE q.job_id = c.job_id),

@@ -1668,9 +1668,12 @@ public class JobTask implements Callable<Void> {
           // An absent live row can mean the original claim already accepted a terminal result.
           // Require a newer durable sequence before recording a discard.
           var liveClaim = jobStore.currentClaim(discarded.jobId()).orElse(null);
-          return !attempt.isRevoked()
-              && liveClaim != null
-              && liveClaim.claimSeq() > claimSeq
+          boolean newer = liveClaim != null && liveClaim.claimSeq() > claimSeq;
+          if (!newer && !attempt.isRevoked()) {
+            newer = claimAuditStore.hasClaimAfter(discarded.jobId(), claimSeq);
+          }
+          return newer
+              && !attempt.isRevoked()
               && claimAuditStore.finishFailedExecution(discarded, claimSeq);
         });
   }
