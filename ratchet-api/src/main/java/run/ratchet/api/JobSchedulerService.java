@@ -445,7 +445,8 @@ public interface JobSchedulerService
    *
    * <p><b>Transaction attribute:</b> {@code REQUIRED}.
    *
-   * @param signalKey the named signal to broadcast, including a key retained from an older wait
+   * @param signalKey the named signal to broadcast. Surrounding whitespace is stripped. Use
+   *     delivery by job ID for an older wait with surrounding whitespace in its stored key.
    * @param payload optional payload delivered to every unblocked job; may be null
    * @return the number of jobs transitioned from WAITING to PENDING, or 0 if no jobs were waiting
    *     or signal support is not configured
@@ -462,7 +463,8 @@ public interface JobSchedulerService
    *
    * <p><b>Transaction attribute:</b> {@code REQUIRED}.
    *
-   * @param signalKey the named signal to broadcast, including a key retained from an older wait
+   * @param signalKey the named signal to broadcast. Surrounding whitespace is stripped. Use
+   *     delivery by job ID for an older wait with surrounding whitespace in its stored key.
    * @param decision decision payload; must not be null
    * @return the number of jobs transitioned from WAITING to PENDING, or 0 if no jobs were waiting
    *     or signal support is not configured

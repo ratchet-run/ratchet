@@ -1067,7 +1067,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
-    signalKey = StringKeyNormalizer.required(signalKey, "signal key");
     return operations
         .signals()
         .deliverSignalByKey(

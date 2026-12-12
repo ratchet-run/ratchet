@@ -88,9 +88,9 @@ class MysqlJobRowMapperTest {
     assertEquals("approval ", job.getSignalKey());
     assertEquals("platform ", job.getExecutionTarget());
 
-    job.setSignalKey("approval ");
+    job.setSignalKey("replacement ");
     job.setExecutionTarget("platform ");
-    assertEquals("approval", job.getSignalKey());
+    assertEquals("replacement ", job.getSignalKey());
     assertEquals("platform", job.getExecutionTarget());
   }
 
