@@ -33,9 +33,9 @@ import run.ratchet.api.Incubating;
  * <p>Compare scheduler keys in normal form exactly: case, accents and distinct Unicode spellings
  * remain significant. The scheduler folds application tags before store comparisons. SQL Server and
  * MySQL can ignore trailing ASCII spaces when comparing strings; keys in normal form have no
- * trailing ASCII space. Node IDs read from storage keep their exact spelling during lookups and
- * cleanup. Where the lock, signal and execution-target contracts require stripping surrounding
- * whitespace on direct SPI calls, that behavior also applies on lookup and cleanup.
+ * trailing ASCII space. Store lookups and cleanup use exact stored node IDs, lock names and lock
+ * owners. See the signal and execution-target contracts for how caller input is normalized and how
+ * persisted keys are compared.
  *
  * <p>Implementations must be thread-safe.
  */

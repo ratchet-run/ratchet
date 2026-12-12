@@ -749,16 +749,18 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean tryLock(String name, Duration ttl, String nodeId) {
-    nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
+    nodeId =
+        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     return operations.nodeLocks().tryLock(name, ttl, nodeId);
   }
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void unlock(String name, String nodeId) {
-    nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
+    nodeId =
+        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     operations.nodeLocks().unlock(name, nodeId);
   }
 
@@ -777,8 +779,9 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean renewLock(String name, Duration extension, String nodeId) {
-    nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
+    nodeId =
+        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     return operations.nodeLocks().renewLock(name, extension, nodeId);
   }
 

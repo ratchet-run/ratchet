@@ -23,6 +23,11 @@ import run.ratchet.api.Incubating;
 /**
  * Expiring store-backed lease operations for cluster-wide coordination.
  *
+ * <p>Callers normalize new lease names and node IDs before passing them to the store.
+ * Implementations compare lease names and owners exactly, including when a caller passes a spelling
+ * read from storage. If the database cannot store two distinct names separately, the other spelling
+ * remains unavailable while the stored lease exists.
+ *
  * <h2>Semantic model: best-effort coordination with caller idempotency</h2>
  *
  * <p>This SPI provides a best-effort distributed lease primitive. It is <em>not</em> a
@@ -85,8 +90,8 @@ public interface LockStore {
    * @param name the lease name; MUST be non-null and non-empty
    * @param ttl the time-to-live from the moment of acquisition; MUST be positive
    * @param nodeId identifier of the acquiring node; MUST be non-null
-   * @return {@code true} if the lease was acquired by this caller; {@code false} otherwise (lease
-   *     currently held by another live owner)
+   * @return {@code true} if this caller acquired the lease; {@code false} if a different live owner
+   *     holds it or a distinct stored name prevents acquisition
    */
   boolean tryLock(String name, Duration ttl, String nodeId);
 
