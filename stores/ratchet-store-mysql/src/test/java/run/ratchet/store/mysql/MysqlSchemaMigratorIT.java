@@ -252,13 +252,15 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
 
     try (var connection = newJdbcConnection();
         var statement = connection.createStatement()) {
-      statement.executeUpdate("DELETE FROM ratchet_schema_version WHERE version = '029'");
+      statement.executeUpdate("DELETE FROM ratchet_schema_version WHERE version >= '029'");
+      statement.executeUpdate(
+          "DELETE FROM ratchet_upgrade_check WHERE check_name = 'normalize-job-tags-v2'");
     }
     var migrationFailure = assertThrows(SQLException.class, migrator::migrate);
     assertEquals(1061, migrationFailure.getErrorCode(), "duplicate index name");
     assertSchemaVersionRowsMatch(
         migrator.discoverMigrations().stream()
-            .filter(script -> !script.version().equals("029"))
+            .takeWhile(script -> !script.version().equals("029"))
             .toList());
 
     try (var connection = newJdbcConnection();
@@ -266,7 +268,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       statement.executeUpdate(
           "ALTER TABLE scheduler_job_execution DROP INDEX uq_execution_job_claim");
     }
-    assertEquals(List.of("029"), versions(migrator.migrate().applied()));
+    assertEquals(List.of("029", "030"), versions(migrator.migrate().applied()));
     assertEquals(0, migrator.migrate().appliedCount());
   }
 
