@@ -10170,6 +10170,8 @@ class JobTaskTest {
     var gate = new FinalizationAdmission();
     var scenario = preparedContinuation();
     scenario.attempt().bindFinalizationAdmission(gate);
+    jobTask = spy(jobTask);
+    jobTask.attach(scenario.attempt());
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
         .when(jobStore.capability(ClaimExecutionAuditStore.class))
@@ -10184,11 +10186,13 @@ class JobTaskTest {
     jobTask.call();
 
     Assertions.assertEquals(1, outcomePending.size());
+    verify(jobTask, never()).discardExecution();
     Assertions.assertFalse(scenario.attempt().isRevoked());
     Assertions.assertEquals(0, gate.close());
     runOutcomeRetryOffWorker();
 
     Assertions.assertTrue(outcomePending.isEmpty());
+    verify(jobTask).discardExecution();
     verify(audit, times(JobTask.TRANSIENT_STORE_TRIES))
         .releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L));
     verify(jobStore, never()).currentClaim(JOB_UUID);

@@ -16,7 +16,6 @@
 package run.ratchet.ri.core.internal;
 
 import jakarta.inject.Inject;
-import java.io.Serial;
 import java.io.Serializable;
 import java.time.Clock;
 import java.time.Duration;
@@ -59,6 +58,7 @@ import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
 import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.ri.core.internal.AttemptRelease.ReleaseOutcome;
 import run.ratchet.ri.core.internal.AttemptSuccess.TransactionState;
+import run.ratchet.ri.core.internal.FinalizationAdmission.FinalizationClosed;
 import run.ratchet.ri.core.internal.JobPayloadInvoker.ResilienceTarget;
 import run.ratchet.ri.security.JobPayloadInputValidator;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -591,7 +591,7 @@ public class JobTask implements Callable<Void> {
         try (var strategyPermit = enterFreshFinalization()) {
           if (strategyPermit == null) return null;
           CircuitBreakerExceptionFilter filter = target.exceptionFilter();
-          if (attempt != null && attempt.usesFinalizationAdmission()) {
+          if (attempt != null && attempt.usesBodyAdmission()) {
             filter =
                 filter.merge(
                     new CircuitBreakerExceptionFilter(
@@ -665,10 +665,6 @@ public class JobTask implements Callable<Void> {
     var permit = enterFreshFinalization();
     if (permit == null) throw new FinalizationClosed();
     return permit;
-  }
-
-  private static final class FinalizationClosed extends RuntimeException {
-    @Serial private static final long serialVersionUID = 1L;
   }
 
   private boolean beginClaimExecution(UUID jobId, int attemptNumber, String nodeId, long claimSeq) {
