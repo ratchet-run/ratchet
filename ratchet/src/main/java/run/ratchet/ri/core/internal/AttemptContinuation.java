@@ -245,15 +245,10 @@ final class AttemptContinuation {
                 + maxContinuations
                 + " reached (ratchet.execution.max-continuations)");
     String sanitized = worker.sanitizeError(failure);
-    int failedAttempt = job.getAttempts() + 1;
     worker
         .failures()
-        .handleNonRetryableFailure(
-            failure,
-            job.getAttempts(),
-            sanitized,
-            failedAttempt,
-            delivery -> resetCounter(store, state, delivery));
+        .handleContinuationLimit(
+            failure, sanitized, delivery -> resetCounter(store, state, delivery));
   }
 
   private void resetCounter(
@@ -270,7 +265,7 @@ final class AttemptContinuation {
     } catch (RuntimeException resetFailure) {
       log.warnf(resetFailure, "Job %s could not reset continuation counter", job.getId());
     } finally {
-      if (delivery == TerminalDelivery.INLINE) {
+      if (delivery != TerminalDelivery.DEFERRED) {
         worker.recordInterrupt(interrupted);
       } else if (interrupted) {
         Thread.currentThread().interrupt();

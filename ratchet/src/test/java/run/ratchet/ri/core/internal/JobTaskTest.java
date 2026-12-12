@@ -9496,8 +9496,14 @@ class JobTaskTest {
 
     verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
     verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
-    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenThrow(unavailable).thenReturn(true);
     when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any())).thenReturn(true);
+    runOutcomeRetryOffWorker();
+
+    verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(observabilityFacade, never()).recordJobCancellation(any());
+    verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
+    Assertions.assertEquals(1, outcomePending.size(), "The missed write still owes a cancel read");
     runOutcomeRetryOffWorker();
 
     verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
@@ -9532,6 +9538,7 @@ class JobTaskTest {
 
     jobTask.call();
 
+    Assertions.assertFalse(scenario.attempt().claimTimeoutForWatchdog());
     verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
     runOutcomeRetryOffWorker();
 
@@ -9541,17 +9548,303 @@ class JobTaskTest {
     Assertions.assertEquals(JobStatus.FAILED, scenario.job().getStatus());
   }
 
+  @Test
+  void continuationLimitDefersToTheWatchdogThatAlreadyOwnsTimeout() throws Exception {
+    var scenario = continuationScenario(() -> JobContext.current().requestContinuation(), 2);
+    when(scenario.store().getState(JOB_UUID, CONTINUATION_NS))
+        .thenAnswer(
+            call -> {
+              Assertions.assertTrue(scenario.attempt().claimTimeoutForWatchdog());
+              return Optional.of(new JobStateStore.VersionedState("{\"count\":2}", 5));
+            });
+
+    jobTask.call();
+
+    verify(lifecycleFacade, never()).completeFailure(any(), any(), anyBoolean(), any());
+    verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
+  }
+
   @ParameterizedTest
-  @EnumSource(
-      value = ReleaseRetries.Result.class,
-      names = {"LIVE_REFUSED", "STOPPING"})
-  void trackedTerminalHandoffRefusalLeavesTimeoutEligible(ReleaseRetries.Result refusal) {
+  @ValueSource(booleans = {false, true})
+  void liveTerminalRefusalRetainsTheOriginalProof(boolean proofConfirms) {
     var outcome = new AttemptOutcome();
     var drain = mock(AttemptWrites.class);
     var accepted = mock(Runnable.class);
     var rejected = mock(Runnable.class);
     var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
-    when(drain.deferGuardedOutcome(eq("terminal failure"), any())).thenReturn(refusal);
+    var writes = new AtomicInteger();
+    var proofReads = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED);
+    Assertions.assertTrue(outcome.claimTimeoutForWorker());
+
+    var settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure",
+            drain,
+            () -> {
+              if (writes.incrementAndGet() == 1) {
+                throw new AttemptOutcome.UnconfirmedCompletion(
+                    "unknown",
+                    unavailable,
+                    () -> {
+                      proofReads.incrementAndGet();
+                      return proofConfirms;
+                    });
+              }
+              Assertions.assertEquals(1, proofReads.get());
+              return true;
+            },
+            () -> {
+              outcome.recordWrite();
+              accepted.run();
+            },
+            rejected);
+
+    Assertions.assertEquals(AttemptOutcome.TerminalSettlement.COMMITTED, settlement);
+    Assertions.assertEquals(1, proofReads.get());
+    Assertions.assertEquals(proofConfirms ? 1 : 2, writes.get());
+    verify(accepted).run();
+    verifyNoInteractions(rejected);
+    Assertions.assertFalse(outcome.needsCancelRecheckAfterFailure());
+    Assertions.assertFalse(outcome.isTimeoutHandedBack());
+  }
+
+  @Test
+  void refusedTerminalRecoveryTransfersTheSameProofWhenTheDrainAccepts() {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    var proofReads = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED, ReleaseRetries.Result.ACCEPTED);
+    Assertions.assertTrue(outcome.claimTimeoutForWorker());
+
+    var settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure",
+            drain,
+            () -> {
+              throw new AttemptOutcome.UnconfirmedCompletion(
+                  "unknown",
+                  unavailable,
+                  () -> {
+                    if (proofReads.incrementAndGet() == 1) throw unavailable;
+                    return true;
+                  });
+            },
+            accepted,
+            rejected);
+
+    Assertions.assertEquals(AttemptOutcome.TerminalSettlement.PENDING, settlement);
+    verifyNoInteractions(accepted, rejected);
+    Assertions.assertFalse(outcome.needsCancelRecheckAfterFailure());
+    Assertions.assertFalse(outcome.isTimeoutHandedBack());
+    var handoff = ArgumentCaptor.forClass(Runnable.class);
+    verify(drain, times(2)).deferGuardedOutcome(eq("terminal failure"), handoff.capture());
+    handoff.getValue().run();
+    Assertions.assertEquals(2, proofReads.get());
+    verify(accepted).run();
+    verifyNoInteractions(rejected);
+  }
+
+  @Test
+  void repeatedLiveTerminalRefusalExitsWhenTheDrainStops() {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    var proofReads = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED)
+        .thenAnswer(
+            call -> {
+              // Wake the retry from backoff as shutdown would interrupt this worker.
+              Thread.currentThread().interrupt();
+              return ReleaseRetries.Result.LIVE_REFUSED;
+            })
+        .thenReturn(ReleaseRetries.Result.STOPPING);
+    Assertions.assertTrue(outcome.claimTimeoutForWorker());
+
+    try {
+      var settlement =
+          outcome.settleTrackedTerminal(
+              "terminal failure",
+              drain,
+              () -> {
+                throw new AttemptOutcome.UnconfirmedCompletion(
+                    "unknown",
+                    unavailable,
+                    () -> {
+                      Assertions.assertFalse(Thread.currentThread().isInterrupted());
+                      proofReads.incrementAndGet();
+                      throw unavailable;
+                    });
+              },
+              accepted,
+              rejected);
+
+      Assertions.assertEquals(AttemptOutcome.TerminalSettlement.REFUSED, settlement);
+      Assertions.assertEquals(2, proofReads.get());
+      Assertions.assertTrue(Thread.currentThread().isInterrupted());
+      verifyNoInteractions(accepted, rejected);
+      verify(drain, times(3)).deferGuardedOutcome(eq("terminal failure"), any());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+  void refusedTerminalProofStaysReadableAfterTheWorkerLosesTimeout(
+      boolean watchdogAlreadyRevoked, boolean committed) {
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    var outcome = attempt.outcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    var writes = new AtomicInteger();
+    var proofReads = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED);
+
+    var settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure",
+            drain,
+            () -> {
+              Assertions.assertEquals(
+                  1, writes.incrementAndGet(), "No new terminal write is owned");
+              if (watchdogAlreadyRevoked) {
+                Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+                Assertions.assertTrue(attempt.isRevoked());
+              } else {
+                Assertions.assertTrue(attempt.holdTimeoutForWorker());
+                Assertions.assertTrue(attempt.handBackTimeoutToWatchdog());
+                Assertions.assertFalse(attempt.isRevoked());
+              }
+              throw new AttemptOutcome.UnconfirmedCompletion(
+                  "unknown",
+                  unavailable,
+                  () -> {
+                    proofReads.incrementAndGet();
+                    return committed;
+                  });
+            },
+            accepted,
+            rejected);
+
+    Assertions.assertEquals(
+        committed
+            ? AttemptOutcome.TerminalSettlement.COMMITTED
+            : AttemptOutcome.TerminalSettlement.REFUSED,
+        settlement);
+    Assertions.assertEquals(1, proofReads.get());
+    if (committed) verify(accepted).run();
+    else verifyNoInteractions(accepted);
+    verifyNoInteractions(rejected);
+  }
+
+  @Test
+  void refusedTerminalFallbackKeepsItsMissAcrossATransientCancellationRead() throws Exception {
+    var scenario = continuationScenario(() -> JobContext.current().requestContinuation(), 2);
+    scenario.job().setBusinessKey("held");
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(scenario.store().getState(JOB_UUID, CONTINUATION_NS))
+        .thenReturn(Optional.of(new JobStateStore.VersionedState("{\"count\":2}", 5)));
+    var unavailable = new RatchetTransientStoreException("cancel read failed");
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenThrow(new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> false))
+        .thenReturn(false);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenThrow(unavailable).thenReturn(true);
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any())).thenReturn(true);
+    when(outcomeScheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS)))
+        .thenThrow(new RejectedExecutionException("release executor initially refused"))
+        .thenAnswer(
+            invocation -> {
+              outcomePending.add(invocation.getArgument(0));
+              outcomeDelays.add(TimeUnit.NANOSECONDS.toMillis(invocation.getArgument(1)));
+              return null;
+            });
+
+    jobTask.call();
+
+    verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(observabilityFacade, never()).recordJobCancellation(any());
+    Assertions.assertEquals(1, outcomePending.size(), "Recovery still owes only the cancel read");
+    runOutcomeRetryOffWorker();
+
+    verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(jobStore, times(2)).wasCanceledUnderClaim(JOB_UUID, 7L);
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(jobStore, atLeastOnce()).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(scenario.store(), never()).updateState(any(), anyString(), anyString(), anyInt());
+  }
+
+  @Test
+  @Timeout(4)
+  void refusedTerminalFallbackStopsWhenShutdownClosesAdmissionWithAnOuterPermit() {
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1");
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
+    var outcome = attempt.outcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    var proofReads = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED)
+        .thenAnswer(
+            call -> {
+              Assertions.assertEquals(1, admission.close());
+              return ReleaseRetries.Result.LIVE_REFUSED;
+            });
+
+    try (var permit = attempt.enterFreshFinalization()) {
+      Assertions.assertNotNull(permit);
+      var settlement =
+          outcome.settleTrackedTerminal(
+              "terminal failure",
+              drain,
+              () -> {
+                throw new AttemptOutcome.UnconfirmedCompletion(
+                    "unknown",
+                    unavailable,
+                    () -> {
+                      proofReads.incrementAndGet();
+                      throw unavailable;
+                    });
+              },
+              accepted,
+              rejected);
+
+      Assertions.assertEquals(AttemptOutcome.TerminalSettlement.REFUSED, settlement);
+    }
+    Assertions.assertEquals(1, proofReads.get());
+    verify(drain, times(2)).deferGuardedOutcome(eq("terminal failure"), any());
+    verifyNoInteractions(accepted, rejected);
+  }
+
+  @Test
+  void stoppingTerminalHandoffLeavesTimeoutEligible() {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var rejected = mock(Runnable.class);
+    var unavailable = new RatchetTransientStoreException("terminal reply unavailable");
+    when(drain.deferGuardedOutcome(eq("terminal failure"), any()))
+        .thenReturn(ReleaseRetries.Result.STOPPING);
     Assertions.assertTrue(outcome.claimTimeoutForWorker());
 
     var settlement =

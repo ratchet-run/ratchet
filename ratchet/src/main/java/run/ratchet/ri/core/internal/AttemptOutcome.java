@@ -265,6 +265,7 @@ final class AttemptOutcome {
 
   enum TerminalDelivery {
     INLINE,
+    RECOVERING_INLINE,
     DEFERRED
   }
 
@@ -293,40 +294,8 @@ final class AttemptOutcome {
       committed = write.getAsBoolean();
     } catch (UnconfirmedCompletion original) {
       if (writes == null) throw original;
-      var pending =
-          new Runnable() {
-            private @Nullable UnconfirmedCompletion proof = original;
-
-            @Override
-            public void run() {
-              if (proof != null) {
-                boolean confirmed = proof.confirm();
-                proof = null;
-                if (confirmed) {
-                  accepted.accept(TerminalDelivery.DEFERRED);
-                  return;
-                }
-              }
-              if (attempt != null && attempt.isRevoked()) return;
-              try (var permit = enterFreshFinalization()) {
-                if (permit == null) return;
-                boolean landed;
-                try {
-                  landed = write.getAsBoolean();
-                } catch (UnconfirmedCompletion next) {
-                  proof = next;
-                  throw next;
-                }
-                if (landed) accepted.accept(TerminalDelivery.DEFERRED);
-                else rejected.accept(TerminalDelivery.DEFERRED);
-              }
-            }
-          };
-      if (writes.deferGuardedOutcome(what, pending) != ReleaseRetries.Result.ACCEPTED) {
-        return TerminalSettlement.REFUSED;
-      }
-      deferFailure();
-      return TerminalSettlement.PENDING;
+      return handOffTerminal(
+          what, writes, new PendingTerminalWrite(original, write, accepted, rejected));
     }
     if (committed) {
       accepted.accept(TerminalDelivery.INLINE);
@@ -334,6 +303,107 @@ final class AttemptOutcome {
     }
     rejected.accept(TerminalDelivery.INLINE);
     return TerminalSettlement.MISSED;
+  }
+
+  private TerminalSettlement handOffTerminal(
+      String what, AttemptWrites writes, PendingTerminalWrite pending) {
+    ReleaseRetries.Result handoff =
+        writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
+    if (handoff == ReleaseRetries.Result.ACCEPTED) {
+      deferFailure();
+      return TerminalSettlement.PENDING;
+    }
+    if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
+
+    // No executor took the write. The worker retains the original proof and its timeout ownership.
+    if (!holdTimeoutForWorker()) pending.restrictToKnownOutcome();
+    boolean interrupted = Thread.interrupted();
+    try {
+      while (true) {
+        try {
+          return pending.settle(TerminalDelivery.RECOVERING_INLINE);
+        } catch (RuntimeException failure) {
+          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+          handoff =
+              writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
+          if (handoff == ReleaseRetries.Result.ACCEPTED) {
+            deferFailure();
+            return TerminalSettlement.PENDING;
+          }
+          if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
+          // Shutdown can close admission even while the caller holds an outer permit.
+          try (var permit = enterFreshFinalization()) {
+            if (permit == null) return TerminalSettlement.REFUSED;
+          }
+          try {
+            Thread.sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
+          } catch (InterruptedException pause) {
+            interrupted = true;
+          }
+        }
+      }
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
+  }
+
+  private final class PendingTerminalWrite {
+    private final BooleanSupplier write;
+    private final Consumer<TerminalDelivery> accepted;
+    private final Consumer<TerminalDelivery> rejected;
+    private @Nullable UnconfirmedCompletion proof;
+    private @Nullable TerminalSettlement decision;
+    private boolean mayWrite = true;
+
+    private PendingTerminalWrite(
+        UnconfirmedCompletion proof,
+        BooleanSupplier write,
+        Consumer<TerminalDelivery> accepted,
+        Consumer<TerminalDelivery> rejected) {
+      this.proof = proof;
+      this.write = write;
+      this.accepted = accepted;
+      this.rejected = rejected;
+    }
+
+    void restrictToKnownOutcome() {
+      mayWrite = false;
+    }
+
+    TerminalSettlement settle(TerminalDelivery delivery) {
+      if (decision == TerminalSettlement.COMMITTED) return TerminalSettlement.COMMITTED;
+      if (proof != null) {
+        boolean confirmed = proof.confirm();
+        proof = null;
+        if (confirmed) return accept(delivery);
+      }
+      if (decision == null && (!mayWrite || (attempt != null && attempt.isRevoked()))) {
+        return TerminalSettlement.REFUSED;
+      }
+      try (var permit = enterFreshFinalization()) {
+        if (permit == null) return TerminalSettlement.REFUSED;
+        if (decision == null) {
+          boolean landed;
+          try {
+            landed = write.getAsBoolean();
+          } catch (UnconfirmedCompletion next) {
+            proof = next;
+            throw next;
+          }
+          if (landed) return accept(delivery);
+          decision = TerminalSettlement.MISSED;
+        }
+        // A missed write can still owe a cancel read. Do not repeat the write for that read.
+        rejected.accept(delivery);
+        return TerminalSettlement.MISSED;
+      }
+    }
+
+    private TerminalSettlement accept(TerminalDelivery delivery) {
+      decision = TerminalSettlement.COMMITTED;
+      accepted.accept(delivery);
+      return TerminalSettlement.COMMITTED;
+    }
   }
 
   @Nullable FinalizationAdmission.Permit enterFreshFinalization() {

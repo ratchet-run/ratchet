@@ -1039,7 +1039,15 @@ final class AttemptFailure {
     return handleNonRetryableFailure(ex, attempt, sanitized, observedAttempt, null);
   }
 
-  boolean handleNonRetryableFailure(
+  void handleContinuationLimit(
+      Throwable failure, String sanitized, Consumer<TerminalDelivery> onAccepted) {
+    if (attempt != null && !attempt.holdTimeoutForWorker()) return;
+    handleNonRetryableFailure(
+        failure, job.getAttempts(), sanitized, job.getAttempts() + 1, onAccepted);
+    leaveUnconfirmedCancelToWatchdog();
+  }
+
+  private boolean handleNonRetryableFailure(
       Throwable ex,
       int attempt,
       String sanitized,
@@ -1103,11 +1111,24 @@ final class AttemptFailure {
 
   private void rejectTrackedDlq(TerminalDelivery delivery) {
     markAttemptSuperseded();
-    if (!jobWasCanceled()) return;
-    if (delivery == TerminalDelivery.DEFERRED && attempt != null) {
-      attempt.finishCancelFoundByTimeout();
-    } else {
-      canceled();
+    if (delivery == TerminalDelivery.INLINE) {
+      if (jobWasCanceled()) canceled();
+      return;
+    }
+    boolean interrupted = Thread.interrupted();
+    try {
+      if (AttemptOutcome.classifyMiss(services.store, job.getId(), claimSeq) == Miss.CANCELED) {
+        if (delivery == TerminalDelivery.DEFERRED && attempt != null) {
+          attempt.finishCancelFoundByTimeout();
+        } else {
+          canceled();
+        }
+      }
+    } catch (RuntimeException failure) {
+      if (AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+      log.debugf(failure, "Could not read cancellation status for job %s", job.getId());
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
     }
   }
 
