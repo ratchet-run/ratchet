@@ -75,7 +75,7 @@ public class JobExecutionEntity implements UuidV7EntityListener.UuidV7Assignable
 
   @Id private UUID id;
 
-  @Column(name = "job_id", nullable = false)
+  @Column(name = "job_id", nullable = false, updatable = false)
   private UUID jobId;
 
   @Column(name = "attempt", nullable = false)
