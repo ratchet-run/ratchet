@@ -239,7 +239,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         "DROP INDEX uq_execution_job_claim, ADD INDEX uq_execution_job_claim (job_id, claim_seq)",
         "ALTER INDEX uq_execution_job_claim INVISIBLE"
       })
-  void validationRejectsUnusableExecutionClaimIndex(String alterIndex) throws Exception {
+  void migrationAndValidationRejectUnusableExecutionClaimIndex(String alterIndex) throws Exception {
     resetDatabase();
     var migrator = newMigrator();
     migrator.migrate();
@@ -249,6 +249,22 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var failure = assertThrows(SchemaMigrationException.class, migrator::validate);
     assertTrue(failure.getMessage().contains("visible unique index on (job_id, claim_seq)"));
+
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate("DELETE FROM ratchet_schema_version WHERE version = '029'");
+    }
+    var migrationFailure = assertThrows(SQLException.class, migrator::migrate);
+    assertEquals(1061, migrationFailure.getErrorCode(), "duplicate index name");
+    assertSchemaVersionRowsMatch(migrator.discoverMigrations().stream().limit(28).toList());
+
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "ALTER TABLE scheduler_job_execution DROP INDEX uq_execution_job_claim");
+    }
+    assertEquals(List.of("029"), versions(migrator.migrate().applied()));
+    assertEquals(0, migrator.migrate().appliedCount());
   }
 
   @Test
