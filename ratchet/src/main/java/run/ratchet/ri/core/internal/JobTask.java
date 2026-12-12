@@ -588,13 +588,24 @@ public class JobTask implements Callable<Void> {
           executeTransactional(start, invocationPayload, target);
           return null;
         }
-        try (var bodyPermit = enterFreshFinalization()) {
-          if (bodyPermit == null) return null;
+        try (var strategyPermit = enterFreshFinalization()) {
+          if (strategyPermit == null) return null;
+          CircuitBreakerExceptionFilter filter = target.exceptionFilter();
+          if (attempt != null && attempt.usesFinalizationAdmission()) {
+            filter =
+                filter.merge(
+                    new CircuitBreakerExceptionFilter(
+                        List.of(), List.of(FinalizationClosed.class), null));
+          }
           jobResult =
               resilienceStrategy.execute(
                   target.serviceName(),
-                  target.exceptionFilter(),
-                  () -> runPayload(invocationPayload));
+                  filter,
+                  () -> {
+                    try (var bodyPermit = requireFreshFinalization()) {
+                      return runPayload(invocationPayload);
+                    }
+                  });
         }
 
         runFreshFinalization(
@@ -602,6 +613,8 @@ public class JobTask implements Callable<Void> {
               flushStateQuietly();
               successes().bodyReturned(start, jobResult, continuation);
             });
+      } catch (FinalizationClosed stopped) {
+        return null;
       } catch (CircuitBreakerOpenException e) {
         runFreshFinalization(
             () -> {
@@ -1686,25 +1699,28 @@ public class JobTask implements Callable<Void> {
 
   private void finishDiscardedClaimExecution() {
     if (attempt == null || attempt.isRevoked()) return;
-    var discarded =
-        snapshotFailedExecution(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-    if (discarded == null) return;
-    long claimSeq = expectedClaimSeq();
-    finishClaimFailure(
-        discarded,
-        "discarded",
-        () -> {
-          // An absent live row can mean the original claim already accepted a terminal result.
-          // Require a newer durable sequence before recording a discard.
-          var liveClaim = jobStore.currentClaim(discarded.jobId()).orElse(null);
-          boolean newer = liveClaim != null && liveClaim.claimSeq() > claimSeq;
-          if (!newer && !attempt.isRevoked()) {
-            newer = claimAuditStore.hasClaimAfter(discarded.jobId(), claimSeq);
-          }
-          return newer
-              && !attempt.isRevoked()
-              && claimAuditStore.finishFailedExecution(discarded, claimSeq);
-        });
+    try (var permit = enterFreshFinalization()) {
+      if (permit == null) return;
+      var discarded =
+          snapshotFailedExecution(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
+      if (discarded == null) return;
+      long claimSeq = expectedClaimSeq();
+      finishClaimFailure(
+          discarded,
+          "discarded",
+          () -> {
+            // An absent live row can mean the original claim already accepted a terminal result.
+            // Require a newer durable sequence before recording a discard.
+            var liveClaim = jobStore.currentClaim(discarded.jobId()).orElse(null);
+            boolean newer = liveClaim != null && liveClaim.claimSeq() > claimSeq;
+            if (!newer && !attempt.isRevoked()) {
+              newer = claimAuditStore.hasClaimAfter(discarded.jobId(), claimSeq);
+            }
+            return newer
+                && !attempt.isRevoked()
+                && claimAuditStore.finishFailedExecution(discarded, claimSeq);
+          });
+    }
   }
 
   void endContinuationSpan(Instant start) {

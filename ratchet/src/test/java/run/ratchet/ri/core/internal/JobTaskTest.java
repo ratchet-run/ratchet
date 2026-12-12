@@ -10111,12 +10111,105 @@ class JobTaskTest {
     Assertions.assertNull(JobContext.currentOrNull());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void resilienceRetryRequiresFreshBodyAdmission(boolean closeBeforeRetry) throws Exception {
+    var gate = new FinalizationAdmission();
+    var bodyCalls = new AtomicInteger();
+    var initialFailure = new IllegalStateException("retryable body failure");
+    var scenario =
+        continuationScenario(
+            () -> {
+              if (bodyCalls.incrementAndGet() == 1) throw initialFailure;
+              gate.close();
+            },
+            2);
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    var firstFailure = new AtomicReference<Exception>();
+    var retryAccounting = new AtomicReference<CircuitBreakerExceptionFilter.Outcome>();
+    when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
+        .thenAnswer(
+            invocation -> {
+              Callable<?> payload = invocation.getArgument(2);
+              try {
+                payload.call();
+              } catch (Exception failure) {
+                firstFailure.set(failure);
+              }
+              if (closeBeforeRetry) gate.close();
+              try {
+                return payload.call();
+              } catch (Exception stopped) {
+                CircuitBreakerExceptionFilter filter = invocation.getArgument(1);
+                retryAccounting.set(filter.classify(stopped));
+                throw stopped;
+              }
+            });
+
+    jobTask.call();
+
+    Assertions.assertSame(initialFailure, firstFailure.get());
+    Assertions.assertEquals(closeBeforeRetry ? 1 : 2, bodyCalls.get());
+    if (closeBeforeRetry) {
+      Assertions.assertEquals(CircuitBreakerExceptionFilter.Outcome.IGNORED, retryAccounting.get());
+    } else {
+      Assertions.assertNull(retryAccounting.get());
+    }
+    verify(observabilityFacade, never()).saveExecution(any());
+    Assertions.assertEquals(0, gate.close());
+  }
+
+  @Test
+  void droppedTrackedContinuationAfterClosureSkipsDiscardStoreReads() throws Exception {
+    var gate = new FinalizationAdmission();
+    var scenario = preparedContinuation();
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(audit.releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("continuation release reply unavailable"));
+    lenient().when(audit.hasClaimAfter(JOB_UUID, 7L)).thenReturn(true);
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    Assertions.assertEquals(1, outcomePending.size());
+    Assertions.assertFalse(scenario.attempt().isRevoked());
+    Assertions.assertEquals(0, gate.close());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    verify(audit, times(JobTask.TRANSIENT_STORE_TRIES))
+        .releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L));
+    verify(jobStore, never()).currentClaim(JOB_UUID);
+    verify(audit, never()).hasClaimAfter(JOB_UUID, 7L);
+    verify(audit, never()).finishFailedExecution(any(), anyLong());
+  }
+
   @Test
   void trackedBodyReturningAfterClosureSkipsFreshFinalizationButClearsLocalContext()
       throws Exception {
     var gate = new FinalizationAdmission();
     var scope = mock(TracingCollector.ExecutionScope.class);
-    var scenario = continuationScenario(gate::close, 2, scope);
+    var bodyRan = new AtomicBoolean();
+    var scenario =
+        continuationScenario(
+            () -> {
+              bodyRan.set(true);
+              gate.close();
+            },
+            2,
+            scope);
     scenario.attempt().bindFinalizationAdmission(gate);
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
@@ -10127,6 +10220,7 @@ class JobTaskTest {
 
     jobTask.call();
 
+    Assertions.assertTrue(bodyRan.get());
     verify(jobStore).getJobStatus(JOB_UUID);
     verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
     verify(observabilityFacade, never()).saveExecution(any());
