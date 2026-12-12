@@ -20,18 +20,43 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Locale;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
+import run.ratchet.store.migration.SchemaMigrator;
 
 /** MySQL/MariaDB schema migration dialect: session-level {@code GET_LOCK} advisory lock. */
 @ApplicationScoped
 public class MysqlSchemaMigrationDialect implements SchemaMigrationDialect {
 
   private static final String LOCK_NAME = "ratchet_schema_migration";
+  private static final String INITIAL_SCHEMA = "ddl/migrations/mysql/V001__initial_schema.sql";
+  private static final String TRACE_COLUMN =
+      "trace_id_extracted    VARCHAR(55) GENERATED ALWAYS AS"
+          + " (JSON_UNQUOTE(JSON_EXTRACT(trace_context, '$.traceparent'))) STORED";
 
   @Override
   public String id() {
     return "mysql";
+  }
+
+  @Override
+  public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
+      throws SQLException {
+    String sql = script.sql();
+    String explicitNull = TRACE_COLUMN + " NULL";
+    if (!INITIAL_SCHEMA.equals(script.resourceName()) || !sql.contains(explicitNull)) {
+      return sql;
+    }
+    try (Statement statement = connection.createStatement();
+        ResultSet version = statement.executeQuery("SELECT VERSION()")) {
+      // MySQL Connector/J can report MySQL for MariaDB. Query the server version directly.
+      if (version.next() && version.getString(1).toLowerCase(Locale.ROOT).contains("mariadb")) {
+        // MariaDB treats generated columns as nullable but rejects the explicit NULL modifier.
+        return sql.replace(explicitNull, TRACE_COLUMN);
+      }
+      return sql;
+    }
   }
 
   @Override

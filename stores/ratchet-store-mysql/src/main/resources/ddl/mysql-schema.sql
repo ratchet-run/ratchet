@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job
     trace_context         JSON                                                                                                                NULL,
     -- Generated column extracting the W3C traceparent header for indexed traceCorrelationId lookups.
     -- TracingCollector SPI contract requires the key 'traceparent' in the flat-map.
-    trace_id_extracted    VARCHAR(55) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(trace_context, '$.traceparent'))) STORED NULL,
+    trace_id_extracted    VARCHAR(55) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(trace_context, '$.traceparent'))) STORED,
     target_class          VARCHAR(255) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.target'))) STORED,
     method_name           VARCHAR(128) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.method'))) STORED,
     idempotency_key       VARCHAR(36) COLLATE utf8mb4_bin NOT NULL,
