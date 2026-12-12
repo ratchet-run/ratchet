@@ -102,13 +102,7 @@ class MysqlJobDeleteOperationsTest {
                         if (!lock) {
                           // The page limit must be bound, or appear in the dialect's LIMIT/TOP
                           // clause.
-                          int limit =
-                              parameters.values().stream()
-                                  .filter(Integer.class::isInstance)
-                                  .map(Integer.class::cast)
-                                  .filter(value -> value > 1)
-                                  .findFirst()
-                                  .orElse(500);
+                          int limit = (Integer) parameters.get(parameters.size());
                           selected = selected.stream().limit(limit).toList();
                           return selected.stream().map(row -> row[0]).toList();
                         }

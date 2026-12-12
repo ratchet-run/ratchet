@@ -36,6 +36,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ERROR_MESSAGE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.NODE_ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_BY;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
@@ -43,8 +44,10 @@ import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.ClientSession;
+import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.UpdateOptions;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,6 +62,7 @@ import org.bson.conversions.Bson;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /** Coordinates exact audit identity and cancellation with the MongoDB queue claim. */
@@ -162,6 +166,28 @@ final class MongoExecutionAuditOperations {
         != null;
   }
 
+  static boolean hasClaimAfter(MongoStoreContext ctx, UUID jobId, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    var newer = gt(CLAIM_SEQ, claimSeq);
+    try {
+      return hasCommittedMatch(ctx.jobs(), and(eq(ID, jobId), newer))
+          || hasCommittedMatch(ctx.archives(), and(eq(ORIGINAL_JOB_ID, jobId), newer))
+          || hasCommittedMatch(ctx.executions(), and(eq(JOB_ID, jobId), newer));
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("check for a newer claim", e);
+    }
+  }
+
+  private static boolean hasCommittedMatch(MongoCollection<Document> collection, Bson filter) {
+    return collection
+            .withReadPreference(ReadPreference.primary())
+            .withReadConcern(ReadConcern.MAJORITY)
+            .find(filter)
+            .projection(new Document(ID, 1))
+            .first()
+        != null;
+  }
+
   static boolean finishFailed(
       MongoStoreContext ctx,
       @Nullable ClientSession session,
@@ -189,6 +215,26 @@ final class MongoExecutionAuditOperations {
             ? executions.updateOne(filter, update)
             : executions.updateOne(session, filter, update);
     return result.getMatchedCount() == 1;
+  }
+
+  static boolean finishSucceeded(
+      MongoStoreContext ctx, ClientSession session, SucceededExecution execution, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    return ctx.executions()
+            .updateOne(
+                session,
+                and(
+                    eq(ID, execution.id()),
+                    eq(JOB_ID, execution.jobId()),
+                    eq(CLAIM_SEQ, claimSeq),
+                    eq(STATUS, RUNNING),
+                    eq(CANCEL_ACCEPTED_AT, null)),
+                combine(
+                    set(STATUS, "SUCCEEDED"),
+                    set(ENDED_AT, DocumentMapper.toDate(execution.endedAt())),
+                    set(DURATION_MS, execution.durationMs())))
+            .getMatchedCount()
+        == 1;
   }
 
   static void save(

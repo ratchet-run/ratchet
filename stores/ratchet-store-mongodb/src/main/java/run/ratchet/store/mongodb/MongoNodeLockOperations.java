@@ -125,7 +125,15 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
   public void unlock(String name, String nodeId) {
     requireLockName(name);
     Objects.requireNonNull(nodeId, "nodeId");
-    ctx.locks().deleteOne(and(eq(ID, name), eq(OWNER_NODE, nodeId)));
+    ctx.locks().deleteOne(leaseOwner(name, nodeId));
+  }
+
+  int deleteLease(ClientSession session, String name, String storedOwner) {
+    return (int) ctx.locks().deleteOne(session, leaseOwner(name, storedOwner)).getDeletedCount();
+  }
+
+  private static Bson leaseOwner(String name, String nodeId) {
+    return and(eq(ID, name), eq(OWNER_NODE, nodeId));
   }
 
   @Override

@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Objects;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlNodeLockOperations;
 
 final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
@@ -35,7 +36,7 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
   }
 
   static SqlNodeLockOperations create(MysqlStoreContext ctx) {
-    return new SqlNodeLockOperations(ctx, new MysqlNodeLockOperations(ctx));
+    return new SqlNodeLockOperations(ctx, SqlDialectCodec.MYSQL, new MysqlNodeLockOperations(ctx));
   }
 
   @Override
@@ -74,17 +75,19 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
                 ELSE NOW(6)
               END,
               expires_at = DATE_ADD(NOW(6), INTERVAL ? MICROSECOND)
-          WHERE lock_name = ?
-            AND (expires_at < NOW(6) OR owner_node = ?)
-          """;
-      int updated =
+          WHERE %s
+            AND (expires_at < NOW(6) OR (%s))
+          """
+              .formatted(
+                  SqlDialectCodec.MYSQL.exactTextKey("lock_name"),
+                  SqlDialectCodec.MYSQL.exactTextKey("owner_node"));
+      var update =
           NativeQueries.create(ctx.em(), updateSql)
               .setParameter(1, nodeId)
-              .setParameter(2, ttlMicros)
-              .setParameter(3, name)
-              .setParameter(4, nodeId)
-              .executeUpdate();
-      return updated > 0;
+              .setParameter(2, ttlMicros);
+      var codec = SqlDialectCodec.MYSQL;
+      codec.bindExactTextKey(update, codec.bindExactTextKey(update, 3, name), nodeId);
+      return update.executeUpdate() > 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("try lock", e);
     }
@@ -100,15 +103,15 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
       String sql =
           """
           UPDATE scheduler_lock SET expires_at = DATE_ADD(NOW(6), INTERVAL ? MICROSECOND)
-          WHERE lock_name = ? AND owner_node = ?
-          """;
-      int updated =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, durationMicros(extension))
-              .setParameter(2, name)
-              .setParameter(3, nodeId)
-              .executeUpdate();
-      return updated > 0;
+          WHERE %s AND %s
+          """
+              .formatted(
+                  SqlDialectCodec.MYSQL.exactTextKey("lock_name"),
+                  SqlDialectCodec.MYSQL.exactTextKey("owner_node"));
+      var update = NativeQueries.create(ctx.em(), sql).setParameter(1, durationMicros(extension));
+      var codec = SqlDialectCodec.MYSQL;
+      codec.bindExactTextKey(update, codec.bindExactTextKey(update, 2, name), nodeId);
+      return update.executeUpdate() > 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("renew lock", e);
     }
@@ -123,13 +126,30 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
           """
           INSERT INTO scheduler_node (node_id, heartbeat_ts, started_at)
           VALUES (?, ?, ?)
-          ON DUPLICATE KEY UPDATE heartbeat_ts = VALUES(heartbeat_ts)
+          ON DUPLICATE KEY UPDATE heartbeat_ts =
+            IF(OCTET_LENGTH(node_id) = OCTET_LENGTH(VALUES(node_id)), VALUES(heartbeat_ts), heartbeat_ts)
           """;
-      NativeQueries.create(ctx.em(), sql)
-          .setParameter(1, nodeId)
-          .setParameter(2, tsTs)
-          .setParameter(3, tsTs)
-          .executeUpdate();
+      int affected =
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, nodeId)
+              .setParameter(2, tsTs)
+              .setParameter(3, tsTs)
+              .executeUpdate();
+      // Only a duplicate-key update that changed the heartbeat reports two affected rows.
+      if (affected == 2) {
+        return;
+      }
+      // Inserts and unchanged rows can report the same count, and connectors can normalize it.
+      // Confirm the exact key while the upsert still holds the primary key lock.
+      String exactNode =
+          "SELECT node_id FROM scheduler_node WHERE "
+              + SqlDialectCodec.MYSQL.exactTextKey("node_id")
+              + " LOCK IN SHARE MODE";
+      var query = NativeQueries.create(ctx.em(), exactNode);
+      SqlDialectCodec.MYSQL.bindExactTextKey(query, 1, nodeId);
+      if (query.getResultList().isEmpty()) {
+        throw new IllegalArgumentException("node id collides with a stored node id");
+      }
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("upsert heartbeat", e);
     }
@@ -140,15 +160,15 @@ final class MysqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
     try {
       var bound = new ExclusiveMicrosecondCutoff(cutoff);
       String sql =
-          "SELECT 1 FROM scheduler_node FORCE INDEX (PRIMARY) WHERE node_id = ?"
+          "SELECT node_id FROM scheduler_node FORCE INDEX (PRIMARY) WHERE node_id = ?"
               + " AND heartbeat_ts "
               + bound.operator()
               + " ? LOCK IN SHARE MODE";
-      return !NativeQueries.create(ctx.em(), sql)
+      return NativeQueries.create(ctx.em(), sql)
           .setParameter(1, nodeId)
           .setParameter(2, bound.timestamp())
           .getResultList()
-          .isEmpty();
+          .contains(nodeId);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("lock inactive node", e);
     }

@@ -223,7 +223,10 @@ final class MysqlJobQueryOperations extends SqlJobQueryOperations {
     appendStringEq("c.idempotency_key", filter.idempotencyKey(), where, params);
     appendStringEq("c.target_class", filter.targetClass(), where, params);
     appendStringEq("c.caller_principal", filter.callerPrincipal(), where, params);
-    appendStringEq("q.picked_by", filter.pickedBy(), where, params);
+    if (filter.pickedBy() != null && !filter.pickedBy().isEmpty()) {
+      and(where, SqlDialectCodec.MYSQL.exactTextKey("q.picked_by"));
+      params.addAll(SqlDialectCodec.MYSQL.exactTextKeyParameters(List.of(filter.pickedBy())));
+    }
     appendStringEq("c.resource_name", filter.resourceName(), where, params);
     appendStringEq("c.trace_id_extracted", filter.traceCorrelationId(), where, params);
     appendParentJobId(filter, where, params);

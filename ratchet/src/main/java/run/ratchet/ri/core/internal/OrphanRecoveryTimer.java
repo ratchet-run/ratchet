@@ -293,12 +293,7 @@ public class OrphanRecoveryTimer {
     List<String> releasedNodeIds = new ArrayList<>();
     for (NodeEntity staleNode : nodeStore.findInactiveNodesSince(cutoff)) {
       String nodeId = staleNode.getId();
-      // Re-read to avoid releasing a restarted node's lease or a row another scan removed.
-      Optional<NodeEntity> current = nodeStore.findNodeById(nodeId);
-      if (current.isPresent()
-          && current.get().getLastHeartbeat() != null
-          && current.get().getLastHeartbeat().isBefore(cutoff)
-          && singletonLeaseService.releaseHeldBy(LEASE_NAME, nodeId)) {
+      if (singletonLeaseService.releaseHeldByInactiveNode(LEASE_NAME, nodeId, cutoff)) {
         releasedNodeIds.add(nodeId);
       }
     }

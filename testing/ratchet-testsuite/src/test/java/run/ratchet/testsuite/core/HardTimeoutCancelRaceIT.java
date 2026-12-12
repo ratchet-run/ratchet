@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,6 +45,7 @@ import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.ri.core.internal.JobTimeoutHandler;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
@@ -64,9 +66,9 @@ import run.ratchet.testsuite.util.StoreCallGate;
  *
  * <ol>
  *   <li>Before the worker reads the status, so the worker sees the cancel itself.
- *   <li>After the worker saved FAILED and before it released its hold, with the watchdog reading
- *       CANCELED before the worker ends, so the worker finishes the cancel. The test waits until
- *       the watchdog has left the cancel to the worker before it releases the worker.
+ *   <li>Before the worker releases its hold, with the watchdog reading CANCELED before the worker
+ *       ends, so the worker finishes the cancel. The test waits until the watchdog has left the
+ *       cancel to the worker before it releases the worker.
  *   <li>After the worker's {@code call()} returned and before the watchdog reads the row, so the
  *       watchdog finishes the cancel.
  *   <li>After the watchdog read the row RUNNING and before its retry write, which the store
@@ -125,6 +127,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     JobHandle job = submitTimingOut(key);
 
     awaitWorkerAndWatchdogParked(worker, watchdog, job);
+    UUID executionId = audit.findLatestExecution(job.id()).orElseThrow().getId();
     int attempts = store.findById(job.id()).orElseThrow().getAttempts();
     cancelWhileTheWatchdogWaits(key, job);
     worker.release();
@@ -141,7 +144,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
         "The worker's hold release must free the key before the watchdog resumes");
     watchdog.release();
 
-    assertCancelFinished(key, job);
+    assertCancelFinished(key, job, executionId);
     assertNoRetryWritesAndUnchangedAttempts(job, attempts);
   }
 
@@ -153,10 +156,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     JobHandle job = submitTimingOut(key);
 
     awaitWorkerAndWatchdogParked(worker, watchdog, job);
-    assertEquals(
-        List.of(ExecutionStatus.FAILED),
-        executionStatuses(job),
-        "The worker must save its execution before releasing its hold");
+    UUID executionId = assertWorkerDeferredOutcome(job);
     int attempts = store.findById(job.id()).orElseThrow().getAttempts();
     cancelWhileTheWatchdogWaits(key, job);
     watchdog.release();
@@ -168,7 +168,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
         StoreCallGate.returnedOn(job.id(), "releaseBusinessKeyHold", worker.thread(), true),
         "The worker's own hold release must delete the cancel's hold");
 
-    assertCancelFinished(key, job);
+    assertCancelFinished(key, job, executionId);
     assertFalse(
         StoreCallGate.calledOn(job.id(), "releaseBusinessKeyHold", watchdog.thread()),
         "The watchdog must leave the cancel to the worker that was still running");
@@ -182,11 +182,11 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     JobHandle job = submitTimingOut(key);
     StoreCallGate.Watch release = StoreCallGate.watch("releaseBusinessKeyHold", job.id());
 
-    awaitWorkerLeftTheTimeoutToTheWatchdog(read, release, job);
+    UUID executionId = awaitWorkerLeftTheTimeoutToTheWatchdog(read, release, job);
     cancelWhileTheWatchdogWaits(key, job);
     read.release();
 
-    assertCancelFinished(key, job);
+    assertCancelFinished(key, job, executionId);
     assertFalse(
         StoreCallGate.called(job.id(), "retryClaim"),
         "The watchdog must not reschedule a job it read as CANCELED");
@@ -199,12 +199,12 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     JobHandle job = submitTimingOut(key);
     StoreCallGate.Watch release = StoreCallGate.watch("releaseBusinessKeyHold", job.id());
 
-    awaitWorkerLeftTheTimeoutToTheWatchdog(write, release, job);
+    UUID executionId = awaitWorkerLeftTheTimeoutToTheWatchdog(write, release, job);
     int attempts = store.findById(job.id()).orElseThrow().getAttempts();
     cancelWhileTheWatchdogWaits(key, job);
     write.release();
 
-    assertCancelFinished(key, job);
+    assertCancelFinished(key, job, executionId);
     assertEquals(
         attempts,
         store.findById(job.id()).orElseThrow().getAttempts(),
@@ -251,17 +251,30 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
     return job;
   }
 
-  /** The watchdog is parked, and the worker saved its execution FAILED and returned from call(). */
-  private void awaitWorkerLeftTheTimeoutToTheWatchdog(
+  /** The watchdog is parked, and the worker has returned from call(). */
+  private UUID awaitWorkerLeftTheTimeoutToTheWatchdog(
       StoreCallGate.Pause watchdog, StoreCallGate.Watch release, JobHandle job) {
     watchdog.awaitParked(Duration.ofSeconds(30));
     assertEquals(job.id(), watchdog.jobId(), "The pause must hold this job's watchdog");
     release.awaitCalls(1, Duration.ofSeconds(15));
     awaitWorkerReturned();
+    return assertWorkerDeferredOutcome(job);
+  }
+
+  private UUID assertWorkerDeferredOutcome(JobHandle job) {
+    boolean tracked = jobStore.capability(ClaimExecutionAuditStore.class).isPresent();
+    var executions = audit.findExecutionsByJobId(job.id(), 10, 0);
+    assertEquals(1, executions.size(), "The worker must leave one execution for the watchdog");
+    var execution = executions.get(0);
     assertEquals(
-        List.of(ExecutionStatus.FAILED),
-        executionStatuses(job),
-        "The worker must leave the outcome to the watchdog");
+        tracked ? ExecutionStatus.RUNNING : ExecutionStatus.FAILED,
+        execution.getStatus(),
+        "Tracked history must wait for a confirmed watchdog outcome");
+    if (tracked) {
+      assertNull(execution.getEndedAt(), "The tracked execution must still be open");
+      assertEquals(JobStatus.RUNNING, store.findById(job.id()).orElseThrow().getStatus());
+    }
+    return execution.getId();
   }
 
   private void awaitWorkerAndWatchdogParked(
@@ -307,7 +320,7 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
   }
 
   /** Both checks run and report, so a regression shows each part that broke. */
-  private void assertCancelFinished(String key, JobHandle job) {
+  private void assertCancelFinished(String key, JobHandle job, UUID executionId) {
     assertAll(
         // HeldKeyReleases retries a failed release after 5 s, so that retry must not pass this
         // check.
@@ -319,7 +332,12 @@ class HardTimeoutCancelRaceIT extends BaseRatchetIT {
             await()
                 .atMost(Duration.ofSeconds(10))
                 .untilAsserted(
-                    () -> assertEquals(List.of(ExecutionStatus.CANCELED), executionStatuses(job))));
+                    () -> {
+                      var executions = audit.findExecutionsByJobId(job.id(), 10, 0);
+                      assertEquals(1, executions.size());
+                      assertEquals(executionId, executions.get(0).getId());
+                      assertEquals(ExecutionStatus.CANCELED, executions.get(0).getStatus());
+                    }));
     JobAssertions.assertJobCanceled(store, job);
     assertNotNull(
         scheduler.schedule(Duration.ofHours(1), SimpleJob::execute).withBusinessKey(key).submit(),

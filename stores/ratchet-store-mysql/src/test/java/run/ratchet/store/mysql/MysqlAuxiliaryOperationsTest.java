@@ -68,7 +68,10 @@ class MysqlAuxiliaryOperationsTest {
                           return query;
                         });
                 if (sql.contains("LEFT JOIN scheduler_node")) {
-                  when(query.getResultList()).thenReturn(nodes);
+                  assertTrue(sql.contains("SELECT DISTINCT p.node_id, OCTET_LENGTH(p.node_id)"));
+                  when(query.getResultList())
+                      .thenReturn(
+                          nodes.stream().map(node -> new Object[] {node, node.length()}).toList());
                 } else if (sql.contains("SELECT DISTINCT resource_name")) {
                   when(query.getResultList())
                       .thenAnswer(
@@ -179,6 +182,8 @@ class MysqlAuxiliaryOperationsTest {
             2);
     assertEquals(2, sequence.operations().cleanupOrphanedPermits(List.of("stale")));
     assertTrue(sequence.sql.get(0).contains("SELECT DISTINCT"));
+    assertTrue(sequence.sql.get(0).contains("WHERE ((node_id = ? AND OCTET_LENGTH(node_id) = ?))"));
+    assertEquals(Map.of(1, "stale", 2, 5), sequence.parameters.get(0));
     assertTrue(sequence.sql.get(1).contains("WHERE resource_name IN (?,?)"));
     assertEquals("A", sequence.parameters.get(2).get(1));
     assertEquals("b", sequence.parameters.get(3).get(1));
@@ -186,7 +191,8 @@ class MysqlAuxiliaryOperationsTest {
     assertTrue(sequence.sql.get(3).contains("FOR UPDATE"));
     assertTrue(sequence.sql.get(4).contains("LEFT JOIN scheduler_job_queue"));
     assertTrue(sequence.sql.get(4).contains("AND p.resource_name IN (?,?) AND q.job_id IS NULL"));
-    assertEquals(Map.of(1, "stale", 2, "B", 3, "a"), sequence.parameters.get(4));
+    assertTrue(sequence.sql.get(4).contains("(p.node_id = ? AND OCTET_LENGTH(p.node_id) = ?)"));
+    assertEquals(Map.of(1, "stale", 2, 5, 3, "B", 4, "a"), sequence.parameters.get(4));
     assertEquals(
         "DELETE FROM scheduler_resource_permit WHERE id IN (?,?)", sequence.sql.get(5).strip());
     assertArrayEquals(first, (byte[]) sequence.parameters.get(5).get(1));
@@ -212,8 +218,9 @@ class MysqlAuxiliaryOperationsTest {
   void cleanupDeletesPermitsWithoutLimitRows() {
     byte[] id = new byte[16];
     var sequence = new NativeSequence(List.of("unconfigured"), List.of(), List.of(id), 1);
-    assertEquals(1, sequence.operations().cleanupOrphanedPermits(List.of("stale")));
-    assertEquals("unconfigured", sequence.parameters.get(2).get(2));
+    assertEquals(1, sequence.operations().cleanupOrphanedPermits(List.of("stale-é")));
+    assertTrue(sequence.sql.get(2).contains("(p.node_id = ? AND OCTET_LENGTH(p.node_id) = ?)"));
+    assertEquals(Map.of(1, "stale-é", 2, 8, 3, "unconfigured"), sequence.parameters.get(2));
     assertTrue(sequence.sql.get(2).contains("AND p.resource_name IN (?)"));
     assertEquals(
         "DELETE FROM scheduler_resource_permit WHERE id IN (?)", sequence.sql.get(3).strip());
@@ -228,7 +235,7 @@ class MysqlAuxiliaryOperationsTest {
     for (boolean missing : List.of(false, true)) {
       for (boolean hasDeletable : List.of(false, true)) {
         List<Object> replies = new ArrayList<>();
-        if (missing) replies.add(List.of("stale"));
+        if (missing) replies.add(List.<Object[]>of(new Object[] {"stale", 5}));
         replies.addAll(List.of(List.of("res"), List.of("res"), List.of("res")));
         replies.add(hasDeletable ? List.of(deletable) : List.of());
         if (hasDeletable) replies.add(1);
@@ -243,8 +250,14 @@ class MysqlAuxiliaryOperationsTest {
         String read = sequence.sql.get(readIndex);
         assertTrue(read.contains("LEFT JOIN scheduler_job_queue"));
         assertTrue(read.contains("q.status = 'RUNNING' AND q.picked_by = p.node_id"));
+        assertTrue(read.contains("OCTET_LENGTH(q.picked_by) = OCTET_LENGTH(p.node_id)"));
         assertTrue(read.contains("q.job_id IS NULL"));
         assertTrue(!read.contains("FOR UPDATE"));
+        if (missing) {
+          assertTrue(read.contains("AND p.acquired_at < ?"));
+          assertEquals(
+              Map.of(1, "stale", 2, 5, 3, DUE, 4, "res"), sequence.parameters.get(readIndex));
+        }
         if (hasDeletable) {
           assertEquals(
               "DELETE FROM scheduler_resource_permit WHERE id IN (?)",

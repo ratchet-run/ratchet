@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.internal.NativeQueries;
@@ -233,6 +234,17 @@ final class SqlserverJobTerminalOperations
   }
 
   @Override
+  public boolean releaseClaimAfter(
+      UUID id,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      BooleanSupplier beforeRelease) {
+    return transitions.releaseClaimAfter(
+        id, scheduledTime, expectedAttempts, claimSeq, beforeRelease);
+  }
+
+  @Override
   public boolean retryIntoPausedBatch(UUID id) {
     return retryIntoPausedBatch(ctx, id);
   }
@@ -376,6 +388,7 @@ final class SqlserverJobTerminalOperations
           """
           UPDATE c
           SET row_version = row_version + 1, terminal_status = 'CANCELED',
+              claim_seq = q.claim_seq,
               canceled_claim_seq = CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END,
               %s
           WHERE c.job_id = ?

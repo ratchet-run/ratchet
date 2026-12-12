@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
@@ -46,7 +47,7 @@ import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
-/** Dialect-owned operation objects used by the shared composite until their families move. */
+/** Operation objects used by one SQL store composite. */
 public record SqlOperations(
     Jobs jobs,
     Queries query,
@@ -80,7 +81,14 @@ public record SqlOperations(
   }
 
   public interface Lifecycle
-      extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {}
+      extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {
+    boolean releaseClaimAfter(
+        UUID id,
+        Instant scheduledTime,
+        int expectedAttempts,
+        long claimSeq,
+        BooleanSupplier beforeRelease);
+  }
 
   public interface TerminalOutcomes {
     boolean markJobSucceeded(

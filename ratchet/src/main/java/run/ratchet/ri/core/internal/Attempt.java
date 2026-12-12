@@ -184,11 +184,16 @@ final class Attempt {
     }
   }
 
-  /** Starts a body invocation, including a transactional retry, unless execution was cancelled. */
+  /** Marks body entry under the cancellation lock and the node's shutdown admission gate. */
   boolean markBodyStarted() {
     synchronized (interruptLock) {
       if (executionCancelled) return false;
-      bodyRunning = true;
+      var admission = finalizationAdmission;
+      if (admission == null) {
+        bodyRunning = true;
+      } else {
+        admission.startBody(() -> bodyRunning = true);
+      }
       return true;
     }
   }
@@ -233,6 +238,10 @@ final class Attempt {
 
   void enableClaimAudit() {
     claimAuditEnabled = true;
+  }
+
+  boolean usesBodyAdmission() {
+    return finalizationAdmission != null;
   }
 
   boolean usesFinalizationAdmission() {

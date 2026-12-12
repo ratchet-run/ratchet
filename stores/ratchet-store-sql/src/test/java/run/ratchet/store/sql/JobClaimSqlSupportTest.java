@@ -64,13 +64,15 @@ class JobClaimSqlSupportTest {
   }
 
   @Test
-  void executionTargetFilterMatchesPaddedTargets() {
+  void executionTargetFilterStripsInputsAndMatchesStoredTargetsExactly() {
     var allowed = ExecutionTargetFilter.matching(List.of(" gpu "), false);
     var excluded = ExecutionTargetFilter.excluding(List.of(" gpu "), true);
 
-    assertTrue(allowed.matches(" gpu "));
+    assertTrue(allowed.matches("gpu"));
+    assertFalse(allowed.matches(" gpu "));
     assertFalse(allowed.matches(null));
-    assertFalse(excluded.matches(" gpu "));
+    assertFalse(excluded.matches("gpu"));
+    assertTrue(excluded.matches(" gpu "));
     assertTrue(excluded.matches(null));
   }
 
@@ -102,7 +104,9 @@ class JobClaimSqlSupportTest {
     assertEquals(
         "\n  AND 1 = 0",
         JobClaimSqlSupport.buildExecutionTargetFilterSql(
-            ExecutionTargetFilter.matching(List.of(), false), "execution_target"));
+            ExecutionTargetFilter.matching(List.of(), false),
+            "execution_target",
+            SqlDialectCodec.POSTGRESQL));
   }
 
   @Test
@@ -110,7 +114,9 @@ class JobClaimSqlSupportTest {
     assertEquals(
         "\n  AND execution_target IN (?,?)",
         JobClaimSqlSupport.buildExecutionTargetFilterSql(
-            ExecutionTargetFilter.matching(List.of("gpu", "fast"), false), "execution_target"));
+            ExecutionTargetFilter.matching(List.of("gpu", "fast"), false),
+            "execution_target",
+            SqlDialectCodec.POSTGRESQL));
   }
 
   @Test
@@ -118,7 +124,9 @@ class JobClaimSqlSupportTest {
     assertEquals(
         "\n  AND execution_target NOT IN (?)",
         JobClaimSqlSupport.buildExecutionTargetFilterSql(
-            ExecutionTargetFilter.excluding(List.of("gpu"), false), "execution_target"));
+            ExecutionTargetFilter.excluding(List.of("gpu"), false),
+            "execution_target",
+            SqlDialectCodec.POSTGRESQL));
   }
 
   @Test
@@ -126,7 +134,31 @@ class JobClaimSqlSupportTest {
     assertEquals(
         "\n  AND execution_target IS NOT NULL",
         JobClaimSqlSupport.buildExecutionTargetFilterSql(
-            ExecutionTargetFilter.excluding(List.of(), false), "execution_target"));
+            ExecutionTargetFilter.excluding(List.of(), false),
+            "execution_target",
+            SqlDialectCodec.POSTGRESQL));
+  }
+
+  @Test
+  void mysqlExecutionTargetFilterAddsPaddingGuardToIndexedMembership() {
+    assertEquals(
+        "\n  AND (q.execution_target IN (?,?) AND OCTET_LENGTH(q.execution_target)"
+            + " = OCTET_LENGTH(RTRIM(q.execution_target)))",
+        JobClaimSqlSupport.buildExecutionTargetFilterSql(
+            ExecutionTargetFilter.matching(List.of("gpu", "fast"), false),
+            "q.execution_target",
+            SqlDialectCodec.MYSQL));
+  }
+
+  @Test
+  void sqlServerExecutionTargetExclusionNegatesExactMembershipBeforeAddingNulls() {
+    assertEquals(
+        "\n  AND (NOT (execution_target IN (?) AND DATALENGTH(execution_target)"
+            + " = DATALENGTH(RTRIM(execution_target))) OR execution_target IS NULL)",
+        JobClaimSqlSupport.buildExecutionTargetFilterSql(
+            ExecutionTargetFilter.excluding(List.of("gpu"), true),
+            "execution_target",
+            SqlDialectCodec.SQLSERVER));
   }
 
   @Test

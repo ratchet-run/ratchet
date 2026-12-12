@@ -19,10 +19,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.nio.ByteBuffer;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -35,6 +42,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 
@@ -44,6 +52,53 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   @AfterEach
   void cleanupUnicodeKeys() {
     cleanupStore();
+  }
+
+  @Test
+  void guardedLeaseReleaseChecksExactKeysAndTheCurrentHeartbeat() {
+    var leases = lockStore();
+    var now = Instant.now();
+    var cutoff = now.minusSeconds(30);
+    var support = leases.releaseLeaseFromInactiveNode("guarded", "owner", cutoff);
+    assumeTrue(support.isPresent(), "store does not support guarded lease release");
+    assertEquals(Optional.of(false), support);
+    var ttl = Duration.ofMinutes(5);
+    store().upsertHeartbeat("owner", cutoff.minusSeconds(1));
+    store().upsertHeartbeat("other", cutoff.minusSeconds(1));
+    assertTrue(leases.tryLock("guarded", ttl, "owner"));
+    assertTrue(leases.tryLock("missing", ttl, "unregistered"));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> leases.releaseLeaseFromInactiveNode("guarded", "\u3000", cutoff));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> leases.releaseLeaseFromInactiveNode("guarded", null, cutoff));
+    assertEquals(
+        Optional.of(false), leases.releaseLeaseFromInactiveNode("guarded ", "owner", cutoff));
+    assertEquals(
+        Optional.of(false), leases.releaseLeaseFromInactiveNode("guarded", "owner ", cutoff));
+    assertEquals(
+        Optional.of(false), leases.releaseLeaseFromInactiveNode("guarded", "other", cutoff));
+    assertEquals(
+        Optional.of(false), leases.releaseLeaseFromInactiveNode("missing", "unregistered", cutoff));
+    assertTrue(leases.renewLock("missing", ttl, "unregistered"));
+
+    store().upsertHeartbeat("owner", now);
+    assertEquals(
+        Optional.of(false), leases.releaseLeaseFromInactiveNode("guarded", "owner", cutoff));
+    assertTrue(leases.renewLock("guarded", ttl, "owner"));
+    assertEquals(
+        Optional.of(true),
+        leases.releaseLeaseFromInactiveNode("guarded", "owner", now.plusSeconds(1)));
+    assertEquals(
+        Optional.of(false),
+        leases.releaseLeaseFromInactiveNode("guarded", "owner", now.plusSeconds(1)));
+    assertTrue(leases.tryLock("guarded", ttl, "replacement"));
+    assertEquals(
+        Optional.of(false),
+        leases.releaseLeaseFromInactiveNode("guarded", "owner", now.plusSeconds(1)));
+    assertTrue(leases.renewLock("guarded", ttl, "replacement"));
   }
 
   /**
@@ -69,6 +124,212 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     setLockOwner.accept(" dirty ");
     store().validateStoredKeys();
     assertThrows(SchemaMigrationException.class, offlineCheck::run);
+  }
+
+  protected void verifyHistoricalNodeCleanup(Connection connection) throws SQLException {
+    String historical = "\u3000legacy-worker";
+    String current = "legacy-worker";
+    Instant cutoff = Instant.parse("2026-05-12T12:00:00Z");
+    try (var insert =
+        connection.prepareStatement(
+            "INSERT INTO scheduler_node (node_id, heartbeat_ts, started_at) VALUES (?, ?, ?)")) {
+      insert.setString(1, historical);
+      insert.setTimestamp(2, Timestamp.from(cutoff.minusSeconds(60)));
+      insert.setTimestamp(3, Timestamp.from(cutoff.minusSeconds(120)));
+      assertEquals(1, insert.executeUpdate());
+    }
+    store().upsertHeartbeat(current, cutoff.plusSeconds(60));
+
+    var stored = store().findInactiveNodesSince(cutoff).stream().map(NodeEntity::getId).toList();
+    assertEquals(List.of(historical), stored);
+    assertEquals(1, store().deleteInactiveNodesByIds(stored, cutoff));
+    assertEquals(
+        List.of(current), store().findAllNodes(10).stream().map(NodeEntity::getId).toList());
+  }
+
+  protected void verifyHistoricalLeaseOwner(Connection connection) throws SQLException {
+    String current = "legacy-worker";
+    String historical = current + " ";
+    String lease = "retained-lease";
+    var ttl = Duration.ofMinutes(5);
+    assertTrue(lockStore().tryLock(lease, ttl, current));
+    try (var update =
+        connection.prepareStatement(
+            "UPDATE scheduler_lock SET owner_node = ? WHERE lock_name = ?")) {
+      update.setString(1, historical);
+      update.setString(2, lease);
+      assertEquals(1, update.executeUpdate());
+    }
+    try (var query =
+        connection.prepareStatement(
+            "SELECT owner_node FROM scheduler_lock WHERE lock_name = ? AND owner_node = ?")) {
+      query.setString(1, lease);
+      query.setString(2, current);
+      try (var rows = query.executeQuery()) {
+        assertTrue(rows.next(), "fixture expects database equality to ignore a trailing space");
+        assertEquals(
+            historical, rows.getString(1), "fixture must retain the exact stored spelling");
+      }
+    }
+    assertFalse(lockStore().renewLock(lease, ttl, current));
+    lockStore().unlock(lease, current);
+    assertFalse(lockStore().tryLock(lease, ttl, current));
+    try (var query =
+        connection.prepareStatement("SELECT owner_node FROM scheduler_lock WHERE lock_name = ?")) {
+      query.setString(1, lease);
+      try (var rows = query.executeQuery()) {
+        assertTrue(rows.next());
+        assertEquals(historical, rows.getString(1));
+      }
+    }
+    var cutoff = Instant.now();
+    if (lockStore().releaseLeaseFromInactiveNode(lease, "unregistered", cutoff).isEmpty()) {
+      return;
+    }
+    try (var insert =
+        connection.prepareStatement(
+            "INSERT INTO scheduler_node (node_id, heartbeat_ts, started_at) VALUES (?, ?, ?)")) {
+      insert.setString(1, historical);
+      insert.setTimestamp(2, Timestamp.from(cutoff.minusSeconds(60)));
+      insert.setTimestamp(3, Timestamp.from(cutoff.minusSeconds(120)));
+      assertEquals(1, insert.executeUpdate());
+    }
+    assertEquals(
+        Optional.of(true), lockStore().releaseLeaseFromInactiveNode(lease, historical, cutoff));
+    assertTrue(lockStore().tryLock(lease, ttl, current));
+  }
+
+  protected void verifyHistoricalLeaseName(Connection connection) throws SQLException {
+    String current = "retained-lease";
+    String historical = current + " ";
+    String owner = "legacy-worker";
+    var ttl = Duration.ofMinutes(5);
+    assertTrue(lockStore().tryLock(current, ttl, owner));
+    try (var update =
+        connection.prepareStatement(
+            "UPDATE scheduler_lock SET lock_name = ? WHERE lock_name = ?")) {
+      update.setString(1, historical);
+      update.setString(2, current);
+      assertEquals(1, update.executeUpdate());
+    }
+    assertFalse(lockStore().renewLock(current, ttl, owner));
+    assertFalse(lockStore().tryLock(current, ttl, owner));
+    lockStore().unlock(current, owner);
+    try (var query =
+        connection.prepareStatement("SELECT lock_name FROM scheduler_lock WHERE owner_node = ?")) {
+      query.setString(1, owner);
+      try (var rows = query.executeQuery()) {
+        assertTrue(rows.next(), "cleanup must preserve the historical lease");
+        assertEquals(historical, rows.getString(1));
+      }
+    }
+  }
+
+  protected void verifyHistoricalReferencesStayWithTheirOwner(Connection connection)
+      throws SQLException {
+    String current = "legacy-worker";
+    String historical = current + " ";
+    String businessKey = "retained-work";
+    Instant cutoff = Instant.now();
+    store().upsertHeartbeat(current, cutoff.minusSeconds(60));
+
+    JobEntity pending = newPendingJob();
+    pending.setBusinessKey(businessKey);
+    JobEntity saved = persist(pending);
+    var claim = store().claimNextBatch(1, current).get(0);
+    assertEquals(saved.getId(), claim.getId());
+    assertTrue(store().cancelRunningJob(saved.getId(), cutoff.plusSeconds(600)));
+    try (var hold =
+            connection.prepareStatement(
+                "UPDATE scheduler_business_key_reservation SET held_by_node = ? WHERE business_key = ?");
+        var permit =
+            connection.prepareStatement(
+                """
+                INSERT INTO scheduler_resource_permit (id, resource_name, job_id, node_id, acquired_at)
+                VALUES (?, ?, ?, ?, ?)
+                """)) {
+      hold.setString(1, historical);
+      hold.setString(2, businessKey);
+      assertEquals(1, hold.executeUpdate());
+      permit.setBytes(1, uuidBytes(UUID.randomUUID()));
+      permit.setString(2, "retained-permit");
+      permit.setBytes(3, uuidBytes(saved.getId()));
+      permit.setString(4, historical);
+      permit.setTimestamp(5, Timestamp.from(cutoff.minusSeconds(60)));
+      assertEquals(1, permit.executeUpdate());
+    }
+
+    assertEquals(0, store().releaseBusinessKeyHolds(List.of(current), cutoff));
+    assertEquals(0, resourcePermitStore().cleanupOrphanedPermits(List.of(current), cutoff));
+    assertEquals(0, store().releaseBusinessKeyHolds(List.of(historical), cutoff));
+    assertEquals(0, resourcePermitStore().cleanupOrphanedPermits(List.of(historical), cutoff));
+    assertEquals(0, store().deleteInactiveNodesByIds(List.of(historical), cutoff));
+    assertTrue(store().findBusinessKeyHolder(businessKey).isPresent());
+    try (var query =
+        connection.prepareStatement(
+            "SELECT node_id FROM scheduler_resource_permit WHERE resource_name = ?")) {
+      query.setString(1, "retained-permit");
+      try (var rows = query.executeQuery()) {
+        assertTrue(rows.next());
+        assertEquals(historical, rows.getString(1));
+      }
+    }
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(current), cutoff));
+  }
+
+  protected void verifyPaddedPermitOwners(Connection connection) throws SQLException {
+    String current = "permit-owner";
+    String historical = current + " ";
+    Instant now = Instant.now();
+    Instant cutoff = now.minusSeconds(30);
+    Instant old = now.minusSeconds(120);
+    store().upsertHeartbeat(current, now);
+    UUID liveJob = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(liveJob, current));
+    var permits = resourcePermitStore();
+    permits.configureResource("permit-cleanup", 10, 1000, "");
+    try (var permit =
+        connection.prepareStatement(
+            """
+            INSERT INTO scheduler_resource_permit (id, resource_name, job_id, node_id, acquired_at)
+            VALUES (?, 'permit-cleanup', ?, ?, ?)
+            """)) {
+      insertOwnerPermit(permit, liveJob, historical, old);
+      insertOwnerPermit(permit, liveJob, historical, now);
+      insertOwnerPermit(permit, liveJob, current, old);
+      assertEquals(1, permits.cleanupPermitsOfMissingNodes(cutoff));
+      assertEquals(0, permits.cleanupPermitsOfMissingNodes(cutoff));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(current)));
+      assertEquals(1, permits.cleanupOrphanedPermits(List.of(historical)));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(historical)));
+      assertEquals(0, permits.cleanupOrphanedPermits(List.of(current)));
+    }
+  }
+
+  private static void insertOwnerPermit(
+      PreparedStatement permit, UUID job, String owner, Instant acquiredAt) throws SQLException {
+    permit.setBytes(1, uuidBytes(UUID.randomUUID()));
+    permit.setBytes(2, uuidBytes(job));
+    permit.setString(3, owner);
+    permit.setTimestamp(4, Timestamp.from(acquiredAt));
+    assertEquals(1, permit.executeUpdate());
+  }
+
+  protected void verifyPaddedHeartbeatCollision() {
+    Instant now = Instant.parse("2026-05-12T12:00:00Z");
+    store().upsertHeartbeat("current-node ", now);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> store().upsertHeartbeat("current-node", now.plusSeconds(1)));
+    assertTrue(store().findNodeById("current-node").isEmpty());
+    assertEquals(now, store().findNodeById("current-node ").orElseThrow().getLastHeartbeat());
+  }
+
+  private static byte[] uuidBytes(UUID id) {
+    return ByteBuffer.allocate(16)
+        .putLong(id.getMostSignificantBits())
+        .putLong(id.getLeastSignificantBits())
+        .array();
   }
 
   @Test
@@ -103,13 +364,17 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void nodeHeartbeatAndLookupUseTheTrimmedKey() {
+  void nodeHeartbeatLookupAndCleanupUseTheExactKey() {
     Instant now = Instant.parse("2026-05-12T12:00:00Z");
     store().upsertHeartbeat(" k ", now);
-    store().upsertHeartbeat("k", now.plusSeconds(1));
-    assertEquals("k", store().findNodeById("k ").orElseThrow().getId());
-    assertEquals(now.plusSeconds(1), store().findNodeById("k").orElseThrow().getLastHeartbeat());
+    store().upsertHeartbeat(" k ", now.plusSeconds(1));
+    assertEquals(" k ", store().findNodeById(" k ").orElseThrow().getId());
+    assertEquals(now.plusSeconds(1), store().findNodeById(" k ").orElseThrow().getLastHeartbeat());
     assertEquals(1, store().findAllNodes(10).size());
+    assertTrue(store().findNodeById(" k").isEmpty());
+    assertTrue(store().findNodeById("k").isEmpty());
+    assertEquals(0, store().deleteInactiveNodesByIds(List.of(" k", "k")));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of(" k ")));
     assertThrows(IllegalArgumentException.class, () -> store().upsertHeartbeat(" ", now));
     assertThrows(IllegalArgumentException.class, () -> store().findNodeById(" "));
   }
@@ -134,42 +399,49 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
   }
 
   @Test
-  void signalWriteAndDeliveryUseTheTrimmedKey() {
+  void signalWriteAndDeliveryUseExactKeys() {
     var signals = signalStore();
-    var waiting = newPendingJob();
-    waiting.setStatus(JobStatus.WAITING);
-    waiting.setSignalKey(" k ");
-    waiting.setSignalTimeout(Instant.now().plusSeconds(600));
-    var job = persist(waiting);
-    assertEquals("k", store().findById(job.getId()).orElseThrow().getSignalKey());
+    String canonical = "sig-ā😀";
+    String historical = canonical + " ";
+    Instant now = Instant.now();
+    var canonicalWait = newPendingJob();
+    canonicalWait.setStatus(JobStatus.WAITING);
+    canonicalWait.setSignalKey(canonical);
+    canonicalWait.setSignalTimeout(now.minusSeconds(60));
+    var canonicalId = persist(canonicalWait).getId();
+    var historicalWait = newPendingJob();
+    historicalWait.setStatus(JobStatus.WAITING);
+    historicalWait.setSignalKey(historical);
+    historicalWait.setSignalTimeout(now.minusSeconds(60));
+    var historicalId = persist(historicalWait).getId();
+    assertEquals(historical, store().findById(historicalId).orElseThrow().getSignalKey());
     assertThrows(
         IllegalArgumentException.class,
         () ->
             signals.deliverSignalByKey(
-                " ",
-                null,
-                null,
-                "APPROVED",
-                null,
-                "caller",
-                Instant.now(),
-                UUID.randomUUID().toString()));
+                " ", null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
     assertEquals(
         1,
         signals.deliverSignalByKey(
-            "k ",
-            null,
-            null,
-            "APPROVED",
-            null,
-            "caller",
-            Instant.now(),
-            UUID.randomUUID().toString()));
-    assertEquals(JobStatus.PENDING, store().findById(job.getId()).orElseThrow().getStatus());
+            canonical, null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
+    assertEquals(JobStatus.PENDING, store().findById(canonicalId).orElseThrow().getStatus());
+    assertEquals(JobStatus.WAITING, store().findById(historicalId).orElseThrow().getStatus());
+
+    var expired = signals.findTimedOutSignalJobs(now, 10);
+    assertEquals(List.of(historicalId), expired.stream().map(JobEntity::getId).toList());
+    String storedKey = expired.get(0).getSignalKey();
+    assertEquals(historical, storedKey);
+    assertEquals(
+        1,
+        signals.deliverSignalByKey(
+            storedKey, null, null, "APPROVED", null, "caller", now, UUID.randomUUID().toString()));
+    var delivered = store().findById(historicalId).orElseThrow();
+    assertEquals(JobStatus.PENDING, delivered.getStatus());
+    assertEquals(historical, delivered.getSignalKey());
   }
 
   @Test
-  void claimFiltersUseTheTrimmedExecutionTargetAndNodeId() {
+  void optimizedClaimPreservesTheExactNodeId() {
     var job = newPendingJob();
     assertThrows(IllegalArgumentException.class, () -> job.setExecutionTarget(" "));
     job.setExecutionTarget(" target ");
@@ -188,7 +460,7 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
                 ExecutionTargetFilter.matching(List.of("target "), false));
     assertEquals(List.of(saved.getId()), claimed.stream().map(claim -> claim.id()).toList());
     assertEquals("target", claimed.get(0).executionTarget());
-    assertEquals("node", store().findById(saved.getId()).orElseThrow().getPickedBy());
+    assertEquals(" node ", store().findById(saved.getId()).orElseThrow().getPickedBy());
   }
 
   @Test

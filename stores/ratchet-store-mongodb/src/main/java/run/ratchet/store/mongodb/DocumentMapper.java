@@ -32,6 +32,7 @@ import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.spi.ProtectedSurface;
@@ -208,7 +209,7 @@ public final class DocumentMapper {
     job.setBusinessKey(doc.getString("business_key"));
     job.setTags(doc.getList("tags", String.class));
     job.setResourceName(doc.getString("resource_name"));
-    job.setExecutionTarget(doc.getString("execution_target"));
+    job.restoreExecutionTarget(doc.getString("execution_target"));
     job.setOnSuccessPayload(
         storedValueToPayload(
             decryptArgsValue(
@@ -222,7 +223,7 @@ public final class DocumentMapper {
     job.setDependsOn(doc.get("depends_on", UUID.class));
     job.setSupersededBy(doc.get("superseded_by", UUID.class));
     job.setRecurringMasterId(doc.get("recurring_master_id", UUID.class));
-    job.setPickedBy(doc.getString("picked_by"));
+    job.restorePickedBy(doc.getString("picked_by"));
     job.setPickedAt(toInstant(doc.getDate("picked_at")));
     job.setLastError(doc.getString("last_error"));
     job.setCreatedAt(toInstant(doc.getDate("created_at")));
@@ -237,7 +238,7 @@ public final class DocumentMapper {
     job.setResultType(doc.getString("result_type"));
     job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
     job.setClaimSeq(((Number) doc.getOrDefault(CLAIM_SEQ, 0L)).longValue());
-    job.setSignalKey(doc.getString("signal_key"));
+    job.restoreSignalKey(doc.getString("signal_key"));
     job.setSignalTimeout(toInstant(doc.getDate("signal_timeout")));
     job.setSignalPayload(doc.getString("signal_payload"));
     job.setSignalPayloadType(doc.getString("signal_payload_type"));
@@ -298,7 +299,9 @@ public final class DocumentMapper {
             definition.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id));
     doc.append("business_key", definition.businessKey());
     doc.append("resource_name", definition.resourceName());
-    doc.append("execution_target", definition.executionTarget());
+    doc.append(
+        "execution_target",
+        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
     doc.append(
         "created_at",
         toDate(definition.createdAt() != null ? definition.createdAt() : Instant.now()));

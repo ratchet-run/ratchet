@@ -34,16 +34,18 @@ final class SqlserverCancelJobsByTag {
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
           updated_at = SYSUTCDATETIME(), version = version + 1
-      WHERE job_id = ? AND status = 'RUNNING' AND picked_by = ? AND claim_seq = ?
-      """;
+      WHERE job_id = ? AND status = 'RUNNING' AND %s AND claim_seq = ?
+      """
+          .formatted(SqlDialectCodec.SQLSERVER.exactTextKey("picked_by"));
 
   private static final String RESET_ALL_SQL =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL,
           updated_at = SYSUTCDATETIME(), version = version + 1
-      WHERE status = 'RUNNING' AND picked_by = ?
-      """;
+      WHERE status = 'RUNNING' AND %s
+      """
+          .formatted(SqlDialectCodec.SQLSERVER.exactTextKey("picked_by"));
 
   private static final String CLOSE_EXECUTIONS_SQL =
       """
@@ -52,9 +54,10 @@ final class SqlserverCancelJobsByTag {
           error_message = ?
       WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
-        WHERE status = 'RUNNING' AND picked_by = ?
+        WHERE status = 'RUNNING' AND %s
       )
-      """;
+      """
+          .formatted(SqlDialectCodec.SQLSERVER.exactTextKey("picked_by"));
 
   private final SqlserverStoreContext ctx;
 
@@ -149,9 +152,12 @@ final class SqlserverCancelJobsByTag {
       String coldSql =
           """
           UPDATE c
-          SET row_version = c.row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL,
+          SET row_version = c.row_version + 1, terminal_status = 'CANCELED',
+              claim_seq = q.claim_seq, canceled_claim_seq = NULL,
               terminated_at = SYSUTCDATETIME()
           FROM scheduler_job c WITH (ROWLOCK, FORCESEEK, INDEX(pk_scheduler_job))
+          JOIN scheduler_job_queue q WITH (FORCESEEK (pk_scheduler_job_queue (job_id)))
+            ON q.job_id = c.job_id
           WHERE c.job_id IN (%s)
             AND c.terminal_status IS NULL
           """

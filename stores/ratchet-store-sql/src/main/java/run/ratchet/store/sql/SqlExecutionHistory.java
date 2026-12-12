@@ -28,6 +28,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.util.RowValues;
 
@@ -104,30 +105,60 @@ public final class SqlExecutionHistory {
         var recorded = (Object[]) existing.get(0);
         return executionId.equals(RowValues.uuidOrNull(recorded[0])) && nodeId.equals(recorded[1]);
       }
-      // A legacy audit row or an execution for another job can already own the supplied ID.
-      if (!NativeQueries.create(ctx.em(), "SELECT 1 FROM scheduler_job_execution WHERE id = ?")
-          .setParameter(1, codec.uuid(executionId))
-          .getResultList()
-          .isEmpty()) {
-        return false;
-      }
-      return NativeQueries.create(
-                  ctx.em(),
-                  """
-                  INSERT INTO scheduler_job_execution
-                      (id, job_id, claim_seq, node_id, attempt, started_at, status)
-                  VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')
-                  """)
-              .setParameter(1, codec.uuid(executionId))
+      // Different claims lock different queue rows. Resolve collisions in the insert itself.
+      Object storedId = codec.uuid(executionId);
+      var insert =
+          NativeQueries.create(ctx.em(), codec.claimExecutionInsertSql())
+              .setParameter(1, storedId)
               .setParameter(2, codec.uuid(jobId))
               .setParameter(3, claimSeq)
               .setParameter(4, nodeId)
               .setParameter(5, attempt)
-              .setParameter(6, Timestamp.from(startedAt))
-              .executeUpdate()
-          == 1;
+              .setParameter(6, Timestamp.from(startedAt));
+      if (codec == SqlDialectCodec.SQLSERVER) insert.setParameter(7, storedId);
+      int inserted = insert.executeUpdate();
+      if (codec != SqlDialectCodec.MYSQL) return inserted == 1;
+      // MySQL's only unique key on this table is id. The no-op upsert count depends on
+      // CLIENT_FOUND_ROWS. Read the locked row to see who owns the ID, even on an older snapshot.
+      var recorded =
+          (Object[])
+              NativeQueries.create(
+                      ctx.em(),
+                      codec.lockSql("scheduler_job_execution", "id", "job_id, claim_seq, node_id"))
+                  .setParameter(1, storedId)
+                  .getSingleResult();
+      return jobId.equals(RowValues.uuidOrNull(recorded[0]))
+          && Long.valueOf(claimSeq).equals(RowValues.longOrNull(recorded[1]))
+          && nodeId.equals(recorded[2]);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("begin claim execution", e);
+    }
+  }
+
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    try {
+      return !NativeQueries.create(
+              ctx.em(),
+              """
+              SELECT 1 FROM scheduler_job j
+              LEFT JOIN scheduler_job_queue q ON q.job_id = j.job_id
+              WHERE j.job_id = ?
+                AND (q.claim_seq > ? OR j.claim_seq > ? OR j.canceled_claim_seq > ?
+                  OR EXISTS (
+                    SELECT 1 FROM scheduler_job_execution e
+                    WHERE e.job_id = j.job_id AND e.claim_seq > ?
+                  ))
+              """)
+          .setParameter(1, codec.uuid(jobId))
+          .setParameter(2, claimSeq)
+          .setParameter(3, claimSeq)
+          .setParameter(4, claimSeq)
+          .setParameter(5, claimSeq)
+          .getResultList()
+          .isEmpty();
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("check for a newer claim", e);
     }
   }
 
@@ -160,6 +191,34 @@ public final class SqlExecutionHistory {
       return updated == 1;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("finish failed execution", e);
+    }
+  }
+
+  public boolean finishSucceededExecution(SucceededExecution execution, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    try {
+      int updated =
+          NativeQueries.create(
+                  ctx.em(),
+                  """
+                  UPDATE scheduler_job_execution
+                  SET status = 'SUCCEEDED', ended_at = ?, duration_ms = ?
+                  WHERE id = ? AND job_id = ? AND claim_seq = ?
+                      AND status = 'RUNNING' AND cancel_accepted_at IS NULL
+                  """)
+              .setFlushMode(FlushModeType.COMMIT)
+              .setParameter(1, Timestamp.from(execution.endedAt()))
+              .setParameter(2, execution.durationMs())
+              .setParameter(3, codec.uuid(execution.id()))
+              .setParameter(4, codec.uuid(execution.jobId()))
+              .setParameter(5, claimSeq)
+              .executeUpdate();
+      if (updated != 0) {
+        ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, execution.id()));
+      }
+      return updated == 1;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("finish succeeded execution", e);
     }
   }
 
@@ -249,7 +308,7 @@ public final class SqlExecutionHistory {
     if (updated != 1) {
       throw new IllegalStateException("Lost locked canceled execution " + executionId);
     }
-    // Evict only this row so a cached execution cannot overwrite the accepted outcome.
+    // Detach only this row so the persistence context cannot flush over the accepted outcome.
     ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, executionId));
     return status;
   }

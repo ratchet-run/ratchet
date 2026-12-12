@@ -510,15 +510,22 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void getRecurring_returnsExecutionTargetForOccurrenceInheritance() {
     UUID id = UuidV7Factory.create();
+    String cron = "0 * * * * ?";
+    Instant nextFire = Instant.now().plusSeconds(60);
     recurringStore()
-        .createRecurring(
-            definitionWithExecutionTarget(
-                id, "0 * * * * ?", Instant.now().plusSeconds(60), ExecutorTargets.VIRTUAL));
+        .createRecurring(definitionWithExecutionTarget(id, cron, nextFire, "\u2003virtual  "));
 
     Optional<RecurringJobDefinition> def = recurringStore().getRecurring(id);
 
     assertTrue(def.isPresent());
     assertEquals(ExecutorTargets.VIRTUAL, def.get().executionTarget());
+    assertTrue(
+        recurringStore()
+            .updateRecurring(
+                id, definitionWithExecutionTarget(id, cron, nextFire, "  platform\u2003")));
+    assertEquals(
+        ExecutorTargets.PLATFORM,
+        recurringStore().getRecurring(id).orElseThrow().executionTarget());
   }
 
   /** Misfire policy is part of the durable recurring definition, not executor-local state. */

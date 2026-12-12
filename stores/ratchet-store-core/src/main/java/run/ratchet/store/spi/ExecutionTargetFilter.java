@@ -123,6 +123,7 @@ public final class ExecutionTargetFilter {
     return exclusion;
   }
 
+  /** Tests the exact execution target stored on the row. */
   public boolean matches(String executionTarget) {
     if (matchAll) {
       return true;
@@ -130,7 +131,7 @@ public final class ExecutionTargetFilter {
     if (executionTarget == null) {
       return includeNull;
     }
-    boolean namedTarget = explicitTargets.contains(executionTarget.strip());
+    boolean namedTarget = explicitTargets.contains(executionTarget);
     return exclusion ? !namedTarget : namedTarget;
   }
 

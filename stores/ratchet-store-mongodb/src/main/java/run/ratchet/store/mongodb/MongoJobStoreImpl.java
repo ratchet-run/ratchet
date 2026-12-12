@@ -376,7 +376,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public List<JobEntity> claimNextBatch(int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return claims.claimNextBatch(limit, nodeId, tagFilter);
   }
 
@@ -387,7 +387,7 @@ class MongoJobStoreImpl implements MongoJobStore {
       String nodeId,
       NodeTagFilter tagFilter,
       ExecutionTargetFilter executionTargetFilter) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return claims.claimNextBatchOptimized(jobType, limit, nodeId, tagFilter, executionTargetFilter);
   }
 
@@ -410,7 +410,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public boolean tryPickUpJob(UUID id, String nodeId) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return lifecycle.tryPickUpJob(id, nodeId);
   }
 
@@ -574,13 +574,13 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return lifecycle.resetRunningJob(id, nodeId, expectedClaimSeq);
   }
 
   @Override
   public int resetRunningJobs(String nodeId) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return lifecycle.resetRunningJobs(nodeId);
   }
 
@@ -662,7 +662,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return crud.resetOrphanJobsForNode(nodeId, maxCrashRedeliveries, limit);
   }
 
@@ -762,6 +762,19 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public Optional<Boolean> releaseLeaseFromInactiveNode(
+      String name, String storedOwner, Instant cutoff) {
+    String storedName = StringKeyNormalizer.requiredStoredKey(name, "lock name");
+    String owner = StringKeyNormalizer.requiredStoredKey(storedOwner, "node id");
+    return Optional.of(
+        cleanupInactiveNodes(
+                List.of(owner),
+                cutoff,
+                (session, inactive) -> nodeLocks.deleteLease(session, storedName, inactive.get(0)))
+            != 0);
+  }
+
+  @Override
   public boolean renewLock(String name, Duration extension, String nodeId) {
     nodeId = StringKeyNormalizer.required(Objects.requireNonNull(nodeId, "nodeId"), "node id");
     name = StringKeyNormalizer.required(Objects.requireNonNull(name, "name"), "lock name");
@@ -770,13 +783,13 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public void upsertHeartbeat(String nodeId, Instant ts) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     nodeLocks.upsertHeartbeat(nodeId, ts);
   }
 
   @Override
   public Optional<NodeEntity> findNodeById(String nodeId) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return nodeLocks.findNodeById(nodeId);
   }
 
@@ -797,14 +810,16 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
-    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    nodeIds =
+        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds);
   }
 
   @Override
   public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
-    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    nodeIds =
+        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
     return nodeLocks.deleteInactiveNodesByIds(nodeIds, cutoff);
   }
 
@@ -862,7 +877,7 @@ class MongoJobStoreImpl implements MongoJobStore {
       String nodeId,
       int attemptNumber,
       Instant startedAt) {
-    return ctx.timedStoreOperation(
+    return ctx.timedStoreOperationWithBestEffortMetrics(
         "begin_claim_execution",
         () ->
             MongoExecutionAuditOperations.begin(
@@ -880,6 +895,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return MongoExecutionAuditOperations.hasClaimAfter(ctx, jobId, claimSeq);
+  }
+
+  @Override
   public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
     return ctx.timedStoreOperation(
         "finish_failed_execution",
@@ -888,8 +908,41 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq) {
+    return lifecycle.releaseClaim(
+        execution.jobId(),
+        reason,
+        scheduledTime,
+        expectedAttempts,
+        claimSeq,
+        session -> {
+          MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
+          return true;
+        });
+  }
+
+  @Override
+  public Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.of(
+        lifecycle.releaseClaim(
+            execution.jobId(),
+            null,
+            scheduledTime,
+            expectedAttempts,
+            claimSeq,
+            session ->
+                MongoExecutionAuditOperations.finishSucceeded(ctx, session, execution, claimSeq)));
+  }
+
+  @Override
   public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
-    return ctx.timedStoreOperation(
+    return ctx.timedStoreOperationWithBestEffortMetrics(
         "close_canceled_executions_for_node",
         () -> MongoExecutionAuditOperations.closeForNode(ctx, nodeId, endedAt, limit),
         closed -> closed > 0 ? "closed" : "miss");
@@ -1028,7 +1081,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public AcquireResult tryAcquirePermit(String resource, UUID jobId, long claimSeq, String nodeId) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return auxiliary.tryAcquirePermit(resource, jobId, claimSeq, nodeId);
   }
 
@@ -1046,7 +1099,7 @@ class MongoJobStoreImpl implements MongoJobStore {
   public PermitSweepPage sweepUnownedPermits(
       String nodeId, @Nullable UUID after, int limit, Predicate<UUID> workerUsesPermit) {
     return auxiliary.sweepUnownedPermits(
-        StringKeyNormalizer.required(nodeId, "node id"), after, limit, workerUsesPermit);
+        StringKeyNormalizer.requiredStoredKey(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override
@@ -1088,7 +1141,9 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public int cleanupOrphanedPermits(List<String> staleNodeIds) {
     staleNodeIds =
-        staleNodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+        staleNodeIds.stream()
+            .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
+            .toList();
     return auxiliary.cleanupOrphanedPermits(staleNodeIds);
   }
 
@@ -1143,7 +1198,6 @@ class MongoJobStoreImpl implements MongoJobStore {
       String deliveredBy,
       Instant deliveredAt,
       String deliveryId) {
-    signalKey = StringKeyNormalizer.required(signalKey, "signal key");
     return signals.deliverSignalByKey(
         signalKey,
         payload,
@@ -1220,14 +1274,14 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public List<RecurringJobDefinition> claimDueRecurring(
       int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return recurringJobs.claimDueRecurring(limit, nodeId, tagFilter);
   }
 
   @Override
   public List<RecurringClaim> claimRecurringExecutions(
       int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StringKeyNormalizer.required(nodeId, "node id");
+    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
     return recurringJobs.claimRecurringExecutions(limit, nodeId, tagFilter);
   }
 
@@ -1274,6 +1328,12 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
     return recurringJobs.updateRecurring(id, definition);
+  }
+
+  @Override
+  public boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition);
   }
 
   @Override
@@ -1430,7 +1490,8 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public int releaseBusinessKeyHolds(List<String> nodeIds) {
-    nodeIds = nodeIds.stream().map(id -> StringKeyNormalizer.required(id, "node id")).toList();
+    nodeIds =
+        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
     return crud.releaseBusinessKeyHolds(nodeIds);
   }
 
@@ -1449,7 +1510,7 @@ class MongoJobStoreImpl implements MongoJobStore {
     Objects.requireNonNull(cutoff, "cutoff");
     List<String> candidates =
         nodeIds.stream()
-            .map(id -> StringKeyNormalizer.required(id, "node id"))
+            .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
             .distinct()
             .sorted()
             .toList();

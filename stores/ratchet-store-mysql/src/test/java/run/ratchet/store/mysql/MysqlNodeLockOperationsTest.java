@@ -79,6 +79,17 @@ class MysqlNodeLockOperationsTest {
   }
 
   @Test
+  void changedHeartbeatUsesOnlyTheUpsert() {
+    List<String> sqlStatements = new ArrayList<>();
+    SqlNodeLockOperations nodes = newLocks(sqlStatements, 2);
+
+    nodes.upsertHeartbeat("worker", Instant.parse("2026-05-12T12:00:00Z"));
+
+    assertEquals(1, sqlStatements.size());
+    assertTrue(sqlStatements.get(0).startsWith("INSERT INTO scheduler_node"));
+  }
+
+  @Test
   void findInactiveNodesSince_usesNativeSchedulerNodeQuery() {
     List<String> sqlStatements = new ArrayList<>();
     NodeEntity inactive = new NodeEntity();

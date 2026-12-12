@@ -125,6 +125,7 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
             AND NOT EXISTS (
               SELECT 1 FROM scheduler_node n
               WHERE n.node_id = scheduler_job_queue.picked_by
+                AND DATALENGTH(n.node_id) = DATALENGTH(scheduler_job_queue.picked_by)
                 AND n.heartbeat_ts >= ?
             )
             AND picked_at < ?
@@ -145,8 +146,8 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
       return OrphanRecovery.none();
     }
     return recoverOrphans(
-        "status = 'RUNNING' AND picked_by = ?",
-        List.of(nodeId),
+        "status = 'RUNNING' AND " + SqlDialectCodec.SQLSERVER.exactTextKey("picked_by"),
+        SqlDialectCodec.SQLSERVER.exactTextKeyParameters(List.of(nodeId)),
         maxCrashRedeliveries,
         limit,
         true,
@@ -194,7 +195,9 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
               CASE WHEN EXISTS (
                 SELECT 1 FROM scheduler_node n
                     WITH (HOLDLOCK, ROWLOCK, FORCESEEK(pk_scheduler_node(node_id)))
-                WHERE n.node_id = scheduler_job_queue.picked_by AND n.heartbeat_ts >= ?
+                WHERE n.node_id = scheduler_job_queue.picked_by
+                  AND DATALENGTH(n.node_id) = DATALENGTH(scheduler_job_queue.picked_by)
+                  AND n.heartbeat_ts >= ?
               ) THEN 1 ELSE 0 END AS owner_live
               """;
       String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));

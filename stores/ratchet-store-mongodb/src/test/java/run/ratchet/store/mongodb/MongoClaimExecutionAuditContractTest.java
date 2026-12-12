@@ -16,18 +16,32 @@
 package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 
+import com.mongodb.MongoTimeoutException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -40,13 +54,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -72,6 +90,74 @@ class MongoClaimExecutionAuditContractTest {
   @AfterAll
   static void close() {
     FIXTURE.close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void newlyArchivedJobProvesANewerClaimThatNeverStartedAudit(boolean batch) {
+    var old = running(OWNER);
+    var start = startTime();
+    assertTrue(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), old.getId(), old.getClaimSeq(), OWNER, 1, start));
+    assertTrue(store.releaseClaim(old.getId(), null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store.tryPickUpJob(old.getId(), OTHER));
+    var current = store.findById(old.getId()).orElseThrow();
+    assertTrue(
+        store.markJobFailedTerminal(
+            current.getId(), "failed", current.getAttempts(), current.getClaimSeq()));
+    assertTrue(store.currentClaim(old.getId()).isEmpty());
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+
+    var terminal = store.findById(current.getId()).orElseThrow();
+    // Neither archive API can establish proof from a caller-provided sequence.
+    terminal.setClaimSeq(current.getClaimSeq() + 10);
+    var archives = store.capability(ArchiveStore.class).orElseThrow();
+    if (batch) {
+      assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(terminal), "retention", "test"));
+    } else {
+      archives.archiveJob(terminal, "retention", "test");
+    }
+
+    assertTrue(store.findById(old.getId()).isEmpty());
+    assertEquals(1, audit.countExecutionAttempts(old.getId()));
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(UUID.randomUUID(), old.getClaimSeq()));
+  }
+
+  @Test
+  void historicalArchiveNeedsIndependentEvidenceOfTheNewerClaim() {
+    var old = running(OWNER);
+    var start = startTime();
+    assertTrue(
+        claims.beginClaimExecution(
+            UUID.randomUUID(), old.getId(), old.getClaimSeq(), OWNER, 1, start));
+    assertTrue(store.releaseClaim(old.getId(), null, start, old.getAttempts(), old.getClaimSeq()));
+    assertTrue(store.tryPickUpJob(old.getId(), OTHER));
+    var current = store.findById(old.getId()).orElseThrow();
+    UUID newerExecution = UUID.randomUUID();
+    assertTrue(
+        claims.beginClaimExecution(
+            newerExecution,
+            current.getId(),
+            current.getClaimSeq(),
+            OTHER,
+            1,
+            start.plusSeconds(1)));
+    assertTrue(store.cancelJob(current.getId()));
+    var terminal = store.findById(old.getId()).orElseThrow();
+    store.capability(ArchiveStore.class).orElseThrow().archiveJob(terminal, "retention", "test");
+
+    FIXTURE
+        .database()
+        .getCollection("scheduler_job_archive")
+        .updateOne(eq(ORIGINAL_JOB_ID, old.getId()), unset(CLAIM_SEQ));
+    assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
+    assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
+    FIXTURE.database().getCollection("scheduler_job_execution").deleteOne(eq(ID, newerExecution));
+    assertFalse(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
   }
 
   @Test
@@ -217,6 +303,114 @@ class MongoClaimExecutionAuditContractTest {
     assertEquals(job.getClaimSeq(), document(execution).getLong(CLAIM_SEQ));
   }
 
+  @Test
+  void trackedClaimReleaseClosesOnlyTheReleasedClaim() {
+    var job = running(OWNER);
+    var time = startTime();
+    var id = begin(job, time);
+    var releaseAt = time.plusSeconds(2);
+    var failure =
+        new FailedExecution(id, job.getId(), 1, OWNER, time, releaseAt, "circuit", "open", true);
+
+    assertTrue(
+        claims.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+    assertTrue(store.tryPickUpJob(job.getId(), OTHER));
+    var nextClaim = store.findById(job.getId()).orElseThrow();
+    var nextId = begin(nextClaim, time.plusSeconds(3));
+
+    assertFalse(
+        claims.releaseClaimWithFailedExecution(
+            failure, "open", releaseAt, job.getAttempts(), job.getClaimSeq()));
+
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+    assertEquals("RUNNING", document(nextId).getString(STATUS));
+    assertEquals(2, audit.countExecutionAttempts(job.getId()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void continuationReleasePreservesSuccessfulAuditOnReplay(boolean cancelPending) {
+    var job = running(OWNER);
+    var time = startTime();
+    var id = begin(job, time);
+    var releaseAt = time.plusSeconds(2);
+    var success = new SucceededExecution(id, job.getId(), releaseAt, 2_000L);
+
+    assertEquals(
+        Boolean.TRUE,
+        claims
+            .releaseClaimWithSucceededExecution(
+                success, releaseAt, job.getAttempts(), job.getClaimSeq())
+            .orElseThrow());
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals("SUCCEEDED", document(id).getString(STATUS));
+    UUID nextId = null;
+    if (cancelPending) {
+      assertTrue(store.cancelJob(job.getId()));
+      assertFalse(store.wasCanceledUnderClaim(job.getId(), job.getClaimSeq()));
+    } else {
+      assertTrue(store.tryPickUpJob(job.getId(), OTHER));
+      var nextClaim = store.findById(job.getId()).orElseThrow();
+      nextId = begin(nextClaim, time.plusSeconds(3));
+    }
+
+    assertEquals(
+        Boolean.FALSE,
+        claims
+            .releaseClaimWithSucceededExecution(
+                success, releaseAt, job.getAttempts(), job.getClaimSeq())
+            .orElseThrow());
+    assertEquals(
+        cancelPending ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals("SUCCEEDED", document(id).getString(STATUS));
+    if (nextId != null) assertEquals("RUNNING", document(nextId).getString(STATUS));
+    assertEquals(cancelPending ? 1 : 2, audit.countExecutionAttempts(job.getId()));
+  }
+
+  @Test
+  void continuationReleaseRejectsAnExhaustedOrphanWithTheSameLiveClaim() {
+    var job = running(OWNER);
+    var now = Instant.now();
+    var id = begin(job, now.minusSeconds(5));
+
+    var recovery = store.resetOrphanJobsBefore(now.plusSeconds(30), 0, 1);
+    assertEquals(1, recovery.exhausted().size());
+    assertEquals(job.getId(), recovery.exhausted().get(0).jobId());
+    assertEquals("FAILED", document(id).getString(STATUS));
+    var before = store.currentClaim(job.getId());
+    assertTrue(before.isPresent());
+    assertEquals(job.getClaimSeq(), before.orElseThrow().claimSeq());
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+
+    var success = new SucceededExecution(id, job.getId(), now, 5_000L);
+    assertEquals(
+        Optional.of(false),
+        claims.releaseClaimWithSucceededExecution(
+            success, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals(before, store.currentClaim(job.getId()));
+    assertEquals("FAILED", document(id).getString(STATUS));
+  }
+
+  @Test
+  void missingContinuationAuditRejectsTrackedReleaseAndStillAllowsPlainRelease() {
+    var job = running(OWNER);
+    var now = Instant.now();
+    var success = new SucceededExecution(UUID.randomUUID(), job.getId(), now, 0);
+    assertEquals(
+        Optional.of(false),
+        claims.releaseClaimWithSucceededExecution(
+            success, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertTrue(store.releaseClaim(job.getId(), null, now, job.getAttempts(), job.getClaimSeq()));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals(0, audit.countExecutionAttempts(job.getId()));
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void timeoutRetryClosesAnExistingAuditWithoutInsertingAnUnstartedExecution(boolean started) {
@@ -357,6 +551,137 @@ class MongoClaimExecutionAuditContractTest {
     assertTrue(
         claims.finishCanceledExecution(
             oldExecution, job.getId(), oldClaim.getClaimSeq(), endedAt.plusSeconds(3)));
+  }
+
+  @Test
+  void startupCleanupReturnsTheCommittedPageEvenIfMetricsThrows() {
+    var job = running(OWNER);
+    UUID execution = begin(job, startTime());
+    assertTrue(store.cancelJob(job.getId()));
+    var metrics = failingStoreMetrics();
+    var recoveryStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(), FIXTURE::startSession, RatchetOptions.defaults(), metrics);
+
+    assertEquals(
+        1, recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime().plusSeconds(4), 1));
+    assertEquals("CANCELED", document(execution).getString(STATUS));
+    assertEquals(
+        0, recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime().plusSeconds(5), 1));
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat("closed"::equals), anyLong());
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat("miss"::equals), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startupCleanupStillReportsStoreFailuresWhenMetricsThrows(boolean transientFailure) {
+    RuntimeException storeFailure =
+        transientFailure
+            ? new MongoTimeoutException("no connection for startup cleanup")
+            : new IllegalStateException("startup store failure");
+    var metrics = failingStoreMetrics();
+    var recoveryStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(),
+            () -> {
+              throw storeFailure;
+            },
+            RatchetOptions.defaults(),
+            metrics);
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () -> recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime(), 1));
+    if (transientFailure) {
+      assertSame(
+          storeFailure, assertInstanceOf(RatchetTransientStoreException.class, failure).getCause());
+    } else {
+      assertSame(storeFailure, failure);
+    }
+    String outcome = transientFailure ? "transient_failure" : "failure";
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat(outcome::equals), anyLong());
+  }
+
+  @Test
+  void beginClaimReturnsTheCommittedResultEvenIfMetricsThrows() {
+    var claim = running(OWNER);
+    var execution = UUID.randomUUID();
+    var metrics = failingStoreMetrics();
+    var auditStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(), FIXTURE::startSession, RatchetOptions.defaults(), metrics);
+
+    try {
+      assertTrue(
+          auditStore.beginClaimExecution(
+              execution, claim.getId(), claim.getClaimSeq(), OWNER, 1, startTime()));
+    } finally {
+      assertEquals("RUNNING", document(execution).getString(STATUS));
+    }
+    assertFalse(
+        auditStore.beginClaimExecution(
+            UUID.randomUUID(), claim.getId(), claim.getClaimSeq(), OTHER, 1, startTime()));
+
+    assertEquals(1, audit.countExecutionAttempts(claim.getId()));
+    verifyBeginMetric(metrics, "recorded");
+    verifyBeginMetric(metrics, "miss");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void beginClaimPreservesStoreFailuresWhenMetricsThrows(boolean transientFailure) {
+    RuntimeException storeFailure =
+        transientFailure
+            ? new MongoTimeoutException("no connection for audit start")
+            : new IllegalStateException("audit start failed");
+    var metrics = failingStoreMetrics();
+    var auditStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(),
+            () -> {
+              throw storeFailure;
+            },
+            RatchetOptions.defaults(),
+            metrics);
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                auditStore.beginClaimExecution(
+                    UUID.randomUUID(), UUID.randomUUID(), 7L, OWNER, 1, startTime()));
+    if (transientFailure) {
+      assertSame(
+          storeFailure, assertInstanceOf(RatchetTransientStoreException.class, failure).getCause());
+    } else {
+      assertSame(storeFailure, failure);
+    }
+    verifyBeginMetric(metrics, transientFailure ? "transient_failure" : "failure");
+  }
+
+  private static void verifyBeginMetric(MetricsCollector metrics, String outcome) {
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("begin_claim_execution"::equals),
+            argThat(outcome::equals), anyLong());
+  }
+
+  private static MetricsCollector failingStoreMetrics() {
+    var metrics = mock(MetricsCollector.class);
+    doThrow(new IllegalStateException("store metric rejected"))
+        .when(metrics)
+        .storeOperation(anyString(), anyString(), anyString(), anyLong());
+    return metrics;
   }
 
   private JobEntity running(String node) {

@@ -64,6 +64,7 @@ import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
+import java.io.Serial;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -74,6 +75,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -526,13 +528,23 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null);
+  }
+
+  boolean releaseClaim(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      @Nullable Predicate<ClientSession> afterRelease) {
     Bson filter =
         and(
             eq(ID, id),
             eq(STATUS, "RUNNING"),
             eq(ATTEMPTS, expectedAttempts),
             eq(CLAIM_SEQ, claimSeq));
-    return reschedule("release_claim", filter, reason, scheduledTime, null);
+    return reschedule("release_claim", filter, reason, scheduledTime, null, afterRelease);
   }
 
   private boolean reschedule(
@@ -541,6 +553,16 @@ final class MongoJobLifecycleOperations
       String error,
       Instant newScheduledTime,
       @Nullable Integer attempts) {
+    return reschedule(operation, filter, error, newScheduledTime, attempts, null);
+  }
+
+  private boolean reschedule(
+      String operation,
+      Bson filter,
+      @Nullable String error,
+      Instant newScheduledTime,
+      @Nullable Integer attempts,
+      @Nullable Predicate<ClientSession> afterRelease) {
     return booleanMutation(
         operation,
         () -> {
@@ -569,12 +591,28 @@ final class MongoJobLifecycleOperations
                                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
                     paused = parent != null && "PAUSED".equals(parent.getString(STATUS));
                   }
-                  return rescheduleInSession(
-                      session, filter, paused, error, newScheduledTime, attempts, 1);
+                  boolean released =
+                      rescheduleInSession(
+                          session, filter, paused, error, newScheduledTime, attempts, 1);
+                  if (released && afterRelease != null && !afterRelease.test(session)) {
+                    // Abort the job and any parent mutation before reporting a missed release.
+                    throw new ReleaseRejected();
+                  }
+                  return released;
                 },
                 TRANSACTION_OPTIONS);
+          } catch (ReleaseRejected expected) {
+            return false;
           }
         });
+  }
+
+  private static final class ReleaseRejected extends RuntimeException {
+    @Serial private static final long serialVersionUID = 1L;
+
+    private ReleaseRejected() {
+      super(null, null, false, false);
+    }
   }
 
   private boolean rescheduleInSession(

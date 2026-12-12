@@ -19,7 +19,6 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -154,20 +153,18 @@ public final class SqlResourcePermitOperations {
   }
 
   private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
-    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
     String sql =
         permitDeletePrefix()
             + """
-            WHERE p.node_id IN (%s) AND NOT EXISTS (
+            WHERE %s AND NOT EXISTS (
               SELECT 1 FROM scheduler_job_queue q
-              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND %s)
             """
-                .formatted(placeholders);
+                .formatted(
+                    codec.exactTextKeys("p.node_id", staleNodeIds.size()),
+                    codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (String nodeId : staleNodeIds) {
-      query.setParameter(parameter++, nodeId);
-    }
+    codec.bindExactTextKeys(query, 1, staleNodeIds);
     return query.executeUpdate();
   }
 
@@ -176,12 +173,15 @@ public final class SqlResourcePermitOperations {
         permitDeletePrefix()
             + """
             WHERE p.acquired_at %s ? AND NOT EXISTS (
-              SELECT 1 FROM scheduler_node n WHERE n.node_id = p.node_id)
+              SELECT 1 FROM scheduler_node n WHERE %s)
             AND NOT EXISTS (
               SELECT 1 FROM scheduler_job_queue q
-              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id)
+              WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND %s)
             """
-                .formatted(bound.operator());
+                .formatted(
+                    bound.operator(),
+                    codec.exactTextColumnMatch("n.node_id", "p.node_id"),
+                    codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
     return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
   }
 

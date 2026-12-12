@@ -113,7 +113,7 @@ class StoreBackedStartupCoordinatorTest {
     verifyNoInteractions(lockStore, nodeIdentityProvider);
     when(nodeIdentityProvider.getNodeId()).thenReturn("owner");
     String padded = action + "\u3000";
-    when(lockStore.tryLock("startup:" + padded, ttl, "owner")).thenReturn(true);
+    when(lockStore.tryLock("startup:" + action, ttl, "owner")).thenReturn(true);
     assertTrue(coordinator.tryAcquire(" " + padded + " ", ttl));
     coordinator.release(longName);
     verify(lockStore).unlock("startup:" + longName, "owner");
@@ -131,12 +131,12 @@ class StoreBackedStartupCoordinatorTest {
   }
 
   @Test
-  void startupPrefixKeepsLeadingUnicodePaddingInTheStoredName() {
+  void startupAcquireAndReleaseUseTheSameNameWithLeadingUnicodePadding() {
     var ttl = Duration.ofMinutes(5);
     when(nodeIdentityProvider.getNodeId()).thenReturn("owner");
     when(lockStore.tryLock("startup:\u3000action", ttl, "owner")).thenReturn(true);
-    assertTrue(coordinator.tryAcquire(" \u3000action ", ttl));
-    coordinator.release(" \u3000action ");
+    assertTrue(coordinator.tryAcquire(" \u3000action\u3000 ", ttl));
+    coordinator.release(" \u3000action\u3000 ");
     verify(lockStore).unlock("startup:\u3000action", "owner");
   }
 

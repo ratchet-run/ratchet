@@ -249,6 +249,20 @@ class DocumentMapperTest {
   }
 
   @Test
+  void recurringDocumentCanonicalizesNewTargetAndPreservesStoredSpelling() {
+    String target = "a".repeat(64);
+    String padded = " " + target + " ";
+    RecurringJobDefinition definition =
+        recurringDefinition(RecurringMisfirePolicy.defaults(), padded);
+
+    Document doc = DocumentMapper.toRecurringDocument(definition);
+
+    assertEquals(target, doc.getString("execution_target"));
+    doc.put("execution_target", padded);
+    assertEquals(padded, DocumentMapper.toRecurringJobDefinition(doc).executionTarget());
+  }
+
+  @Test
   void readsLegacyRecurringDocumentWithDefaultMisfirePolicy() {
     Document doc =
         DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.skip()));
@@ -297,6 +311,20 @@ class DocumentMapperTest {
 
     assertEquals(
         "Expected MongoDB payload args list, got: class java.lang.String", thrown.getMessage());
+  }
+
+  @Test
+  void roundTripsLiteralStoredSignalAndTarget() {
+    Document doc = DocumentMapper.toDocument(job(null));
+    doc.put("signal_key", "approval ");
+    doc.put("execution_target", "platform ");
+    JobEntity reloaded = DocumentMapper.toJobEntity(doc);
+    Document written = DocumentMapper.toDocument(reloaded);
+
+    assertEquals("approval ", reloaded.getSignalKey());
+    assertEquals("approval ", written.getString("signal_key"));
+    assertEquals("platform ", reloaded.getExecutionTarget());
+    assertEquals("platform ", written.getString("execution_target"));
   }
 
   @Test
@@ -381,6 +409,11 @@ class DocumentMapperTest {
   }
 
   private static RecurringJobDefinition recurringDefinition(RecurringMisfirePolicy misfirePolicy) {
+    return recurringDefinition(misfirePolicy, null);
+  }
+
+  private static RecurringJobDefinition recurringDefinition(
+      RecurringMisfirePolicy misfirePolicy, String executionTarget) {
     return new RecurringJobDefinition(
         UuidV7Factory.create(),
         "0 * * * * ?",
@@ -398,11 +431,21 @@ class DocumentMapperTest {
         null,
         "recurring-mapper-test",
         null,
-        null,
+        executionTarget,
         Instant.parse("2026-01-01T00:00:00Z"),
         null,
         false,
         misfirePolicy);
+  }
+
+  @Test
+  void roundTripsTheStoredClaimOwnerWithoutStrippingIt() {
+    String storedOwner = "legacy-owner ";
+    Document doc = DocumentMapper.toDocument(job(null));
+    doc.put("picked_by", storedOwner);
+    JobEntity reloaded = DocumentMapper.toJobEntity(doc);
+    assertEquals(storedOwner, reloaded.getPickedBy());
+    assertEquals(storedOwner, DocumentMapper.toDocument(reloaded).getString("picked_by"));
   }
 
   @Test

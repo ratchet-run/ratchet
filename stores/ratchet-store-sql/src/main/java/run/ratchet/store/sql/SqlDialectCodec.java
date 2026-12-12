@@ -15,8 +15,12 @@
  */
 package run.ratchet.store.sql;
 
+import jakarta.persistence.Query;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 
 /** Native parameter representations and SQL fragments used by the bundled SQL stores. */
@@ -28,6 +32,7 @@ public enum SqlDialectCodec {
 
   private final String currentTimeSql;
   private final String dependencyPayloadUpdateSql;
+  private final String payloadParameter;
 
   private final SqlPartitionSetInsert partitionSetInsert;
 
@@ -35,6 +40,7 @@ public enum SqlDialectCodec {
       String currentTimeSql, String payloadParameter, SqlPartitionSetInsert partitionSetInsert) {
     this.partitionSetInsert = partitionSetInsert;
     this.currentTimeSql = currentTimeSql;
+    this.payloadParameter = payloadParameter;
     this.dependencyPayloadUpdateSql =
         """
         UPDATE scheduler_job SET row_version = row_version + 1, payload = %s, encryption_key_id = ? WHERE job_id = ?
@@ -50,12 +56,48 @@ public enum SqlDialectCodec {
     return currentTimeSql;
   }
 
+  String payloadParameter() {
+    return payloadParameter;
+  }
+
   String dependencyPayloadUpdateSql() {
     return dependencyPayloadUpdateSql;
   }
 
+  String claimExecutionInsertSql() {
+    String columns = " (id, job_id, claim_seq, node_id, attempt, started_at, status) ";
+    String values = "VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')";
+    String insert = "INSERT INTO scheduler_job_execution" + columns;
+    return switch (this) {
+      case MYSQL -> insert + values + " ON DUPLICATE KEY UPDATE id = id";
+      case POSTGRESQL -> insert + values + " ON CONFLICT (id) DO NOTHING";
+      case ORACLE ->
+          "INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_execution(id)) */"
+              + " INTO scheduler_job_execution"
+              + columns
+              + values;
+      case SQLSERVER ->
+          insert
+              + """
+                SELECT ?, ?, ?, ?, ?, ?, 'RUNNING'
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM scheduler_job_execution WITH (UPDLOCK, HOLDLOCK) WHERE id = ?
+                )
+                """;
+    };
+  }
+
   public Object uuid(UUID id) {
     return this == POSTGRESQL ? id : binaryUuid(id);
+  }
+
+  /** Guards equality against a stripped input on dialects that ignore trailing spaces. */
+  String strippedTextKeyGuard(String column) {
+    return switch (this) {
+      case MYSQL -> "OCTET_LENGTH(" + column + ") = OCTET_LENGTH(RTRIM(" + column + "))";
+      case SQLSERVER -> "DATALENGTH(" + column + ") = DATALENGTH(RTRIM(" + column + "))";
+      default -> "";
+    };
   }
 
   public static byte[] binaryUuid(UUID id) {
@@ -99,5 +141,76 @@ public enum SqlDialectCodec {
         + " WHERE "
         + predicate
         + (this == SQLSERVER ? "" : " FOR UPDATE");
+  }
+
+  /** Keeps the indexed equality and rejects a different trailing-space spelling. */
+  public String exactTextKey(String column) {
+    return switch (this) {
+      case MYSQL -> column + " = ? AND OCTET_LENGTH(" + column + ") = ?";
+      case SQLSERVER -> column + " = ? AND DATALENGTH(" + column + ") = ?";
+      default -> column + " = ?";
+    };
+  }
+
+  /** Compares stored text columns without trailing-space aliases. */
+  public String exactTextColumnMatch(String left, String right) {
+    String equality = left + " = " + right;
+    return switch (this) {
+      case MYSQL -> equality + " AND OCTET_LENGTH(" + left + ") = OCTET_LENGTH(" + right + ")";
+      case SQLSERVER -> equality + " AND DATALENGTH(" + left + ") = DATALENGTH(" + right + ")";
+      default -> equality;
+    };
+  }
+
+  /** Groups stored text without merging trailing-space spellings. */
+  String exactTextGrouping(String column) {
+    return switch (this) {
+      case MYSQL -> column + ", OCTET_LENGTH(" + column + ")";
+      case SQLSERVER -> column + ", DATALENGTH(" + column + ")";
+      default -> column;
+    };
+  }
+
+  /** Binds the text key and the extra length on dialects with padded equality. */
+  public int bindExactTextKey(Query query, int parameter, String key) {
+    query.setParameter(parameter++, key);
+    if (hasPaddedEquality()) query.setParameter(parameter++, textKeyLength(key));
+    return parameter;
+  }
+
+  /** Matches a nonempty set of exact stored text keys. */
+  public String exactTextKeys(String column, int count) {
+    if (hasPaddedEquality()) {
+      return "("
+          + String.join(" OR ", Collections.nCopies(count, "(" + exactTextKey(column) + ")"))
+          + ")";
+    }
+    return column + " IN (" + String.join(",", Collections.nCopies(count, "?")) + ")";
+  }
+
+  public int bindExactTextKeys(Query query, int parameter, List<String> keys) {
+    for (String key : keys) {
+      parameter = bindExactTextKey(query, parameter, key);
+    }
+    return parameter;
+  }
+
+  public List<Object> exactTextKeyParameters(List<String> keys) {
+    var parameters = new ArrayList<Object>();
+    for (String key : keys) {
+      parameters.add(key);
+      if (hasPaddedEquality()) parameters.add(textKeyLength(key));
+    }
+    return parameters;
+  }
+
+  private boolean hasPaddedEquality() {
+    return this == MYSQL || this == SQLSERVER;
+  }
+
+  private int textKeyLength(String key) {
+    return this == MYSQL
+        ? key.getBytes(StandardCharsets.UTF_8).length
+        : key.length() * Character.BYTES;
   }
 }

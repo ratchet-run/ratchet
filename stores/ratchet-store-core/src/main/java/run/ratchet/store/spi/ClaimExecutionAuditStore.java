@@ -16,8 +16,10 @@
 package run.ratchet.store.spi;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /**
@@ -79,6 +81,18 @@ public interface ClaimExecutionAuditStore {
   boolean finishCanceledExecution(UUID executionId, UUID jobId, long claimSeq, Instant endedAt);
 
   /**
+   * Checks durable evidence that this job advanced beyond the given claim. The evidence may be a
+   * live, terminal, or archived job record, or the recorded identity of a newer execution. Missing
+   * records and evidence for the same claim return false.
+   *
+   * <p>Reads committed metadata without loading or decrypting the job payload. Transaction
+   * attribute: {@code REQUIRES_NEW}. Store failures propagate.
+   */
+  default boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return false;
+  }
+
+  /**
    * Records failure on the exact existing RUNNING execution of a completed claim. The watchdog can
    * know this identity before the worker receives the audit start reply. A missing, mismatched,
    * canceled, or already finished row is left alone. No row is inserted. Transaction attribute:
@@ -87,6 +101,39 @@ public interface ClaimExecutionAuditStore {
    * @return whether the matching execution was updated
    */
   boolean finishFailedExecution(FailedExecution execution, long claimSeq);
+
+  /**
+   * Releases the job named by the execution under the given claim and attempt-count fence, without
+   * charging an attempt. Close its exact audit row as FAILED in the same backing-store transaction
+   * when the release wins. A missed release writes no execution history. Use the same release
+   * semantics as {@link JobRetryStore#releaseClaim(UUID, String, Instant, int, long)}. Transaction
+   * attribute: {@code REQUIRED}.
+   */
+  boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq);
+
+  /** Successful execution data retained across a continuation release retry. */
+  record SucceededExecution(UUID id, UUID jobId, Instant endedAt, long durationMs) {}
+
+  /**
+   * Releases the exact claim for a continuation without charging an attempt, and closes its
+   * existing RUNNING audit as SUCCEEDED in the same transaction. Only the matching execution of the
+   * released claim can change. Do not insert a row or overwrite a terminal or accepted-cancel
+   * execution. A missing, mismatched, or ineligible audit prevents the release. A missed release
+   * writes no audit history.
+   *
+   * <p>An empty result means this store does not support atomic continuation history and did not
+   * modify the claim. Otherwise the result is whether the fenced release won. Transaction
+   * attribute: {@code REQUIRED}.
+   */
+  default Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.empty();
+  }
 
   /**
    * Closes a page of accepted canceled executions owned by a previous runtime using this node ID.

@@ -143,6 +143,7 @@ getQueueWaitTimePercentile(double) REQUIRED
 getRecurring(UUID) REQUIRED
 getRetryRateStats(Instant) REQUIRED
 getState(UUID,String) REQUIRED
+hasClaimAfter(UUID,long) REQUIRES_NEW
 incrementCompletedAtomic(UUID) REQUIRED
 incrementFailedAtomic(UUID) REQUIRED
 incrementRetryAttempt(UUID,Long,Integer) REQUIRED
@@ -168,7 +169,10 @@ releaseBusinessKeyHolds(List,Instant) REQUIRES_NEW
 releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
+releaseClaimWithFailedExecution(FailedExecution,String,Instant,int,long) REQUIRED
+releaseClaimWithSucceededExecution(SucceededExecution,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED
+releaseLeaseFromInactiveNode(String,String,Instant) REQUIRES_NEW
 renewLock(String,Duration,String) REQUIRES_NEW
 requireJoinedTransaction() MANDATORY
 resetFailedToPending(JobFilter,int) REQUIRED
@@ -203,6 +207,7 @@ updateBatchMetricsChildCount(UUID,int) REQUIRED
 updateBatchTotalItems(UUID,int) REQUIRED
 updateJobStatus(UUID,JobStatus,String) REQUIRED
 updateRecurring(UUID,RecurringJobDefinition) REQUIRED
+updateRecurringPreservingExecutionTarget(UUID,RecurringJobDefinition) REQUIRED
 updateState(UUID,String,String,int) REQUIRED
 updateState(UUID,String,String,int,long) REQUIRED
 upsertHeartbeat(String,Instant) REQUIRES_NEW

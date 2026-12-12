@@ -34,16 +34,18 @@ final class MysqlCancelJobsByTag {
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
           version = version + 1
-      WHERE job_id = ? AND status = 'RUNNING' AND picked_by = ? AND claim_seq = ?
-      """;
+      WHERE job_id = ? AND status = 'RUNNING' AND %s AND claim_seq = ?
+      """
+          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
 
   private static final String RESET_ALL_SQL =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
           version = version + 1
-      WHERE status = 'RUNNING' AND picked_by = ?
-      """;
+      WHERE status = 'RUNNING' AND %s
+      """
+          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
 
   private static final String CLOSE_EXECUTIONS_SQL =
       """
@@ -52,9 +54,10 @@ final class MysqlCancelJobsByTag {
           error_message = ?
       WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
-        WHERE status = 'RUNNING' AND picked_by = ?
+        WHERE status = 'RUNNING' AND %s
       )
-      """;
+      """
+          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
@@ -117,9 +120,11 @@ final class MysqlCancelJobsByTag {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       String coldSql =
           """
-          UPDATE scheduler_job
-          SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL, terminated_at = NOW(3)
-          WHERE job_id IN (%s) AND terminal_status IS NULL
+          UPDATE scheduler_job c
+          JOIN scheduler_job_queue q FORCE INDEX (PRIMARY) ON q.job_id = c.job_id
+          SET c.row_version = c.row_version + 1, c.terminal_status = 'CANCELED',
+              c.claim_seq = q.claim_seq, c.canceled_claim_seq = NULL, c.terminated_at = NOW(3)
+          WHERE c.job_id IN (%s) AND c.terminal_status IS NULL
           """
               .formatted(placeholders);
       int updated = bindIds(coldSql, chunk).executeUpdate();

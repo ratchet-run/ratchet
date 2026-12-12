@@ -20,12 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,28 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
+  void releasesOnlyWhenTheGuardConfirmsAnExactMatch() {
+    var guardedStore = mock(LockStore.class);
+    var guarded = new SingletonLeaseService(guardedStore, nodeIdentityProvider);
+    var cutoff = Instant.EPOCH;
+    when(nodeIdentityProvider.getNodeId()).thenReturn("local");
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "other", cutoff))
+        .thenReturn(Optional.of(false));
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "other ", cutoff))
+        .thenReturn(Optional.of(true));
+    when(guardedStore.releaseLeaseFromInactiveNode("orphanRecovery", "invalid-result", cutoff))
+        .thenReturn(null);
+
+    assertFalse(service.releaseHeldByInactiveNode("orphanRecovery", "other", cutoff));
+    assertFalse(guarded.releaseHeldByInactiveNode("orphanRecovery", "other", cutoff));
+    assertTrue(guarded.releaseHeldByInactiveNode("orphanRecovery", "other ", cutoff));
+    assertFalse(guarded.releaseHeldByInactiveNode("orphanRecovery", "local ", cutoff));
+    assertFalse(guarded.releaseHeldByInactiveNode("orphanRecovery", null, cutoff));
+    assertFalse(guarded.releaseHeldByInactiveNode("orphanRecovery", "invalid-result", cutoff));
+    verify(guardedStore).releaseLeaseFromInactiveNode("orphanRecovery", "other ", cutoff);
+  }
+
+  @Test
   void tryAcquire_returnsLease_whenStoreLeaseAcquired() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
     when(lockStore.tryLock("jobArchiver", Duration.ofMinutes(5), "node-1")).thenReturn(true);
@@ -63,17 +87,22 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
-  void leaseNameRetainsUnicodePaddingWhileItsOwnerIsStripped() {
+  void leaseUsesTheSameCanonicalNameForAcquisitionRenewalAndRelease() {
     var ttl = Duration.ofMinutes(5);
-    String name = "\u3000Lease-A\u3000";
+    String name = "Lease-A";
     when(nodeIdentityProvider.getNodeId()).thenReturn("\u3000Node-A\u3000");
     when(lockStore.tryLock(name, ttl, "Node-A")).thenReturn(true);
+    when(lockStore.renewLock(name, ttl, "Node-A")).thenReturn(true);
 
-    var lease = service.tryAcquire(" " + name + " ", ttl).orElseThrow();
+    try (var lease = service.tryAcquire(" \u3000" + name + "\u3000 ", ttl).orElseThrow()) {
+      assertEquals(name, lease.name());
+      assertEquals("Node-A", lease.ownerNode());
+      assertTrue(lease.renew(ttl));
+    }
 
-    assertEquals(name, lease.name());
-    assertEquals("Node-A", lease.ownerNode());
     verify(lockStore).tryLock(name, ttl, "Node-A");
+    verify(lockStore).renewLock(name, ttl, "Node-A");
+    verify(lockStore).unlock(name, "Node-A");
   }
 
   @Test
@@ -85,10 +114,12 @@ class SingletonLeaseServiceTest {
     verifyNoInteractions(lockStore, nodeIdentityProvider);
     when(nodeIdentityProvider.getNodeId()).thenReturn("node");
     String padded = "\u3000" + maximum + "\u3000";
-    when(lockStore.tryLock(padded, ttl, "node")).thenReturn(true);
-    assertEquals(padded, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
-    assertTrue(service.releaseHeldBy(longName, "old-owner"));
-    verify(lockStore).unlock(longName, "old-owner");
+    when(lockStore.tryLock(maximum, ttl, "node")).thenReturn(true);
+    assertEquals(maximum, service.tryAcquire(" " + padded + " ", ttl).orElseThrow().name());
+    when(lockStore.releaseLeaseFromInactiveNode(longName, "old-owner", Instant.EPOCH))
+        .thenReturn(Optional.of(true));
+    assertTrue(service.releaseHeldByInactiveNode(longName, "old-owner", Instant.EPOCH));
+    verify(lockStore).releaseLeaseFromInactiveNode(longName, "old-owner", Instant.EPOCH);
   }
 
   @Test
@@ -103,8 +134,10 @@ class SingletonLeaseServiceTest {
   @Test
   void cleanupUsesOriginalNameAndOldOwner() {
     when(nodeIdentityProvider.getNodeId()).thenReturn("current");
-    assertTrue(service.releaseHeldBy(" old\tlease ", "old\towner"));
-    verify(lockStore).unlock("old\tlease", "old\towner");
+    when(lockStore.releaseLeaseFromInactiveNode(" old\tlease ", "old\towner", Instant.EPOCH))
+        .thenReturn(Optional.of(true));
+    assertTrue(service.releaseHeldByInactiveNode(" old\tlease ", "old\towner", Instant.EPOCH));
+    verify(lockStore).releaseLeaseFromInactiveNode(" old\tlease ", "old\towner", Instant.EPOCH);
   }
 
   @Test
@@ -164,45 +197,6 @@ class SingletonLeaseServiceTest {
   }
 
   @Test
-  void releaseHeldBy_delegatesToStore_whenAnotherNodeHoldsLease() {
-    when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
-
-    assertTrue(service.releaseHeldBy(" orphanRecovery ", "dead"));
-
-    verify(lockStore).unlock("orphanRecovery", "dead");
-  }
-
-  @Test
-  void releaseHeldBy_neverUnlocks_whenNodeIsSelf() {
-    when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
-
-    assertFalse(service.releaseHeldBy("orphanRecovery", "node-1"));
-
-    verifyNoInteractions(lockStore);
-  }
-
-  @Test
-  void releaseHeldBy_isNoOp_whenNoLockStore() {
-    service = new SingletonLeaseService((LockStore) null, nodeIdentityProvider);
-
-    assertFalse(service.releaseHeldBy("orphanRecovery", "dead"));
-
-    verifyNoInteractions(lockStore, nodeIdentityProvider);
-  }
-
-  @Test
-  void releaseHeldBy_swallowsException_whenStoreThrows() {
-    when(nodeIdentityProvider.getNodeId()).thenReturn("node-1");
-    doThrow(new RuntimeException("db unavailable"))
-        .when(lockStore)
-        .unlock("orphanRecovery", "dead");
-
-    assertFalse(service.releaseHeldBy("orphanRecovery", "dead"));
-
-    verify(lockStore).unlock("orphanRecovery", "dead");
-  }
-
-  @Test
   void renew_delegatesToStoreForAcquiredLease() {
     SingletonLease lease = new SingletonLease(lockStore, "jobArchiver", "node-1");
     when(lockStore.renewLock("jobArchiver", Duration.ofMinutes(5), "node-1")).thenReturn(true);
@@ -231,8 +225,10 @@ class SingletonLeaseServiceTest {
 
   @Test
   void tryAcquire_rejectsBlankLeaseName() {
-    assertThrows(
-        IllegalArgumentException.class, () -> service.tryAcquire("  ", Duration.ofMinutes(5)));
+    var ttl = Duration.ofMinutes(5);
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire("  ", ttl));
+    assertThrows(IllegalArgumentException.class, () -> service.tryAcquire("\u3000 \u3000", ttl));
+    verifyNoInteractions(lockStore, nodeIdentityProvider);
   }
 
   @Test

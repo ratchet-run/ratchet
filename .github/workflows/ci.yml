@@ -8,6 +8,10 @@ on:
   merge_group:
   # The Release workflow calls this matrix before publishing to Maven Central.
   workflow_call:
+    inputs:
+      managed-only:
+        type: boolean
+        default: false
 
 # Ryuk, the Testcontainers resource reaper, is unnecessary on ephemeral GitHub runners — the VM is
 # thrown away after each job, so anything it would reap dies with it. Its image pull is also an
@@ -140,7 +144,8 @@ jobs:
         run: scripts/test-gh-signed-commit.sh
 
   # PRs select affected modules and reduce matrices via infra/ci/affected_lanes.py.
-  # Every other event gets the full matrix. The merge queue still skips the
+  # The manual managed run selects all integration rows. Other events get the
+  # full matrix. The merge queue still skips the
   # heavy lanes that run on PRs and on the post-merge push to main. On a PR,
   # HEAD is GitHub's merge commit, so HEAD^1 is the base tip and the diff is
   # exactly what the PR adds; if that check or the diff fails, the step falls
@@ -194,8 +199,16 @@ jobs:
       - name: Select affected lanes
         id: select
         shell: bash
+        env:
+          MANAGED_ONLY: ${{ inputs.managed-only }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] \
+          set -o pipefail
+          if [ "$MANAGED_ONLY" = true ]; then
+            env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY python3 infra/ci/affected_lanes.py --full |
+              awk -F= '$1 == "integration" || $1 == "has_integration"' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'code=false' 'web=false' >> "$GITHUB_OUTPUT"
+            git rev-parse HEAD 'HEAD^{tree}'
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] \
             && [ "$(git rev-list --parents -n1 HEAD | wc -w)" -eq 3 ] \
             && git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"; then
             python3 infra/ci/affected_lanes.py --changed-files "$RUNNER_TEMP/changed-files.txt"
@@ -240,7 +253,7 @@ jobs:
 
   # PRs use the selected scope. Main and release use the full suite.
   unit-tests:
-    if: ${{ github.event_name != 'merge_group' }}
+    if: ${{ !inputs.managed-only && github.event_name != 'merge_group' }}
     needs: changes
     runs-on: ubuntu-latest
     env:
@@ -340,6 +353,7 @@ jobs:
           path: stores/ratchet-store-mysql/target/surefire-reports/
 
   spotbugs:
+    if: ${{ !inputs.managed-only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -515,7 +529,22 @@ jobs:
         # included) in every cell is pure redundancy — the unit-tests job
         # already covers them. The pom ignores -Dsurefire.skip, hence the
         # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
-        run: timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dcyclonedx.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+        if: ${{ !inputs.managed-only }}
+        run: &managed_recipe timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dcyclonedx.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+      - name: Integration tests and attest the managed deployment
+        if: inputs.managed-only
+        env:
+          MANAGED_RECIPE: *managed_recipe
+          MANAGED_SERVER: ${{ matrix.server }}
+          MANAGED_DATABASE: ${{ matrix.database }}
+        run: python3 infra/ci/verify_managed_cell.py
+      - name: Retain managed deployment attestation
+        if: inputs.managed-only
+        uses: actions/upload-artifact@v7
+        with:
+          name: managed-attestation-${{ matrix.server }}-${{ matrix.database }}
+          path: ${{ runner.temp }}/ratchet-managed/receipt.json
+          if-no-files-found: error
       # Another WildFly job may have published the distribution while this one tested.
       - uses: actions/cache/restore@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.server == 'wildfly-managed' && steps.dist-cache.outputs.cache-hit != 'true'
@@ -1595,13 +1624,13 @@ jobs:
   # The step keys on failure/cancelled (not "all success") so a legitimately
   # skipped upstream still passes the gate.
   ci-required:
-    name: CI required
+    name: ${{ inputs.managed-only && 'Managed integration required' || 'CI required' }}
     if: ${{ always() }}
     needs: [workflow-lint, changes, build, unit-tests, merge-group-unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || (inputs.managed-only && needs.integration-test.result != 'success') }}
         run: |
           echo "A required upstream job failed or was cancelled:"
           echo '${{ toJSON(needs) }}'

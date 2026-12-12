@@ -17,6 +17,7 @@ package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -41,9 +42,13 @@ class MysqlOrphanRecoveryLockingTest {
   private EntityManagerFactory emf;
 
   private EntityManagerFactory newFactory(int isolation) {
+    return newFactory(isolation, fixture.container().getJdbcUrl());
+  }
+
+  private EntityManagerFactory newFactory(int isolation, String jdbcUrl) {
     var container = fixture.container();
     var props = new HashMap<String, Object>(fixture.jpaProperties());
-    props.put("jakarta.persistence.jdbc.url", container.getJdbcUrl());
+    props.put("jakarta.persistence.jdbc.url", jdbcUrl);
     props.put("jakarta.persistence.jdbc.user", container.getUsername());
     props.put("jakarta.persistence.jdbc.password", container.getPassword());
     props.put("hibernate.connection.isolation", Integer.toString(isolation));
@@ -58,6 +63,31 @@ class MysqlOrphanRecoveryLockingTest {
   void cleanup() {
     if (emf != null) emf.close();
     fixture.cleanupStore();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void heartbeatPreservesExactOwnerUnderBothAffectedRowModes(boolean useAffectedRows) {
+    emf = newFactory(4, fixture.container().getJdbcUrl() + "&useAffectedRows=" + useAffectedRows);
+    Instant first = Instant.parse("2026-05-12T12:00:00Z");
+    Instant refreshed = first.plusSeconds(1);
+    try (var em = emf.createEntityManager()) {
+      var nodes = store(em);
+      var transaction = em.getTransaction();
+      transaction.begin();
+      nodes.upsertHeartbeat("legacy ", first);
+      nodes.upsertHeartbeat("legacy ", refreshed);
+      nodes.upsertHeartbeat("legacy ", refreshed);
+      transaction.commit();
+
+      transaction.begin();
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> nodes.upsertHeartbeat("legacy", refreshed.plusSeconds(1)));
+      transaction.rollback();
+      assertTrue(nodes.findNodeById("legacy").isEmpty());
+      assertEquals(refreshed, nodes.findNodeById("legacy ").orElseThrow().getLastHeartbeat());
+    }
   }
 
   @ParameterizedTest
@@ -82,6 +112,12 @@ class MysqlOrphanRecoveryLockingTest {
   @ValueSource(ints = {4, 2})
   void periodicScanDoesNotConfuseNodeNamesThatDifferInCase(int isolation) {
     scanAfterOwnerHeartbeat(isolation, "Late-Node", "late-node", true);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {4, 2})
+  void periodicScanDoesNotConfuseNodeNamesThatDifferInTrailingSpace(int isolation) {
+    scanAfterOwnerHeartbeat(isolation, "late", "late ", true);
   }
 
   private void scanAfterOwnerHeartbeat(

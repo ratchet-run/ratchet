@@ -767,7 +767,7 @@ A store advertises each of these by implementing the interface; the engine probe
 | `ResourcePermitStore` | Resource permits and their waiting line | `tryAcquirePermit()`, `releasePermit()`, `wakeWaiters()` |
 | `EventOutboxStore` | Durable terminal delivery | `findEventsCreatedBefore()`, `deleteEvents()` (at most 500 IDs); insert `JobCompletionPlan.outboxEvents()` atomically only when completion wins |
 | `TransactionalCompletionStore` | Completion and checkpoint units in an existing SQL transaction | `terminalOutcome()`, `requireJoinedTransaction()`, `writeClaimState()`, and current planning reads (SQL stores only) |
-| `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()` |
+| `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()`, `releaseLeaseFromInactiveNode()` |
 | `ArchiveStore` | Job archiving | `archiveJob()`, `findArchivedJobs()` |
 | `JobQueryStore` | Read-only admin/query projections and tag lookups | `searchJobs()`, `countJobs()`, `findJobIdsByTag()` |
 | `JobAnalyticsStore` | Aggregate counts, rates, and percentiles | `countJobsByStatus()`, `getQueueWaitTimePercentile()` |
@@ -1042,6 +1042,16 @@ and claim sequence of the job's live row, and is empty when the job is missing o
 
 `AbstractJobClaimStoreContract` checks the values; the transaction boundary is below.
 
+### Recurring registration and execution targets
+
+When application registration reconciles a recurring definition with the same execution target,
+the engine calls `RecurringJobStore.updateRecurringPreservingExecutionTarget(...)`. Bundled
+stores leave the target field out of the update so its stored spelling or a concurrent target
+change survives. Recurring support remains optional. Custom stores that provide
+`RecurringJobStore` must implement this method and rebuild before upgrading. Omit the target from
+the atomic update or preserve the current target under the same write lock. Use
+`updateRecurring(...)` for explicit replacement or clearing.
+
 ### LockStore is a best-effort lease
 
 `LockStore` coordinates cluster work with expiring leases. It is not a strict-exclusive lock and it
@@ -1049,9 +1059,20 @@ does not issue fencing tokens. Every implementation and caller must preserve the
 
 - Acquisition for one lease name is atomic. While a lease is live, at most one racing caller may
   observe success. An expired lease must be reclaimable without cooperation from the old holder.
+- The engine normalizes names for new leases. If a custom store previously retained outer Unicode
+  whitespace on lease names, stop the older callers that can acquire or renew those leases. Release
+  the leases or let them expire before starting the upgraded callers. Bundled stores already remove
+  that whitespace. Inactive-node cleanup uses the exact stored identity.
 - `unlock()` must verify ownership and must be a no-op for a stale or different owner.
 - `renewLock()` must verify ownership atomically with the expiry update. A `false` result means the
   caller has lost the lease and must stop the protected work.
+- `releaseLeaseFromInactiveNode(name, storedOwner, cutoff)` is optional. The default returns
+  `Optional.empty()`, and Ratchet waits for normal lease expiry. Supporting stores compare the
+  exact stored lease name and owner ID. Check that the owner's heartbeat is strictly before the
+  cutoff and remove the exact lease in the same write transaction. Serialize the check and deletion
+  with heartbeat updates, for example by locking the owner's node row until commit. Return
+  `Optional.of(true)` only when the lease was removed and `Optional.of(false)` when the guard
+  fails, including when the heartbeat is missing.
 - A previous holder can still commit after its lease expires and another node acquires it. Callers
   must therefore make protected writes idempotent under overlap with a later holder.
 - Implementations should derive expiry from the store's server-side clock, not a client clock that

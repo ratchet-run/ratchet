@@ -31,6 +31,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.sql.JobClaimSqlSupport;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.RowValues;
 
@@ -62,7 +63,8 @@ final class SqlserverBoostedClaimCandidates {
     this.tags = tags;
     this.targets = targets;
     this.filters =
-        JobClaimSqlSupport.buildExecutionTargetFilterSql(targets, "execution_target")
+        JobClaimSqlSupport.buildExecutionTargetFilterSql(
+                targets, "execution_target", SqlDialectCodec.SQLSERVER)
             + JobClaimSqlSupport.buildTagFilterSql(tags, "scheduler_job_queue");
     int filterParameters = tags.requireTags().size() + tags.excludeTags().size();
     if (targets != null && !targets.isAny()) {

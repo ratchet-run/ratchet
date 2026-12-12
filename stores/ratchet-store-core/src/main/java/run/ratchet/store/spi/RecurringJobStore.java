@@ -255,6 +255,22 @@ public interface RecurringJobStore {
    */
   boolean updateRecurring(UUID id, RecurringJobDefinition definition);
 
+  /**
+   * Updates a recurring template after registration observes that its requested execution target
+   * matches the existing definition. The update must retain the exact target persisted when the
+   * mutation takes effect, including any replacement made since registration read it. Perform the
+   * update atomically, for example by omitting the target from the write. This operation uses the
+   * same transaction boundary as {@link #updateRecurring(UUID, RecurringJobDefinition)}.
+   *
+   * <p>Use {@link #updateRecurring(UUID, RecurringJobDefinition)} to replace or clear the target
+   * explicitly.
+   *
+   * @param id recurring master id to update
+   * @param definition new field values, with an id equal to {@code id}
+   * @return whether the update was applied
+   */
+  boolean updateRecurringPreservingExecutionTarget(UUID id, RecurringJobDefinition definition);
+
   /** Reads a single recurring definition by id. Transaction attribute: {@code SUPPORTS}. */
   Optional<RecurringJobDefinition> getRecurring(UUID id);
 

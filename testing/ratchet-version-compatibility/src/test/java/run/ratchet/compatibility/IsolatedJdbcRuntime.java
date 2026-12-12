@@ -506,7 +506,7 @@ final class IsolatedJdbcRuntime implements AutoCloseable {
 
     @Override
     public Enumeration<URL> getResources(String name) throws IOException {
-      if (name.equals("META-INF/services/run.ratchet.store.sql.SqlDialectProvider"))
+      if (name.equals("META-INF/services/run.ratchet.store.sql.SqlStoreBootstrap"))
         return findResources(name);
       return super.getResources(name);
     }

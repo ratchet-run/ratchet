@@ -19,12 +19,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.api.internal.KeyCharacters;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.spi.LockStore;
@@ -68,14 +68,6 @@ public class SingletonLeaseService {
     return lockStore != null;
   }
 
-  static String requireLeaseName(String leaseName) {
-    String normalized = Objects.requireNonNull(leaseName, "leaseName must not be null").trim();
-    if (normalized.isEmpty()) {
-      throw new IllegalArgumentException("leaseName must not be blank");
-    }
-    return normalized;
-  }
-
   public static void requirePositiveDuration(Duration duration, String argumentName) {
     Objects.requireNonNull(duration, argumentName + " must not be null");
     if (duration.isZero() || duration.isNegative()) {
@@ -83,37 +75,32 @@ public class SingletonLeaseService {
     }
   }
 
-  /**
-   * Releases the lease only if the given node holds it; {@link LockStore#unlock} is owner-scoped.
-   * Callers must only pass nodes they have established are dead, for example from a stale
-   * heartbeat. The leased work must tolerate a falsely-dead holder that is still running, as it
-   * already must after TTL expiry.
-   *
-   * @return {@code true} if the store's unlock ran without error; {@code false} if there is no lock
-   *     store, the node is this node, or the unlock failed
-   */
-  public boolean releaseHeldBy(String leaseName, String nodeId) {
-    String normalizedName = requireLeaseName(leaseName);
-    Objects.requireNonNull(nodeId, "nodeId must not be null");
-    String owner = KeyRule.NODE_ID.normalizeForLookup(nodeId);
-    if (lockStore == null
-        || owner.equals(
-            KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
+  /** Custom stores without guarded release rely on normal lease expiry. */
+  boolean releaseHeldByInactiveNode(String leaseName, String storedOwner, Instant cutoff) {
+    if (lockStore == null || storedOwner == null || storedOwner.isBlank()) {
       return false;
     }
     try {
-      lockStore.unlock(normalizedName, owner);
-      return true;
+      if (KeyRule.NODE_ID
+          .normalizeForLookup(storedOwner)
+          .equals(KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()))) {
+        return false;
+      }
+      return lockStore.releaseLeaseFromInactiveNode(leaseName, storedOwner, cutoff).orElse(false);
     } catch (RuntimeException e) {
-      log.warnf(e, "Failed to release singleton lease %s held by node %s", normalizedName, nodeId);
+      log.warnf(
+          e,
+          "Failed to release singleton lease %s held by inactive node %s",
+          leaseName,
+          storedOwner);
       return false;
     }
   }
 
   public Optional<SingletonLease> tryAcquire(String leaseName, Duration ttl) {
-    KeyCharacters.rejectControls(leaseName, "Lease name");
-    String normalizedName = requireLeaseName(leaseName);
-    KeyCharacters.requireWidth(normalizedName.strip(), KeyRule.LOCK_NAME.maxLength(), "Lock name");
+    String normalizedName =
+        KeyRule.LOCK_NAME.normalize(
+            Objects.requireNonNull(leaseName, "leaseName must not be null"));
     requirePositiveDuration(ttl, "ttl");
 
     String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());

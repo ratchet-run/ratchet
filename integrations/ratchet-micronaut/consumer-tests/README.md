@@ -22,7 +22,7 @@ processing enabled on JDK 25. Hibernate is selected by the lane's platform BOM (
 
 The Testcontainers BOM (`testcontainers.version=2.0.5`) is imported **before** the Micronaut BOM.
 Micronaut 4.10 manages Testcontainers 1.x, which cannot communicate with Docker 29. MongoDB driver
-components are explicitly managed at `mongodb-driver.version=5.11.1`: `ratchet-store-mongodb`
+components are explicitly managed at `mongodb-driver.version=5.16.0`: `ratchet-store-mongodb`
 uses that version through the root POM, whereas Micronaut 4.10 manages 4.11.5. This keeps BSON,
 core, sync, record codecs, and reactive driver components aligned. `ratchet.version` defaults to the
 current Ratchet project version and can be overridden for staged releases.

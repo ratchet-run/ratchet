@@ -205,6 +205,28 @@ class InMemoryCoreContractsTest {
   }
 
   @Test
+  void signalDeliveryUsesTheStoredKeySpelling() {
+    Instant now = Instant.now();
+    var waiting = new JobEntity();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey("approval ");
+    waiting.setSignalTimeout(now.minusSeconds(60));
+    var id = memory.create(waiting).getId();
+
+    var expired = memory.findTimedOutSignalJobs(now, 1).get(0);
+    assertEquals("approval ", expired.getSignalKey());
+    assertEquals(
+        0,
+        memory.deliverSignalByKey("approval", null, "RAW", "APPROVED", null, "user", now, "miss"));
+    assertEquals(JobStatus.WAITING, memory.getJobStatus(id));
+    assertEquals(
+        1,
+        memory.deliverSignalByKey(
+            expired.getSignalKey(), null, "RAW", "APPROVED", null, "user", now, "match"));
+    assertEquals(JobStatus.PENDING, memory.getJobStatus(id));
+  }
+
+  @Test
   void ordinaryAndTypedClaimSkipNonExecutableJobs() {
     Instant due = Instant.parse("2020-01-01T09:00:00Z");
     var parent = pendingJob(JobExecutionType.BATCH_PARENT, due, JobPriority.HIGH);
@@ -325,17 +347,18 @@ class InMemoryCoreContractsTest {
   }
 
   @Test
-  void startupOrphanRecoveryNormalizesTheClaimOwner() {
+  void startupOrphanRecoveryPreservesTheExactClaimOwner() {
     var job = memory.create(new JobEntity());
     var other = memory.create(new JobEntity());
     assertTrue(memory.tryPickUpJob(job.getId(), "  worker  "));
-    assertTrue(memory.tryPickUpJob(other.getId(), "worker-other"));
-    assertEquals("worker", memory.findById(job.getId()).orElseThrow().getPickedBy());
+    assertTrue(memory.tryPickUpJob(other.getId(), "worker"));
+    assertEquals("  worker  ", memory.findById(job.getId()).orElseThrow().getPickedBy());
 
     assertEquals(
         new OrphanRecovery(1, 1, 0, List.of()), memory.resetOrphanJobsForNode("  worker  ", 2, 10));
     assertEquals(JobStatus.PENDING, memory.getJobStatus(job.getId()));
     assertEquals(JobStatus.RUNNING, memory.getJobStatus(other.getId()));
+    assertEquals("worker", memory.findById(other.getId()).orElseThrow().getPickedBy());
   }
 
   @ParameterizedTest

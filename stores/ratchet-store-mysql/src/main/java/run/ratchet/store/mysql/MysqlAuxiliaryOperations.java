@@ -582,14 +582,17 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                   NativeQueries.create(
                           ctx.em(),
                           """
-                          SELECT DISTINCT p.node_id FROM scheduler_resource_permit p
-                          LEFT JOIN scheduler_node n ON n.node_id = p.node_id
+                          SELECT DISTINCT p.node_id, OCTET_LENGTH(p.node_id) FROM scheduler_resource_permit p
+                          LEFT JOIN scheduler_node n ON %s
                           WHERE n.node_id IS NULL AND p.acquired_at %s ?
                           """
-                              .formatted(bound.operator()))
+                              .formatted(
+                                  SqlDialectCodec.MYSQL.exactTextColumnMatch(
+                                      "n.node_id", "p.node_id"),
+                                  bound.operator()))
                       .setParameter(1, bound.timestamp())
                       .getResultList())
-              .stream().map(Object::toString).toList();
+              .stream().map(row -> ((Object[]) row)[0].toString()).toList();
       return cleanupPermits(missing, bound);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("cleanup permits of missing nodes", e);
@@ -597,18 +600,16 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   private List<String> discoverPermitResources(List<String> staleNodeIds) {
-    String placeholders = String.join(",", Collections.nCopies(staleNodeIds.size(), "?"));
+    var codec = SqlDialectCodec.MYSQL;
     Query discovery =
         NativeQueries.create(
             ctx.em(),
             """
                 SELECT DISTINCT resource_name FROM scheduler_resource_permit
-                WHERE node_id IN (%s)
+                WHERE %s
                 """
-                .formatted(placeholders));
-    for (int i = 0; i < staleNodeIds.size(); i++) {
-      discovery.setParameter(i + 1, staleNodeIds.get(i));
-    }
+                .formatted(codec.exactTextKeys("node_id", staleNodeIds.size())));
+    codec.bindExactTextKeys(discovery, 1, staleNodeIds);
     return ((List<?>) discovery.getResultList()).stream().map(Object::toString).toList();
   }
 
@@ -663,17 +664,19 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     List<Object> deletableIds = new ArrayList<>();
     String resourcePlaceholders = String.join(",", Collections.nCopies(resources.size(), "?"));
     for (List<String> chunk : chunks) {
-      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      var codec = SqlDialectCodec.MYSQL;
       Query deletable =
           NativeQueries.create(
               ctx.em(),
               """
                   SELECT p.id FROM scheduler_resource_permit p
                   LEFT JOIN scheduler_job_queue q
-                    ON q.job_id = p.job_id AND q.status = 'RUNNING' AND q.picked_by = p.node_id
-                  WHERE p.node_id IN (%s)
+                    ON q.job_id = p.job_id AND q.status = 'RUNNING' AND %s
+                  WHERE %s
                   """
-                      .formatted(placeholders)
+                      .formatted(
+                          codec.exactTextColumnMatch("q.picked_by", "p.node_id"),
+                          codec.exactTextKeys("p.node_id", chunk.size()))
                   + (acquiredBefore == null
                       ? ""
                       : "AND p.acquired_at " + acquiredBefore.operator() + " ?\n")
@@ -681,10 +684,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                       AND p.resource_name IN (%s) AND q.job_id IS NULL
                       """
                       .formatted(resourcePlaceholders));
-      int parameter = 1;
-      for (String nodeId : chunk) {
-        deletable.setParameter(parameter++, nodeId);
-      }
+      int parameter = codec.bindExactTextKeys(deletable, 1, chunk);
       if (acquiredBefore != null) {
         deletable.setParameter(parameter++, acquiredBefore.timestamp());
       }

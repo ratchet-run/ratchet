@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.Objects;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlNodeLockOperations;
 
 final class PostgresqlNodeLockOperations implements SqlNodeLockOperations.Dialect {
@@ -35,7 +36,8 @@ final class PostgresqlNodeLockOperations implements SqlNodeLockOperations.Dialec
   }
 
   static SqlNodeLockOperations create(PostgresqlStoreContext ctx) {
-    return new SqlNodeLockOperations(ctx, new PostgresqlNodeLockOperations(ctx));
+    return new SqlNodeLockOperations(
+        ctx, SqlDialectCodec.POSTGRESQL, new PostgresqlNodeLockOperations(ctx));
   }
 
   @Override

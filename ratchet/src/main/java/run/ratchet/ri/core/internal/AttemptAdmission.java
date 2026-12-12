@@ -22,6 +22,7 @@ import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
@@ -119,7 +120,7 @@ final class AttemptAdmission {
             jobEntity, unbound, worker.claimAttempts())) {
           owner.recordWrite();
         } else {
-          unboundPayloadRejected();
+          unboundPayloadRejected(TerminalDelivery.INLINE);
         }
       }
     } catch (Throwable finalizationFailure) {
@@ -131,9 +132,13 @@ final class AttemptAdmission {
     }
   }
 
-  private void unboundPayloadRejected() {
+  private void unboundPayloadRejected(TerminalDelivery delivery) {
     worker.markAttemptSuperseded();
-    if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
+    if (delivery == TerminalDelivery.INLINE) {
+      if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
+    } else {
+      worker.finishCancellationAfterTerminalMiss();
+    }
   }
 
   /**

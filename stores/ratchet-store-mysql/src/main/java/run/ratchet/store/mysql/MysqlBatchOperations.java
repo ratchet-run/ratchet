@@ -200,8 +200,11 @@ final class MysqlBatchOperations implements BatchStore {
       if (operation.equals("cancel")) {
         sql =
             """
-            UPDATE scheduler_job SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL, terminated_at = NOW(3)
-            WHERE terminal_status IS NULL AND job_id IN (%s)
+            UPDATE scheduler_job c
+            JOIN scheduler_job_queue q FORCE INDEX (PRIMARY) ON q.job_id = c.job_id
+            SET c.row_version = c.row_version + 1, c.terminal_status = 'CANCELED',
+              c.claim_seq = q.claim_seq, c.canceled_claim_seq = NULL, c.terminated_at = NOW(3)
+            WHERE c.terminal_status IS NULL AND c.job_id IN (%s)
             """
                 .formatted(placeholders);
       } else {

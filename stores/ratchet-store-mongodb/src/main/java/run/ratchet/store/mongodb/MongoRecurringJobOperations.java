@@ -74,6 +74,7 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
@@ -397,44 +398,57 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition d) {
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
+    return updateRecurring(id, definition, false);
+  }
+
+  @Override
+  public boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return updateRecurring(id, definition, true);
+  }
+
+  private boolean updateRecurring(UUID id, RecurringJobDefinition d, boolean preserveTarget) {
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
-    UpdateResult r =
+    var updates =
+        new ArrayList<>(
+            List.of(
+                set(PRIORITY_FIELD, d.priority()),
+                set(MAX_RETRIES_FIELD, d.maxRetries()),
+                set(BACKOFF_POLICY, d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE"),
+                set(BACKOFF_PARAM_MS, d.backoffParamMs()),
+                set(TIMEOUT_SEC, d.timeoutSec()),
+                set(CRON_EXPR, d.cronExpr()),
+                set(ZONE_ID, d.zoneId() != null ? d.zoneId() : "UTC"),
+                set(NEXT_FIRE, Date.from(d.nextFire())),
+                set(
+                    PAYLOAD,
+                    DocumentMapper.encryptedRecurringColumn(
+                        d.payload(), active, ProtectedSurface.PAYLOAD_ARGS, id)),
+                set(
+                    ON_SUCCESS_PAYLOAD,
+                    DocumentMapper.encryptedRecurringColumn(
+                        d.onSuccessPayload(), active, ProtectedSurface.ON_SUCCESS_PAYLOAD, id)),
+                set(
+                    ON_FAILURE_PAYLOAD,
+                    DocumentMapper.encryptedRecurringColumn(
+                        d.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id)),
+                set(RESOURCE_NAME, d.resourceName()),
+                set(MISFIRE_POLICY, d.misfirePolicy().action().name()),
+                set(MAX_CATCH_UP_EXECUTIONS, d.misfirePolicy().maxCatchUpExecutions()),
+                set("encrypted_payload", active),
+                set(CLAIM_TOKEN, null),
+                set(CLAIM_EXPIRES_AT, UNCLAIMED)));
+    if (!preserveTarget) {
+      updates.add(
+          set(
+              EXECUTION_TARGET,
+              KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(d.executionTarget())));
+    }
+    UpdateResult result =
         ctx.recurringJobs()
-            .updateOne(
-                eq(ID, id),
-                combine(
-                    set(PRIORITY_FIELD, d.priority()),
-                    set(MAX_RETRIES_FIELD, d.maxRetries()),
-                    set(
-                        BACKOFF_POLICY,
-                        d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE"),
-                    set(BACKOFF_PARAM_MS, d.backoffParamMs()),
-                    set(TIMEOUT_SEC, d.timeoutSec()),
-                    set(CRON_EXPR, d.cronExpr()),
-                    set(ZONE_ID, d.zoneId() != null ? d.zoneId() : "UTC"),
-                    set(NEXT_FIRE, Date.from(d.nextFire())),
-                    set(
-                        PAYLOAD,
-                        DocumentMapper.encryptedRecurringColumn(
-                            d.payload(), active, ProtectedSurface.PAYLOAD_ARGS, id)),
-                    set(
-                        ON_SUCCESS_PAYLOAD,
-                        DocumentMapper.encryptedRecurringColumn(
-                            d.onSuccessPayload(), active, ProtectedSurface.ON_SUCCESS_PAYLOAD, id)),
-                    set(
-                        ON_FAILURE_PAYLOAD,
-                        DocumentMapper.encryptedRecurringColumn(
-                            d.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id)),
-                    set(RESOURCE_NAME, d.resourceName()),
-                    set(EXECUTION_TARGET, d.executionTarget()),
-                    set(MISFIRE_POLICY, d.misfirePolicy().action().name()),
-                    set(MAX_CATCH_UP_EXECUTIONS, d.misfirePolicy().maxCatchUpExecutions()),
-                    set("encrypted_payload", active),
-                    set(CLAIM_TOKEN, null),
-                    set(CLAIM_EXPIRES_AT, UNCLAIMED)),
-                new UpdateOptions().upsert(false));
-    return r.getModifiedCount() > 0;
+            .updateOne(eq(ID, id), combine(updates), new UpdateOptions().upsert(false));
+    return (preserveTarget ? result.getMatchedCount() : result.getModifiedCount()) > 0;
   }
 
   @Override

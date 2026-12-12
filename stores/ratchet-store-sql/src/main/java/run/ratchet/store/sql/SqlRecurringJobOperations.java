@@ -29,6 +29,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
@@ -57,6 +58,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   private final SqlDialectCodec codec;
   private final String insertSql;
   private final String updateSql;
+  private final String updatePreservingTargetSql;
   private final BiConsumer<String, UUID> reserveBusinessKey;
 
   private final Consumer<List<JobEntity>> insertChildren;
@@ -84,6 +86,23 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     this.codec = codec;
     this.insertSql = insertSql;
     this.updateSql = updateSql;
+    String payloadParameter = codec.payloadParameter();
+    updatePreservingTargetSql =
+        "UPDATE scheduler_recurring_job SET"
+            + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
+            + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
+            + " payload = "
+            + payloadParameter
+            + ","
+            + " on_success_payload = "
+            + payloadParameter
+            + ","
+            + " on_failure_payload = "
+            + payloadParameter
+            + ","
+            + " resource_name = ?, encrypted_payload = ?,"
+            + " misfire_policy = ?, max_catch_up_executions = ?"
+            + " WHERE id = ?";
     this.reserveBusinessKey = reserveBusinessKey;
     this.occurrenceTags = occurrenceTags;
     this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");
@@ -249,7 +268,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             definition.id()));
     query.setParameter(parameter++, definition.businessKey());
     query.setParameter(parameter++, definition.resourceName());
-    query.setParameter(parameter++, definition.executionTarget());
+    query.setParameter(
+        parameter++,
+        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
     query.setParameter(parameter++, Timestamp.from(created));
     query.setParameter(parameter++, definition.callerPrincipal());
     query.setParameter(parameter++, active);
@@ -272,8 +293,20 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
+    return updateRecurring(id, definition, false);
+  }
+
+  @Override
+  public final boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition) {
+    return updateRecurring(id, definition, true);
+  }
+
+  private boolean updateRecurring(
+      UUID id, RecurringJobDefinition definition, boolean preserveTarget) {
     boolean active = JobEncryption.activeFor(definition.encryptedPayload());
-    Query query = NativeQueries.create(context.em(), updateSql);
+    Query query =
+        NativeQueries.create(context.em(), preserveTarget ? updatePreservingTargetSql : updateSql);
     int parameter = 1;
     query.setParameter(parameter++, definition.priority());
     query.setParameter(parameter++, definition.maxRetries());
@@ -298,7 +331,11 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
         RecurringJobRows.encryptPayloadColumn(
             definition.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id));
     query.setParameter(parameter++, definition.resourceName());
-    query.setParameter(parameter++, definition.executionTarget());
+    if (!preserveTarget) {
+      query.setParameter(
+          parameter++,
+          KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
+    }
     query.setParameter(parameter++, active);
     query.setParameter(parameter++, definition.misfirePolicy().action().name());
     query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
