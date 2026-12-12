@@ -249,14 +249,17 @@ class DocumentMapperTest {
   }
 
   @Test
-  void recurringDefinitionNormalizesPaddedTargetAtWidthLimit() {
+  void recurringDocumentCanonicalizesNewTargetAndPreservesStoredSpelling() {
     String target = "a".repeat(64);
+    String padded = " " + target + " ";
     RecurringJobDefinition definition =
-        recurringDefinition(RecurringMisfirePolicy.defaults(), " " + target + " ");
+        recurringDefinition(RecurringMisfirePolicy.defaults(), padded);
 
-    assertEquals(target, definition.executionTarget());
-    assertEquals(
-        target, DocumentMapper.toRecurringDocument(definition).getString("execution_target"));
+    Document doc = DocumentMapper.toRecurringDocument(definition);
+
+    assertEquals(target, doc.getString("execution_target"));
+    doc.put("execution_target", padded);
+    assertEquals(padded, DocumentMapper.toRecurringJobDefinition(doc).executionTarget());
   }
 
   @Test
