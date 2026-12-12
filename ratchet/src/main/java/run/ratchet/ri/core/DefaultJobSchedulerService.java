@@ -836,7 +836,8 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       return 0;
     }
     String normalizedTag = KeyRule.TAG.normalizeForLookup(tag);
-    int count = recurringJobStore.cancelRecurringJobsByTag(normalizedTag);
+    int count =
+        recurringJobStore.cancelRecurringJobsByApplicationTag(tag, KeyRule.TAG::normalizeForLookup);
     if (count > 0) {
       publishBulkCancelledEvent(normalizedTag, count);
     }
