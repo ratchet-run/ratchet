@@ -862,7 +862,7 @@ class MongoJobStoreImpl implements MongoJobStore {
       String nodeId,
       int attemptNumber,
       Instant startedAt) {
-    return ctx.timedStoreOperation(
+    return ctx.timedStoreOperationWithBestEffortMetrics(
         "begin_claim_execution",
         () ->
             MongoExecutionAuditOperations.begin(

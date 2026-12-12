@@ -517,7 +517,7 @@ class MongoClaimExecutionAuditContractTest {
     var job = running(OWNER);
     UUID execution = begin(job, startTime());
     assertTrue(store.cancelJob(job.getId()));
-    var metrics = failingStartupCleanupMetrics();
+    var metrics = failingStoreMetrics();
     var recoveryStore =
         new MongoJobStoreImpl(
             FIXTURE.database(), FIXTURE::startSession, RatchetOptions.defaults(), metrics);
@@ -544,7 +544,7 @@ class MongoClaimExecutionAuditContractTest {
         transientFailure
             ? new MongoTimeoutException("no connection for startup cleanup")
             : new IllegalStateException("startup store failure");
-    var metrics = failingStartupCleanupMetrics();
+    var metrics = failingStoreMetrics();
     var recoveryStore =
         new MongoJobStoreImpl(
             FIXTURE.database(),
@@ -571,9 +571,73 @@ class MongoClaimExecutionAuditContractTest {
             argThat(outcome::equals), anyLong());
   }
 
-  private static MetricsCollector failingStartupCleanupMetrics() {
+  @Test
+  void beginClaimReturnsTheCommittedResultEvenIfMetricsThrows() {
+    var claim = running(OWNER);
+    var execution = UUID.randomUUID();
+    var metrics = failingStoreMetrics();
+    var auditStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(), FIXTURE::startSession, RatchetOptions.defaults(), metrics);
+
+    try {
+      assertTrue(
+          auditStore.beginClaimExecution(
+              execution, claim.getId(), claim.getClaimSeq(), OWNER, 1, startTime()));
+    } finally {
+      assertEquals("RUNNING", document(execution).getString(STATUS));
+    }
+    assertFalse(
+        auditStore.beginClaimExecution(
+            UUID.randomUUID(), claim.getId(), claim.getClaimSeq(), OTHER, 1, startTime()));
+
+    assertEquals(1, audit.countExecutionAttempts(claim.getId()));
+    verifyBeginMetric(metrics, "recorded");
+    verifyBeginMetric(metrics, "miss");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void beginClaimPreservesStoreFailuresWhenMetricsThrows(boolean transientFailure) {
+    RuntimeException storeFailure =
+        transientFailure
+            ? new MongoTimeoutException("no connection for audit start")
+            : new IllegalStateException("audit start failed");
+    var metrics = failingStoreMetrics();
+    var auditStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(),
+            () -> {
+              throw storeFailure;
+            },
+            RatchetOptions.defaults(),
+            metrics);
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                auditStore.beginClaimExecution(
+                    UUID.randomUUID(), UUID.randomUUID(), 7L, OWNER, 1, startTime()));
+    if (transientFailure) {
+      assertSame(
+          storeFailure, assertInstanceOf(RatchetTransientStoreException.class, failure).getCause());
+    } else {
+      assertSame(storeFailure, failure);
+    }
+    verifyBeginMetric(metrics, transientFailure ? "transient_failure" : "failure");
+  }
+
+  private static void verifyBeginMetric(MetricsCollector metrics, String outcome) {
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("begin_claim_execution"::equals),
+            argThat(outcome::equals), anyLong());
+  }
+
+  private static MetricsCollector failingStoreMetrics() {
     var metrics = mock(MetricsCollector.class);
-    doThrow(new IllegalStateException("startup metric rejected"))
+    doThrow(new IllegalStateException("store metric rejected"))
         .when(metrics)
         .storeOperation(anyString(), anyString(), anyString(), anyLong());
     return metrics;
