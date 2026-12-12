@@ -200,7 +200,7 @@ final class PostgresqlJobClaimOperations implements JobClaimStore {
       String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "scheduler_job_queue");
       String executionTargetSql =
           JobClaimSqlSupport.buildExecutionTargetFilterSql(
-              executionTargetFilter, "execution_target");
+              executionTargetFilter, "execution_target", SqlDialectCodec.POSTGRESQL);
       Query selectQuery =
           NativeQueries.create(
               ctx.em(),

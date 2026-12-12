@@ -150,7 +150,7 @@ final class MysqlJobClaimOperations implements JobClaimStore {
         jobType == null
             ? ""
             : JobClaimSqlSupport.buildExecutionTargetFilterSql(
-                executionTargetFilter, "execution_target");
+                executionTargetFilter, "execution_target", SqlDialectCodec.MYSQL);
     List<Object[]> claimed = new ArrayList<>();
     Set<UUID> selectedIds = new HashSet<>();
     // Range locking reads take next-key locks under REPEATABLE READ, including on an empty
