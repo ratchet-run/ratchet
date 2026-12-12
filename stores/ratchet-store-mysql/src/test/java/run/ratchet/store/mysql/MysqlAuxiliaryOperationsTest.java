@@ -68,7 +68,10 @@ class MysqlAuxiliaryOperationsTest {
                           return query;
                         });
                 if (sql.contains("LEFT JOIN scheduler_node")) {
-                  when(query.getResultList()).thenReturn(nodes);
+                  assertTrue(sql.contains("SELECT DISTINCT p.node_id, OCTET_LENGTH(p.node_id)"));
+                  when(query.getResultList())
+                      .thenReturn(
+                          nodes.stream().map(node -> new Object[] {node, node.length()}).toList());
                 } else if (sql.contains("SELECT DISTINCT resource_name")) {
                   when(query.getResultList())
                       .thenAnswer(
@@ -232,7 +235,7 @@ class MysqlAuxiliaryOperationsTest {
     for (boolean missing : List.of(false, true)) {
       for (boolean hasDeletable : List.of(false, true)) {
         List<Object> replies = new ArrayList<>();
-        if (missing) replies.add(List.of("stale"));
+        if (missing) replies.add(List.<Object[]>of(new Object[] {"stale", 5}));
         replies.addAll(List.of(List.of("res"), List.of("res"), List.of("res")));
         replies.add(hasDeletable ? List.of(deletable) : List.of());
         if (hasDeletable) replies.add(1);
@@ -247,6 +250,7 @@ class MysqlAuxiliaryOperationsTest {
         String read = sequence.sql.get(readIndex);
         assertTrue(read.contains("LEFT JOIN scheduler_job_queue"));
         assertTrue(read.contains("q.status = 'RUNNING' AND q.picked_by = p.node_id"));
+        assertTrue(read.contains("OCTET_LENGTH(q.picked_by) = OCTET_LENGTH(p.node_id)"));
         assertTrue(read.contains("q.job_id IS NULL"));
         assertTrue(!read.contains("FOR UPDATE"));
         if (missing) {
