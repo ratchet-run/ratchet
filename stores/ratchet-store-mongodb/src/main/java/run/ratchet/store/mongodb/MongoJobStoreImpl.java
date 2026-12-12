@@ -905,7 +905,7 @@ class MongoJobStoreImpl implements MongoJobStore {
 
   @Override
   public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
-    return ctx.timedStoreOperation(
+    return ctx.timedStoreOperationWithBestEffortMetrics(
         "close_canceled_executions_for_node",
         () -> MongoExecutionAuditOperations.closeForNode(ctx, nodeId, endedAt, limit),
         closed -> closed > 0 ? "closed" : "miss");

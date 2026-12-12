@@ -18,6 +18,7 @@ package run.ratchet.store.context;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.jboss.logging.Logger;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -38,6 +39,7 @@ import run.ratchet.store.util.TransientStoreExceptions;
  */
 public abstract class AbstractStoreContext {
 
+  private static final Logger log = Logger.getLogger(AbstractStoreContext.class);
   private static final MetricsCollector NOOP_METRICS_COLLECTOR = new NoopMetricsCollector();
 
   private final MetricsCollector metricsCollector;
@@ -92,27 +94,48 @@ public abstract class AbstractStoreContext {
 
   public <T> T timedStoreOperation(
       String operation, Supplier<T> action, Function<T, String> outcomeFunction) {
+    return timedStoreOperation(operation, action, outcomeFunction, false);
+  }
+
+  /** Times a store operation whose result or failure must outlive metrics collector failures. */
+  public <T> T timedStoreOperationWithBestEffortMetrics(
+      String operation, Supplier<T> action, Function<T, String> outcomeFunction) {
+    return timedStoreOperation(operation, action, outcomeFunction, true);
+  }
+
+  private <T> T timedStoreOperation(
+      String operation,
+      Supplier<T> action,
+      Function<T, String> outcomeFunction,
+      boolean bestEffortMetrics) {
     long startNanos = System.nanoTime();
     try {
       T result = action.get();
-      recordStoreOperation(operation, outcomeFunction.apply(result), startNanos);
+      recordStoreOperation(operation, outcomeFunction.apply(result), startNanos, bestEffortMetrics);
       return result;
     } catch (RatchetTransientStoreException e) {
-      recordStoreOperation(operation, "transient_failure", startNanos);
+      recordStoreOperation(operation, "transient_failure", startNanos, bestEffortMetrics);
       throw e;
     } catch (RuntimeException e) {
       RuntimeException translated = translateTransientStoreException(operation, e);
       recordStoreOperation(
           operation,
           translated instanceof RatchetTransientStoreException ? "transient_failure" : "failure",
-          startNanos);
+          startNanos,
+          bestEffortMetrics);
       throw translated;
     }
   }
 
-  private void recordStoreOperation(String operation, String outcome, long startNanos) {
-    metricsCollector.storeOperation(
-        dialectMetric(), operation, outcome, System.nanoTime() - startNanos);
+  private void recordStoreOperation(
+      String operation, String outcome, long startNanos, boolean bestEffortMetrics) {
+    try {
+      metricsCollector.storeOperation(
+          dialectMetric(), operation, outcome, System.nanoTime() - startNanos);
+    } catch (Throwable metricFailure) {
+      if (!bestEffortMetrics) throw metricFailure;
+      log.warnf(metricFailure, "MetricsCollector.storeOperation threw for %s", operation);
+    }
   }
 
   private static final class NoopMetricsCollector implements MetricsCollector {

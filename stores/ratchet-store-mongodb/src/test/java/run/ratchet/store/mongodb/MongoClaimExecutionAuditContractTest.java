@@ -19,15 +19,25 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 
+import com.mongodb.MongoTimeoutException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -43,7 +53,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
@@ -457,6 +469,73 @@ class MongoClaimExecutionAuditContractTest {
     assertTrue(
         claims.finishCanceledExecution(
             oldExecution, job.getId(), oldClaim.getClaimSeq(), endedAt.plusSeconds(3)));
+  }
+
+  @Test
+  void startupCleanupReturnsTheCommittedPageEvenIfMetricsThrows() {
+    var job = running(OWNER);
+    UUID execution = begin(job, startTime());
+    assertTrue(store.cancelJob(job.getId()));
+    var metrics = failingStartupCleanupMetrics();
+    var recoveryStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(), FIXTURE::startSession, RatchetOptions.defaults(), metrics);
+
+    assertEquals(
+        1, recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime().plusSeconds(4), 1));
+    assertEquals("CANCELED", document(execution).getString(STATUS));
+    assertEquals(
+        0, recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime().plusSeconds(5), 1));
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat("closed"::equals), anyLong());
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat("miss"::equals), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startupCleanupStillReportsStoreFailuresWhenMetricsThrows(boolean transientFailure) {
+    RuntimeException storeFailure =
+        transientFailure
+            ? new MongoTimeoutException("no connection for startup cleanup")
+            : new IllegalStateException("startup store failure");
+    var metrics = failingStartupCleanupMetrics();
+    var recoveryStore =
+        new MongoJobStoreImpl(
+            FIXTURE.database(),
+            () -> {
+              throw storeFailure;
+            },
+            RatchetOptions.defaults(),
+            metrics);
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () -> recoveryStore.closeCanceledExecutionsForNode(OWNER, startTime(), 1));
+    if (transientFailure) {
+      assertSame(
+          storeFailure, assertInstanceOf(RatchetTransientStoreException.class, failure).getCause());
+    } else {
+      assertSame(storeFailure, failure);
+    }
+    String outcome = transientFailure ? "transient_failure" : "failure";
+    verify(metrics)
+        .storeOperation(
+            argThat("mongodb"::equals), argThat("close_canceled_executions_for_node"::equals),
+            argThat(outcome::equals), anyLong());
+  }
+
+  private static MetricsCollector failingStartupCleanupMetrics() {
+    var metrics = mock(MetricsCollector.class);
+    doThrow(new IllegalStateException("startup metric rejected"))
+        .when(metrics)
+        .storeOperation(anyString(), anyString(), anyString(), anyLong());
+    return metrics;
   }
 
   private JobEntity running(String node) {
