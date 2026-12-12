@@ -63,7 +63,7 @@ class DefaultRecurringJobBuilderTest {
   void tagsRetainUnicodePaddingAndDistinctUnicodeSpellings() {
     var builder = newBuilder();
     builder.withTags(List.of(" \u3000GPU\u3000 ", " É ", " E\u0301 "));
-    assertEquals(List.of("\u3000gpu\u3000", "é", "e\u0301"), builder.tags());
+    assertEquals(List.of("gpu", "é", "e\u0301"), builder.tags());
   }
 
   @Test

@@ -17,15 +17,14 @@ package run.ratchet.api;
 
 import java.util.Locale;
 import run.ratchet.api.internal.KeyCharacters;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 
 /**
  * The spelling and portable storage width of each kind of scheduler key.
  *
  * <p>Widths count UTF-16 code units ({@link String#length()}). Some existing write paths accept
- * values beyond a column's width. The tag rule retains that behavior. Normalization does not
- * perform Unicode composition or remove interior whitespace. The cluster wake-up representation of
- * a node is defined separately by {@link NodeIdentity}.
+ * values beyond a column's width. Normalization does not perform Unicode composition or remove
+ * interior whitespace. The cluster wake-up representation of a node is defined separately by {@link
+ * NodeIdentity}.
  */
 @Incubating
 public enum KeyRule {
@@ -33,7 +32,7 @@ public enum KeyRule {
   BUSINESS_KEY("Business key", 255),
   /** Optional printable ASCII key; blank input supplies no explicit key. */
   IDEMPOTENCY_KEY("Idempotency key", 36),
-  /** Optional tag, trimmed with {@link String#trim()} and lowercased with the root locale. */
+  /** Optional tag, stripped with {@link String#strip()} and lowercased with the root locale. */
   TAG("Tag", 64),
   /** Optional printable ASCII resource name; blank input supplies no resource. */
   RESOURCE_NAME("Resource name", 100),
@@ -75,9 +74,9 @@ public enum KeyRule {
   }
 
   /**
-   * Returns the normal form for this key kind, preserving the existing handling of absent values.
-   * For tags, a non-null blank input is trimmed and lowercased in the same way as any other tag;
-   * builders and node filters decide which tags to retain.
+   * Returns the normal form for this key kind, preserving the existing handling of absent values. A
+   * supplied tag must contain no ISO controls and fit its declared width. ASCII spaces alone keep
+   * their historical empty spelling. Other nonempty tags must stay nonempty after stripping.
    *
    * @param value supplied key
    * @return normalized key, or null for absent optional keys
@@ -85,7 +84,17 @@ public enum KeyRule {
    */
   public @Nullable String normalize(@Nullable String value) {
     return switch (this) {
-      case TAG -> value == null ? null : value.trim().toLowerCase(Locale.ROOT);
+      case TAG -> {
+        if (value == null) yield null;
+        rejectControls(value);
+        String tag = value.strip().toLowerCase(Locale.ROOT);
+        if (tag.isEmpty() && !value.trim().isEmpty()) {
+          throw new IllegalArgumentException(
+              "Tag becomes empty after stripping Unicode whitespace");
+        }
+        KeyCharacters.requireWidth(tag, maxLength, label);
+        yield tag;
+      }
       case BUSINESS_KEY, RESOURCE_NAME -> {
         if (value == null || value.isBlank()) yield null;
         String key = value.trim();
@@ -113,18 +122,19 @@ public enum KeyRule {
    * Normalizes a lookup or cleanup key without applying write-time character or width limits. Use
    * this for existing data when a stricter input rule would prevent locating an older record.
    * Printable-ASCII key kinds apply {@link String#trim()} to a nonblank lookup while retaining a
-   * supplied blank filter. Tags keep their existing case-folding rule. The other key kinds require
-   * a nonblank value and strip surrounding Unicode whitespace.
+   * supplied blank filter. Tags also remove legacy ASCII edge controls and fold case. A nonempty
+   * legacy tag that would newly become empty after stripping requires a replacement. The other key
+   * kinds require a nonblank value and strip surrounding Unicode whitespace.
    *
    * @param value the key supplied for lookup
    * @return the lookup spelling, including null for an absent optional filter
-   * @throws IllegalArgumentException for a missing or blank required Unicode key
+   * @throws IllegalArgumentException for a missing or blank required Unicode key or a tag whose
+   *     legacy spelling becomes empty after stripping
    */
   public @Nullable String normalizeForLookup(@Nullable String value) {
     return switch (this) {
-      case BUSINESS_KEY, IDEMPOTENCY_KEY, RESOURCE_NAME, PARTITION_SET_KEY ->
-          StringKeyNormalizer.trimForLookup(value);
-      case TAG -> normalize(value);
+      case BUSINESS_KEY, IDEMPOTENCY_KEY, RESOURCE_NAME, PARTITION_SET_KEY -> trimForLookup(value);
+      case TAG -> value == null ? null : stripTag(value.trim());
       case NODE_ID, LOCK_NAME, SIGNAL_KEY, EXECUTION_TARGET -> requiredStripped(value);
     };
   }
@@ -145,7 +155,21 @@ public enum KeyRule {
   }
 
   private String requiredStripped(@Nullable String value) {
-    return StringKeyNormalizer.required(value, label.toLowerCase(Locale.ROOT));
+    return KeyCharacters.requireStripped(value, label.toLowerCase(Locale.ROOT));
+  }
+
+  private static String stripTag(String value) {
+    String tag = value.strip().toLowerCase(Locale.ROOT);
+    if (tag.isEmpty() && !value.trim().isEmpty()) {
+      throw new IllegalArgumentException("Tag becomes empty after stripping Unicode whitespace");
+    }
+    return tag;
+  }
+
+  private static @Nullable String trimForLookup(@Nullable String value) {
+    if (value == null || value.isBlank()) return value;
+    String trimmed = value.trim();
+    return trimmed.isEmpty() ? value : trimmed;
   }
 
   private String printableAscii(String key) {

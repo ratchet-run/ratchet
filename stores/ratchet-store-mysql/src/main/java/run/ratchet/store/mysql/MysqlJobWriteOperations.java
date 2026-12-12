@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
@@ -188,8 +189,10 @@ final class MysqlJobWriteOperations extends SqlJobInsert {
 
   @Override
   public boolean tryReserveIdempotencyKey(JobEntity job, Timestamp nowTs) {
-    if (job.getIdempotencyKey().length() > 36) {
-      throw new IllegalArgumentException("Idempotency key exceeds 36 characters");
+    // INSERT IGNORE would silently truncate an oversized reservation key.
+    int maxLength = KeyRule.IDEMPOTENCY_KEY.maxLength();
+    if (job.getIdempotencyKey().length() > maxLength) {
+      throw new IllegalArgumentException("Idempotency key exceeds " + maxLength + " characters");
     }
     String sql =
         """

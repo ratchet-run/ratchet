@@ -115,6 +115,18 @@ class TagStripReportTest {
   }
 
   @Test
+  void historicalEmptySpellingRequiresNoReview() throws Exception {
+    assertFalse(
+        TagStripReport.inspect(
+            (accept, malformed) ->
+                accept.accept(new TagStripReport.Owner("job", "one", false), List.of("")),
+            new String[] {"--require-tag", " "},
+            out));
+    assertTrue(result().contains("CLEAN"));
+    assertFalse(result().contains("EMPTY"));
+  }
+
+  @Test
   void checksConfigurationsEvenWithNoStoredTags() {
     assertTrue(
         TagStripReport.inspect(

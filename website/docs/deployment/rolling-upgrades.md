@@ -161,6 +161,47 @@ migration and any comparison migration. The first worker records completion only
 scan. MongoDB records the same checkpoint in `scheduler_store_migration`. A failed startup
 leaves workers stopped and can leave schema changes applied.
 
+### Upgrade live tags to Unicode whitespace stripping in 0.7.0
+
+Stop all Ratchet workers, writers and recurring registration. Back up the database and keep a
+copy of the original deployment configuration. Run the [read-only tag report][tag-report]
+once for each actual worker's required and excluded tags. A report without worker settings only
+covers stored data. Check both inclusion and exclusion changes before deciding which jobs should
+remain eligible. Reconcile conflicting spellings with distinct names or rename the stored
+memberships and their worker settings deliberately while writers remain stopped. A recurring
+master must never acquire the reserved annotation tag solely because its spelling was stripped.
+
+The report labels a spelling such as U+3000 alone with `EMPTY` for a live owner or
+`EMPTY_WORKER_FILTER` for a worker setting. Give that placement group a distinct nonblank
+name, replace the exact spelling in the reported live memberships, and update the corresponding
+required and excluded filters. Keep the filter membership and routing restrictions intact.
+Rerun the report for every worker before resuming the migration. Existing empty tags keep
+their spelling on stores that support it. The migration refuses to turn a nonempty value into
+an empty one, which Oracle would store as NULL.
+
+The migration refuses ambiguous spellings, invalid tags and newly introduced annotation markers
+before rewriting the live memberships. Set `-Dratchet.migration.confirm-tag-routing=true` on
+the migration JVM after reviewing every worker's routing. This one-time acknowledgement is
+required only when live tags must change. It does not override a collision, invalid tag, or
+reserved marker check. Remove it after the upgrade. Existing archive tag display remains
+unchanged. Roll back by restoring the native backup and old worker settings together.
+
+The bundled SQL migrator runs the data rewrite and records completion in one transaction.
+External SQL migration tools must substitute a transactional Java migration that calls
+`JobTagMigration.migrateV2(connection)` at MySQL V030, PostgreSQL V024, Oracle V026, or
+SQL Server V027. The raw versioned SQL rejects direct execution. Apply every earlier migration
+in order, including the unchanged v1 callback if upgrading across it. The Java v2 callback
+records `normalize-job-tags-v2` in `ratchet_upgrade_check`. Fresh installations with the
+consolidated vendor schema already have the completion row.
+
+For MongoDB, run the store initializer with writers stopped. It verifies both live collections
+before rewriting tags. A restarted initializer can finish a partial rewrite and records
+`normalize-job-tags-v2` only after verifying the live results. The manual MongoDB bootstrap
+script can record this marker for an empty store. It requires the Java initializer for a
+populated store that holds tags.
+
+[tag-report]: ../concepts/persistence.md#preview-the-tag-migration
+
 ### Migrate stored job tags
 
 With writers stopped, migrate one-off and recurring tags before registering recurring jobs or

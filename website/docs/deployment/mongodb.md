@@ -48,7 +48,7 @@ provisions an empty database and can be rerun once the migration ledger exists. 
 database with legacy idempotency data or existing job tags missing their migration markers must go
 through the store initializer with migration enabled during a coordinated upgrade. The initializer
 backfills key reservations and normalizes tag arrays on both `scheduler_job` and
-`scheduler_recurring_job`. It records `permanent-idempotency-v1` and `normalize-job-tags-v1`
+`scheduler_recurring_job`. It records `permanent-idempotency-v1`, `normalize-job-tags-v1`, and `normalize-job-tags-v2`
 in `scheduler_store_migration`. Resume validate-only startup after the migration succeeds.
 
 ## Collections

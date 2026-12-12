@@ -813,7 +813,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public int cancelJobsByTag(String tag) {
-    String normalizedTag = KeyRule.TAG.normalize(tag);
+    String normalizedTag = KeyRule.TAG.normalizeForLookup(tag);
     int count = jobBatchStatusStore.cancelJobsByTag(normalizedTag);
     if (count > 0) {
       publishBulkCancelledEvent(normalizedTag, count);
@@ -835,8 +835,9 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       // No RecurringJobStore capability: there are no recurring jobs to cancel.
       return 0;
     }
-    String normalizedTag = KeyRule.TAG.normalize(tag);
-    int count = recurringJobStore.cancelRecurringJobsByApplicationTag(tag, KeyRule.TAG::normalize);
+    String normalizedTag = KeyRule.TAG.normalizeForLookup(tag);
+    int count =
+        recurringJobStore.cancelRecurringJobsByApplicationTag(tag, KeyRule.TAG::normalizeForLookup);
     if (count > 0) {
       publishBulkCancelledEvent(normalizedTag, count);
     }

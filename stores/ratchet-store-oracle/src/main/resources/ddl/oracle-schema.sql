@@ -580,3 +580,8 @@ MERGE INTO ratchet_upgrade_check t
 USING (SELECT 'strip-stored-keys-v1' check_name FROM dual) s
 ON (t.check_name = s.check_name)
 WHEN NOT MATCHED THEN INSERT (check_name, completed) VALUES (s.check_name, 0);
+
+MERGE INTO ratchet_upgrade_check t
+USING (SELECT 'normalize-job-tags-v2' check_name, 1 completed FROM dual) s
+ON (t.check_name = s.check_name)
+WHEN NOT MATCHED THEN INSERT (check_name, completed) VALUES (s.check_name, s.completed);

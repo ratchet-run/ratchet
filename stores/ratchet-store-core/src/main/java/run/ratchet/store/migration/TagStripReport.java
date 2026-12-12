@@ -85,7 +85,6 @@ public final class TagStripReport {
 
   private static boolean needsReview(String raw, String next) {
     return !raw.equals(next)
-        || next.isEmpty()
         || next.length() > KeyRule.TAG.maxLength()
         || raw.chars().anyMatch(Character::isISOControl);
   }
@@ -182,7 +181,7 @@ public final class TagStripReport {
       if (prior != null && !prior.equals(raw) && localCollisions.add(next)) {
         out.accept("SAME_OWNER_COLLISION\t" + fields);
       }
-      if (next.isEmpty()) out.accept("EMPTY\t" + fields);
+      if (next.isEmpty() && !raw.isEmpty()) out.accept("EMPTY\t" + fields);
       if (next.length() > KeyRule.TAG.maxLength()) out.accept("OVERWIDTH_UTF16\t" + fields);
       if (raw.chars().anyMatch(Character::isISOControl)) out.accept("CONTROL\t" + fields);
       if (owner.recurring()
@@ -250,7 +249,9 @@ public final class TagStripReport {
         String fields =
             filter.kind() + "\t" + quote(raw) + "\t" + quote(previous(raw)) + "\t" + quote(next);
         out.accept("WORKER_FILTER\t" + fields);
-        if (next.isEmpty()) out.accept("EMPTY_WORKER_FILTER\t" + fields);
+        if (next.isEmpty() && !previous(raw).isEmpty()) {
+          out.accept("EMPTY_WORKER_FILTER\t" + fields);
+        }
         if (next.length() > KeyRule.TAG.maxLength())
           out.accept("OVERWIDTH_WORKER_FILTER\t" + fields);
         if (raw.chars().anyMatch(Character::isISOControl))

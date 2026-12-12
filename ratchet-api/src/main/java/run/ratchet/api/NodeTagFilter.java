@@ -15,8 +15,11 @@
  */
 package run.ratchet.api;
 
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
-import run.ratchet.spi.internal.TagNormalizer;
+import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Immutable tag affinity filter for a scheduler node.
@@ -38,8 +41,35 @@ public record NodeTagFilter(List<String> requireTags, List<String> excludeTags) 
   public static final NodeTagFilter NONE = new NodeTagFilter(List.of(), List.of());
 
   public NodeTagFilter {
-    requireTags = TagNormalizer.normalizeTags(requireTags);
-    excludeTags = TagNormalizer.normalizeTags(excludeTags);
+    var previousExclusions = new HashSet<String>();
+    for (String excluded : excludeTags) previousExclusions.add(previousSpelling(excluded));
+    var normalizedExclusions = normalizeTags(excludeTags);
+    var disallowed = new HashSet<>(normalizedExclusions);
+    var normalizedRequirements = new LinkedHashSet<String>();
+    for (String required : requireTags) {
+      String normalized = KeyRule.TAG.normalize(Objects.requireNonNull(required));
+      if (disallowed.contains(normalized)
+          && !previousExclusions.contains(previousSpelling(required))) {
+        throw new IllegalArgumentException(
+            "Required and excluded worker tags overlap after normalization. Reconcile the spellings"
+                + " in the worker configuration.");
+      }
+      normalizedRequirements.add(normalized);
+    }
+    requireTags = List.copyOf(normalizedRequirements);
+    excludeTags = normalizedExclusions;
+  }
+
+  private static String previousSpelling(String value) {
+    return value.trim().toLowerCase(Locale.ROOT);
+  }
+
+  private static List<String> normalizeTags(List<String> tags) {
+    return tags.stream()
+        .map(Objects::requireNonNull)
+        .map(KeyRule.TAG::normalize)
+        .distinct()
+        .toList();
   }
 
   /** Returns {@code true} when both lists are empty (no filtering at all). */

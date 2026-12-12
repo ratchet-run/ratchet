@@ -347,18 +347,48 @@ class InMemoryCoreContractsTest {
   }
 
   @Test
-  void startupOrphanRecoveryPreservesTheExactClaimOwner() {
+  void startupOrphanRecoveryMatchesTheExactClaimOwner() {
     var job = memory.create(new JobEntity());
     var other = memory.create(new JobEntity());
-    assertTrue(memory.tryPickUpJob(job.getId(), "  worker  "));
+    String historical = "worker ";
+    assertTrue(memory.tryPickUpJob(job.getId(), historical));
     assertTrue(memory.tryPickUpJob(other.getId(), "worker"));
-    assertEquals("  worker  ", memory.findById(job.getId()).orElseThrow().getPickedBy());
+    var stored = memory.findById(job.getId()).orElseThrow();
+    assertEquals(historical, stored.getPickedBy());
+    assertFalse(memory.resetRunningJob(job.getId(), "worker", stored.getClaimSeq()));
 
     assertEquals(
-        new OrphanRecovery(1, 1, 0, List.of()), memory.resetOrphanJobsForNode("  worker  ", 2, 10));
+        new OrphanRecovery(1, 1, 0, List.of()), memory.resetOrphanJobsForNode(historical, 2, 10));
     assertEquals(JobStatus.PENDING, memory.getJobStatus(job.getId()));
     assertEquals(JobStatus.RUNNING, memory.getJobStatus(other.getId()));
-    assertEquals("worker", memory.findById(other.getId()).orElseThrow().getPickedBy());
+    assertEquals(0, memory.resetRunningJobs(historical));
+    assertEquals(1, memory.resetRunningJobs("worker"));
+  }
+
+  @Test
+  void batchClaimsPreserveTheSuppliedOwner() {
+    var job =
+        pendingJob(JobExecutionType.SINGLE, Instant.now().minusSeconds(1), JobPriority.NORMAL);
+    var claims = memory.claimNextBatch(1, "worker ");
+
+    assertEquals(List.of(job.getId()), claims.stream().map(JobEntity::getId).toList());
+    assertEquals("worker ", memory.findById(job.getId()).orElseThrow().getPickedBy());
+  }
+
+  @Test
+  void heartbeatLookupAndRemovalDistinguishPaddedOwners() {
+    Instant older = Instant.parse("2020-01-01T09:00:00Z");
+    Instant newer = older.plusSeconds(1);
+    memory.upsertHeartbeat("worker ", older);
+    memory.upsertHeartbeat("worker", newer);
+
+    assertEquals(older, memory.findNodeById("worker ").orElseThrow().getLastHeartbeat());
+    assertEquals(newer, memory.findNodeById("worker").orElseThrow().getLastHeartbeat());
+    assertEquals(0, memory.deleteInactiveNodesByIds(List.of(" worker")));
+    assertEquals(1, memory.deleteInactiveNodesByIds(List.of("worker ")));
+    assertTrue(memory.findNodeById("worker ").isEmpty());
+    assertTrue(memory.findNodeById("worker").isPresent());
+    assertThrows(IllegalArgumentException.class, () -> memory.findNodeById("\u3000"));
   }
 
   @ParameterizedTest

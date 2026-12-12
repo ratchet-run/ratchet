@@ -450,7 +450,8 @@ public interface JobBuilder {
   JobBuilder withPriority(JobPriority priority);
 
   /**
-   * Adds tags to the job. Tags are trimmed and lowercased; null/blank values are ignored.
+   * Adds tags to the job. Null and blank values are ignored. Other values follow {@link
+   * KeyRule#TAG}.
    *
    * @param tags tags to associate with the job
    * @return this builder

@@ -42,8 +42,8 @@ import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.spi.internal.StringKeyNormalizer;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.context.StoreKeyValidation;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.dto.JobClaimDto;
@@ -383,13 +383,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public OrphanRecovery resetOrphanJobsForNode(String nodeId, int maxCrashRedeliveries, int limit) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.jobs().resetOrphanJobsForNode(nodeId, maxCrashRedeliveries, limit);
   }
 
   @Override
   public List<JobEntity> claimNextBatch(int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.claims().claimNextBatch(limit, nodeId, tagFilter);
   }
 
@@ -400,7 +400,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
       String nodeId,
       NodeTagFilter tagFilter,
       ExecutionTargetFilter executionTargetFilter) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations
         .claims()
         .claimNextBatchOptimized(jobType, limit, nodeId, tagFilter, executionTargetFilter);
@@ -425,7 +425,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   public boolean tryPickUpJob(UUID id, String nodeId) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.lifecycle().tryPickUpJob(id, nodeId);
   }
 
@@ -588,13 +588,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   public boolean resetRunningJob(UUID id, String nodeId, long expectedClaimSeq) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.lifecycle().resetRunningJob(id, nodeId, expectedClaimSeq);
   }
 
   @Override
   public int resetRunningJobs(String nodeId) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.lifecycle().resetRunningJobs(nodeId);
   }
 
@@ -750,8 +750,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean tryLock(String name, Duration ttl, String nodeId) {
     nodeId =
-        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
+        StoreKeyValidation.requireStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StoreKeyValidation.requireStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     return operations.nodeLocks().tryLock(name, ttl, nodeId);
   }
 
@@ -759,8 +759,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void unlock(String name, String nodeId) {
     nodeId =
-        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
+        StoreKeyValidation.requireStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StoreKeyValidation.requireStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     operations.nodeLocks().unlock(name, nodeId);
   }
 
@@ -771,8 +771,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
     return operations
         .nodeLocks()
         .releaseLeaseFromInactiveNode(
-            StringKeyNormalizer.requiredStoredKey(name, "lock name"),
-            StringKeyNormalizer.requiredStoredKey(storedOwner, "node id"),
+            StoreKeyValidation.requireStoredKey(name, "lock name"),
+            StoreKeyValidation.requireStoredKey(storedOwner, "node id"),
             Objects.requireNonNull(cutoff, "cutoff"));
   }
 
@@ -780,21 +780,21 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean renewLock(String name, Duration extension, String nodeId) {
     nodeId =
-        StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
-    name = StringKeyNormalizer.requiredStoredKey(Objects.requireNonNull(name, "name"), "lock name");
+        StoreKeyValidation.requireStoredKey(Objects.requireNonNull(nodeId, "nodeId"), "node id");
+    name = StoreKeyValidation.requireStoredKey(Objects.requireNonNull(name, "name"), "lock name");
     return operations.nodeLocks().renewLock(name, extension, nodeId);
   }
 
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void upsertHeartbeat(String nodeId, Instant ts) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     operations.nodeLocks().upsertHeartbeat(nodeId, ts);
   }
 
   @Override
   public Optional<NodeEntity> findNodeById(String nodeId) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.nodeLocks().findNodeById(nodeId);
   }
 
@@ -818,7 +818,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public int deleteInactiveNodesByIds(Collection<String> nodeIds) {
     nodeIds =
-        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
+        nodeIds.stream().map(id -> StoreKeyValidation.requireStoredKey(id, "node id")).toList();
     return operations.nodeLocks().deleteInactiveNodesByIds(nodeIds);
   }
 
@@ -827,7 +827,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   public int deleteInactiveNodesByIds(Collection<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
     nodeIds =
-        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
+        nodeIds.stream().map(id -> StoreKeyValidation.requireStoredKey(id, "node id")).toList();
     return operations.nodeLocks().deleteInactiveNodesByIds(nodeIds, cutoff);
   }
 
@@ -1030,7 +1030,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   public AcquireResult tryAcquirePermit(String resource, UUID jobId, long claimSeq, String nodeId) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.auxiliary().tryAcquirePermit(resource, jobId, claimSeq, nodeId);
   }
 
@@ -1052,10 +1052,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
     return operations
         .auxiliary()
         .sweepUnownedPermits(
-            StringKeyNormalizer.requiredStoredKey(nodeId, "node id"),
-            after,
-            limit,
-            workerUsesPermit);
+            StoreKeyValidation.requireStoredKey(nodeId, "node id"), after, limit, workerUsesPermit);
   }
 
   @Override
@@ -1099,7 +1096,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   public int cleanupOrphanedPermits(List<String> staleNodeIds) {
     staleNodeIds =
         staleNodeIds.stream()
-            .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
+            .map(id -> StoreKeyValidation.requireStoredKey(id, "node id"))
             .toList();
     return operations.auxiliary().cleanupOrphanedPermits(staleNodeIds);
   }
@@ -1214,7 +1211,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public List<RecurringJobDefinition> claimDueRecurring(
       int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StringKeyNormalizer.requiredStoredKey(nodeId, "node id");
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations.recurringJobs().claimDueRecurring(limit, nodeId, tagFilter);
   }
 
@@ -1421,7 +1418,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public int releaseBusinessKeyHolds(List<String> nodeIds) {
     nodeIds =
-        nodeIds.stream().map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id")).toList();
+        nodeIds.stream().map(id -> StoreKeyValidation.requireStoredKey(id, "node id")).toList();
     return operations.jobs().releaseBusinessKeyHolds(nodeIds);
   }
 
@@ -1434,7 +1431,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   private List<String> lockInactiveNodes(List<String> nodeIds, Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff");
     return nodeIds.stream()
-        .map(id -> StringKeyNormalizer.requiredStoredKey(id, "node id"))
+        .map(id -> StoreKeyValidation.requireStoredKey(id, "node id"))
         .distinct()
         .sorted()
         .filter(id -> operations.nodeLocks().lockInactiveNode(id, cutoff))

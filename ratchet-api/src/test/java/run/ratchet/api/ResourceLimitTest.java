@@ -61,4 +61,103 @@ class ResourceLimitTest {
     // not apply the range rules. setResourceLimit does.
     assertDoesNotThrow(() -> new ResourceLimit(" ", 0, Duration.ofMillis(-1), "é"));
   }
+
+  @Test
+  void normalizeTrimsNameAndDescription() {
+    ResourceLimit normalized =
+        ResourceLimit.normalizeForStorage(
+            new ResourceLimit(" gpu ", 3, Duration.ofMillis(1500), "  GPU pool "));
+
+    assertEquals(new ResourceLimit("gpu", 3, Duration.ofMillis(1500), "GPU pool"), normalized);
+  }
+
+  @Test
+  void normalizeTurnsBlankDescriptionIntoNone() {
+    assertNull(
+        ResourceLimit.normalizeForStorage(ResourceLimit.of("gpu", 1).withDescription("  "))
+            .description());
+  }
+
+  @Test
+  void normalizeAcceptsTheBoundaryValues() {
+    ResourceLimit limit =
+        new ResourceLimit(
+            "r".repeat(100), 1, Duration.ofMillis(Integer.MAX_VALUE), "d".repeat(255));
+    assertEquals(limit, ResourceLimit.normalizeForStorage(limit));
+    assertEquals(
+        Duration.ZERO,
+        ResourceLimit.normalizeForStorage(ResourceLimit.of("gpu", 1).withRetryDelay(Duration.ZERO))
+            .retryDelay());
+  }
+
+  @Test
+  void normalizeRejectsNullLimitAndBlankName() {
+    assertEquals(
+        "Resource limit must not be null",
+        assertThrows(IllegalArgumentException.class, () -> ResourceLimit.normalizeForStorage(null))
+            .getMessage());
+    assertEquals(
+        "Resource name must not be blank",
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ResourceLimit.normalizeForStorage(ResourceLimit.of("  ", 1)))
+            .getMessage());
+  }
+
+  @Test
+  void normalizeRejectsMaxConcurrentBelowOne() {
+    for (int max : new int[] {0, -1}) {
+      IllegalArgumentException exception =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> ResourceLimit.normalizeForStorage(ResourceLimit.of("gpu", max)));
+      assertEquals(
+          "Resource limit maxConcurrent must be at least 1, got " + max, exception.getMessage());
+    }
+  }
+
+  @Test
+  void normalizeRejectsRetryDelayOutsideZeroToIntMaxMillis() {
+    for (Duration delay :
+        new Duration[] {
+          Duration.ofMillis(-1), Duration.ofMillis(Integer.MAX_VALUE + 1L), Duration.ofDays(36500)
+        }) {
+      IllegalArgumentException exception =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ResourceLimit.normalizeForStorage(
+                      ResourceLimit.of("gpu", 1).withRetryDelay(delay)));
+      assertEquals(
+          "Resource limit retryDelay must be between 0 and 2147483647 ms, got " + delay,
+          exception.getMessage());
+    }
+  }
+
+  @Test
+  void normalizeRejectsLongOrNonAsciiDescription() {
+    assertEquals(
+        "Resource description must be at most 255 characters, got 256",
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    ResourceLimit.normalizeForStorage(
+                        ResourceLimit.of("gpu", 1).withDescription("d".repeat(256))))
+            .getMessage());
+    assertEquals(
+        "Resource description must contain only printable ASCII characters (U+0020-U+007E)",
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    ResourceLimit.normalizeForStorage(
+                        ResourceLimit.of("gpu", 1).withDescription("Größe")))
+            .getMessage());
+  }
+
+  @Test
+  void normalizeChecksTheNameRule() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ResourceLimit.normalizeForStorage(ResourceLimit.of("r".repeat(101), 1)));
+  }
 }

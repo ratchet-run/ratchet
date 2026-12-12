@@ -19,6 +19,18 @@ if (!db.scheduler_store_migration.findOne(tagMigration)) {
   }
 }
 
+const stripTagMigration = { _id: "normalize-job-tags-v2" };
+if (!db.scheduler_store_migration.findOne(stripTagMigration)) {
+  const hasLiveTags = ["scheduler_job", "scheduler_recurring_job"]
+    .some(name => db.getCollection(name).findOne(
+      { $or: [{ tags: { $exists: true, $ne: [] } }, { ratchet_tag_migration_v2_original: { $exists: true } }] },
+      { _id: 1 }
+    ));
+  if (hasLiveTags) {
+    throw new Error("Populated Ratchet database requires the normalize-job-tags-v2 data migration. Run the Ratchet store initializer before using validate-only startup.");
+  }
+}
+
 // ── scheduler_job ────────────────────────────────────────────────────────────
 db.scheduler_job.createIndex(
   { status: 1, priority: -1, scheduled_time: 1 },
@@ -229,5 +241,8 @@ db.scheduler_store_migration.updateOne(
 );
 db.scheduler_store_migration.updateOne(
   tagMigration, { $setOnInsert: { completed_at: new Date() } }, { upsert: true }
+);
+db.scheduler_store_migration.updateOne(
+  stripTagMigration, { $setOnInsert: { completed_at: new Date(), originals_removed: true } }, { upsert: true }
 );
 print("Ratchet MongoDB initialization complete.");

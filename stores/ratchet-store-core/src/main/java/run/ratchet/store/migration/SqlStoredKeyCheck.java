@@ -94,6 +94,14 @@ public final class SqlStoredKeyCheck {
       " FROM ratchet_upgrade_check WHERE check_name = 'strip-stored-keys-v1'";
 
   public static void validateOnce(EntityManager em, Dialect dialect) {
+    var tagsMigration =
+        NativeQueries.create(em, "SELECT completed FROM ratchet_upgrade_check WHERE check_name = ?")
+            .setParameter(1, JobTagMigration.STRIP_CHECK)
+            .getResultList();
+    if (tagsMigration.size() != 1 || ((Number) tagsMigration.get(0)).intValue() != 1) {
+      throw new SchemaMigrationException(
+          "Missing completed normalize-job-tags-v2 migration. Run the bundled tag migration before startup.");
+    }
     var states = NativeQueries.create(em, "SELECT completed" + CHECK_ROW).getResultList();
     if (states.isEmpty()) {
       throw new SchemaMigrationException(
@@ -206,7 +214,7 @@ public final class SqlStoredKeyCheck {
     return "'" + HexFormat.of().withUpperCase().formatHex(s.getBytes(StandardCharsets.UTF_8)) + "'";
   }
 
-  private static void scanTagOwners(
+  static void scanTagOwners(
       Connection connection, BiConsumer<TagStripReport.Owner, List<String>> receiver)
       throws SQLException {
     // The tag table has a polymorphic owner. Retain orphan and ambiguous owner IDs in the report.

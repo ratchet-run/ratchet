@@ -26,6 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
@@ -48,7 +50,11 @@ class ExternalMigrationsRuntimeIT {
 
   @ParameterizedTest
   @ValueSource(strings = {"flyway", "liquibase", "sql"})
+  @ResourceLock(Resources.SYSTEM_PROPERTIES)
   void externalToolRunsBeforeRatchetValidationAndWorkers(String tool) throws Exception {
+    String property = "ratchet.migration.confirm-tag-routing";
+    String original = System.getProperty(property);
+    System.setProperty(property, "true");
     try (var database = SqlDatabase.start()) {
       var arguments = migrationArguments(database, tool, false, false);
       for (int startup = 0; startup < 2; startup++) {
@@ -77,17 +83,26 @@ class ExternalMigrationsRuntimeIT {
               context,
               context.getBean(JobSchedulerService.class).enqueue(RuntimeSupport::noop).submit(),
               JobStatus.SUCCEEDED);
+          assertThat(
+                  jdbc.queryForObject(
+                      "select completed from ratchet_upgrade_check where check_name ="
+                          + " 'normalize-job-tags-v2'",
+                      Integer.class))
+              .isOne();
           if (!tool.equals("sql")) {
             assertThat(
                     jdbc.queryForList(
                         "select tag from scheduler_job_tag where job_id = ?::uuid",
                         String.class,
                         OWNER))
-                .containsExactly("gpu");
-            assertThat(completedTagMigrations(jdbc, tool)).isOne();
+                .containsExactlyInAnyOrder("gpu", "blue");
+            assertThat(completedTagMigrations(jdbc, tool)).isEqualTo(2);
           }
         }
       }
+    } finally {
+      if (original == null) System.clearProperty(property);
+      else System.setProperty(property, original);
     }
   }
 
@@ -140,8 +155,9 @@ class ExternalMigrationsRuntimeIT {
   private static Integer completedTagMigrations(JdbcTemplate jdbc, String tool) {
     String query =
         tool.equals("flyway")
-            ? "select count(*) from flyway_schema_history where version::int = 20 and success"
-            : "select count(*) from databasechangelog where id='020'";
+            ? "select count(*) from flyway_schema_history where version::int in (20, 24) and"
+                + " success"
+            : "select count(*) from databasechangelog where id in ('020', '024')";
     return jdbc.queryForObject(query, Integer.class);
   }
 
@@ -182,9 +198,11 @@ class ExternalMigrationsRuntimeIT {
   private String[] migrationArguments(
       SqlDatabase database, String tool, boolean broken, boolean invalidTags) throws Exception {
     StringBuilder before = new StringBuilder();
+    StringBuilder between = new StringBuilder();
     StringBuilder after = new StringBuilder();
     if (broken) {
       before.append("select * from runtime_intentional_migration_failure;\n");
+      between.append("select 1;\n");
     } else if (tool.equals("sql")) {
       before.append(resource("ddl/postgresql-schema.sql"));
     } else {
@@ -195,7 +213,8 @@ class ExternalMigrationsRuntimeIT {
       for (var migration : migrations) {
         int version = Integer.parseInt(migration.version());
         if (version < 20) before.append(migration.sql()).append("\n");
-        if (version > 20) after.append(migration.sql()).append("\n");
+        if (version > 20 && version < 24) between.append(migration.sql()).append("\n");
+        if (version > 24) after.append(migration.sql()).append("\n");
       }
       before.append(
           "insert into scheduler_job_tag values ('"
@@ -203,6 +222,17 @@ class ExternalMigrationsRuntimeIT {
               + "', ' GPU '), ('"
               + OWNER
               + "', 'gpu');\n");
+      if (!invalidTags) {
+        before.append(
+            "insert into scheduler_recurring_job (id, cron_expr, next_fire, payload, created_at)"
+                + " values ('"
+                + OWNER
+                + "', '0 0 0 * * ?', current_timestamp + interval '7 days', '{}',"
+                + " current_timestamp);\n"
+                + "insert into scheduler_job_tag values ('"
+                + OWNER
+                + "', '\u3000BLUE\u3000');\n");
+      }
       if (invalidTags)
         before.append(
             "insert into scheduler_job_tag values ('00000000-0000-0000-0000-000000000002',"
@@ -222,12 +252,14 @@ class ExternalMigrationsRuntimeIT {
     if (tool.equals("flyway")) {
       settings.put("spring.flyway.enabled", "true");
       Files.writeString(directory.resolve("V019__preceding_schema.sql"), before);
+      Files.writeString(directory.resolve("V023__intervening_schema.sql"), between);
       Files.writeString(directory.resolve("V999__consumer.sql"), after);
       settings.put(
           "spring.flyway.locations",
           "filesystem:" + directory + ",classpath:example/runtime/sql/flyway");
     } else if (tool.equals("liquibase")) {
       Files.writeString(directory.resolve("before.sql"), before);
+      Files.writeString(directory.resolve("between.sql"), between);
       Files.writeString(directory.resolve("after.sql"), after);
       Path changeLog = directory.resolve("external.xml");
       Files.writeString(
@@ -238,6 +270,8 @@ class ExternalMigrationsRuntimeIT {
               xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
             <changeSet id="019" author="consumer"><sqlFile path="before.sql" relativeToChangelogFile="true" splitStatements="false"/></changeSet>
             <changeSet id="020" author="consumer"><customChange class="example.runtime.sql.liquibase.NormalizeJobTags"/></changeSet>
+            <changeSet id="023" author="consumer"><sqlFile path="between.sql" relativeToChangelogFile="true" splitStatements="false"/></changeSet>
+            <changeSet id="024" author="consumer"><customChange class="example.runtime.sql.liquibase.StripJobTags"/></changeSet>
             <changeSet id="999" author="consumer"><sqlFile path="after.sql" relativeToChangelogFile="true" splitStatements="false"/></changeSet>
           </databaseChangeLog>
           """);

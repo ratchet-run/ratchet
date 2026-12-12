@@ -32,12 +32,12 @@ module run.ratchet.store.core {
   exports run.ratchet.store.entity;
   exports run.ratchet.store.id;
   exports run.ratchet.store.migration;
-  exports run.ratchet.store.migration.internal to run.ratchet.store.mongodb;
+  exports run.ratchet.store.migration.internal to
+      run.ratchet.store.mongodb;
   exports run.ratchet.store.spi;
   exports run.ratchet.store.query;
   exports run.ratchet.store.schema;
   exports run.ratchet.store.util;
-
   exports run.ratchet.store.internal to
       run.ratchet.store.sql,
       run.ratchet.store.mysql,
@@ -45,8 +45,8 @@ module run.ratchet.store.core {
       run.ratchet.store.oracle,
       run.ratchet.store.sqlserver;
 
-  // Store-implementor scaffolding (abstract context bases). Internal to the bundled store modules,
-  // not a public extension point; keep the visibility qualified so it can change without a break.
+  // Store-implementor scaffolding for operation contexts and their key checks. Internal to bundled
+  // store modules, with qualified visibility so it can change without a break.
   exports run.ratchet.store.context to
       run.ratchet.store.sql,
       run.ratchet.store.mysql,

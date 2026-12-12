@@ -41,7 +41,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import run.ratchet.store.migration.SchemaMigrationDialect;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
 
 /**
@@ -133,6 +136,117 @@ public abstract class AbstractSchemaMigratorContract {
       assertEquals(legacy, rows.getString(1));
     }
     assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+  }
+
+  @Test
+  @ResourceLock(Resources.SYSTEM_PROPERTIES)
+  void tagCutoverRefusesAliasesAndRequiresRoutingConfirmationBeforeWriting() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "strip_job_tags");
+    String routingProperty = "ratchet.migration.confirm-tag-routing";
+    String previous = System.getProperty(routingProperty);
+    boolean supportsEmptyTags = !dialect().id().equals("oracle");
+    var expected = new HashSet<>(Set.of("gpu", "\u3000gpu\u3000"));
+    if (supportsEmptyTags) expected.add("");
+    try {
+      System.setProperty(routingProperty, "true");
+      try (var connection = newJdbcConnection();
+          var statement = connection.createStatement();
+          var pending =
+              connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?");
+          var insertMaster =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_recurring_job (id, cron_expr, next_fire, payload,"
+                      + " created_at) VALUES (?, '0 0 0 * * ?', CURRENT_TIMESTAMP, '{}',"
+                      + " CURRENT_TIMESTAMP)");
+          var insertTag =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_job_tag (job_id, tag) VALUES (?, ?)")) {
+        pending.setString(1, version);
+        pending.executeUpdate();
+        statement.executeUpdate(
+            "DELETE FROM ratchet_upgrade_check WHERE check_name = 'normalize-job-tags-v2'");
+        for (int i = 1; i <= 2; i++) {
+          Object id =
+              dialect().id().equals("postgresql")
+                  ? new UUID(0, i)
+                  : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
+          insertMaster.setObject(1, id);
+          insertMaster.executeUpdate();
+          insertTag.setObject(1, id);
+          insertTag.setString(2, i == 1 ? "gpu" : "\u3000gpu\u3000");
+          insertTag.executeUpdate();
+          if (i == 2 && supportsEmptyTags) {
+            insertTag.setString(2, "");
+            insertTag.executeUpdate();
+          }
+        }
+      }
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, migrator::migrate)
+              .getMessage()
+              .contains("would both become"));
+      assertEquals(expected, liveTagSpellings());
+      assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+      try (var connection = newJdbcConnection();
+          var statement = connection.createStatement()) {
+        statement.executeUpdate("DELETE FROM scheduler_job_tag WHERE tag = 'gpu'");
+      }
+      expected.remove("gpu");
+      System.clearProperty(routingProperty);
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, migrator::migrate)
+              .getMessage()
+              .contains(routingProperty));
+      assertEquals(expected, liveTagSpellings());
+      assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+
+      System.setProperty(routingProperty, "true");
+      try (var connection = newJdbcConnection();
+          var insert =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_job_tag (job_id, tag)"
+                      + " SELECT job_id, ? FROM scheduler_job_tag WHERE tag = ?")) {
+        insert.setString(1, "\u3000");
+        insert.setString(2, "\u3000gpu\u3000");
+        assertEquals(1, insert.executeUpdate());
+      }
+      expected.add("\u3000");
+      assertTrue(
+          assertThrows(SchemaMigrationException.class, migrator::migrate)
+              .getMessage()
+              .contains("rename it to a distinct nonblank tag"));
+      assertEquals(expected, liveTagSpellings());
+      assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals(version)));
+
+      try (var connection = newJdbcConnection();
+          var replace =
+              connection.prepareStatement(
+                  "UPDATE scheduler_job_tag SET tag = 'reviewed' WHERE tag = ?")) {
+        replace.setString(1, "\u3000");
+        assertEquals(1, replace.executeUpdate());
+      }
+      expected.remove("\u3000");
+      expected.remove("\u3000gpu\u3000");
+      expected.addAll(Set.of("gpu", "reviewed"));
+      assertEquals(1, migrator.migrate().appliedCount());
+      assertEquals(expected, liveTagSpellings());
+      assertEquals(0, migrator.migrate().appliedCount());
+    } finally {
+      if (previous == null) System.clearProperty(routingProperty);
+      else System.setProperty(routingProperty, previous);
+    }
+  }
+
+  private Set<String> liveTagSpellings() throws SQLException {
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows = statement.executeQuery("SELECT tag FROM scheduler_job_tag")) {
+      var tags = new HashSet<String>();
+      while (rows.next()) tags.add(rows.getString(1));
+      return tags;
+    }
   }
 
   @Test

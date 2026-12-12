@@ -18,7 +18,7 @@ package run.ratchet.api;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.regex.Pattern;
-import run.ratchet.spi.internal.StringKeyNormalizer;
+import run.ratchet.api.internal.KeyCharacters;
 
 /**
  * Value type wrapping the stable, unique identifier for a scheduler node at the cluster-coordinator
@@ -56,7 +56,7 @@ public record NodeIdentity(String value) {
    */
   public static NodeIdentity fromProviderId(String providerId) {
     KeyRule.NODE_ID.rejectControls(providerId);
-    String id = StringKeyNormalizer.required(providerId, "node identity");
+    String id = KeyCharacters.requireStripped(providerId, "node identity");
     if (!id.startsWith(ENCODED_PREFIX) && ALLOWED_PATTERN.matcher(id).matches()) {
       return new NodeIdentity(id);
     }
@@ -69,7 +69,7 @@ public record NodeIdentity(String value) {
 
   public NodeIdentity {
     Objects.requireNonNull(value, "value");
-    value = StringKeyNormalizer.required(value, "node identity");
+    value = KeyCharacters.requireStripped(value, "node identity");
     if (!ALLOWED_PATTERN.matcher(value).matches()) {
       throw new IllegalArgumentException(
           "node identity '" + value + "' contains characters outside " + ALLOWED_PATTERN.pattern());
