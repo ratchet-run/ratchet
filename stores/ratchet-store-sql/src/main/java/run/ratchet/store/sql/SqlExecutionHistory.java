@@ -93,16 +93,12 @@ public final class SqlExecutionHistory {
               .getResultList();
       // Some SQL collations ignore trailing spaces even on binary-collated columns.
       if (owner.isEmpty() || !nodeId.equals(owner.get(0))) return false;
-      var existing =
-          NativeQueries.create(ctx.em(), codec.lockClaimExecutionSql())
-              .setParameter(1, codec.uuid(jobId))
-              .setParameter(2, claimSeq)
-              .getResultList();
-      if (!existing.isEmpty()) {
-        var recorded = (Object[]) existing.get(0);
-        return executionId.equals(RowValues.uuidOrNull(recorded[0])) && nodeId.equals(recorded[1]);
+      if (codec != SqlDialectCodec.MYSQL) {
+        var existing = lockClaimExecution(jobId, claimSeq);
+        if (existing.isPresent()) return matchesExecution(existing.get(), executionId, nodeId);
       }
-      // Different claims lock different queue rows. Resolve collisions in the insert itself.
+      // On MySQL a locking read for an absent row would take a gap lock before the insert.
+      // Its unique claim key lets the upsert resolve both claim and execution ID conflicts.
       Object storedId = codec.uuid(executionId);
       var insert =
           NativeQueries.create(ctx.em(), codec.claimExecutionInsertSql())
@@ -115,21 +111,27 @@ public final class SqlExecutionHistory {
       if (codec == SqlDialectCodec.SQLSERVER) insert.setParameter(7, storedId);
       int inserted = insert.executeUpdate();
       if (codec != SqlDialectCodec.MYSQL) return inserted == 1;
-      // MySQL's only unique key on this table is id. The no-op upsert count depends on
-      // CLIENT_FOUND_ROWS. Read the locked row to see who owns the ID, even on an older snapshot.
-      var recorded =
-          (Object[])
-              NativeQueries.create(
-                      ctx.em(),
-                      codec.lockSql("scheduler_job_execution", "id", "job_id, claim_seq, node_id"))
-                  .setParameter(1, storedId)
-                  .getSingleResult();
-      return jobId.equals(RowValues.uuidOrNull(recorded[0]))
-          && Long.valueOf(claimSeq).equals(RowValues.longOrNull(recorded[1]))
-          && nodeId.equals(recorded[2]);
+      // The no-op upsert count depends on CLIENT_FOUND_ROWS. A locking read sees the recorded
+      // identity even when an enclosing transaction established an older repeatable-read snapshot.
+      return lockClaimExecution(jobId, claimSeq)
+          .filter(recorded -> matchesExecution(recorded, executionId, nodeId))
+          .isPresent();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("begin claim execution", e);
     }
+  }
+
+  private Optional<Object[]> lockClaimExecution(UUID jobId, long claimSeq) {
+    var rows =
+        NativeQueries.create(ctx.em(), codec.lockClaimExecutionSql())
+            .setParameter(1, codec.uuid(jobId))
+            .setParameter(2, claimSeq)
+            .getResultList();
+    return rows.isEmpty() ? Optional.empty() : Optional.of((Object[]) rows.get(0));
+  }
+
+  private static boolean matchesExecution(Object[] recorded, UUID executionId, String nodeId) {
+    return executionId.equals(RowValues.uuidOrNull(recorded[0])) && nodeId.equals(recorded[1]);
   }
 
   public boolean hasClaimAfter(UUID jobId, long claimSeq) {

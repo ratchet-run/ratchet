@@ -42,6 +42,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.mysql.MySQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
@@ -231,6 +233,24 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(migrated.applied().size(), migrator.validate().validated().size());
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "DROP INDEX uq_execution_job_claim, ADD INDEX uq_execution_job_claim (job_id, claim_seq)",
+        "ALTER INDEX uq_execution_job_claim INVISIBLE"
+      })
+  void validationRejectsUnusableExecutionClaimIndex(String alterIndex) throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    migrator.migrate();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate("ALTER TABLE scheduler_job_execution " + alterIndex);
+    }
+    var failure = assertThrows(SchemaMigrationException.class, migrator::validate);
+    assertTrue(failure.getMessage().contains("visible unique index on (job_id, claim_seq)"));
+  }
+
   @Test
   void validatesLowercaseCatalogMetadataForMixedCaseJdbcUrl() throws Exception {
     try (MySQLContainer lowerCaseCatalogContainer =
@@ -316,7 +336,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
             "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025",
-            "026", "027", "028"),
+            "026", "027", "028", "029"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -363,10 +383,18 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
           INSERT INTO scheduler_job_tag (job_id, tag)
           VALUES (UNHEX('00112233445566778899aabbccddeeff'), 'reporting')
           """);
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job_execution (id, job_id, attempt, node_id, started_at)
+          VALUES (UNHEX('10112233445566778899aabbccddeeff'),
+                  UNHEX('00112233445566778899aabbccddeeff'), 1, 'worker', NOW(6)),
+                 (UNHEX('20112233445566778899aabbccddeeff'),
+                  UNHEX('00112233445566778899aabbccddeeff'), 2, 'worker', NOW(6))
+          """);
     }
 
     var upgrade = migrator.migrate();
-    assertEquals(List.of("026", "027", "028"), versions(upgrade.applied()));
+    assertEquals(List.of("026", "027", "028", "029"), versions(upgrade.applied()));
     assertEquals(versions(released), versions(upgrade.skipped()));
     assertSchemaVersionRowsMatch(scripts);
     assertEquals(scripts.size(), migrator.validate().validated().size());
@@ -374,6 +402,13 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
 
     try (var connection = newJdbcConnection();
         var statement = connection.createStatement()) {
+      try (var rows =
+          statement.executeQuery(
+              "SELECT COUNT(*), COUNT(claim_seq) FROM scheduler_job_execution")) {
+        assertTrue(rows.next());
+        assertEquals(2, rows.getInt(1));
+        assertEquals(0, rows.getInt(2));
+      }
       try (var rows = statement.executeQuery("SELECT COUNT(*) FROM scheduler_job_tag_guard")) {
         assertTrue(rows.next());
         assertEquals(65_536L, rows.getLong(1));
@@ -444,7 +479,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
             "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
-            "025", "026", "027", "028"),
+            "025", "026", "027", "028", "029"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
@@ -497,7 +532,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
 
     assertEquals(
-        List.of("021", "022", "023", "024", "025", "026", "027", "028"),
+        List.of("021", "022", "023", "024", "025", "026", "027", "028", "029"),
         versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
