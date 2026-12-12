@@ -29,6 +29,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
@@ -267,7 +268,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             definition.id()));
     query.setParameter(parameter++, definition.businessKey());
     query.setParameter(parameter++, definition.resourceName());
-    query.setParameter(parameter++, definition.executionTarget());
+    query.setParameter(
+        parameter++,
+        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
     query.setParameter(parameter++, Timestamp.from(created));
     query.setParameter(parameter++, definition.callerPrincipal());
     query.setParameter(parameter++, active);
@@ -329,7 +332,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             definition.onFailurePayload(), active, ProtectedSurface.ON_FAILURE_PAYLOAD, id));
     query.setParameter(parameter++, definition.resourceName());
     if (!preserveTarget) {
-      query.setParameter(parameter++, definition.executionTarget());
+      query.setParameter(
+          parameter++,
+          KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
     }
     query.setParameter(parameter++, active);
     query.setParameter(parameter++, definition.misfirePolicy().action().name());

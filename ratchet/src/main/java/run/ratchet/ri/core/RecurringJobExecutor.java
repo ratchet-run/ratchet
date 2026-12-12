@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.ri.core.internal.RecurringFireTime;
@@ -206,7 +207,8 @@ public class RecurringJobExecutor {
     child.setOnSuccessPayload(master.onSuccessPayload());
     child.setOnFailurePayload(master.onFailurePayload());
     child.setResourceName(master.resourceName());
-    child.setExecutionTarget(master.executionTarget());
+    child.setExecutionTarget(
+        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(master.executionTarget()));
     child.setCallerPrincipal(master.callerPrincipal());
     child.setEncryptedPayload(master.encryptedPayload());
     child.setIdempotencyKey(UUID.randomUUID().toString());

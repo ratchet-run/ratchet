@@ -194,11 +194,13 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   @SuppressWarnings("unchecked")
-  void childOccurrenceInheritsExecutionTargetFromMaster() {
+  void childOccurrenceUsesCanonicalRouteForStoredExecutionTarget() {
     state.markRegistrationComplete(Set.of("known-key"));
 
+    String storedTarget = "\u2003virtual  ";
     RecurringJobDefinition known =
-        recurringMasterWithExecutionTarget(17L, "known-key", ExecutorTargets.VIRTUAL);
+        recurringMasterWithExecutionTarget(17L, "known-key", storedTarget);
+    assertEquals(storedTarget, known.executionTarget());
     when(recurringJobStore.claimDueRecurring(anyInt(), anyString(), any()))
         .thenReturn(List.of(known));
 

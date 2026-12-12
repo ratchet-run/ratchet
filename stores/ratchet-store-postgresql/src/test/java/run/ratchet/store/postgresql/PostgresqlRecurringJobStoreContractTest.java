@@ -26,7 +26,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
-import run.ratchet.api.ExecutorTargets;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -83,7 +82,7 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
       seedTarget.setObject(2, id);
       assertEquals(1, seedTarget.executeUpdate());
       var desired = recurringStore().getRecurring(id).orElseThrow();
-      assertEquals(ExecutorTargets.VIRTUAL, desired.executionTarget());
+      assertEquals(literalTarget, desired.executionTarget());
       changeCron.setString(1, replacementCron);
       changeCron.setObject(2, id);
       assertEquals(1, changeCron.executeUpdate());
