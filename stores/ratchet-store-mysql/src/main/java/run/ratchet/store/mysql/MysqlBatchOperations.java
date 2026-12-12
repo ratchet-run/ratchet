@@ -268,7 +268,7 @@ final class MysqlBatchOperations implements BatchStore {
           INSERT INTO scheduler_batch
             (batch_id, total_items, completed_items, failed_items,
              completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation)
-          VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
             total_items = VALUES(total_items),
             completed_items = VALUES(completed_items),

@@ -25,7 +25,8 @@ import java.util.UUID;
 
 /** Native parameter representations and SQL fragments used by the bundled SQL stores. */
 public enum SqlDialectCodec {
-  MYSQL("NOW(3)", "CAST(? AS JSON)", SqlPartitionSetInsert.MYSQL),
+  // Both MySQL and MariaDB validate text assigned to a JSON column.
+  MYSQL("NOW(3)", "?", SqlPartitionSetInsert.MYSQL),
   POSTGRESQL("statement_timestamp()", "CAST(? AS jsonb)", SqlPartitionSetInsert.POSTGRESQL),
   ORACLE("CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)", "?", SqlPartitionSetInsert.ORACLE),
   SQLSERVER("SYSUTCDATETIME()", "?", SqlPartitionSetInsert.SQLSERVER);

@@ -21,14 +21,23 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.persistence.Persistence;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
 @Testcontainers
@@ -80,6 +89,71 @@ class MariaDbSchemaMigratorIT {
       statement.execute(new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
     assertTraceColumn(dataSource);
+  }
+
+  @Test
+  void recurringRegistrationAndUpdatesBindJsonAsText() throws Exception {
+    DataSource dataSource = newDatabase("recurring_payload");
+    new SchemaMigrator(dataSource, new MysqlSchemaMigrationDialect()).migrate();
+    try (var emf =
+            Persistence.createEntityManagerFactory(
+                "ratchet-mysql-tck", Map.of("jakarta.persistence.nonJtaDataSource", dataSource));
+        var em = emf.createEntityManager()) {
+      var ctx = new MysqlStoreContext(em, null);
+      var recurring =
+          new MysqlRecurringJobOperations(
+              ctx, new MysqlBusinessKeyReservations(ctx), new MysqlTagOperations(ctx), jobs -> {});
+      UUID id = UUID.randomUUID();
+      var original = definition(id, "été", "original", null);
+      em.getTransaction().begin();
+      try {
+        assertEquals(id, recurring.createRecurring(original));
+        assertEquals(original.payload(), recurring.getRecurring(id).orElseThrow().payload());
+
+        var replacement = definition(id, "東京", "replacement", original.payload());
+        assertTrue(recurring.updateRecurring(id, replacement));
+        var updated = recurring.getRecurring(id).orElseThrow();
+        assertEquals(replacement.payload(), updated.payload());
+        assertEquals(original.payload(), updated.onSuccessPayload());
+        assertEquals("replacement", updated.executionTarget());
+
+        assertTrue(recurring.updateRecurringPreservingExecutionTarget(id, original));
+        var preserved = recurring.getRecurring(id).orElseThrow();
+        assertEquals(original.payload(), preserved.payload());
+        assertNull(preserved.onSuccessPayload());
+        assertEquals("replacement", preserved.executionTarget());
+        em.getTransaction().commit();
+      } finally {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+      }
+    }
+  }
+
+  private static RecurringJobDefinition definition(
+      UUID id, String argument, String target, JobPayload onSuccess) {
+    Instant now = Instant.now();
+    return new RecurringJobDefinition(
+        id,
+        "0 * * * * ?",
+        "UTC",
+        now.plusSeconds(60),
+        false,
+        null,
+        0,
+        0,
+        BackoffPolicy.NONE,
+        0,
+        60,
+        new JobPayload("test.Job", "run", "(Ljava/lang/String;)V", true, List.of(argument), null),
+        onSuccess,
+        null,
+        null,
+        null,
+        target,
+        now,
+        null,
+        false,
+        RecurringMisfirePolicy.defaults());
   }
 
   private static DataSource newDatabase(String name) throws Exception {

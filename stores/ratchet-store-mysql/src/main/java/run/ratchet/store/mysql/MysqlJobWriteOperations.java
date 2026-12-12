@@ -59,8 +59,8 @@ final class MysqlJobWriteOperations extends SqlJobInsert {
 
   private static final String COLD_INSERT_VALUES =
       """
-      (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?,
-              CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?)
+      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       """;
 
   private static final String COLD_INSERT_SQL = COLD_INSERT_PREFIX + COLD_INSERT_VALUES;
@@ -260,9 +260,9 @@ final class MysqlJobWriteOperations extends SqlJobInsert {
     String sql =
         """
         UPDATE scheduler_job
-        SET params = CAST(? AS JSON),
-            on_success_payload = CAST(? AS JSON),
-            on_failure_payload = CAST(? AS JSON),
+        SET params = ?,
+            on_success_payload = ?,
+            on_failure_payload = ?,
             depends_on = ?,
             superseded_by = ?,
             resource_name = ?,
