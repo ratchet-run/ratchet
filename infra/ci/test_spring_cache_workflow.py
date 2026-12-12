@@ -132,7 +132,10 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertEqual(order, sorted(order))
                 elif lane == 'runtime':
                     boot_35 = "startsWith(matrix.boot, '3.5.')"
-                    writer_guard += ' && !' + boot_35
+                    writer_guard = (
+                        "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                        + exact_miss + " && steps.m2.outputs.cache-hit != 'true' && !" + boot_35
+                    )
                     exact = restores[0]
                     clear = next(s for s in steps if s.startswith('name: Clear a nonexact shared restore'))
                     purge = next(s for s in steps if s.startswith('name: Remove cached Ratchet artifacts'))
@@ -141,8 +144,8 @@ class SpringCacheWorkflowTest(unittest.TestCase):
                     self.assertEqual(setting(exact, 'key'), shared_cache_key())
                     self.assertEqual(setting(exact, 'path'), setting(shared, 'path'))
                     self.assertNotIn('restore-keys:', exact)
-                    self.assertEqual(setting(exact, 'if'), boot_35)
-                    self.assertEqual(setting(clear, 'if'), boot_35 + ' && ' + exact_miss)
+                    self.assertNotIn('if:', exact)
+                    self.assertEqual(setting(clear, 'if'), exact_miss)
                     self.assertEqual(setting(primary, 'if'), exact_miss)
                     self.assertEqual(setting(primary, 'key'), prefix + "${{ hashFiles('**/pom.xml') }}")
                     order = [steps.index(s) for s in (exact, clear, primary, shared, move, purge, stage, verify,
