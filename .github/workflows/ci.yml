@@ -178,7 +178,7 @@ jobs:
       has_spring_native: ${{ steps.select.outputs.has_spring_native }}
       spring_micrometer: ${{ steps.select.outputs.spring_micrometer }}
       has_spring_micrometer: ${{ steps.select.outputs.has_spring_micrometer }}
-      spring_runtime: ${{ steps.select.outputs.spring_runtime }}
+      spring_runtime: ${{ steps.runtime-ci.outputs.spring_runtime || steps.select.outputs.spring_runtime }}
       has_spring_runtime: ${{ steps.select.outputs.has_spring_runtime }}
       micronaut_consumer: ${{ steps.select.outputs.micronaut_consumer }}
       has_micronaut_consumer: ${{ steps.select.outputs.has_micronaut_consumer }}
@@ -214,6 +214,17 @@ jobs:
             python3 infra/ci/affected_lanes.py --changed-files "$RUNNER_TEMP/changed-files.txt"
           else
             python3 infra/ci/affected_lanes.py --full
+          fi
+      - name: Verify all Spring runtime pairs for CI workflow changes
+        if: github.event_name == 'pull_request'
+        id: runtime-ci
+        shell: bash
+        run: |
+          set -o pipefail
+          changed="$RUNNER_TEMP/changed-files.txt"
+          if [ -f "$changed" ] && grep -Fxq '.github/workflows/ci.yml' "$changed"; then
+            env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY python3 infra/ci/affected_lanes.py --full |
+              awk -F= '$1 == "spring_runtime"' >> "$GITHUB_OUTPUT"
           fi
 
   # Gate the integration matrix on compilation, aggregate Javadoc, formatting, and a focused
