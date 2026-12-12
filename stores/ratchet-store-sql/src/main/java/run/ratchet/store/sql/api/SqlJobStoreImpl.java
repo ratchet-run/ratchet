@@ -72,11 +72,13 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
-import run.ratchet.store.sql.SqlDialectProvider;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialects;
 import run.ratchet.store.sql.SqlEventOutbox;
 import run.ratchet.store.sql.SqlJobCompletion;
 import run.ratchet.store.sql.SqlOperations;
+import run.ratchet.store.sql.SqlStoreBootstrap;
+import run.ratchet.store.sql.SqlStoredKeyValidation;
 import run.ratchet.store.util.ExtensionValidation;
 
 /**
@@ -91,7 +93,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   private final RatchetOptions options;
   private EntityManager em;
 
-  private SqlDialectProvider dialect;
+  private SqlDialectCodec dialect;
   private SqlOperations operations;
 
   /** No-arg constructor required by CDI normal-scope proxying. Not for direct use. */
@@ -120,7 +122,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, dialect.codec());
+    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, dialect);
   }
 
   @Override
@@ -137,7 +139,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, dialect.codec())) {
+    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, dialect)) {
       return StateWriteResult.SUPERSEDED;
     }
     return operations.extensions().writeClaimState(jobId, namespace, state, expectedVersion);
@@ -431,7 +433,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, dialect.codec());
+        em, jobId, status, claimSeq, commitToken, dialect);
   }
 
   @Override
@@ -441,8 +443,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
         this,
         this,
         plan,
-        dialect.codec(),
-        dependency -> dialect.writeDependencyPayload(em, dependency));
+        dialect,
+        dependency -> SqlJobCompletion.writeDependencyPayload(em, dependency, dialect));
   }
 
   @Override
@@ -776,7 +778,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void validateStoredKeys() {
-    dialect.validateStoredKeys(em);
+    SqlStoredKeyValidation.validate(em, dialect);
   }
 
   @Override
@@ -1097,11 +1099,12 @@ public class SqlJobStoreImpl implements SqlJobStore {
     initialize(SqlDialects.requireSingle(SqlJobStoreImpl.class));
   }
 
-  private void initialize(SqlDialectProvider installed) {
-    dialect = installed;
+  private void initialize(SqlStoreBootstrap installed) {
     em = entityManagerProvider.getEntityManager();
-    dialect.checkIsolation(em, options);
-    operations = dialect.operations(em, options, metricsCollector, this::bulkInsert);
+    installed.checkIsolation(em, options);
+    var binding = installed.bind(em, options, metricsCollector, this::bulkInsert);
+    operations = binding.assemble();
+    dialect = binding.codec();
   }
 
   @Override
@@ -1199,7 +1202,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   public int deleteEvents(Collection<UUID> eventIds) {
-    return SqlEventOutbox.delete(em, eventIds, dialect.codec());
+    return SqlEventOutbox.delete(em, eventIds, dialect);
   }
 
   // ---------- JobStateStore delegates ----------

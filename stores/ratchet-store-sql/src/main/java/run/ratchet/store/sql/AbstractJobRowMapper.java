@@ -235,7 +235,7 @@ public abstract class AbstractJobRowMapper {
     if (live != null) {
       j.setScheduledTime(RowValues.instantOrNull(row[IDX_Q_SCHEDULED_TIME]));
       j.setAttempts(requiredNumber(row, IDX_Q_ATTEMPTS, "q.attempts").intValue());
-      j.setPickedBy((String) row[IDX_Q_PICKED_BY]);
+      j.restorePickedBy((String) row[IDX_Q_PICKED_BY]);
       j.setPickedAt(RowValues.instantOrNull(row[IDX_Q_PICKED_AT]));
       // The claim writes only the queue row, so a running attempt's start is its claim time.
       if (resolved == JobStatus.RUNNING && j.getPickedAt() != null) {
