@@ -112,6 +112,9 @@ public class JobExecutionCoordinator {
           interrupted = true;
         }
       }
+      if (jobExecutorService instanceof DefaultJobExecutorService service) {
+        service.closeFinalizationAdmission();
+      }
       try {
         jobStateFlusher.flushAll();
       } catch (Throwable failure) {

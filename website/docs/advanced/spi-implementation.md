@@ -878,8 +878,15 @@ the parent is paused. Store the deadline, error and charged count, and clear the
 Return `SCHEDULED` after both changes succeed. A watchdog finishing an already charged
 claim from an older worker retains the stored count. If `ClaimRetry.failedExecution()` is
 present and the store supports `JobAuditStore`, save the failed execution using its existing
-ID in the same transaction that schedules the retry. A missed retry leaves the execution
-history unchanged.
+ID in the same transaction that schedules the retry. If `existingClaimOnly()` is true, update
+only the matching existing RUNNING audit row. A successful retry can leave history unchanged
+when that row was never created. A missed retry leaves the execution history unchanged.
+
+An optional `ClaimExecutionAuditStore` records the execution ID under the live claim fence
+when beginning an audit. This lets the watchdog finish a timeout before the worker receives
+the audit start reply. `finishFailedExecution(execution, claimSeq)` matches the exact
+execution ID, job ID, and claim sequence. Update only a RUNNING row without an accepted
+cancellation. A missing, mismatched, or finished row returns `false` without a write.
 
 Classify a miss in the same transaction. Return `CANCELED_UNDER_CLAIM` when the durable
 cancellation marker matches the claim, and `SUPERSEDED` for other lost ownership.

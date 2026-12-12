@@ -128,6 +128,21 @@ db.scheduler_batch.createIndex(
 // ── scheduler_job_execution ──────────────────────────────────────────────────
 db.scheduler_job_execution.createIndex({ job_id: 1 }, { name: "idx_execution_job_id" });
 db.scheduler_job_execution.createIndex(
+  { job_id: 1, claim_seq: 1 },
+  {
+    name: "uq_execution_job_claim",
+    unique: true,
+    partialFilterExpression: { claim_seq: { $gt: NumberInt(0) } }
+  }
+);
+db.scheduler_job_execution.createIndex(
+  { status: 1, cancel_accepted_at: 1 },
+  {
+    name: "idx_execution_cancel_accepted",
+    partialFilterExpression: { cancel_accepted_at: { $type: "date" } }
+  }
+);
+db.scheduler_job_execution.createIndex(
   { status: 1, started_at: 1 },
   { name: "idx_execution_status_started" }
 );

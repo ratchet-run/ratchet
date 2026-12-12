@@ -22,3 +22,4 @@ V021__stored_key_check.sql
 V022__scheduler_key_character_widths.sql
 V023__preserve_empty_property_values.sql
 V024__guarded_completion_receipts.sql
+V025__claim_execution_audit.sql

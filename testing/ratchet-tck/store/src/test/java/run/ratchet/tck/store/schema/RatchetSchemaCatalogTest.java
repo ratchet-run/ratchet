@@ -39,7 +39,16 @@ class RatchetSchemaCatalogTest {
             .orElseThrow();
     assertEquals(LogicalType.INT64, canceledClaim.type());
     assertTrue(canceledClaim.nullable());
-    assertEquals(28, RatchetSchemaCatalog.CURRENT_VERSION);
+  }
+
+  @Test
+  void executionHistoryKeepsClaimAndAcceptedCancellationNullable() {
+    Table executions = table("scheduler_job_execution");
+    assertTrue(executions.columns().contains(Column.nullable("claim_seq", LogicalType.INT64)));
+    assertTrue(
+        executions
+            .columns()
+            .contains(Column.nullable("cancel_accepted_at", LogicalType.TIMESTAMP_TZ)));
   }
 
   @Test
@@ -188,9 +197,9 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        28,
+        29,
         RatchetSchemaCatalog.CURRENT_VERSION,
-        "catalog version should include guarded completion receipts");
+        "catalog version should include claim-bound execution history");
   }
 
   @Test

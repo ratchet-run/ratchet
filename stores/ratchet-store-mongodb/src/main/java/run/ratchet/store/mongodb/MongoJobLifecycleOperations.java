@@ -27,6 +27,7 @@ import static com.mongodb.client.model.Updates.unset;
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRASH_COUNT;
@@ -61,9 +62,9 @@ import com.mongodb.TransactionOptions;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
-import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
+import java.io.Serial;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -74,6 +75,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -483,14 +485,13 @@ final class MongoJobLifecycleOperations
       // Nothing may commit the parent version fence without releasing the matching child.
       throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
     }
-    if (retry.failedExecution() != null) {
-      var history = retry.failedExecution();
-      ctx.executions()
-          .replaceOne(
-              session,
-              eq(ID, history.id()),
-              DocumentMapper.toDocument(history.toEntity()),
-              new ReplaceOptions().upsert(true));
+    var failedExecution = retry.failedExecution();
+    if (failedExecution != null) {
+      if (failedExecution.existingClaimOnly()) {
+        MongoExecutionAuditOperations.finishFailed(ctx, session, failedExecution, retry.claimSeq());
+      } else {
+        MongoExecutionAuditOperations.save(ctx, session, failedExecution.toEntity());
+      }
     }
     return ClaimRetryResult.SCHEDULED;
   }
@@ -527,13 +528,23 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null);
+  }
+
+  boolean releaseClaim(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      @Nullable Predicate<ClientSession> afterRelease) {
     Bson filter =
         and(
             eq(ID, id),
             eq(STATUS, "RUNNING"),
             eq(ATTEMPTS, expectedAttempts),
             eq(CLAIM_SEQ, claimSeq));
-    return reschedule("release_claim", filter, reason, scheduledTime, null);
+    return reschedule("release_claim", filter, reason, scheduledTime, null, afterRelease);
   }
 
   private boolean reschedule(
@@ -542,6 +553,16 @@ final class MongoJobLifecycleOperations
       String error,
       Instant newScheduledTime,
       @Nullable Integer attempts) {
+    return reschedule(operation, filter, error, newScheduledTime, attempts, null);
+  }
+
+  private boolean reschedule(
+      String operation,
+      Bson filter,
+      @Nullable String error,
+      Instant newScheduledTime,
+      @Nullable Integer attempts,
+      @Nullable Predicate<ClientSession> afterRelease) {
     return booleanMutation(
         operation,
         () -> {
@@ -570,12 +591,28 @@ final class MongoJobLifecycleOperations
                                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
                     paused = parent != null && "PAUSED".equals(parent.getString(STATUS));
                   }
-                  return rescheduleInSession(
-                      session, filter, paused, error, newScheduledTime, attempts, 1);
+                  boolean released =
+                      rescheduleInSession(
+                          session, filter, paused, error, newScheduledTime, attempts, 1);
+                  if (released && afterRelease != null && !afterRelease.test(session)) {
+                    // Abort the job and any parent mutation before reporting a missed release.
+                    throw new ReleaseRejected();
+                  }
+                  return released;
                 },
                 TRANSACTION_OPTIONS);
+          } catch (ReleaseRejected expected) {
+            return false;
           }
         });
+  }
+
+  private static final class ReleaseRejected extends RuntimeException {
+    @Serial private static final long serialVersionUID = 1L;
+
+    private ReleaseRejected() {
+      super(null, null, false, false);
+    }
   }
 
   private boolean rescheduleInSession(
@@ -737,7 +774,10 @@ final class MongoJobLifecycleOperations
                     ctx.executions()
                         .updateMany(
                             session,
-                            and(in(JOB_ID, batch), eq(STATUS, "RUNNING")),
+                            and(
+                                in(JOB_ID, batch),
+                                eq(STATUS, "RUNNING"),
+                                eq(CANCEL_ACCEPTED_AT, null)),
                             combine(
                                 set(STATUS, "FAILED"),
                                 set(ENDED_AT, now),
@@ -1109,6 +1149,14 @@ final class MongoJobLifecycleOperations
             }
             if (status == JobStatus.CANCELED) {
               Document canceled = ctx.jobs().find(session, eq(ID, id)).first();
+              if (canceled != null) {
+                MongoExecutionAuditOperations.acceptCancel(
+                    ctx,
+                    session,
+                    id,
+                    canceled.get(CANCELED_CLAIM_SEQ),
+                    canceled.getDate(TERMINATED_AT));
+              }
               if (canceled != null && "BATCH_CHILD".equals(canceled.getString("job_type"))) {
                 UUID batchId = canceled.get("depends_on", UUID.class);
                 if (batchId != null) {

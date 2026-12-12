@@ -24,7 +24,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.jboss.logging.Logger;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
@@ -34,6 +37,7 @@ import run.ratchet.api.internal.CancellationIdentities;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /**
  * State shared by the worker and watchdog for one execution attempt. Retries get a fresh flag. A
@@ -180,11 +184,16 @@ final class Attempt {
     }
   }
 
-  /** Starts a body invocation, including a transactional retry, unless execution was cancelled. */
+  /** Marks body entry under the cancellation lock and the node's shutdown admission gate. */
   boolean markBodyStarted() {
     synchronized (interruptLock) {
       if (executionCancelled) return false;
-      bodyRunning = true;
+      var admission = finalizationAdmission;
+      if (admission == null) {
+        bodyRunning = true;
+      } else {
+        admission.startBody(() -> bodyRunning = true);
+      }
       return true;
     }
   }
@@ -213,6 +222,71 @@ final class Attempt {
 
   AttemptOutcome outcome() {
     return outcome;
+  }
+
+  record TimeoutHistory(
+      BiFunction<String, String, FailedExecution> snapshot,
+      Consumer<FailedExecution> acknowledge,
+      BiConsumer<String, String> terminal) {}
+
+  private volatile @Nullable FinalizationAdmission finalizationAdmission;
+  private volatile boolean claimAuditEnabled;
+
+  void bindFinalizationAdmission(FinalizationAdmission admission) {
+    finalizationAdmission = admission;
+  }
+
+  void enableClaimAudit() {
+    claimAuditEnabled = true;
+  }
+
+  boolean usesBodyAdmission() {
+    return finalizationAdmission != null;
+  }
+
+  boolean usesFinalizationAdmission() {
+    return claimAuditEnabled && finalizationAdmission != null;
+  }
+
+  @Nullable FinalizationAdmission.Permit enterFreshFinalization() {
+    var admission = finalizationAdmission;
+    return claimAuditEnabled && admission != null
+        ? admission.enter()
+        : FinalizationAdmission.UNRESTRICTED;
+  }
+
+  private volatile @Nullable TimeoutHistory timeoutHistory;
+
+  /**
+   * Publishes the claim's audit identity before its start write, unless the worker lost ownership.
+   */
+  synchronized boolean reserveTimeoutHistory(TimeoutHistory history) {
+    if (authority != ClaimAuthority.CURRENT) return false;
+    attachTimeoutHistory(history);
+    return true;
+  }
+
+  void attachTimeoutHistory(TimeoutHistory history) {
+    timeoutHistory = history;
+  }
+
+  boolean hasTrackedTimeoutHistory() {
+    return timeoutHistory != null;
+  }
+
+  @Nullable FailedExecution timeoutHistory(String errorClass, String error) {
+    var history = timeoutHistory;
+    return history == null ? null : history.snapshot().apply(errorClass, error);
+  }
+
+  void acknowledgeTimeoutRetry(FailedExecution failed) {
+    var history = timeoutHistory;
+    if (history != null) history.acknowledge().accept(failed);
+  }
+
+  void recordAcceptedTimeout(String errorClass, String error) {
+    var history = timeoutHistory;
+    if (history != null) history.terminal().accept(errorClass, error);
   }
 
   Runnable cooperativeTimeoutFinisher(
@@ -430,19 +504,22 @@ final class Attempt {
       @Nullable AttemptWrites writes,
       AttemptTimeout.Services services,
       JobTimeoutHandler effects) {
-    if (future.isDone() && !isTimeoutHandedBack()) return;
-    if (!claimTimeoutForWatchdog()) {
-      timeoutLog.debugf("Job %s already stopped cooperatively; the worker owns the timeout", jobId);
-      return;
-    }
+    try (var permit = enterFreshFinalization()) {
+      if (permit == null || (future.isDone() && !isTimeoutHandedBack())) return;
+      if (!claimTimeoutForWatchdog()) {
+        timeoutLog.debugf(
+            "Job %s already stopped cooperatively; the worker owns the timeout", jobId);
+        return;
+      }
 
-    requestCancellation();
-    Duration elapsed = effects.reportHardTimeout(this);
-    // The worker can observe its interrupt as soon as the future is canceled.
-    registry.markWatchdogCancelled(jobId);
-    cancelExecution(future);
-    finishWatchdogTimeout(
-        registry, () -> outcome.timeout(this).settle(services, effects, elapsed, false), writes);
+      requestCancellation();
+      Duration elapsed = effects.reportHardTimeout(this);
+      // The worker can observe its interrupt as soon as the future is canceled.
+      registry.markWatchdogCancelled(jobId);
+      cancelExecution(future);
+      finishWatchdogTimeout(
+          registry, () -> outcome.timeout(this).settle(services, effects, elapsed, false), writes);
+    }
   }
 
   private void finishWatchdogTimeout(
@@ -450,7 +527,9 @@ final class Attempt {
     String what = "hard-timeout transition for job " + jobId;
     Runnable finish =
         () -> {
-          flushStateQuietly();
+          try (var permit = enterFreshFinalization()) {
+            if (permit != null) flushStateQuietly();
+          }
           try {
             if (writes != null) {
               writes.retryOutcome(what, transition);

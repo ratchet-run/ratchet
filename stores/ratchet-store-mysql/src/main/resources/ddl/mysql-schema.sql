@@ -406,6 +406,8 @@ CREATE TABLE IF NOT EXISTS scheduler_job_execution
     node_id       VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
     started_at    DATETIME(6)                                      NOT NULL,
     ended_at      DATETIME(6)                                      NULL,
+    claim_seq     BIGINT NULL,
+    cancel_accepted_at DATETIME(6) NULL,
     status        ENUM ('RUNNING','SUCCEEDED','FAILED','CANCELED') NOT NULL DEFAULT 'RUNNING',
     error_message MEDIUMTEXT                                       NULL,
     error_class   VARCHAR(255)                                     NULL,

@@ -22,6 +22,7 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
@@ -201,6 +202,12 @@ final class AttemptOutcome {
     }
   }
 
+  boolean isWatchdogTimeoutOwner() {
+    synchronized (claimMonitor) {
+      return timeoutOwner == TimeoutOwner.WATCHDOG;
+    }
+  }
+
   boolean handBackTimeoutToWatchdog() {
     synchronized (claimMonitor) {
       if (timeoutOwner != TimeoutOwner.WORKER) return false;
@@ -247,6 +254,160 @@ final class AttemptOutcome {
       uncertain = failure;
       throw failure;
     }
+  }
+
+  enum TerminalSettlement {
+    COMMITTED,
+    MISSED,
+    PENDING,
+    REFUSED
+  }
+
+  enum TerminalDelivery {
+    INLINE,
+    RECOVERING_INLINE,
+    DEFERRED
+  }
+
+  TerminalSettlement settleTrackedTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Runnable accepted,
+      Runnable rejected) {
+    return settleTrackedTerminal(
+        what, writes, write, delivery -> accepted.run(), delivery -> rejected.run());
+  }
+
+  /**
+   * Settles a tracked terminal write or hands its original receipt to the retry drain. A receipt
+   * can prove earlier ownership even after revocation. Revocation only prevents a fresh write.
+   */
+  TerminalSettlement settleTrackedTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected) {
+    boolean committed;
+    try {
+      committed = write.getAsBoolean();
+    } catch (UnconfirmedCompletion original) {
+      if (writes == null) throw original;
+      return handOffTerminal(
+          what, writes, new PendingTerminalWrite(original, write, accepted, rejected));
+    }
+    if (committed) {
+      accepted.accept(TerminalDelivery.INLINE);
+      return TerminalSettlement.COMMITTED;
+    }
+    rejected.accept(TerminalDelivery.INLINE);
+    return TerminalSettlement.MISSED;
+  }
+
+  private TerminalSettlement handOffTerminal(
+      String what, AttemptWrites writes, PendingTerminalWrite pending) {
+    ReleaseRetries.Result handoff =
+        writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
+    if (handoff == ReleaseRetries.Result.ACCEPTED) {
+      deferFailure();
+      return TerminalSettlement.PENDING;
+    }
+    if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
+
+    // No executor took the write. The worker retains the original proof and its timeout ownership.
+    if (!holdTimeoutForWorker()) pending.restrictToKnownOutcome();
+    boolean interrupted = Thread.interrupted();
+    try {
+      while (true) {
+        try {
+          return pending.settle(TerminalDelivery.RECOVERING_INLINE);
+        } catch (RuntimeException failure) {
+          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+          handoff =
+              writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
+          if (handoff == ReleaseRetries.Result.ACCEPTED) {
+            deferFailure();
+            return TerminalSettlement.PENDING;
+          }
+          if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
+          // Shutdown can close admission even while the caller holds an outer permit.
+          try (var permit = enterFreshFinalization()) {
+            if (permit == null) return TerminalSettlement.REFUSED;
+          }
+          try {
+            Thread.sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
+          } catch (InterruptedException pause) {
+            interrupted = true;
+          }
+        }
+      }
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
+  }
+
+  private final class PendingTerminalWrite {
+    private final BooleanSupplier write;
+    private final Consumer<TerminalDelivery> accepted;
+    private final Consumer<TerminalDelivery> rejected;
+    private @Nullable UnconfirmedCompletion proof;
+    private @Nullable TerminalSettlement decision;
+    private boolean mayWrite = true;
+
+    private PendingTerminalWrite(
+        UnconfirmedCompletion proof,
+        BooleanSupplier write,
+        Consumer<TerminalDelivery> accepted,
+        Consumer<TerminalDelivery> rejected) {
+      this.proof = proof;
+      this.write = write;
+      this.accepted = accepted;
+      this.rejected = rejected;
+    }
+
+    void restrictToKnownOutcome() {
+      mayWrite = false;
+    }
+
+    TerminalSettlement settle(TerminalDelivery delivery) {
+      if (decision == TerminalSettlement.COMMITTED) return TerminalSettlement.COMMITTED;
+      if (proof != null) {
+        boolean confirmed = proof.confirm();
+        proof = null;
+        if (confirmed) return accept(delivery);
+      }
+      if (decision == null && (!mayWrite || (attempt != null && attempt.isRevoked()))) {
+        return TerminalSettlement.REFUSED;
+      }
+      try (var permit = enterFreshFinalization()) {
+        if (permit == null) return TerminalSettlement.REFUSED;
+        if (decision == null) {
+          boolean landed;
+          try {
+            landed = write.getAsBoolean();
+          } catch (UnconfirmedCompletion next) {
+            proof = next;
+            throw next;
+          }
+          if (landed) return accept(delivery);
+          decision = TerminalSettlement.MISSED;
+        }
+        // A missed write can still owe a cancel read. Do not repeat the write for that read.
+        rejected.accept(delivery);
+        return TerminalSettlement.MISSED;
+      }
+    }
+
+    private TerminalSettlement accept(TerminalDelivery delivery) {
+      decision = TerminalSettlement.COMMITTED;
+      accepted.accept(delivery);
+      return TerminalSettlement.COMMITTED;
+    }
+  }
+
+  @Nullable FinalizationAdmission.Permit enterFreshFinalization() {
+    return attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization();
   }
 
   /** Retains the exact write and its deferred steps while the worker retries its success. */

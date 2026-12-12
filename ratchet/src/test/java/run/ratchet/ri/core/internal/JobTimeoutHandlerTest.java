@@ -38,6 +38,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -110,11 +111,13 @@ import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.tck.api.ManualScheduler;
@@ -1040,6 +1043,48 @@ class JobTimeoutHandlerTest {
     verify(eventPublisher).publish(any(JobExecutionTimedOutEvent.class));
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void trackedTimeoutRetryPassesAuditInTheClaimTransaction(boolean accepted) {
+    var job = jobWithMaxRetries(3, 7L);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+    var auditRetry =
+        mock(JobRetryStore.class, Mockito.withSettings().extraInterfaces(JobAuditStore.class));
+    var request = ArgumentCaptor.forClass(ClaimRetry.class);
+    when(lifecycleFacade.retryClaimInCurrentTransaction(eq(auditRetry), request.capture()))
+        .thenReturn(accepted ? ClaimRetryResult.SCHEDULED : ClaimRetryResult.SUPERSEDED);
+    Instant now = Instant.parse("2026-05-09T12:00:00Z");
+    var clock = Clock.fixed(now, ZoneOffset.UTC);
+    var attempt = handler.newAttempt(JOB_ID, 30, now.minusSeconds(30), 0, 7L, "node-1");
+    var auditId = UUID.randomUUID();
+    var saved = new AtomicReference<FailedExecution>();
+    var terminal = new AtomicBoolean();
+    attempt.attachTimeoutHistory(
+        new Attempt.TimeoutHistory(
+            (errorClass, error) ->
+                new FailedExecution(
+                    auditId, JOB_ID, 1, "node-1", now.minusSeconds(30), now, errorClass, error),
+            saved::set,
+            (errorClass, error) -> terminal.set(true)));
+    var services =
+        new AttemptTimeout.Services(
+            jobCrudStore,
+            auditRetry,
+            lifecycleFacade,
+            new DefaultRetryPolicy(),
+            ex -> false,
+            clock,
+            null);
+
+    attempt.outcome().timeout(attempt).settle(services, handler, Duration.ofSeconds(30), false);
+
+    var history = request.getValue().failedExecution();
+    assertEquals(auditId, history.id());
+    assertEquals(7L, request.getValue().claimSeq());
+    assertEquals(accepted ? history : null, saved.get());
+    assertFalse(terminal.get());
+  }
+
   @Test
   void supersededRetryResultDoesNotReadAgain() {
     JobEntity job = jobWithMaxRetries(3, 7L);
@@ -1418,6 +1463,93 @@ class JobTimeoutHandlerTest {
 
     assertEquals(JobStatus.FAILED, job.getStatus());
     verify(payloadInvoker).invoke(job.getOnFailurePayload());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+  void watchdogSettlesAnUnconfirmedTerminalWrite(boolean committed, boolean closeAdmission)
+      throws Exception {
+    boolean retriesTransition = !committed && !closeAdmission;
+    boolean settled = committed || retriesTransition;
+    long claimSeq = 7L;
+    JobEntity prepared = callbackJob(0);
+    prepared.setClaimSeq(claimSeq);
+    prepared.setOnFailurePayload(
+        JobPayloadFactory.fromLambda(
+            (SerializableBiConsumer<JobContext, Throwable>) CallbackRecorder::failure));
+    JobEntity fresh = jobWithMaxRetries(0, claimSeq);
+    fresh.setCallerPrincipal(prepared.getCallerPrincipal());
+    fresh.setOnFailurePayload(prepared.getOnFailurePayload());
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(prepared), Optional.of(fresh));
+    JobTimeoutHandler callbackHandler = callbackHandler();
+    var timers = new ManualScheduler(Instant.EPOCH);
+    var releases = new ManualScheduler(Instant.EPOCH);
+    Attempt attempt =
+        callbackHandler.newAttempt(JOB_ID, (int) TIMEOUT_SEC, Instant.EPOCH, 0, claimSeq, "node-1");
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
+    List<String> terminalHistory = new ArrayList<>();
+    attempt.attachTimeoutHistory(
+        new Attempt.TimeoutHistory(
+            (type, error) -> null, ignored -> {}, (type, error) -> terminalHistory.add(error)));
+    AtomicBoolean receiptRead = new AtomicBoolean();
+    var unresolved =
+        new AttemptOutcome.UnconfirmedCompletion(
+            "commit confirmation unavailable",
+            new IllegalStateException("commit reply lost"),
+            () -> {
+              assertFalse(receiptRead.getAndSet(true));
+              return committed;
+            });
+    when(lifecycleFacade.completeTimeoutFailure(
+            same(prepared), eq(JobStatus.RUNNING), eq(false), any(), any()))
+        .thenThrow(unresolved);
+    if (retriesTransition) {
+      when(lifecycleFacade.completeTimeoutFailure(
+              same(fresh), eq(JobStatus.RUNNING), eq(false), any(), any()))
+          .thenReturn(true);
+    }
+    if (settled) {
+      captureRuntimeCallback(
+          prepared,
+          TimeoutException.class,
+          JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage());
+    }
+
+    callbackHandler.scheduleTimeoutMonitoring(
+        attempt,
+        mock(Future.class),
+        timers,
+        Instant.EPOCH,
+        new AttemptWrites(1, jobRetryStore, () -> releases, null, releases::nanoTime));
+    timers.advance(Duration.ofSeconds(TIMEOUT_SEC));
+    releases.advance(Duration.ZERO);
+
+    assertTrue(attempt.isRevoked());
+    assertFalse(receiptRead.get());
+    assertTrue(terminalHistory.isEmpty());
+    verify(payloadInvoker, never()).invoke(any());
+    if (closeAdmission) assertEquals(0, admission.close());
+
+    releases.advance(Duration.ofSeconds(5));
+    releases.advance(Duration.ofMinutes(1));
+
+    assertTrue(receiptRead.get());
+    assertEquals(
+        settled
+            ? List.of(JobTimeoutHandler.hardTimeoutException(TIMEOUT_SEC).getMessage())
+            : List.of(),
+        terminalHistory);
+    verify(payloadInvoker, times(settled ? 1 : 0)).invoke(any());
+    verify(jobCrudStore, times(retriesTransition ? 2 : 1)).findById(JOB_ID);
+    verify(lifecycleFacade, times(retriesTransition ? 2 : 1))
+        .completeTimeoutFailure(any(), eq(JobStatus.RUNNING), eq(false), any(), any());
+    JobEntity completed = committed ? prepared : fresh;
+    assertEquals(settled ? JobStatus.FAILED : JobStatus.RUNNING, completed.getStatus());
+    assertEquals(claimSeq, completed.getClaimSeq());
+    assertEquals(settled ? 1 : 0, completed.getAttempts());
+    assertNull(JobContext.currentOrNull());
   }
 
   @Test

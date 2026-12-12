@@ -93,6 +93,7 @@ import run.ratchet.store.id.UuidV7EntityListener;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -869,6 +870,85 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean beginClaimExecution(
+      UUID executionId,
+      UUID jobId,
+      long claimSeq,
+      String nodeId,
+      int attemptNumber,
+      Instant startedAt) {
+    return ctx.timedStoreOperationWithBestEffortMetrics(
+        "begin_claim_execution",
+        () ->
+            MongoExecutionAuditOperations.begin(
+                ctx, executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public boolean finishCanceledExecution(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    return ctx.timedStoreOperation(
+        "finish_canceled_execution",
+        () -> MongoExecutionAuditOperations.finish(ctx, executionId, jobId, claimSeq, endedAt),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return MongoExecutionAuditOperations.hasClaimAfter(ctx, jobId, claimSeq);
+  }
+
+  @Override
+  public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
+    return ctx.timedStoreOperation(
+        "finish_failed_execution",
+        () -> MongoExecutionAuditOperations.finishFailed(ctx, null, execution, claimSeq),
+        recorded -> recorded ? "recorded" : "miss");
+  }
+
+  @Override
+  public boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq) {
+    return lifecycle.releaseClaim(
+        execution.jobId(),
+        reason,
+        scheduledTime,
+        expectedAttempts,
+        claimSeq,
+        session -> {
+          MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
+          return true;
+        });
+  }
+
+  @Override
+  public Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.of(
+        lifecycle.releaseClaim(
+            execution.jobId(),
+            null,
+            scheduledTime,
+            expectedAttempts,
+            claimSeq,
+            session ->
+                MongoExecutionAuditOperations.finishSucceeded(ctx, session, execution, claimSeq)));
+  }
+
+  @Override
+  public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
+    return ctx.timedStoreOperationWithBestEffortMetrics(
+        "close_canceled_executions_for_node",
+        () -> MongoExecutionAuditOperations.closeForNode(ctx, nodeId, endedAt, limit),
+        closed -> closed > 0 ? "closed" : "miss");
+  }
+
+  @Override
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
     return auxiliary.saveExecution(execution);
   }
@@ -1438,7 +1518,8 @@ class MongoJobStoreImpl implements MongoJobStore {
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
           () -> {
-            List<String> inactive = nodeLocks.fenceInactiveNodes(session, candidates, cutoff);
+            List<String> inactive =
+                MongoNodeLockOperations.fenceInactiveNodes(ctx, session, candidates, cutoff);
             return inactive.isEmpty() ? 0 : cleanup.apply(session, inactive);
           },
           TRANSACTION_OPTIONS);

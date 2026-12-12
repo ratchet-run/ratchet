@@ -346,6 +346,8 @@ CREATE TABLE scheduler_job_execution
     node_id       NVARCHAR(64) COLLATE Latin1_General_100_BIN2      NOT NULL,
     started_at    DATETIME2(6)     NOT NULL,
     ended_at      DATETIME2(6),
+    claim_seq     BIGINT NULL,
+    cancel_accepted_at DATETIME2(6) NULL,
     status        VARCHAR(16)      NOT NULL DEFAULT 'RUNNING',
     error_message NVARCHAR(MAX),
     error_class   VARCHAR(255),

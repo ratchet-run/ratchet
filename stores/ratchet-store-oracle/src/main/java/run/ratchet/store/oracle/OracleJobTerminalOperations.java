@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
@@ -239,6 +240,17 @@ final class OracleJobTerminalOperations
   }
 
   @Override
+  public boolean releaseClaimAfter(
+      UUID id,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      BooleanSupplier beforeRelease) {
+    return transitions.releaseClaimAfter(
+        id, scheduledTime, expectedAttempts, claimSeq, beforeRelease);
+  }
+
+  @Override
   public boolean retryIntoPausedBatch(UUID id) {
     return retryIntoPausedBatch(ctx, id);
   }
@@ -410,6 +422,7 @@ final class OracleJobTerminalOperations
         """
         UPDATE scheduler_job c
         SET c.row_version = c.row_version + 1, c.terminal_status = 'CANCELED',
+            c.claim_seq = (SELECT q.claim_seq FROM scheduler_job_queue q WHERE q.job_id = c.job_id),
             c.canceled_claim_seq = (
                 SELECT CASE WHEN q.status = 'RUNNING' THEN q.claim_seq ELSE NULL END
                 FROM scheduler_job_queue q WHERE q.job_id = c.job_id),

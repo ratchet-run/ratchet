@@ -155,9 +155,12 @@ final class SqlserverBatchOperations implements BatchStore {
         sql =
             """
             UPDATE c
-            SET row_version = c.row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL,
+            SET row_version = c.row_version + 1, terminal_status = 'CANCELED',
+                claim_seq = q.claim_seq, canceled_claim_seq = NULL,
                 terminated_at = SYSUTCDATETIME()
             FROM scheduler_job c WITH (ROWLOCK, FORCESEEK, INDEX(pk_scheduler_job))
+            JOIN scheduler_job_queue q WITH (FORCESEEK (pk_scheduler_job_queue (job_id)))
+              ON q.job_id = c.job_id
             WHERE c.terminal_status IS NULL AND c.job_id IN (%s)
             """
                 .formatted(placeholders);

@@ -30,7 +30,11 @@ import run.ratchet.store.entity.JobExecutionEntity;
 @Incubating
 public interface JobRetryStore {
 
-  /** The existing execution whose failure commits with the release of its retry claim. */
+  /**
+   * The execution whose failure commits with the release of its retry claim.
+   *
+   * @param existingClaimOnly whether to update the exact existing audit row without inserting one
+   */
   record FailedExecution(
       UUID id,
       UUID jobId,
@@ -39,7 +43,20 @@ public interface JobRetryStore {
       Instant startedAt,
       Instant endedAt,
       String errorClass,
-      String errorMessage) {
+      String errorMessage,
+      boolean existingClaimOnly) {
+    public FailedExecution(
+        UUID id,
+        UUID jobId,
+        int attempt,
+        String nodeId,
+        Instant startedAt,
+        Instant endedAt,
+        String errorClass,
+        String errorMessage) {
+      this(id, jobId, attempt, nodeId, startedAt, endedAt, errorClass, errorMessage, false);
+    }
+
     public FailedExecution {
       Objects.requireNonNull(id);
       Objects.requireNonNull(jobId);

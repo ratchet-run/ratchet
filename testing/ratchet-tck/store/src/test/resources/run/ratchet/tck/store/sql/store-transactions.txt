@@ -5,6 +5,7 @@ advanceNextFire(UUID,Instant) REQUIRED
 appendLog(JobLogEntity) REQUIRED
 archiveAndDeleteJobsBatch(List,String,String) REQUIRED
 archiveJob(JobEntity,String,String) REQUIRED
+beginClaimExecution(UUID,UUID,long,String,int,Instant) REQUIRED
 bulkInsert(List) REQUIRED
 cancelBatchChildren(UUID) REQUIRED
 cancelJob(UUID) REQUIRED
@@ -30,6 +31,7 @@ cleanupOrphanedPermits(List) REQUIRED
 cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED
 closeBatch(UUID) REQUIRED
+closeCanceledExecutionsForNode(String,Instant,int) REQUIRES_NEW
 closeStaleExecutions(Instant,int) REQUIRED
 commitCompletion(JobCompletionPlan) REQUIRED
 commitRecurringExecutions(List) REQUIRED
@@ -127,6 +129,8 @@ findStatusesByIds(Collection) REQUIRED
 findSucceededChildResults(UUID,UUID,int) REQUIRED
 findTimedOutSignalJobs(Instant,int) REQUIRED
 findUnsealedSets(UUID,int) REQUIRED
+finishCanceledExecution(UUID,UUID,long,Instant) REQUIRED
+finishFailedExecution(FailedExecution,long) REQUIRED
 getAverageBatchSize(Instant) REQUIRED
 getAverageProcessingTime(Instant) REQUIRED
 getDatabaseTime() REQUIRED
@@ -139,6 +143,7 @@ getQueueWaitTimePercentile(double) REQUIRED
 getRecurring(UUID) REQUIRED
 getRetryRateStats(Instant) REQUIRED
 getState(UUID,String) REQUIRED
+hasClaimAfter(UUID,long) REQUIRES_NEW
 incrementCompletedAtomic(UUID) REQUIRED
 incrementFailedAtomic(UUID) REQUIRED
 incrementRetryAttempt(UUID,Long,Integer) REQUIRED
@@ -164,6 +169,8 @@ releaseBusinessKeyHolds(List,Instant) REQUIRES_NEW
 releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
+releaseClaimWithFailedExecution(FailedExecution,String,Instant,int,long) REQUIRED
+releaseClaimWithSucceededExecution(SucceededExecution,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED
 releaseLeaseFromInactiveNode(String,String,Instant) REQUIRES_NEW
 renewLock(String,Duration,String) REQUIRES_NEW

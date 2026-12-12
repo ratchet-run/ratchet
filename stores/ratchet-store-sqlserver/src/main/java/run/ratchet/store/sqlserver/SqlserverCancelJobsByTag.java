@@ -52,7 +52,7 @@ final class SqlserverCancelJobsByTag {
       UPDATE scheduler_job_execution
       SET status = 'FAILED', ended_at = SYSUTCDATETIME(),
           error_message = ?
-      WHERE status = 'RUNNING' AND job_id IN (
+      WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND %s
       )
@@ -152,9 +152,12 @@ final class SqlserverCancelJobsByTag {
       String coldSql =
           """
           UPDATE c
-          SET row_version = c.row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL,
+          SET row_version = c.row_version + 1, terminal_status = 'CANCELED',
+              claim_seq = q.claim_seq, canceled_claim_seq = NULL,
               terminated_at = SYSUTCDATETIME()
           FROM scheduler_job c WITH (ROWLOCK, FORCESEEK, INDEX(pk_scheduler_job))
+          JOIN scheduler_job_queue q WITH (FORCESEEK (pk_scheduler_job_queue (job_id)))
+            ON q.job_id = c.job_id
           WHERE c.job_id IN (%s)
             AND c.terminal_status IS NULL
           """

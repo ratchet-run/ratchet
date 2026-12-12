@@ -17,9 +17,9 @@ package run.ratchet.store.mysql;
 
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAuditStoreContract;
+import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 
-class MysqlJobAuditStoreContractTest extends AbstractJobAuditStoreContract {
+class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 

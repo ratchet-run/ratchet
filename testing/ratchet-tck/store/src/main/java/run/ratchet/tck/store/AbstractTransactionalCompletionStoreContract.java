@@ -499,6 +499,85 @@ public abstract class AbstractTransactionalCompletionStoreContract
     claimStateWriteHoldsQueueLockUntilCommit(true);
   }
 
+  @Test
+  void concurrentExecutionIdCollisionLeavesTheLosingTransactionCommittable() throws Exception {
+    requireOwnerTransaction();
+    JobEntity winner = runningJob();
+    JobEntity loser = runningJob();
+    UUID executionId = UUID.randomUUID();
+    Instant startedAt = Instant.now();
+    var audit = claimExecutionAuditStore();
+    var winnerReady = new CountDownLatch(1);
+    var loserReady = new CountDownLatch(1);
+    var releaseWinner = new CountDownLatch(1);
+    var winnerSession = new AtomicReference<Object>();
+    var loserSession = new AtomicReference<Object>();
+    var markerId = new AtomicReference<UUID>();
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var first =
+          pool.submit(
+              () ->
+                  inOwnerTransaction(
+                      () -> {
+                        winnerSession.set(ownerSessionId());
+                        assertTrue(
+                            audit.beginClaimExecution(
+                                executionId,
+                                winner.getId(),
+                                winner.getClaimSeq(),
+                                winner.getPickedBy(),
+                                1,
+                                startedAt));
+                        winnerReady.countDown();
+                        await(releaseWinner);
+                      }));
+      await(winnerReady);
+      var second =
+          pool.submit(
+              () ->
+                  inOwnerTransaction(
+                      () -> {
+                        loserSession.set(ownerSessionId());
+                        loserReady.countDown();
+                        assertFalse(
+                            audit.beginClaimExecution(
+                                executionId,
+                                loser.getId(),
+                                loser.getClaimSeq(),
+                                loser.getPickedBy(),
+                                1,
+                                startedAt));
+                        markerId.set(store().create(newPendingJob()).getId());
+                      }));
+      await(loserReady);
+      assertTrue(
+          awaitBlockedSession(loserSession.get(), winnerSession.get(), Duration.ofSeconds(30)),
+          "The second begin must contend with the uncommitted winner");
+      releaseWinner.countDown();
+      first.get(30, TimeUnit.SECONDS);
+      second.get(30, TimeUnit.SECONDS);
+      assertTrue(store().findById(markerId.get()).isPresent());
+      assertEquals(0, auditStore().countExecutionAttempts(loser.getId()));
+      assertTrue(
+          audit.beginClaimExecution(
+              executionId,
+              winner.getId(),
+              winner.getClaimSeq(),
+              winner.getPickedBy(),
+              2,
+              startedAt));
+      var rows = auditStore().findExecutionsByJobId(winner.getId(), 2, 0);
+      assertEquals(1, rows.size());
+      assertEquals(executionId, rows.get(0).getId());
+      assertEquals(1, rows.get(0).getAttempt());
+    } finally {
+      releaseWinner.countDown();
+      pool.shutdownNow();
+      terminate(pool);
+    }
+  }
+
   private void claimStateWriteHoldsQueueLockUntilCommit(boolean update) throws Exception {
     JobEntity job = runningJob();
     if (update) assertEquals(StateWriteResult.UPDATED, write(job, A, null));

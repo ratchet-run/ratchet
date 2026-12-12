@@ -82,24 +82,32 @@ public final class SqlOrphanMaintenance {
       return 0;
     }
     try {
+      ctx.flushBeforeNativeClear();
+      int canceled =
+          new SqlExecutionHistory(ctx, codec)
+              .closeAbandonedCanceledExecutions(cutoff, Instant.now(), limit);
+      int remaining = limit - canceled;
+      if (remaining == 0) {
+        ctx.em().clear();
+        return canceled;
+      }
       Timestamp cutoffTimestamp = toCutoffTimestamp.apply(cutoff);
       Query query = NativeQueries.create(ctx.em(), sql);
       query.setParameter(1, STALE_EXECUTION_ERROR_MESSAGE);
       // SQL Server puts TOP (?) ahead of its three cutoff predicates.
       int parameter = 2;
       if (codec == SqlDialectCodec.SQLSERVER) {
-        query.setParameter(parameter++, limit);
+        query.setParameter(parameter++, remaining);
       }
       query.setParameter(parameter++, cutoffTimestamp);
       query.setParameter(parameter++, cutoffTimestamp);
       query.setParameter(parameter++, cutoffTimestamp);
       if (codec != SqlDialectCodec.SQLSERVER) {
-        query.setParameter(parameter, limit);
+        query.setParameter(parameter, remaining);
       }
-      ctx.flushBeforeNativeClear();
       int closed = query.executeUpdate();
       ctx.em().clear();
-      return closed;
+      return canceled + closed;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("close stale executions", e);
     }

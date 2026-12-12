@@ -104,6 +104,8 @@ transaction.
 | Index | Fields | Notes |
 |-------|--------|-------|
 | `idx_execution_job_id` | `job_id` | Execution history lookup |
+| `uq_execution_job_claim` | `job_id`, `claim_seq` | **Unique partial** index for positive claim sequences. Legacy history without a claim sequence stays outside the constraint. |
+| `idx_execution_cancel_accepted` | `status`, `cancel_accepted_at` | Partial index for accepted cancellations with a BSON date. |
 | `idx_execution_status_started` | `status`, `started_at` | Stale execution cleanup |
 | `idx_execution_node_started` | `node_id`, `started_at` | Per-node execution queries |
 

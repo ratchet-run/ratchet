@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
@@ -278,17 +279,53 @@ public final class SqlTerminalTransitions {
 
   public boolean releaseClaim(
       UUID id, @Nullable String reason, Instant time, int expectedAttempts, long claim) {
-    String sql =
-        retryStatement(id, "", "status = 'RUNNING'", " AND claim_seq = ? AND attempts = ?");
+    return releaseClaim(id, reason, time, expectedAttempts, claim, null);
+  }
+
+  public boolean releaseClaimAfter(
+      UUID id, Instant time, int expectedAttempts, long claim, BooleanSupplier beforeRelease) {
+    return releaseClaim(id, null, time, expectedAttempts, claim, beforeRelease);
+  }
+
+  private boolean releaseClaim(
+      UUID id,
+      @Nullable String reason,
+      Instant time,
+      int expectedAttempts,
+      long claim,
+      @Nullable BooleanSupplier beforeRelease) {
+    // retryStatement locks a batch parent first, preserving the parent -> claim -> audit order.
+    String statusFence = "status = 'RUNNING'";
+    String claimFence = " AND claim_seq = ? AND attempts = ?";
+    String sql = retryStatement(id, "", statusFence, claimFence);
     return retryWrite(
         "release_claim",
         "release claim",
         () -> {
+          if (beforeRelease != null) {
+            boolean canRelease =
+                !NativeQueries.create(
+                        ctx.em(),
+                        codec.lockSqlWhere(
+                            "scheduler_job_queue",
+                            "job_id = ? AND " + statusFence + claimFence,
+                            "job_id"))
+                    .setParameter(1, codec.uuid(id))
+                    .setParameter(2, claim)
+                    .setParameter(3, expectedAttempts)
+                    .getResultList()
+                    .isEmpty();
+            if (!canRelease || !beforeRelease.getAsBoolean()) return 0;
+          }
           Query query =
               NativeQueries.create(ctx.em(), sql)
                   .setParameter(4, claim)
                   .setParameter(5, expectedAttempts);
-          return executeReschedule(query, id, 3, reason, time);
+          int updated = executeReschedule(query, id, 3, reason, time);
+          if (beforeRelease != null && updated != 1) {
+            throw new IllegalStateException("Locked continuation claim was not released: " + id);
+          }
+          return updated;
         });
   }
 
@@ -408,6 +445,21 @@ public final class SqlTerminalTransitions {
 
   public boolean finishCancel(
       String deleteHotSql, UUID id, @Nullable Instant keyHeldUntil, Object[] claim) {
+    // All native cancels hold this queue lock and have already won the cold-row update.
+    var runningClaim =
+        NativeQueries.create(
+                ctx.em(),
+                codec.lockSqlWhere(
+                    "scheduler_job_queue",
+                    "job_id = ? AND status = 'RUNNING'",
+                    "picked_by, claim_seq"))
+            .setParameter(1, codec.uuid(id))
+            .getResultList();
+    if (!runningClaim.isEmpty()) {
+      var row = (Object[]) runningClaim.get(0);
+      SqlExecutionHistory.acceptCancellation(
+          ctx, codec, id, ((Number) row[1]).longValue(), (String) row[0]);
+    }
     int hotDeleted =
         NativeQueries.create(ctx.em(), deleteHotSql)
             .setParameter(1, codec.uuid(id))

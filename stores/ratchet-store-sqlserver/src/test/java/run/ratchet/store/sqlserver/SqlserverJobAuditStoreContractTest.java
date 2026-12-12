@@ -17,9 +17,9 @@ package run.ratchet.store.sqlserver;
 
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
-import run.ratchet.tck.store.AbstractJobAuditStoreContract;
+import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 
-class SqlserverJobAuditStoreContractTest extends AbstractJobAuditStoreContract {
+class SqlserverJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 

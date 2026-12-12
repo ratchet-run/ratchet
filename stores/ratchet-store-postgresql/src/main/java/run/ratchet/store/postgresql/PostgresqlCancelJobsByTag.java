@@ -47,7 +47,7 @@ final class PostgresqlCancelJobsByTag {
       UPDATE scheduler_job_execution
       SET status = 'FAILED', ended_at = statement_timestamp(),
           error_message = ?
-      WHERE status = 'RUNNING' AND job_id IN (
+      WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND picked_by = ?
       )
@@ -109,11 +109,13 @@ final class PostgresqlCancelJobsByTag {
     // language=PostgreSQL
     String coldSql =
         """
-        UPDATE scheduler_job
-        SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL,
+        UPDATE scheduler_job c
+        SET row_version = row_version + 1, terminal_status = 'CANCELED',
+            claim_seq = q.claim_seq, canceled_claim_seq = NULL,
             terminated_at = statement_timestamp()
-        WHERE job_id IN (%s)
-          AND terminal_status IS NULL
+        FROM scheduler_job_queue q
+        WHERE q.job_id = c.job_id AND c.job_id IN (%s)
+          AND c.terminal_status IS NULL
         """
             .formatted(placeholders);
     int cancelled = bindIds(coldSql, ids).executeUpdate();

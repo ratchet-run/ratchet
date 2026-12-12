@@ -53,9 +53,14 @@ final class SqlserverAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   SqlserverAuxiliaryOperations(SqlserverStoreContext ctx) {
     this.ctx = ctx;
-    executionHistory = new SqlExecutionHistory(ctx);
+    executionHistory = new SqlExecutionHistory(ctx, SqlDialectCodec.SQLSERVER);
     permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.SQLSERVER);
     conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.SQLSERVER);
+  }
+
+  @Override
+  public SqlExecutionHistory executionHistory() {
+    return executionHistory;
   }
 
   @Override

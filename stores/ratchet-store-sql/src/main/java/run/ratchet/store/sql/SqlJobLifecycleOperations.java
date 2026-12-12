@@ -18,6 +18,7 @@ package run.ratchet.store.sql;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
@@ -32,6 +33,13 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
   }
 
   public interface Terminal extends JobRetryStore, SqlOperations.TerminalOutcomes {
+    boolean releaseClaimAfter(
+        UUID id,
+        Instant scheduledTime,
+        int expectedAttempts,
+        long claimSeq,
+        BooleanSupplier beforeRelease);
+
     void updateJobStatus(UUID id, JobStatus status, String errorMessage);
 
     boolean compareAndSwapStatus(UUID id, JobStatus expected, JobStatus newStatus, String error);
@@ -118,6 +126,17 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
       int expectedAttempts,
       long claimSeq) {
     return terminals.releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq);
+  }
+
+  @Override
+  public boolean releaseClaimAfter(
+      UUID id,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      BooleanSupplier beforeRelease) {
+    return terminals.releaseClaimAfter(
+        id, scheduledTime, expectedAttempts, claimSeq, beforeRelease);
   }
 
   @Override

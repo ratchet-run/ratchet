@@ -61,9 +61,14 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   MysqlAuxiliaryOperations(MysqlStoreContext ctx) {
     this.ctx = ctx;
-    executionHistory = new SqlExecutionHistory(ctx);
+    executionHistory = new SqlExecutionHistory(ctx, SqlDialectCodec.MYSQL);
     permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.MYSQL);
     conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.MYSQL);
+  }
+
+  @Override
+  public SqlExecutionHistory executionHistory() {
+    return executionHistory;
   }
 
   @Override

@@ -51,7 +51,7 @@ final class OracleCancelJobsByTag {
       SET status = 'FAILED',
           ended_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP),
           error_message = ?
-      WHERE status = 'RUNNING' AND job_id IN (
+      WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND picked_by = ?
       )
@@ -119,10 +119,11 @@ final class OracleCancelJobsByTag {
       String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
       String coldSql =
           """
-          UPDATE scheduler_job
+          UPDATE scheduler_job c
           SET row_version = row_version + 1, terminal_status = 'CANCELED', canceled_claim_seq = NULL,
+              claim_seq = (SELECT q.claim_seq FROM scheduler_job_queue q WHERE q.job_id = c.job_id),
               terminated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)
-          WHERE job_id IN (%s) AND terminal_status IS NULL
+          WHERE c.job_id IN (%s) AND c.terminal_status IS NULL
           """
               .formatted(placeholders);
       int updated = bindIds(coldSql, chunk).executeUpdate();

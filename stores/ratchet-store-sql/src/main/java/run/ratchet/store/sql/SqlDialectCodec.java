@@ -64,6 +64,29 @@ public enum SqlDialectCodec {
     return dependencyPayloadUpdateSql;
   }
 
+  String claimExecutionInsertSql() {
+    String columns = " (id, job_id, claim_seq, node_id, attempt, started_at, status) ";
+    String values = "VALUES (?, ?, ?, ?, ?, ?, 'RUNNING')";
+    String insert = "INSERT INTO scheduler_job_execution" + columns;
+    return switch (this) {
+      case MYSQL -> insert + values + " ON DUPLICATE KEY UPDATE id = id";
+      case POSTGRESQL -> insert + values + " ON CONFLICT (id) DO NOTHING";
+      case ORACLE ->
+          "INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(scheduler_job_execution(id)) */"
+              + " INTO scheduler_job_execution"
+              + columns
+              + values;
+      case SQLSERVER ->
+          insert
+              + """
+                SELECT ?, ?, ?, ?, ?, ?, 'RUNNING'
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM scheduler_job_execution WITH (UPDLOCK, HOLDLOCK) WHERE id = ?
+                )
+                """;
+    };
+  }
+
   public Object uuid(UUID id) {
     return this == POSTGRESQL ? id : binaryUuid(id);
   }

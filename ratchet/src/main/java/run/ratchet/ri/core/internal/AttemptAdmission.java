@@ -22,6 +22,7 @@ import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
@@ -101,13 +102,26 @@ final class AttemptAdmission {
 
   void unboundPayload(JobEntity jobEntity, IllegalStateException unbound) {
     try {
-      worker.saveUnboundExecution(unbound);
-      if (lifecycle.moveToDlqAndHandlePermanentFailure(
-          jobEntity, unbound, worker.claimAttempts())) {
-        owner.recordWrite();
+      if (worker.hasTrackedExecution()) {
+        JobEntity snapshot =
+            PostExecutionHandler.completionSnapshot(jobEntity, jobEntity.getStatus());
+        worker.settleTrackedTerminal(
+            () ->
+                lifecycle.moveToDlqAndHandlePermanentFailure(
+                    snapshot, unbound, worker.claimAttempts()),
+            () -> {
+              owner.recordWrite();
+              worker.saveUnboundExecution(unbound);
+            },
+            this::unboundPayloadRejected);
       } else {
-        worker.markAttemptSuperseded();
-        if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
+        worker.saveUnboundExecution(unbound);
+        if (lifecycle.moveToDlqAndHandlePermanentFailure(
+            jobEntity, unbound, worker.claimAttempts())) {
+          owner.recordWrite();
+        } else {
+          unboundPayloadRejected(TerminalDelivery.INLINE);
+        }
       }
     } catch (Throwable finalizationFailure) {
       log.errorf(
@@ -115,6 +129,15 @@ final class AttemptAdmission {
           "Job %s unbound batch callback finalization rolled back; stale-RUNNING recovery"
               + " will retry it",
           jobEntity.getId());
+    }
+  }
+
+  private void unboundPayloadRejected(TerminalDelivery delivery) {
+    worker.markAttemptSuperseded();
+    if (delivery == TerminalDelivery.INLINE) {
+      if (worker.jobWasCanceled()) worker.handleCanceledDuringExecution(worker.cancelStart());
+    } else {
+      worker.finishCancellationAfterTerminalMiss();
     }
   }
 

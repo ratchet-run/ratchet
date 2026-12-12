@@ -40,6 +40,8 @@ class MongoInitScriptConformanceTest {
     "idx_signal_delivery_id",
     MongoIndexHints.RECURRING_JOB_CLAIM,
     "uk_rec_business_key",
+    "uq_execution_job_claim",
+    "idx_execution_cancel_accepted",
     "idx_wfc_evaluation_order",
     "uq_partition_set_key",
     "uq_partition_index",

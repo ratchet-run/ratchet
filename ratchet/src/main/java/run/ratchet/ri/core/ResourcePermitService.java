@@ -58,6 +58,15 @@ public interface ResourcePermitService {
   void release(String resourceName, UUID jobId, long claimSeq);
 
   /**
+   * Releases only the supplied claim's permit, leaving waiter transitions to the sweep.
+   *
+   * @return true if the release was handled, or false if the service leaves it to recovery
+   */
+  default boolean releaseWithoutWake(String resourceName, UUID jobId, long claimSeq) {
+    return false;
+  }
+
+  /**
    * @return delay in milliseconds, or {@link #DEFAULT_RETRY_DELAY_MS} as default if resource not
    *     found
    */

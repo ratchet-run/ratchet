@@ -29,8 +29,10 @@ import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.NodeIdentityProvider;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -65,6 +67,7 @@ public class NodeLiveness {
   final AtomicBoolean initialized = new AtomicBoolean();
   private final NodeStore nodeStore;
   private final JobBulkStore jobBulkStore;
+  private final @Nullable ClaimExecutionAuditStore claimAuditStore;
   private final DynamicHeartbeatCalculator heartbeatCalculator;
   private final long heartbeatIntervalSeconds;
   private final long orphanGraceSeconds;
@@ -82,6 +85,7 @@ public class NodeLiveness {
   protected NodeLiveness() {
     this.nodeStore = null;
     this.jobBulkStore = null;
+    this.claimAuditStore = null;
     this.heartbeatCalculator = null;
     this.heartbeatIntervalSeconds = 0;
     this.orphanGraceSeconds = 0;
@@ -106,6 +110,32 @@ public class NodeLiveness {
         nodeIdentityProvider,
         nodeStore,
         jobBulkStore,
+        null,
+        heartbeatCalculator,
+        heartbeatIntervalSeconds,
+        orphanGraceSeconds,
+        maxCrashRedeliveries,
+        dynamicHeartbeatEnabled,
+        clock,
+        NodeLiveness::withRetryJitter);
+  }
+
+  public NodeLiveness(
+      NodeIdentityProvider nodeIdentityProvider,
+      NodeStore nodeStore,
+      JobBulkStore jobBulkStore,
+      @Nullable ClaimExecutionAuditStore claimAuditStore,
+      DynamicHeartbeatCalculator heartbeatCalculator,
+      long heartbeatIntervalSeconds,
+      long orphanGraceSeconds,
+      int maxCrashRedeliveries,
+      boolean dynamicHeartbeatEnabled,
+      Clock clock) {
+    this(
+        nodeIdentityProvider,
+        nodeStore,
+        jobBulkStore,
+        claimAuditStore,
         heartbeatCalculator,
         heartbeatIntervalSeconds,
         orphanGraceSeconds,
@@ -119,6 +149,7 @@ public class NodeLiveness {
       NodeIdentityProvider nodeIdentityProvider,
       NodeStore nodeStore,
       JobBulkStore jobBulkStore,
+      @Nullable ClaimExecutionAuditStore claimAuditStore,
       DynamicHeartbeatCalculator heartbeatCalculator,
       long heartbeatIntervalSeconds,
       long orphanGraceSeconds,
@@ -129,6 +160,7 @@ public class NodeLiveness {
     this.nodeIdentityProvider = nodeIdentityProvider;
     this.nodeStore = nodeStore;
     this.jobBulkStore = jobBulkStore;
+    this.claimAuditStore = claimAuditStore;
     this.heartbeatCalculator = heartbeatCalculator;
     this.heartbeatIntervalSeconds = heartbeatIntervalSeconds;
     this.orphanGraceSeconds = orphanGraceSeconds;
@@ -182,6 +214,7 @@ public class NodeLiveness {
     checkClockSkew();
 
     nodeStore.upsertHeartbeat(resolvedNodeId, effective().instant());
+    closeCanceledExecutionsAtStartup(resolvedNodeId);
 
     // Startup self-recovery: unconditionally reclaim RUNNING jobs owned by THIS nodeId. A node
     // that crashes and restarts inside the steady-state grace window would otherwise leave its
@@ -239,6 +272,19 @@ public class NodeLiveness {
     }
   }
 
+  private void closeCanceledExecutionsAtStartup(String owner) {
+    if (claimAuditStore == null) return;
+    int closed;
+    do {
+      closed =
+          recoverAtStartup(
+              owner,
+              () ->
+                  claimAuditStore.closeCanceledExecutionsForNode(
+                      owner, effective().instant(), OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
+    } while (closed > 0);
+  }
+
   /** Starts periodic heartbeats on the runtime's scheduled executor after initialization. */
   public void startHeartbeat(ScheduledExecutorService scheduler) {
     Objects.requireNonNull(scheduler, "scheduler");
@@ -261,7 +307,7 @@ public class NodeLiveness {
    * <p>Each attempt is a separate store call and transaction, so a failed page has rolled back
    * before its retry, even when a caller transaction is open around {@code init()}.
    */
-  private OrphanRecovery recoverAtStartup(String nodeId, Supplier<OrphanRecovery> recovery) {
+  private <T> T recoverAtStartup(String nodeId, Supplier<T> recovery) {
     for (int attempt = 1; ; attempt++) {
       try {
         return recovery.get();

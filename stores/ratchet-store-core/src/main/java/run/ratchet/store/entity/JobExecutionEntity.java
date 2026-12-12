@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.entity;
 
+import jakarta.persistence.Cacheable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
@@ -32,9 +33,13 @@ import run.ratchet.store.id.UuidV7EntityListener;
  * Single execution attempt of a job, providing an audit trail for debugging and performance
  * analysis.
  *
+ * <p>Execution outcomes can change through native SQL, so shared JPA caches must not retain this
+ * entity.
+ *
  * @see JobEntity for the parent job
  */
 @Entity
+@Cacheable(false)
 @Table(
     name = "scheduler_job_execution",
     indexes = {

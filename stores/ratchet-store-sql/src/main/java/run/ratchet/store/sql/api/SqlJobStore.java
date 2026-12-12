@@ -17,6 +17,7 @@ package run.ratchet.store.sql.api;
 
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
@@ -46,6 +47,7 @@ public interface SqlJobStore
         JobQueryStore,
         JobAnalyticsStore,
         JobAuditStore,
+        ClaimExecutionAuditStore,
         JobPropertyStore,
         JobStateStore,
         EventOutboxStore,

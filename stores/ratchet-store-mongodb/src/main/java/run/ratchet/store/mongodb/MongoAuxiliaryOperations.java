@@ -131,8 +131,7 @@ final class MongoAuxiliaryOperations {
     if (execution.getId() == null) {
       execution.setId(UuidV7Factory.create());
     }
-    Document doc = DocumentMapper.toDocument(execution);
-    ctx.executions().replaceOne(eq(ID, execution.getId()), doc, new ReplaceOptions().upsert(true));
+    MongoExecutionAuditOperations.save(ctx, null, execution);
     return execution;
   }
 

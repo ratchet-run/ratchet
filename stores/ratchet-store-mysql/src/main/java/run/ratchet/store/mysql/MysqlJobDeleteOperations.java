@@ -106,7 +106,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
         """
         UPDATE scheduler_job_execution e
         SET status = 'FAILED', ended_at = NOW(3), error_message = ?
-        WHERE e.status = 'RUNNING' AND e.started_at < ?
+        WHERE e.status = 'RUNNING' AND e.cancel_accepted_at IS NULL AND e.started_at < ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_job_queue q
               WHERE q.job_id = e.job_id AND (q.status = 'RUNNING' OR q.updated_at >= ?))
             AND NOT EXISTS (SELECT 1 FROM scheduler_job j
@@ -231,7 +231,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
           """
           UPDATE scheduler_job_execution
           SET status = 'FAILED', ended_at = NOW(3), error_message = ?
-          WHERE status = 'RUNNING' AND job_id IN (
+          WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
           """
               + String.join(",", Collections.nCopies(confirmed.size(), "?"))
               + ")",

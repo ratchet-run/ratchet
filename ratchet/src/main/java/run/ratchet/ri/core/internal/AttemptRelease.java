@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.spi.JobRetryStore;
@@ -28,7 +29,17 @@ final class AttemptRelease {
   private static final Runnable NO_CALLBACK = () -> {};
 
   record Request(
-      UUID jobId, @Nullable String reason, Instant scheduledTime, int attempts, long claimSeq) {}
+      UUID jobId,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int attempts,
+      long claimSeq,
+      @Nullable BooleanSupplier writeOverride) {
+    Request(
+        UUID jobId, @Nullable String reason, Instant scheduledTime, int attempts, long claimSeq) {
+      this(jobId, reason, scheduledTime, attempts, claimSeq, null);
+    }
+  }
 
   enum ReleaseOutcome {
     /** The write landed on the worker. */
@@ -67,8 +78,8 @@ final class AttemptRelease {
     return recordInlineRelease(worker::warnRejectedOwnerWrite);
   }
 
-  void forOpenCircuit() {
-    recordInlineRelease(
+  void forOpenCircuit(@Nullable Runnable afterAccepted) {
+    Runnable rejected =
         () -> {
           if (worker.jobWasCanceled()) {
             if (attempt != null) attempt.markSuperseded();
@@ -76,7 +87,17 @@ final class AttemptRelease {
           } else {
             worker.warnRejectedOwnerWrite();
           }
-        });
+        };
+    if (afterAccepted == null) {
+      recordInlineRelease(rejected);
+      return;
+    }
+    Runnable confirmed =
+        () -> {
+          owner.recordWrite();
+          afterAccepted.run();
+        };
+    if (apply(rejected, confirmed, NO_CALLBACK) == ReleaseOutcome.ACCEPTED) confirmed.run();
   }
 
   private boolean recordInlineRelease(Runnable rejected) {
@@ -157,6 +178,7 @@ final class AttemptRelease {
   }
 
   private boolean write() {
+    if (request.writeOverride() != null) return request.writeOverride().getAsBoolean();
     return store.releaseClaim(
         request.jobId(),
         request.reason(),
@@ -166,17 +188,44 @@ final class AttemptRelease {
   }
 
   private boolean handOff(Runnable accepted, Runnable rejected, Runnable dropped) {
-    return writes != null
-        && writes.handOffClaim(
-            request.jobId(),
-            request.claimSeq(),
-            request.reason(),
-            request.scheduledTime(),
-            request.attempts(),
-            () -> attempt != null && attempt.isRevoked(),
-            accepted,
-            rejected,
-            dropped);
+    if (writes == null) return false;
+    if (request.writeOverride() != null) {
+      return writes.handOffClaim(
+          request.jobId(),
+          request.claimSeq(),
+          request.reason(),
+          request.scheduledTime(),
+          request.attempts(),
+          () -> attempt != null && attempt.isRevoked(),
+          accepted,
+          rejected,
+          dropped,
+          attempt != null && attempt.usesFinalizationAdmission() ? attempt : null,
+          this::write);
+    }
+    if (attempt == null || !attempt.usesFinalizationAdmission()) {
+      return writes.handOffClaim(
+          request.jobId(),
+          request.claimSeq(),
+          request.reason(),
+          request.scheduledTime(),
+          request.attempts(),
+          () -> attempt != null && attempt.isRevoked(),
+          accepted,
+          rejected,
+          dropped);
+    }
+    return writes.handOffClaim(
+        request.jobId(),
+        request.claimSeq(),
+        request.reason(),
+        request.scheduledTime(),
+        request.attempts(),
+        attempt::isRevoked,
+        accepted,
+        rejected,
+        dropped,
+        attempt);
   }
 
   private boolean revoked() {

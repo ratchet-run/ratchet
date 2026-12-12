@@ -56,9 +56,14 @@ final class PostgresqlAuxiliaryOperations implements SqlOperations.Auxiliary {
 
   PostgresqlAuxiliaryOperations(PostgresqlStoreContext ctx) {
     this.ctx = ctx;
-    executionHistory = new SqlExecutionHistory(ctx);
+    executionHistory = new SqlExecutionHistory(ctx, SqlDialectCodec.POSTGRESQL);
     permitOperations = new SqlResourcePermitOperations(ctx, SqlDialectCodec.POSTGRESQL);
     conditions = new SqlWorkflowConditions(ctx, SqlDialectCodec.POSTGRESQL);
+  }
+
+  @Override
+  public SqlExecutionHistory executionHistory() {
+    return executionHistory;
   }
 
   @Override

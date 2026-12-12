@@ -530,8 +530,31 @@ class MongoExceptionTranslationTest {
               }
               return defaultValue(method);
             });
+    ClientSession session =
+        clientSession(
+            (proxy, method, args) -> {
+              if ("withTransaction".equals(method.getName())) {
+                return ((TransactionBody<?>) args[0]).execute();
+              }
+              return defaultValue(method);
+            });
+    MongoCollection<Document> nodes =
+        mongoCollection(
+            (proxy, method, args) -> {
+              if ("find".equals(method.getName())) {
+                return proxy(
+                    FindIterable.class,
+                    (iterable, operation, params) ->
+                        switch (operation.getName()) {
+                          case "projection", "map" -> iterable;
+                          case "into" -> params[0];
+                          default -> defaultValue(operation);
+                        });
+              }
+              return defaultValue(method);
+            });
     MongoJobCrudOperations crud =
-        new MongoJobCrudOperations(contextWithCollections(null, null, executions, null));
+        new MongoJobCrudOperations(contextWithCollections(null, nodes, executions, session));
     assertEquals(0, crud.closeStaleExecutions(Instant.now(), 0));
     var thrown =
         assertThrows(

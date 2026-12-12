@@ -481,7 +481,7 @@ public class JobTimeoutHandler {
    * none. A cooperative stop reuses the worker's bound context; the other paths bind a context for
    * the callback.
    */
-  void runTimeoutTransition(
+  boolean runTimeoutTransition(
       Throwable timeoutEx,
       boolean cancelChainOnFailure,
       boolean workerContextBound,
@@ -497,13 +497,20 @@ public class JobTimeoutHandler {
               return outcome;
             });
     JobEntity job = terminalJob.get();
-    if (committed && callbackInvoker != null && job != null) {
-      job.setStatus(JobStatus.FAILED);
-      if (workerContextBound) {
-        callbackInvoker.invokeOnFailure(job, timeoutEx);
-      } else {
-        callbackInvoker.invokeOnFailureInJobContext(job, timeoutEx);
-      }
+    if (committed && job != null) {
+      invokeTerminalTimeoutCallback(job, timeoutEx, workerContextBound);
+    }
+    return committed;
+  }
+
+  void invokeTerminalTimeoutCallback(
+      JobEntity job, Throwable timeoutEx, boolean workerContextBound) {
+    if (callbackInvoker == null) return;
+    job.setStatus(JobStatus.FAILED);
+    if (workerContextBound) {
+      callbackInvoker.invokeOnFailure(job, timeoutEx);
+    } else {
+      callbackInvoker.invokeOnFailureInJobContext(job, timeoutEx);
     }
   }
 

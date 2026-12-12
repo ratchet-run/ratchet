@@ -188,6 +188,7 @@ final class AttemptSuccess {
   enum TransactionState {
     COMMITTED,
     COMMIT_UNKNOWN,
+    SHUTDOWN,
     FENCE_REJECTED,
     ROLLED_BACK
   }
@@ -210,13 +211,17 @@ final class AttemptSuccess {
       resolveCommitOutcome(start, outcome);
       return null;
     }
+    if (outcome.state() == TransactionState.SHUTDOWN) return null;
     if (outcome.state() == TransactionState.FENCE_REJECTED) {
-      if (AttemptOutcome.classifyMiss(jobStore, job.getId(), worker.expectedClaimSeq())
-          == Miss.CANCELED) {
-        worker.handleCanceledDuringExecution(start);
-      } else {
-        worker.handleSupersededSuccess();
-      }
+      worker.runFreshFinalization(
+          () -> {
+            if (AttemptOutcome.classifyMiss(jobStore, job.getId(), worker.expectedClaimSeq())
+                == Miss.CANCELED) {
+              worker.handleCanceledDuringExecution(start);
+            } else {
+              worker.handleSupersededSuccess();
+            }
+          });
       return null;
     }
     if (failure == null) {
@@ -296,9 +301,11 @@ final class AttemptSuccess {
     }
     switch (terminal) {
       case COMMITTED -> handleTransactionalSuccess(start, outcome);
-      case ROLLED_BACK -> worker.handleFailureSafely(outcome.failure());
-      case CANCELED -> worker.handleCanceledDuringExecution(start);
-      case SUPERSEDED -> worker.handleSupersededSuccess();
+      case ROLLED_BACK ->
+          worker.runFreshFinalization(() -> worker.handleFailureSafely(outcome.failure()));
+      case CANCELED ->
+          worker.runFreshFinalization(() -> worker.handleCanceledDuringExecution(start));
+      case SUPERSEDED -> worker.runFreshFinalization(worker::handleSupersededSuccess);
     }
   }
 

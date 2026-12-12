@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
@@ -34,6 +35,8 @@ import run.ratchet.api.exception.JobTimeoutException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.Attempt.FailureSource;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
+import run.ratchet.ri.core.internal.AttemptOutcome.TerminalSettlement;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.RetryPolicy;
@@ -64,11 +67,17 @@ final class AttemptFailure {
 
     void saveTerminalHistory(String errorClass, String error);
 
+    boolean hasTrackedHistory();
+
+    void saveAcceptedHistory(String errorClass, String error, @Nullable Instant endedAt);
+
     default void saveDeferredHistory(@Nullable String errorClass, String error) {
       saveDeferredHistory(errorClass, error, null);
     }
 
     void saveDeferredHistory(@Nullable String errorClass, String error, @Nullable Instant endedAt);
+
+    void finishDiscardedHistory();
 
     @Nullable FailedExecution failedHistory(String errorClass, String error);
 
@@ -134,10 +143,13 @@ final class AttemptFailure {
       canceled();
       return;
     }
-    // Watchdog ownership is claimed before the interrupt marker is published. A superseded
-    // worker must defer every failure, including checkpoint exceptions, throughout that window
-    // and after the marker is removed. The owner flushes checkpoints before changing the outcome.
+    // Watchdog ownership is claimed before the interrupt marker is published. Tracked history
+    // can finish only after the worker confirms a newer durable claim.
     if (source == FailureSource.SUPERSEDED) {
+      if (effects.hasTrackedHistory()) {
+        effects.finishDiscardedHistory();
+        return;
+      }
       log.infof("Job %s attempt superseded — deferring failure to its owner", job.getId());
       saveDeferredExecutionFailure(
           isWatchdogOwnedInterrupt(ex)
@@ -195,7 +207,9 @@ final class AttemptFailure {
       log.infof("Job %s stopped cooperatively after cancellation was requested", job.getId());
       boolean executionSaved = false;
       try {
-        effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+        if (!effects.hasTrackedHistory()) {
+          effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+        }
         executionSaved = true;
         services.timeoutHandler.processCooperativeTimeout(attempt);
       } catch (RuntimeException failure) {
@@ -281,7 +295,20 @@ final class AttemptFailure {
     }
     boolean failed = false;
     try {
-      failed = forceFailure(safeError);
+      if (effects.hasTrackedHistory()) {
+        String error = safeError;
+        outcome.settleTrackedTerminal(
+            "forced FAILED write for job " + job.getId(),
+            services.writes,
+            () -> writeForcedFailure(error),
+            delivery -> {
+              acknowledgeForcedFailure(job);
+              recordForcedFailure(t, error);
+            },
+            this::rejectTrackedFailure);
+      } else {
+        failed = forceFailure(safeError);
+      }
     } catch (Throwable lastResort) {
       saveDeferredExecutionFailure(t);
       outcome.deferFailure();
@@ -295,12 +322,13 @@ final class AttemptFailure {
             job.getId());
       }
     }
-    if (failed) {
-      // The forced write ended the job, so its execution ends FAILED with the body's error.
-      effects.saveDeferredHistory(t.getClass().getName(), safeError);
-      invokeOnFailureAfterLastResort(t);
-    }
+    if (failed) recordForcedFailure(t, safeError);
     leaveUnconfirmedCancelToWatchdog();
+  }
+
+  private void recordForcedFailure(Throwable failure, String error) {
+    effects.saveAcceptedHistory(failure.getClass().getName(), error, null);
+    invokeOnFailureAfterLastResort(failure);
   }
 
   private Runnable forcedFailureFinisher(String safeError, Throwable failure) {
@@ -309,7 +337,11 @@ final class AttemptFailure {
     copy.setOnFailurePayload(job.getOnFailurePayload());
     copy.setParams(job.getParams());
     copy.setCallerPrincipal(job.getCallerPrincipal());
-    return forcedFailureFinisher(copy, safeError, failure, null, null, null);
+    Runnable afterCommitted =
+        effects.hasTrackedHistory()
+            ? () -> effects.saveAcceptedHistory(failure.getClass().getName(), safeError, null)
+            : null;
+    return forcedFailureFinisher(copy, safeError, failure, null, null, afterCommitted);
   }
 
   private Runnable forcedFailureFinisher(
@@ -345,16 +377,36 @@ final class AttemptFailure {
     return () -> {
       if (state.finished) return;
       if (state.missed) {
-        finishMiss.run();
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit != null) finishMiss.run();
+        }
         return;
       }
       copy.setLastError(safeError);
-      boolean committed =
-          guardedWrite != null
-              ? guardedWrite.test(copy)
-              : services.lifecycle.completeFailure(copy, JobStatus.RUNNING, false, claimAttempts);
+      boolean committed;
+      if (state.proof != null) {
+        committed = state.proof.confirm();
+        state.proof = null;
+        if (!committed && attempt != null && attempt.isRevoked()) return;
+      } else {
+        committed = false;
+      }
+      if (!committed) {
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit == null) return;
+          committed =
+              guardedWrite != null
+                  ? guardedWrite.test(copy)
+                  : services.lifecycle.completeFailure(
+                      copy, JobStatus.RUNNING, false, claimAttempts);
+        } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
+          if (effects.hasTrackedHistory() && guardedWrite == null) state.proof = unknown;
+          throw unknown;
+        }
+      }
       if (committed) {
         state.finished = true;
+        acknowledgeForcedFailure(copy);
         if (afterCommitted != null) {
           try {
             afterCommitted.run();
@@ -390,13 +442,22 @@ final class AttemptFailure {
   private static final class ForcedFailureState {
     private boolean finished;
     private boolean missed;
+    private @Nullable AttemptOutcome.UnconfirmedCompletion proof;
+  }
+
+  private boolean writeForcedFailure(String safeError) {
+    job.setLastError(safeError);
+    return services.lifecycle.completeFailure(job, JobStatus.RUNNING, false, claimAttempts);
+  }
+
+  private void acknowledgeForcedFailure(JobEntity completed) {
+    outcome.recordWrite();
+    completed.setStatus(JobStatus.FAILED);
   }
 
   private boolean forceFailure(String safeError) {
-    job.setLastError(safeError);
-    if (services.lifecycle.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
-      outcome.recordWrite();
-      job.setStatus(JobStatus.FAILED);
+    if (writeForcedFailure(safeError)) {
+      acknowledgeForcedFailure(job);
       return true;
     } else {
       markAttemptSuperseded();
@@ -459,12 +520,7 @@ final class AttemptFailure {
       // The stored count is not incremented, but observers get the 1-based attempt that failed.
       int failedAttempt = job.getAttempts() + 1;
       logIfTimeout(job.getId(), ex);
-      handleNonRetryableFailure(ex, job.getAttempts(), sanitized);
-      // A cancel that won the failure write counts as a cancellation only.
-      if (!outcome.cancelHandled()) {
-        services.observer.recordJobFailure(job, ex, failedAttempt);
-        effects.spanFailure(ex.getClass().getName(), sanitized, failedAttempt);
-      }
+      handleNonRetryableFailure(ex, job.getAttempts(), sanitized, failedAttempt);
       return;
     }
 
@@ -473,8 +529,9 @@ final class AttemptFailure {
     job.setAttempts(failedAttempt);
     logIfTimeout(job.getId(), ex);
     if (!AttemptRetryRule.allows(services.policy, job.getMaxRetries(), failedAttempt, ex)) {
-      moveToDlq(ex, failedAttempt, sanitized);
-      if (!outcome.cancelHandled()) recordWorkerFailure(ex, failedAttempt, sanitized);
+      if (transitionToDlq(ex, failedAttempt, sanitized, failedAttempt, null)) {
+        log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), failedAttempt);
+      }
       return;
     }
 
@@ -613,8 +670,9 @@ final class AttemptFailure {
       ClaimRetryResult result = services.lifecycle.retryClaim(services.store, request);
       if (result.disposition() == RetryDisposition.SCHEDULED && atomicHistory != null) {
         effects.acknowledgeFailedHistory(atomicHistory);
-      } else if (result.disposition() == RetryDisposition.SUPERSEDED
-          || result.disposition() == RetryDisposition.SCHEDULED) {
+      } else if (result.disposition() == RetryDisposition.SCHEDULED) {
+        saveAcceptedHistory();
+      } else if (result.disposition() == RetryDisposition.SUPERSEDED) {
         saveFailedHistory();
       }
       return result;
@@ -626,6 +684,11 @@ final class AttemptFailure {
 
     private void saveFailedHistory() {
       effects.saveDeferredHistory(
+          failure.getClass().getName(), error, history == null ? null : history.endedAt());
+    }
+
+    private void saveAcceptedHistory() {
+      effects.saveAcceptedHistory(
           failure.getClass().getName(), error, history == null ? null : history.endedAt());
     }
 
@@ -819,6 +882,16 @@ final class AttemptFailure {
         log.infof("Job %s failure transition dropped after attempt revocation", snapshot.getId());
         return;
       }
+      if (guardedCommitConfirmed) {
+        finishOwnedRetry();
+      } else {
+        try (var permit = outcome.enterFreshFinalization()) {
+          if (permit != null) finishOwnedRetry();
+        }
+      }
+    }
+
+    private void finishOwnedRetry() {
       if (terminal != null) {
         runTerminal();
         return;
@@ -944,7 +1017,7 @@ final class AttemptFailure {
                 } else saveFailedHistory();
               },
               () -> {
-                saveFailedHistory();
+                saveAcceptedHistory();
                 recordDeferredFailure();
               });
     }
@@ -970,23 +1043,105 @@ final class AttemptFailure {
   }
 
   boolean handleNonRetryableFailure(Throwable ex, int attempt, String sanitized) {
+    return handleNonRetryableFailure(ex, attempt, sanitized, null);
+  }
+
+  boolean handleNonRetryableFailure(
+      Throwable ex, int attempt, String sanitized, @Nullable Integer observedAttempt) {
+    return handleNonRetryableFailure(ex, attempt, sanitized, observedAttempt, null);
+  }
+
+  void handleContinuationLimit(
+      Throwable failure, String sanitized, Consumer<TerminalDelivery> onAccepted) {
+    if (attempt != null && !attempt.holdTimeoutForWorker()) return;
+    handleNonRetryableFailure(
+        failure, job.getAttempts(), sanitized, job.getAttempts() + 1, onAccepted);
+    leaveUnconfirmedCancelToWatchdog();
+  }
+
+  private boolean handleNonRetryableFailure(
+      Throwable ex,
+      int attempt,
+      String sanitized,
+      @Nullable Integer observedAttempt,
+      @Nullable Consumer<TerminalDelivery> onAccepted) {
     log.warnf(
         "Job %s failed with non-retryable exception: %s - moving directly to DLQ",
         job.getId(), ex.getClass().getName());
-
-    return transitionToDlq(ex, attempt, sanitized);
+    return transitionToDlq(ex, attempt, sanitized, observedAttempt, onAccepted);
   }
 
-  private void moveToDlq(Throwable ex, int attempt, String sanitized) {
-    if (transitionToDlq(ex, attempt, sanitized)) {
-      log.errorf(ex, "Job %s moved to DLQ after %s attempts", job.getId(), attempt);
+  private boolean transitionToDlq(
+      Throwable ex,
+      int attempt,
+      String sanitized,
+      @Nullable Integer observedAttempt,
+      @Nullable Consumer<TerminalDelivery> onAccepted) {
+    if (!effects.hasTrackedHistory()) {
+      effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
+      boolean committed = completeWorkerFailure(ex, attempt, sanitized);
+      if (observedAttempt != null && !outcome.cancelHandled()) {
+        recordWorkerFailure(ex, observedAttempt, sanitized);
+      }
+      if (committed && onAccepted != null) onAccepted.accept(TerminalDelivery.INLINE);
+      return committed;
     }
+    job.setAttempts(attempt);
+    job.setLastError(sanitized);
+    JobEntity snapshot = PostExecutionHandler.completionSnapshot(job, JobStatus.RUNNING);
+    TerminalSettlement settlement =
+        outcome.settleTrackedTerminal(
+            "terminal failure for job " + job.getId(),
+            services.writes,
+            () ->
+                services.lifecycle.completeFailure(
+                    snapshot, JobStatus.RUNNING, false, claimAttempts),
+            delivery -> {
+              outcome.recordWrite();
+              job.setStatus(JobStatus.FAILED);
+              effects.saveAcceptedHistory(ex.getClass().getName(), sanitized, null);
+              invokeOnFailureAfterLastResort(ex);
+              if (observedAttempt != null) {
+                try {
+                  services.observer.recordJobFailure(job, ex, observedAttempt);
+                } catch (Throwable notificationFailure) {
+                  log.warnf(
+                      notificationFailure,
+                      "Job %s failed but its metric could not be recorded",
+                      job.getId());
+                }
+              }
+              if (onAccepted != null) onAccepted.accept(delivery);
+            },
+            this::rejectTrackedFailure);
+    // The worker's tracing scope can be closed before a deferred write settles.
+    if (settlement == TerminalSettlement.COMMITTED && observedAttempt != null) {
+      effects.spanFailure(ex.getClass().getName(), sanitized, observedAttempt);
+    }
+    return settlement == TerminalSettlement.COMMITTED;
   }
 
-  private boolean transitionToDlq(Throwable ex, int attempt, String sanitized) {
-    effects.saveTerminalHistory(ex.getClass().getName(), sanitized);
-
-    return completeWorkerFailure(ex, attempt, sanitized);
+  private void rejectTrackedFailure(TerminalDelivery delivery) {
+    markAttemptSuperseded();
+    if (delivery == TerminalDelivery.INLINE) {
+      if (jobWasCanceled()) canceled();
+      return;
+    }
+    boolean interrupted = Thread.interrupted();
+    try {
+      if (AttemptOutcome.classifyMiss(services.store, job.getId(), claimSeq) == Miss.CANCELED) {
+        if (delivery == TerminalDelivery.DEFERRED && attempt != null) {
+          attempt.finishCancelFoundByTimeout();
+        } else {
+          canceled();
+        }
+      }
+    } catch (RuntimeException failure) {
+      if (AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+      log.debugf(failure, "Could not read cancellation status for job %s", job.getId());
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
   }
 
   private boolean completeWorkerFailure(Throwable ex, int attempt, String sanitized) {
@@ -1004,7 +1159,7 @@ final class AttemptFailure {
     if (committed) {
       outcome.recordWrite();
       job.setStatus(JobStatus.FAILED);
-      if (retry != null) retry.saveFailedHistory();
+      if (retry != null) retry.saveAcceptedHistory();
       services.callbacks.invokeOnFailure(job, ex);
       return true;
     }

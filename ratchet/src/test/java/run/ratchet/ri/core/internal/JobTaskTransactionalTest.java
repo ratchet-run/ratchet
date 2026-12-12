@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
@@ -44,6 +46,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import jakarta.transaction.Transactional;
+import java.lang.reflect.Field;
 import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Duration;
@@ -81,8 +84,11 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.TransactionalJob;
 import run.ratchet.api.exception.CircuitBreakerOpenException;
+import run.ratchet.ri.core.JobStateManager;
+import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.TransactionalCompletion;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -100,6 +106,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
@@ -1096,6 +1103,143 @@ class JobTaskTransactionalTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void bodyWaitingToStartCannotRunBetweenShutdownResetAndCancellation(boolean transactional)
+      throws Exception {
+    if (!transactional) job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(job.getId()), eq(7L), eq("node"), eq(1), eq(NOW)))
+        .thenReturn(true);
+    var persistedStatus = new AtomicReference<>(JobStatus.RUNNING);
+    when(store.getJobStatus(job.getId())).thenAnswer(call -> persistedStatus.get());
+    var bodies = new AtomicInteger();
+
+    var executor = mock(DefaultJobExecutorService.class);
+    var state = mock(JobStateManager.class);
+    var drainBudget = Duration.ofMillis(1);
+    when(executor.awaitIdle(drainBudget)).thenReturn(false);
+    doAnswer(
+            call -> {
+              assertTrue(gate.close() > 0, "The worker already took its body permit");
+              return null;
+            })
+        .when(executor)
+        .closeFinalizationAdmission();
+    var resetApplied = new CountDownLatch(1);
+    var allowResetReturn = new CountDownLatch(1);
+    when(state.resetRunningJobsForNode())
+        .thenAnswer(
+            call -> {
+              persistedStatus.set(JobStatus.PENDING);
+              resetApplied.countDown();
+              assertTrue(allowResetReturn.await(5, TimeUnit.SECONDS));
+              return 1;
+            });
+    var coordinator =
+        new JobExecutionCoordinator(
+            mock(JobSubmissionService.class),
+            state,
+            mock(RetryBufferDrainer.class),
+            executor,
+            flusher);
+
+    Field bodyLock = Attempt.class.getDeclaredField("interruptLock");
+    bodyLock.setAccessible(true);
+    var jobRun =
+        new FutureTask<Void>(
+            () -> {
+              BODY.set(
+                  () -> {
+                    bodies.incrementAndGet();
+                    assertEquals(JobStatus.PENDING, persistedStatus.get());
+                    return 42;
+                  });
+              try {
+                return task.call();
+              } finally {
+                BODY.remove();
+              }
+            });
+    var shutdownRun =
+        new FutureTask<Void>(
+            () -> {
+              coordinator.shutdown(drainBudget);
+              return null;
+            });
+    var worker = new Thread(jobRun);
+    var shutdown = new Thread(shutdownRun);
+    try {
+      synchronized (bodyLock.get(attempt)) {
+        worker.start();
+        await()
+            .atMost(Duration.ofSeconds(5))
+            .until(
+                () ->
+                    worker.getState() == Thread.State.BLOCKED
+                        && Arrays.stream(worker.getStackTrace())
+                            .anyMatch(
+                                frame ->
+                                    frame.getClassName().equals(Attempt.class.getName())
+                                        && frame.getMethodName().equals("markBodyStarted")));
+        shutdown.start();
+        assertTrue(resetApplied.await(5, TimeUnit.SECONDS));
+        verify(executor, never()).shutdownActiveExecutions();
+      }
+      jobRun.get(5, TimeUnit.SECONDS);
+      verify(executor, never()).shutdownActiveExecutions();
+    } finally {
+      allowResetReturn.countDown();
+      worker.join(5_000);
+      shutdown.join(5_000);
+    }
+    shutdownRun.get(5, TimeUnit.SECONDS);
+
+    assertEquals(0, bodies.get());
+    assertEquals(JobStatus.PENDING, persistedStatus.get());
+    assertEquals(
+        CircuitBreakerExceptionFilter.Outcome.IGNORED,
+        callFilter.get().classify(supplierFailure.get()));
+    verify(carrier, times(transactional ? 1 : 0)).run(any());
+    verify(lifecycle, never())
+        .completeSuccessInCurrentTransaction(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+    verify(lifecycle, never()).runFollowups(any());
+    verify(observer, never()).saveExecution(any());
+    assertEquals(0, gate.close());
+  }
+
+  @Test
+  void trackedTransactionalBodyReturningAfterClosureRollsBackInsideItsCarrier() throws Exception {
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(job.getId()), eq(7L), eq("node"), eq(1), eq(NOW)))
+        .thenReturn(true);
+    BODY.set(
+        () -> {
+          assertTrue(JobTransaction.active());
+          assertTrue(gate.close() > 0);
+          return 42;
+        });
+
+    task.call();
+
+    assertFalse(JobTransaction.active());
+    assertNull(JobContext.currentOrNull());
+    verify(carrier).run(any());
+    verify(lifecycle, never())
+        .completeSuccessInCurrentTransaction(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+    verify(store, never()).wasCanceledUnderClaim(job.getId(), 7L);
+    verify(observer, never()).saveExecution(any());
+    assertEquals(0, gate.close());
+  }
+
+  @ParameterizedTest
   @EnumSource(
       value = JobStatus.class,
       names = {"CANCELED", "RUNNING"})
@@ -1173,6 +1317,33 @@ class JobTaskTransactionalTest {
       case SUPERSEDED -> assertTrue(attempt.isSuperseded());
     }
     verifyNoInteractions(finalizer);
+  }
+
+  @Test
+  void trackedCommitAlreadyInFlightKeepsItsOriginalProofAfterClosure() throws Exception {
+    var gate = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(gate);
+    var audit = mock(ClaimExecutionAuditStore.class);
+    when(store.capability(ClaimExecutionAuditStore.class)).thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(job.getId()), eq(7L), eq("node"), eq(1), eq(NOW)))
+        .thenReturn(true);
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              assertTrue(gate.close() > 0);
+              throw new IllegalStateException("commit reply unavailable");
+            })
+        .when(carrier)
+        .run(any());
+    when(transactions.terminalOutcome(job.getId(), 7L)).thenReturn(TerminalOutcome.COMMITTED);
+
+    task.call();
+
+    verify(transactions).terminalOutcome(job.getId(), 7L);
+    verify(lifecycle).runFollowups(completion);
+    verify(observer).saveExecution(argThat(row -> row.getStatus() == ExecutionStatus.SUCCEEDED));
+    assertFalse(JobTransaction.active());
+    assertEquals(0, gate.close());
   }
 
   @Test

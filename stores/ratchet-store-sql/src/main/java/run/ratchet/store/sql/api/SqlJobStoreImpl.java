@@ -65,6 +65,7 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -509,10 +510,48 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public boolean releaseClaimWithFailedExecution(
+      FailedExecution execution,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq) {
+    if (!releaseClaim(execution.jobId(), reason, scheduledTime, expectedAttempts, claimSeq)) {
+      return false;
+    }
+    finishFailedExecution(execution, claimSeq);
+    return true;
+  }
+
+  @Override
+  public Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.of(
+        operations
+            .lifecycle()
+            .releaseClaimAfter(
+                execution.jobId(),
+                scheduledTime,
+                expectedAttempts,
+                claimSeq,
+                () ->
+                    operations
+                        .auxiliary()
+                        .executionHistory()
+                        .finishSucceededExecution(execution, claimSeq)));
+  }
+
+  @Override
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
     ClaimRetryResult result = operations.lifecycle().retryClaim(retry);
-    if (result.disposition() == RetryDisposition.SCHEDULED && retry.failedExecution() != null)
-      operations.auxiliary().saveExecution(retry.failedExecution().toEntity());
+    var failedExecution = retry.failedExecution();
+    if (result.disposition() == RetryDisposition.SCHEDULED && failedExecution != null) {
+      if (failedExecution.existingClaimOnly()) {
+        finishFailedExecution(failedExecution, retry.claimSeq());
+      } else {
+        operations.auxiliary().saveExecution(failedExecution.toEntity());
+      }
+    }
     return result;
   }
 
@@ -835,6 +874,49 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public int purgeArchivedJobs(Instant olderThan) {
     return operations.archives().purgeArchivedJobs(olderThan);
+  }
+
+  @Override
+  public boolean beginClaimExecution(
+      UUID executionId,
+      UUID jobId,
+      long claimSeq,
+      String nodeId,
+      int attemptNumber,
+      Instant startedAt) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .beginClaimExecution(executionId, jobId, claimSeq, nodeId, attemptNumber, startedAt);
+  }
+
+  @Override
+  public boolean finishCanceledExecution(
+      UUID executionId, UUID jobId, long claimSeq, Instant endedAt) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .finishCanceledExecution(executionId, jobId, claimSeq, endedAt);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public boolean hasClaimAfter(UUID jobId, long claimSeq) {
+    return operations.auxiliary().executionHistory().hasClaimAfter(jobId, claimSeq);
+  }
+
+  @Override
+  public boolean finishFailedExecution(FailedExecution execution, long claimSeq) {
+    return operations.auxiliary().executionHistory().finishFailedExecution(execution, claimSeq);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public int closeCanceledExecutionsForNode(String nodeId, Instant endedAt, int limit) {
+    return operations
+        .auxiliary()
+        .executionHistory()
+        .closeCanceledExecutionsForNode(nodeId, endedAt, limit);
   }
 
   @Override
