@@ -106,7 +106,38 @@ public class MysqlSchemaMigrationDialect implements SchemaMigrationDialect {
           throw new SchemaMigrationException("MySQL job tag guard buckets are missing or invalid");
         }
       }
+      try (ResultSet claimIndex =
+          statement.executeQuery(
+              "SHOW INDEX FROM scheduler_job_execution WHERE Key_name = 'uq_execution_job_claim'")) {
+        if (!isClaimIndexColumn(claimIndex, 1, "job_id")
+            || !isClaimIndexColumn(claimIndex, 2, "claim_seq")
+            || claimIndex.next()) {
+          throw new SchemaMigrationException(
+              "MySQL execution history requires a visible unique index on (job_id, claim_seq)");
+        }
+      }
     }
+  }
+
+  private static boolean isClaimIndexColumn(ResultSet index, int position, String column)
+      throws SQLException {
+    return index.next()
+        && index.getInt("Seq_in_index") == position
+        && column.equalsIgnoreCase(index.getString("Column_name"))
+        && index.getInt("Non_unique") == 0
+        && index.getObject("Sub_part") == null
+        && isVisibleIndex(index);
+  }
+
+  private static boolean isVisibleIndex(ResultSet index) throws SQLException {
+    var metadata = index.getMetaData();
+    for (int i = 1; i <= metadata.getColumnCount(); i++) {
+      String label = metadata.getColumnLabel(i);
+      if ("Visible".equalsIgnoreCase(label)) return "YES".equalsIgnoreCase(index.getString(i));
+      if ("Ignored".equalsIgnoreCase(label)) return "NO".equalsIgnoreCase(index.getString(i));
+    }
+    // Older MariaDB releases have no index visibility setting.
+    return true;
   }
 
   @Override

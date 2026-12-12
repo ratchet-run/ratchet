@@ -65,6 +65,12 @@ public enum SqlDialectCodec {
   }
 
   String lockClaimExecutionSql() {
+    if (this == MYSQL) {
+      return """
+          SELECT id, node_id FROM scheduler_job_execution FORCE INDEX (uq_execution_job_claim)
+          WHERE job_id = ? AND claim_seq = ? FOR UPDATE
+          """;
+    }
     if (this == SQLSERVER) {
       // A clustered scan can take update locks on execution rows belonging to other jobs.
       return """

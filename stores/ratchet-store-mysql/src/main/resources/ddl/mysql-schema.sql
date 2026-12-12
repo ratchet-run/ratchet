@@ -414,6 +414,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_execution
     duration_ms   BIGINT                                           NULL,
     PRIMARY KEY (id),
     INDEX idx_job_execution_job (job_id),
+    UNIQUE INDEX uq_execution_job_claim (job_id, claim_seq),
     INDEX idx_job_execution_node (node_id, started_at),
     INDEX idx_job_execution_status (status, started_at),
     CONSTRAINT fk_execution_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
