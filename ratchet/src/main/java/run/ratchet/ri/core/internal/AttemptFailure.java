@@ -300,9 +300,12 @@ final class AttemptFailure {
         outcome.settleTrackedTerminal(
             "forced FAILED write for job " + job.getId(),
             services.writes,
-            () -> forceFailure(error),
-            () -> recordForcedFailure(t, error),
-            () -> {});
+            () -> writeForcedFailure(error),
+            delivery -> {
+              acknowledgeForcedFailure(job);
+              recordForcedFailure(t, error);
+            },
+            this::rejectTrackedFailure);
       } else {
         failed = forceFailure(safeError);
       }
@@ -403,6 +406,7 @@ final class AttemptFailure {
       }
       if (committed) {
         state.finished = true;
+        acknowledgeForcedFailure(copy);
         if (afterCommitted != null) {
           try {
             afterCommitted.run();
@@ -441,11 +445,19 @@ final class AttemptFailure {
     private @Nullable AttemptOutcome.UnconfirmedCompletion proof;
   }
 
-  private boolean forceFailure(String safeError) {
+  private boolean writeForcedFailure(String safeError) {
     job.setLastError(safeError);
-    if (services.lifecycle.completeFailure(job, JobStatus.RUNNING, false, claimAttempts)) {
-      outcome.recordWrite();
-      job.setStatus(JobStatus.FAILED);
+    return services.lifecycle.completeFailure(job, JobStatus.RUNNING, false, claimAttempts);
+  }
+
+  private void acknowledgeForcedFailure(JobEntity completed) {
+    outcome.recordWrite();
+    completed.setStatus(JobStatus.FAILED);
+  }
+
+  private boolean forceFailure(String safeError) {
+    if (writeForcedFailure(safeError)) {
+      acknowledgeForcedFailure(job);
       return true;
     } else {
       markAttemptSuperseded();
@@ -1101,7 +1113,7 @@ final class AttemptFailure {
               }
               if (onAccepted != null) onAccepted.accept(delivery);
             },
-            this::rejectTrackedDlq);
+            this::rejectTrackedFailure);
     // The worker's tracing scope can be closed before a deferred write settles.
     if (settlement == TerminalSettlement.COMMITTED && observedAttempt != null) {
       effects.spanFailure(ex.getClass().getName(), sanitized, observedAttempt);
@@ -1109,7 +1121,7 @@ final class AttemptFailure {
     return settlement == TerminalSettlement.COMMITTED;
   }
 
-  private void rejectTrackedDlq(TerminalDelivery delivery) {
+  private void rejectTrackedFailure(TerminalDelivery delivery) {
     markAttemptSuperseded();
     if (delivery == TerminalDelivery.INLINE) {
       if (jobWasCanceled()) canceled();

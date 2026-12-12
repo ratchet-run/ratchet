@@ -1184,7 +1184,9 @@ class JobTaskTest {
     }
     if (ownCommit) {
       Assertions.assertSame(RETRY_BODY_FAILURE, CallbackRecorder.failure);
-      verify(observabilityFacade).recordJobFailure(any(), eq(RETRY_BODY_FAILURE), eq(3));
+      verify(observabilityFacade)
+          .recordJobFailure(
+              argThat(job -> job.getStatus() == JobStatus.FAILED), eq(RETRY_BODY_FAILURE), eq(3));
       verify(deadLetters).recordPreparedDlqTransitionAfterCommit(any(), any());
     } else {
       Assertions.assertNull(CallbackRecorder.failure);
@@ -2154,6 +2156,116 @@ class JobTaskTest {
     assertNoForcedFailure();
   }
 
+  private ContinuationScenario trackedForcedFailureScenario(RuntimeException failure)
+      throws Exception {
+    var scenario =
+        continuationScenario(
+            () -> {
+              throw failure;
+            },
+            2);
+    scenario.job().setBusinessKey("held");
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(validationFacade.shouldNotRetry(failure)).thenThrow(new IllegalStateException("policy"));
+    return scenario;
+  }
+
+  private record ForcedCallbackObservation(JobStatus status, boolean acknowledged) {}
+
+  private AtomicReference<ForcedCallbackObservation> observeForcedFailureCallback(
+      ContinuationScenario scenario, Supplier<JobEntity> callbackJob) {
+    var observed = new AtomicReference<ForcedCallbackObservation>();
+    lenient()
+        .doAnswer(
+            invocation -> {
+              observed.set(
+                  new ForcedCallbackObservation(
+                      callbackJob.get().getStatus(),
+                      scenario.attempt().outcome().outcomeWritten()));
+              return null;
+            })
+        .when(validationFacade)
+        .validateSecurity(
+            argThat(
+                payload ->
+                    payload != null && payload.target().equals(CallbackRecorder.class.getName())));
+    return observed;
+  }
+
+  @Test
+  void deferredTrackedForcedFailureReleasesAConfirmedCancelHold() throws Exception {
+    var failure = new IllegalArgumentException("body");
+    var scenario = trackedForcedFailureScenario(failure);
+    var race = cancelRace();
+    var audit = jobStore.capability(ClaimExecutionAuditStore.class).orElseThrow();
+    when(audit.finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any())).thenReturn(true);
+    var unavailable = new RatchetTransientStoreException("forced write unavailable");
+    when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
+        .thenThrow(new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> false))
+        .thenReturn(false);
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    verify(jobStore, never()).releaseBusinessKeyHold(JOB_UUID, 7L);
+    Assertions.assertEquals(1, outcomePending.size());
+    race.cancel();
+    Assertions.assertTrue(race.held().get());
+    runOutcomeRetryOffWorker();
+
+    verify(lifecycleFacade, times(2)).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+    verify(audit).finishCanceledExecution(any(), eq(JOB_UUID), eq(7L), any());
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    Assertions.assertFalse(race.held().get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void trackedForcedFailureProofAppliesTheOutcomeBeforeTheCallback(boolean useFinisher)
+      throws Exception {
+    var failure = new IllegalArgumentException("body");
+    var scenario = trackedForcedFailureScenario(failure);
+    CallbackRecorder.reset();
+    SerializableBiConsumer<JobContext, Throwable> callback = CallbackRecorder::failure;
+    scenario.job().setOnFailurePayload(JobPayloadFactory.fromLambda(callback));
+    var acceptedJob = new AtomicReference<JobEntity>();
+    var callbackOutcome = observeForcedFailureCallback(scenario, acceptedJob::get);
+    var unavailable = new RatchetTransientStoreException("forced write unavailable");
+    var writesAttempted = new AtomicInteger();
+    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(0)))
+        .thenAnswer(
+            call -> {
+              if (writesAttempted.incrementAndGet() == 1 && useFinisher)
+                throw new IllegalStateException("initial forced write failed");
+              acceptedJob.set(call.getArgument(0));
+              throw new AttemptOutcome.UnconfirmedCompletion("unknown", unavailable, () -> true);
+            });
+    recordOutcomeRetries();
+
+    jobTask.call();
+
+    Assertions.assertEquals(JobStatus.RUNNING, scenario.job().getStatus());
+    Assertions.assertFalse(scenario.attempt().outcome().outcomeWritten());
+    Assertions.assertNull(callbackOutcome.get());
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertEquals(useFinisher ? 2 : 1, writesAttempted.get());
+    Assertions.assertEquals(
+        new ForcedCallbackObservation(JobStatus.FAILED, true), callbackOutcome.get());
+    Assertions.assertEquals(
+        useFinisher ? JobStatus.RUNNING : JobStatus.FAILED, scenario.job().getStatus());
+    Assertions.assertSame(failure, CallbackRecorder.failure);
+    verify(observabilityFacade)
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+  }
+
   @Test
   void forcedFailureRetriesUntilItLandsWithoutTouchingWorkerState() throws Exception {
     RuntimeException failure = new IllegalStateException("body");
@@ -2168,12 +2280,15 @@ class JobTaskTest {
     scenario.job().setOnFailurePayload(JobPayloadFactory.fromLambda(callback));
     when(validationFacade.shouldNotRetry(failure)).thenThrow(new IllegalStateException("policy"));
     AtomicInteger writes = new AtomicInteger();
+    var acceptedJob = new AtomicReference<JobEntity>();
+    var callbackOutcome = observeForcedFailureCallback(scenario, acceptedJob::get);
     AtomicReference<Boolean> watchdogClaimed = new AtomicReference<>();
     when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
         .thenAnswer(
             invocation -> {
               watchdogClaimed.set(scenario.attempt().claimTimeoutForWatchdog());
               if (writes.incrementAndGet() <= 3) throw new IllegalStateException("write failed");
+              acceptedJob.set(invocation.getArgument(0));
               return true;
             });
 
@@ -2194,6 +2309,8 @@ class JobTaskTest {
     Assertions.assertEquals(status, scenario.job().getStatus());
     Assertions.assertEquals(error, scenario.job().getLastError());
     Assertions.assertSame(failure, CallbackRecorder.failure);
+    Assertions.assertEquals(
+        new ForcedCallbackObservation(JobStatus.FAILED, true), callbackOutcome.get());
     verify(validationFacade, times(1))
         .validateSecurity(
             argThat(
