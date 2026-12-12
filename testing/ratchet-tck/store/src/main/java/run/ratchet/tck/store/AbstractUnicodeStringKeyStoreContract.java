@@ -67,6 +67,12 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertTrue(leases.tryLock("guarded", ttl, "owner"));
     assertTrue(leases.tryLock("missing", ttl, "unregistered"));
 
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> leases.releaseLeaseFromInactiveNode("guarded", "\u3000", cutoff));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> leases.releaseLeaseFromInactiveNode("guarded", null, cutoff));
     assertEquals(
         Optional.of(false), leases.releaseLeaseFromInactiveNode("guarded ", "owner", cutoff));
     assertEquals(
