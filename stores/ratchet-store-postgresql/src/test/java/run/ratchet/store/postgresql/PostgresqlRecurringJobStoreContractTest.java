@@ -15,7 +15,18 @@
  */
 package run.ratchet.store.postgresql;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.ExecutorTargets;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -50,6 +61,60 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
   @Override
   protected void cleanupRecurringStore() {
     fixture.cleanupStore();
+  }
+
+  @Test
+  void recurringPreservationKeepsLiteralTargetAndTheLatestExplicitReplacement()
+      throws SQLException {
+    UUID id = UUID.randomUUID();
+    Instant nextFire = Instant.now().plusSeconds(60);
+    String originalCron = "0 * * * * ?";
+    String replacementCron = "0 15 * * * ?";
+    String literalTarget = "\u2003virtual  ";
+    recurringStore().createRecurring(definition(id, originalCron, nextFire));
+    try (var connection = connection();
+        var seedTarget =
+            connection.prepareStatement(
+                "UPDATE scheduler_recurring_job SET execution_target = ? WHERE id = ?");
+        var changeCron =
+            connection.prepareStatement(
+                "UPDATE scheduler_recurring_job SET cron_expr = ? WHERE id = ?")) {
+      seedTarget.setString(1, literalTarget);
+      seedTarget.setObject(2, id);
+      assertEquals(1, seedTarget.executeUpdate());
+      var desired = recurringStore().getRecurring(id).orElseThrow();
+      assertEquals(ExecutorTargets.VIRTUAL, desired.executionTarget());
+      changeCron.setString(1, replacementCron);
+      changeCron.setObject(2, id);
+      assertEquals(1, changeCron.executeUpdate());
+
+      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+      assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
+      assertEquals(literalTarget, rawExecutionTarget(connection, id));
+
+      assertTrue(recurringStore().updateRecurring(id, definition(id, replacementCron, nextFire)));
+      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+      assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
+      assertNull(rawExecutionTarget(connection, id));
+    }
+  }
+
+  private Connection connection() throws SQLException {
+    var container = fixture.container();
+    return DriverManager.getConnection(
+        container.getJdbcUrl(), container.getUsername(), container.getPassword());
+  }
+
+  private static String rawExecutionTarget(Connection connection, UUID id) throws SQLException {
+    try (var query =
+        connection.prepareStatement(
+            "SELECT execution_target FROM scheduler_recurring_job WHERE id = ?")) {
+      query.setObject(1, id);
+      try (var result = query.executeQuery()) {
+        assertTrue(result.next());
+        return result.getString(1);
+      }
+    }
   }
 
   @Override
