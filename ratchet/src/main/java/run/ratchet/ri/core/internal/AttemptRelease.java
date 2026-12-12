@@ -18,10 +18,10 @@ package run.ratchet.ri.core.internal;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.spi.JobRetryStore;
-import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /** Releases the original worker claim at its scheduled time, including after a delayed handoff. */
 final class AttemptRelease {
@@ -34,7 +34,7 @@ final class AttemptRelease {
       Instant scheduledTime,
       int attempts,
       long claimSeq,
-      @Nullable FailedExecution failedExecution) {
+      @Nullable BooleanSupplier writeOverride) {
     Request(
         UUID jobId, @Nullable String reason, Instant scheduledTime, int attempts, long claimSeq) {
       this(jobId, reason, scheduledTime, attempts, claimSeq, null);
@@ -178,7 +178,7 @@ final class AttemptRelease {
   }
 
   private boolean write() {
-    if (request.failedExecution() != null) return worker.releaseTrackedClaim(request);
+    if (request.writeOverride() != null) return request.writeOverride().getAsBoolean();
     return store.releaseClaim(
         request.jobId(),
         request.reason(),
@@ -189,7 +189,7 @@ final class AttemptRelease {
 
   private boolean handOff(Runnable accepted, Runnable rejected, Runnable dropped) {
     if (writes == null) return false;
-    if (request.failedExecution() != null) {
+    if (request.writeOverride() != null) {
       return writes.handOffClaim(
           request.jobId(),
           request.claimSeq(),

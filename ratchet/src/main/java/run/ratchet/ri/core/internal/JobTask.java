@@ -85,6 +85,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStore;
@@ -1058,15 +1059,6 @@ public class JobTask implements Callable<Void> {
     return workerOutcome().release(this, attempt, jobStore, writes, request);
   }
 
-  boolean releaseTrackedClaim(AttemptRelease.Request request) {
-    return claimAuditStore.releaseClaimWithFailedExecution(
-        Objects.requireNonNull(request.failedExecution()),
-        request.reason(),
-        request.scheduledTime(),
-        request.attempts(),
-        request.claimSeq());
-  }
-
   private ReleaseOutcome rescheduleWithoutChargingAttempt(
       UUID jobId,
       String reason,
@@ -1228,14 +1220,21 @@ public class JobTask implements Callable<Void> {
     }
 
     FailedExecution execution = trackedFailure;
+    String reason = "Circuit breaker OPEN for service: " + serviceName;
+    int attempts = claimAttempts;
+    long claimSeq = expectedClaimSeq();
     claimRelease(
             new AttemptRelease.Request(
                 jobEntity.getId(),
-                "Circuit breaker OPEN for service: " + serviceName,
+                reason,
                 newScheduledTime,
-                claimAttempts,
-                expectedClaimSeq(),
-                execution))
+                attempts,
+                claimSeq,
+                execution == null
+                    ? null
+                    : () ->
+                        claimAuditStore.releaseClaimWithFailedExecution(
+                            execution, reason, newScheduledTime, attempts, claimSeq)))
         .forOpenCircuit(execution == null ? null : () -> acknowledgeFailedExecution(execution));
   }
 
@@ -1630,15 +1629,45 @@ public class JobTask implements Callable<Void> {
 
   ReleaseOutcome releaseContinuation(
       Instant scheduled, Runnable rejected, Runnable accepted, Runnable dropped) {
-    return rescheduleWithoutChargingAttempt(
-        job.getId(),
-        null,
-        scheduled,
-        claimAttempts,
-        expectedClaimSeq(),
-        rejected,
-        accepted,
-        dropped);
+    long claimSeq = expectedClaimSeq();
+    BooleanSupplier write = continuationReleaseWrite(scheduled, claimSeq);
+    if (write == null) {
+      return rescheduleWithoutChargingAttempt(
+          job.getId(), null, scheduled, claimAttempts, claimSeq, rejected, accepted, dropped);
+    }
+    var request =
+        new AttemptRelease.Request(job.getId(), null, scheduled, claimAttempts, claimSeq, write);
+    return claimRelease(request).apply(rejected, accepted, dropped);
+  }
+
+  private @Nullable BooleanSupplier continuationReleaseWrite(Instant scheduled, long claimSeq) {
+    JobExecutionEntity execution = currentExecution;
+    var audit = claimAuditStore;
+    if (audit == null || execution == null) return null;
+    Instant endedAt = effective().instant();
+    var history =
+        new SucceededExecution(
+            execution.getId(),
+            execution.getJobId(),
+            endedAt,
+            Math.max(0, endedAt.toEpochMilli() - execution.getStartedAt().toEpochMilli()));
+    int attempts = claimAttempts;
+    return () -> {
+      var released =
+          audit.releaseClaimWithSucceededExecution(history, scheduled, attempts, claimSeq);
+      if (released.isEmpty()) {
+        return jobStore.releaseClaim(history.jobId(), null, scheduled, attempts, claimSeq);
+      }
+      if (released.get()) {
+        executionFinishLock.lock();
+        try {
+          if (execution.getStatus() == ExecutionStatus.RUNNING) execution.markSucceeded(endedAt);
+        } finally {
+          executionFinishLock.unlock();
+        }
+      }
+      return released.get();
+    };
   }
 
   void waitForCounterRetry() throws InterruptedException {
@@ -1688,7 +1717,7 @@ public class JobTask implements Callable<Void> {
     job.setLastError(null);
     executionFinishLock.lock();
     try {
-      if (currentExecution != null) {
+      if (currentExecution != null && currentExecution.getStatus() != ExecutionStatus.SUCCEEDED) {
         currentExecution.markSucceeded();
         observabilityFacade.saveExecution(currentExecution);
       }

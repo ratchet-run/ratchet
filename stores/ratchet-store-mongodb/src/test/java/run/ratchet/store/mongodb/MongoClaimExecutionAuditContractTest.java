@@ -63,6 +63,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -327,6 +328,46 @@ class MongoClaimExecutionAuditContractTest {
     assertEquals("FAILED", document(id).getString(STATUS));
     assertEquals("RUNNING", document(nextId).getString(STATUS));
     assertEquals(2, audit.countExecutionAttempts(job.getId()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void continuationReleasePreservesSuccessfulAuditOnReplay(boolean cancelPending) {
+    var job = running(OWNER);
+    var time = startTime();
+    var id = begin(job, time);
+    var releaseAt = time.plusSeconds(2);
+    var success = new SucceededExecution(id, job.getId(), releaseAt, 2_000L);
+
+    assertEquals(
+        Boolean.TRUE,
+        claims
+            .releaseClaimWithSucceededExecution(
+                success, releaseAt, job.getAttempts(), job.getClaimSeq())
+            .orElseThrow());
+    assertEquals(JobStatus.PENDING, store.getJobStatus(job.getId()));
+    assertEquals("SUCCEEDED", document(id).getString(STATUS));
+    UUID nextId = null;
+    if (cancelPending) {
+      assertTrue(store.cancelJob(job.getId()));
+      assertFalse(store.wasCanceledUnderClaim(job.getId(), job.getClaimSeq()));
+    } else {
+      assertTrue(store.tryPickUpJob(job.getId(), OTHER));
+      var nextClaim = store.findById(job.getId()).orElseThrow();
+      nextId = begin(nextClaim, time.plusSeconds(3));
+    }
+
+    assertEquals(
+        Boolean.FALSE,
+        claims
+            .releaseClaimWithSucceededExecution(
+                success, releaseAt, job.getAttempts(), job.getClaimSeq())
+            .orElseThrow());
+    assertEquals(
+        cancelPending ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(job.getId()));
+    assertEquals("SUCCEEDED", document(id).getString(STATUS));
+    if (nextId != null) assertEquals("RUNNING", document(nextId).getString(STATUS));
+    assertEquals(cancelPending ? 1 : 2, audit.countExecutionAttempts(job.getId()));
   }
 
   @ParameterizedTest

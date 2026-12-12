@@ -536,24 +536,14 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq,
-      @Nullable FailedExecution execution) {
+      @Nullable Consumer<ClientSession> afterRelease) {
     Bson filter =
         and(
             eq(ID, id),
             eq(STATUS, "RUNNING"),
             eq(ATTEMPTS, expectedAttempts),
             eq(CLAIM_SEQ, claimSeq));
-    return reschedule(
-        "release_claim",
-        filter,
-        reason,
-        scheduledTime,
-        null,
-        session -> {
-          if (execution != null) {
-            MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
-          }
-        });
+    return reschedule("release_claim", filter, reason, scheduledTime, null, afterRelease);
   }
 
   private boolean reschedule(

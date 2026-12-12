@@ -900,7 +900,26 @@ class MongoJobStoreImpl implements MongoJobStore {
       int expectedAttempts,
       long claimSeq) {
     return lifecycle.releaseClaim(
-        execution.jobId(), reason, scheduledTime, expectedAttempts, claimSeq, execution);
+        execution.jobId(),
+        reason,
+        scheduledTime,
+        expectedAttempts,
+        claimSeq,
+        session -> MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq));
+  }
+
+  @Override
+  public Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.of(
+        lifecycle.releaseClaim(
+            execution.jobId(),
+            null,
+            scheduledTime,
+            expectedAttempts,
+            claimSeq,
+            session ->
+                MongoExecutionAuditOperations.finishSucceeded(ctx, session, execution, claimSeq)));
   }
 
   @Override

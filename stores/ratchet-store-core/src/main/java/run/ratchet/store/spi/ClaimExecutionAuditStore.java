@@ -16,6 +16,7 @@
 package run.ratchet.store.spi;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.Nullable;
@@ -114,6 +115,24 @@ public interface ClaimExecutionAuditStore {
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq);
+
+  /** Successful execution data retained across a continuation release retry. */
+  record SucceededExecution(UUID id, UUID jobId, Instant endedAt, long durationMs) {}
+
+  /**
+   * Releases the exact claim for a continuation without charging an attempt, and closes its
+   * existing RUNNING audit as SUCCEEDED in the same transaction. Only the matching execution of the
+   * released claim can change. Do not insert a row or overwrite a terminal or accepted-cancel
+   * execution. A missed release writes no audit history.
+   *
+   * <p>An empty result means this store does not support atomic continuation history and did not
+   * modify the claim. Otherwise the result is whether the fenced release won. Transaction
+   * attribute: {@code REQUIRED}.
+   */
+  default Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    return Optional.empty();
+  }
 
   /**
    * Closes a page of accepted canceled executions owned by a previous runtime using this node ID.

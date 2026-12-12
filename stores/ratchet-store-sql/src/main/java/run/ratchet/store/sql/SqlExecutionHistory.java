@@ -28,6 +28,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.internal.JpaQueryFactories;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.util.RowValues;
 
@@ -190,6 +191,34 @@ public final class SqlExecutionHistory {
       return updated == 1;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("finish failed execution", e);
+    }
+  }
+
+  public boolean finishSucceededExecution(SucceededExecution execution, long claimSeq) {
+    if (claimSeq <= 0) return false;
+    try {
+      int updated =
+          NativeQueries.create(
+                  ctx.em(),
+                  """
+                  UPDATE scheduler_job_execution
+                  SET status = 'SUCCEEDED', ended_at = ?, duration_ms = ?
+                  WHERE id = ? AND job_id = ? AND claim_seq = ?
+                      AND status = 'RUNNING' AND cancel_accepted_at IS NULL
+                  """)
+              .setFlushMode(FlushModeType.COMMIT)
+              .setParameter(1, Timestamp.from(execution.endedAt()))
+              .setParameter(2, execution.durationMs())
+              .setParameter(3, codec.uuid(execution.id()))
+              .setParameter(4, codec.uuid(execution.jobId()))
+              .setParameter(5, claimSeq)
+              .executeUpdate();
+      if (updated != 0) {
+        ctx.em().detach(ctx.em().getReference(JobExecutionEntity.class, execution.id()));
+      }
+      return updated == 1;
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("finish succeeded execution", e);
     }
   }
 

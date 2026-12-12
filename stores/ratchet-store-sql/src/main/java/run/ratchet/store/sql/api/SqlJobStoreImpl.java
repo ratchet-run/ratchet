@@ -522,6 +522,16 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public Optional<Boolean> releaseClaimWithSucceededExecution(
+      SucceededExecution execution, Instant scheduledTime, int expectedAttempts, long claimSeq) {
+    if (!releaseClaim(execution.jobId(), null, scheduledTime, expectedAttempts, claimSeq)) {
+      return Optional.of(false);
+    }
+    operations.auxiliary().executionHistory().finishSucceededExecution(execution, claimSeq);
+    return Optional.of(true);
+  }
+
+  @Override
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
     ClaimRetryResult result = operations.lifecycle().retryClaim(retry);
     var failedExecution = retry.failedExecution();

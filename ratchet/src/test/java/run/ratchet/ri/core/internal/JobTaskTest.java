@@ -169,6 +169,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
@@ -9416,6 +9417,99 @@ class JobTaskTest {
       Assertions.assertEquals(FIXED_NOW, failure.endedAt());
     }
     verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(audit, never()).finishFailedExecution(any(), anyLong());
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+  }
+
+  private enum ContinuationReleaseReply {
+    ACCEPTED,
+    UNSUPPORTED,
+    LOST_INLINE,
+    LOST_DEFERRED
+  }
+
+  @ParameterizedTest
+  @EnumSource(ContinuationReleaseReply.class)
+  void trackedContinuationPersistsSuccessBeforeALaterCancellation(ContinuationReleaseReply reply)
+      throws Exception {
+    var scenario = preparedContinuation();
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    var status = new AtomicReference<>(JobStatus.RUNNING);
+    var durableHistory = new AtomicReference<>(ExecutionStatus.RUNNING);
+    var calls = new AtomicInteger();
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(call -> status.get());
+    int lostReplies =
+        reply == ContinuationReleaseReply.LOST_DEFERRED
+            ? JobTask.TRANSIENT_STORE_TRIES
+            : reply == ContinuationReleaseReply.LOST_INLINE ? 1 : 0;
+    if (reply == ContinuationReleaseReply.LOST_DEFERRED) recordOutcomeRetries();
+    lenient()
+        .when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L))
+        .thenAnswer(
+            call -> {
+              if (calls.incrementAndGet() == 1) status.set(JobStatus.PENDING);
+              if (calls.get() <= lostReplies) {
+                throw new RatchetTransientStoreException("lost continuation release reply");
+              }
+              if (lostReplies == 0) return true;
+              status.set(JobStatus.CANCELED);
+              return false;
+            });
+    lenient()
+        .when(audit.releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L)))
+        .thenAnswer(
+            call -> {
+              if (reply == ContinuationReleaseReply.UNSUPPORTED) return Optional.empty();
+              if (calls.incrementAndGet() == 1) {
+                status.set(JobStatus.PENDING);
+                durableHistory.set(ExecutionStatus.SUCCEEDED);
+              }
+              if (calls.get() <= lostReplies) {
+                throw new RatchetTransientStoreException("lost continuation release reply");
+              }
+              if (lostReplies == 0) return Optional.of(true);
+              // This cancel acts on the already released PENDING row, so the old claim
+              // has no accepted cancellation marker and no newer claim.
+              status.set(JobStatus.CANCELED);
+              return Optional.of(false);
+            });
+
+    jobTask.call();
+
+    if (reply == ContinuationReleaseReply.LOST_DEFERRED) {
+      Assertions.assertEquals(1, outcomePending.size());
+      runOutcomeRetryOffWorker();
+      Assertions.assertTrue(outcomePending.isEmpty());
+    }
+    Assertions.assertEquals(
+        lostReplies == 0 ? JobStatus.PENDING : JobStatus.CANCELED, status.get());
+    if (reply != ContinuationReleaseReply.UNSUPPORTED) {
+      Assertions.assertEquals(ExecutionStatus.SUCCEEDED, durableHistory.get());
+    }
+    var executionId = ArgumentCaptor.forClass(UUID.class);
+    verify(audit)
+        .beginClaimExecution(
+            executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    verify(audit, times(lostReplies + 1))
+        .releaseClaimWithSucceededExecution(
+            new SucceededExecution(executionId.getValue(), JOB_UUID, FIXED_NOW, 0),
+            FIXED_NOW,
+            0,
+            7L);
+    if (reply == ContinuationReleaseReply.UNSUPPORTED) {
+      verify(jobStore).releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L);
+      verify(observabilityFacade)
+          .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.SUCCEEDED));
+    } else {
+      verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+      verify(observabilityFacade, never()).saveExecution(any());
+    }
+    if (lostReplies == 0) Assertions.assertEquals(JobStatus.PENDING, scenario.job().getStatus());
     verify(audit, never()).finishFailedExecution(any(), anyLong());
     verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
   }

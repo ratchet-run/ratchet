@@ -29,6 +29,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
@@ -144,6 +145,63 @@ class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAudit
     assertFalse(
         audit.releaseClaimWithFailedExecution(
             failure, "open", releaseAt, claim.getAttempts(), claim.getClaimSeq()));
+    assertEquals(1, auditStore().countExecutionAttempts(job.getId()));
+  }
+
+  @Test
+  void continuationReleaseAndSuccessfulAuditRollBackTogether() {
+    var job = store().create(newPendingJob());
+    String owner = "continuation-release-owner";
+    assertTrue(store().tryPickUpJob(job.getId(), owner));
+    var claim = store().findById(job.getId()).orElseThrow();
+    UUID execution = UUID.randomUUID();
+    Instant start = Instant.now().minusSeconds(5);
+    Instant releaseAt = start.plusSeconds(2);
+    var audit = claimExecutionAuditStore();
+    assertTrue(
+        audit.beginClaimExecution(execution, job.getId(), claim.getClaimSeq(), owner, 1, start));
+    var history = new SucceededExecution(execution, job.getId(), releaseAt, 2_000L);
+
+    var rollback = new IllegalStateException("rollback continuation release");
+    assertSame(
+        rollback,
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                fixture.runInTransaction(
+                    () -> {
+                      assertEquals(
+                          Boolean.TRUE,
+                          audit
+                              .releaseClaimWithSucceededExecution(
+                                  history, releaseAt, claim.getAttempts(), claim.getClaimSeq())
+                              .orElseThrow());
+                      throw rollback;
+                    })));
+
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(job.getId()));
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        auditStore().findExecutionsByJobId(job.getId(), 1, 0).get(0).getStatus());
+    assertEquals(
+        Boolean.TRUE,
+        audit
+            .releaseClaimWithSucceededExecution(
+                history, releaseAt, claim.getAttempts(), claim.getClaimSeq())
+            .orElseThrow());
+    assertEquals(JobStatus.PENDING, store().getJobStatus(job.getId()));
+    assertTrue(store().cancelJob(job.getId()));
+    assertFalse(store().wasCanceledUnderClaim(job.getId(), claim.getClaimSeq()));
+    assertEquals(
+        Boolean.FALSE,
+        audit
+            .releaseClaimWithSucceededExecution(
+                history, releaseAt, claim.getAttempts(), claim.getClaimSeq())
+            .orElseThrow());
+    var saved = auditStore().findExecutionsByJobId(job.getId(), 1, 0).get(0);
+    assertEquals(execution, saved.getId());
+    assertEquals(ExecutionStatus.SUCCEEDED, saved.getStatus());
+    assertEquals(2_000L, saved.getDurationMs());
     assertEquals(1, auditStore().countExecutionAttempts(job.getId()));
   }
 
