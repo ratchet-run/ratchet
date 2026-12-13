@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static run.ratchet.store.spi.ResourcePermitStore.AcquireResult.ACQUIRED;
 
 import java.nio.ByteBuffer;
 import java.sql.Connection;
@@ -28,7 +29,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -45,6 +48,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.util.RowValues;
 
 /** Unicode storage and exact comparison of string keys. */
 public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreContractFixture {
@@ -124,6 +128,92 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     setLockOwner.accept(" dirty ");
     store().validateStoredKeys();
     assertThrows(SchemaMigrationException.class, offlineCheck::run);
+  }
+
+  protected void verifyMixedOwnerCleanup(Connection connection) throws SQLException {
+    Instant cutoff = Instant.now().minusSeconds(30);
+    store().upsertHeartbeat("a", cutoff.minusSeconds(60));
+    store().upsertHeartbeat("A🚀", cutoff.minusSeconds(60));
+    store().upsertHeartbeat("fresh", cutoff.plusSeconds(10));
+
+    // Keep the padded spelling on references only. Some databases cannot store both
+    // heartbeat keys, even though the claims, permits and reservations are distinct.
+    resourcePermitStore().configureResource("mixed-owners", 10, 1000, null);
+    var shortOwner = claimWithPermit("short", "a");
+    var rocket = claimWithPermit("rocket", "A🚀");
+    var padded = claimWithPermit("padded", "A🚀 ");
+    var fresh = claimWithPermit("fresh", "fresh");
+    var missing = claimWithPermit("missing", "missing");
+    var running = claimWithPermit("running", "a");
+    for (var id : List.of(shortOwner, rocket, padded, fresh, missing)) {
+      assertTrue(store().cancelRunningJob(id, cutoff.plusSeconds(600)));
+    }
+
+    var owners = List.of("fresh", "a", "missing", "A🚀");
+    assertEquals(2, store().releaseBusinessKeyHolds(owners, cutoff));
+    assertEquals(2, resourcePermitStore().cleanupOrphanedPermits(owners, cutoff));
+    assertEquals(0, store().releaseBusinessKeyHolds(owners, cutoff));
+    assertEquals(0, resourcePermitStore().cleanupOrphanedPermits(owners, cutoff));
+    assertTrue(store().findBusinessKeyHolder("short").isEmpty());
+    assertTrue(store().findBusinessKeyHolder("rocket").isEmpty());
+    assertEquals(padded, store().findBusinessKeyHolder("padded").orElseThrow().id());
+    assertEquals(fresh, store().findBusinessKeyHolder("fresh").orElseThrow().id());
+    assertEquals(missing, store().findBusinessKeyHolder("missing").orElseThrow().id());
+    assertEquals(running, store().findBusinessKeyHolder("running").orElseThrow().id());
+    assertEquals(JobStatus.RUNNING, store().getJobStatus(running));
+
+    var survivors = new HashMap<UUID, String>();
+    try (var query =
+            connection.prepareStatement(
+                "SELECT job_id, node_id FROM scheduler_resource_permit WHERE resource_name = 'mixed-owners'");
+        var rows = query.executeQuery()) {
+      while (rows.next()) {
+        survivors.put(RowValues.uuidOrNull(rows.getObject(1)), rows.getString(2));
+      }
+    }
+    assertEquals(
+        Map.of(padded, "A🚀 ", fresh, "fresh", missing, "missing", running, "a"), survivors);
+  }
+
+  private UUID claimWithPermit(String key, String owner) {
+    var job = newPendingJob();
+    job.setBusinessKey(key);
+    job.setResourceName("mixed-owners");
+    var id = persist(job).getId();
+    var claim = store().claimNextBatch(1, owner).get(0);
+    assertEquals(id, claim.getId());
+    assertEquals(
+        ACQUIRED,
+        resourcePermitStore().tryAcquirePermit("mixed-owners", id, claim.getClaimSeq(), owner));
+    return id;
+  }
+
+  protected void verifyExactClaimReset() {
+    var selected = persist(newPendingJob()).getId();
+    var historical = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(selected, "A🚀"));
+    assertTrue(store().tryPickUpJob(historical, "A🚀 "));
+    long claim = store().findById(selected).orElseThrow().getClaimSeq();
+    long otherClaim = store().findById(historical).orElseThrow().getClaimSeq();
+
+    assertFalse(store().resetRunningJob(selected, "A🚀 ", claim));
+    assertFalse(store().resetRunningJob(historical, "A🚀", otherClaim));
+    assertFalse(store().resetRunningJob(selected, "A🚀", claim + 1));
+    var unchanged = store().findById(selected).orElseThrow();
+    assertEquals(JobStatus.RUNNING, unchanged.getStatus());
+    assertEquals("A🚀", unchanged.getPickedBy());
+    assertEquals(claim, unchanged.getClaimSeq());
+
+    assertTrue(store().resetRunningJob(selected, "A🚀", claim));
+    assertFalse(store().resetRunningJob(selected, "A🚀", claim));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(selected));
+    assertEquals(0, store().resetRunningJobs("A🚀"));
+    var survivor = store().findById(historical).orElseThrow();
+    assertEquals(JobStatus.RUNNING, survivor.getStatus());
+    assertEquals("A🚀 ", survivor.getPickedBy());
+    assertEquals(otherClaim, survivor.getClaimSeq());
+    assertEquals(1, store().resetRunningJobs("A🚀 "));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(historical));
   }
 
   protected void verifyHistoricalNodeCleanup(Connection connection) throws SQLException {

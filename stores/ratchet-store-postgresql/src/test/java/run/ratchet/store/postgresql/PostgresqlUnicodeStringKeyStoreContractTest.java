@@ -27,6 +27,18 @@ class PostgresqlUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringK
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
 
   @Test
+  void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyMixedOwnerCleanup(connection);
+    }
+  }
+
+  @Test
+  void resetChecksExactOwnerAndFollowingClaimSequence() {
+    verifyExactClaimReset();
+  }
+
+  @Test
   void checksLegacyKeysBeforeStartup() {
     fixture.runInTransaction(
         () ->

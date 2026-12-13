@@ -27,6 +27,18 @@ class SqlserverUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKe
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Test
+  void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyMixedOwnerCleanup(connection);
+    }
+  }
+
+  @Test
+  void resetChecksExactOwnerAndFollowingClaimSequence() {
+    verifyExactClaimReset();
+  }
+
+  @Test
   void paddedHeartbeatCannotRefreshAnotherNode() {
     verifyPaddedHeartbeatCollision();
   }

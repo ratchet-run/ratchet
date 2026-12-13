@@ -55,6 +55,27 @@ class DialectSqlSnapshotTest {
 
   @ParameterizedTest
   @EnumSource(SqlDialectCodec.class)
+  void exactOwnerBindingsPreserveByteLengthsAndTheNextParameter(SqlDialectCodec dialect) {
+    var owners = List.of("a", "A🚀");
+    var expected =
+        switch (dialect) {
+          case MYSQL -> List.of("a", 1, "A🚀", 5);
+          case SQLSERVER -> List.of("a", 2, "A🚀", 6);
+          case POSTGRESQL, ORACLE -> owners;
+        };
+    assertEquals(expected, dialect.exactTextKeyParameters(owners));
+    var query = mock(Query.class, RETURNS_SELF);
+    int next = dialect.bindExactTextKeys(query, 2, owners);
+    assertEquals(2 + expected.size(), next);
+    var sequence = inOrder(query);
+    for (int i = 0; i < expected.size(); i++) {
+      sequence.verify(query).setParameter(2 + i, expected.get(i));
+    }
+    verifyNoMoreInteractions(query);
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
   void preservesSqlAndPositionalBindings(SqlDialectCodec dialect) throws IOException {
     try (var file = getClass().getResourceAsStream("/sql-snapshots/" + dialect.name() + ".txt")) {
       assertNotNull(file);
