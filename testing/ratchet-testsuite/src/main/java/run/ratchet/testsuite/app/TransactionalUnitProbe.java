@@ -17,9 +17,12 @@ package run.ratchet.testsuite.app;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import jakarta.annotation.Resource;
+import jakarta.enterprise.concurrent.ManagedExecutorService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 import jakarta.transaction.Transactional;
 import jakarta.transaction.Transactional.TxType;
 import java.io.IOException;
@@ -35,7 +38,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import run.ratchet.api.JobContext;
+import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
+import run.ratchet.store.spi.TransactionalCompletionStore;
 
 /** Application writes join the transaction opened for each checkpoint unit. */
 @ApplicationScoped
@@ -50,6 +56,7 @@ public class TransactionalUnitProbe {
     public final CountDownLatch finished = new CountDownLatch(1);
     public final AtomicReference<Exception> failure = new AtomicReference<>();
     public final AtomicReference<JobContext> context = new AtomicReference<>();
+    public volatile StateWriteResult duplicateResult;
     public volatile int blockedPage = -1;
     public volatile boolean unitRan;
     public volatile String retryFirst;
@@ -58,6 +65,13 @@ public class TransactionalUnitProbe {
 
   private static final Map<String, Attempt> ATTEMPTS = new ConcurrentHashMap<>();
   @Inject private RatchetEntityManagerProvider entityManagers;
+  @Inject private JobStore store;
+
+  @Resource(lookup = "java:comp/TransactionSynchronizationRegistry")
+  private TransactionSynchronizationRegistry transactions;
+
+  @Resource(lookup = "java:comp/DefaultManagedExecutorService")
+  private ManagedExecutorService executor;
 
   public static Attempt prepare(String key) {
     Attempt attempt = new Attempt();
@@ -68,6 +82,90 @@ public class TransactionalUnitProbe {
   public static void reset() {
     ATTEMPTS.values().forEach(attempt -> attempt.release.countDown());
     ATTEMPTS.clear();
+  }
+
+  private static void forceCheckpointConflict(
+      JobContext ctx, Attempt attempt, TransactionalUnitProbe probe, boolean insert)
+      throws Exception {
+    if (!insert) ctx.runInTransaction(previous -> "before");
+    try {
+      ctx.runInTransaction(
+          previous -> {
+            attempt.received.add(Optional.ofNullable(previous));
+            probe.pinSnapshot(ctx.jobId(), insert);
+            UUID jobId = ctx.jobId();
+            probe.awaitCompetingWrite(() -> probe.commitCompetingWrite(jobId, insert));
+            attempt.writes.incrementAndGet();
+            return "must-roll-back";
+          });
+    } catch (Exception failure) {
+      attempt.failure.set(failure);
+    }
+    if (insert) {
+      attempt.duplicateResult = probe.tryDuplicateCheckpointInsert(ctx.jobId());
+    } else {
+      ctx.runInTransaction(
+          previous -> {
+            attempt.received.add(Optional.ofNullable(previous));
+            return "after";
+          });
+    }
+  }
+
+  public void awaitCompetingWrite(Runnable write) throws Exception {
+    // Keep the snapshot transaction on its connection while the other writer commits.
+    executor.submit(write).get(15, TimeUnit.SECONDS);
+  }
+
+  public void pinSnapshot(UUID jobId, boolean insert) {
+    var em = entityManagers.getEntityManager();
+    em.createNativeQuery("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").executeUpdate();
+    Number count =
+        (Number)
+            em.createNativeQuery(
+                    """
+                    SELECT COUNT(*) FROM scheduler_job_extension_state
+                    WHERE job_id = ?1 AND namespace = 'ratchet.checkpoint'
+                    """)
+                .setParameter(1, jobId)
+                .getSingleResult();
+    if (count.intValue() != (insert ? 0 : 1)) {
+      throw new IllegalStateException("Unexpected checkpoint count in snapshot: " + count);
+    }
+  }
+
+  @Transactional(TxType.REQUIRES_NEW)
+  public void commitCompetingWrite(UUID jobId, boolean insert) {
+    // PostgreSQL creates a new tuple even for an unchanged value. Keep the application
+    // version fixed so the database serialization failure wins over the version check.
+    String sql =
+        insert
+            ? """
+              INSERT INTO scheduler_job_extension_state (job_id, namespace, state)
+              VALUES (?1, 'ratchet.checkpoint', '{"value":"winner"}')
+              """
+            : """
+              UPDATE scheduler_job_extension_state SET updated_at = updated_at
+              WHERE job_id = ?1 AND namespace = 'ratchet.checkpoint'
+              """;
+    int written =
+        entityManagers
+            .getEntityManager()
+            .createNativeQuery(sql)
+            .setParameter(1, jobId)
+            .executeUpdate();
+    if (written != 1) throw new IllegalStateException("Expected one competing checkpoint write");
+  }
+
+  @Transactional(TxType.REQUIRES_NEW)
+  public StateWriteResult tryDuplicateCheckpointInsert(UUID jobId) {
+    var completion = store.capability(TransactionalCompletionStore.class).orElseThrow();
+    long claim = store.currentClaim(jobId).orElseThrow().claimSeq();
+    StateWriteResult result =
+        completion.writeClaimState(
+            jobId, "ratchet.checkpoint", "{\"value\":\"duplicate\"}", claim, null);
+    transactions.setRollbackOnly();
+    return result;
   }
 
   public static String pageKey(String key, int page) {
@@ -82,6 +180,10 @@ public class TransactionalUnitProbe {
     int body = attempt.bodies.incrementAndGet();
     attempt.starts.add(ctx.lastCheckpoint());
     try {
+      if (scenario.equals("insertConflict") || scenario.equals("updateConflict")) {
+        forceCheckpointConflict(ctx, attempt, probe, scenario.equals("insertConflict"));
+        return;
+      }
       if (scenario.equals("pressure")) {
         // Signal that claim, execution setup and the initial checkpoint read have finished.
         attempt.inside.countDown();
