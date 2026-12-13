@@ -3,9 +3,10 @@
 A row runs when its Maven module closure (parent, dependency, plugin and import
 edges under the row's -P profiles) contains a changed module. A store module
 change only counts for rows that run that store: another store can only break
-a row at compile time, and the always-on build job compiles the whole reactor.
+a row at compile time, and the build job for code changes compiles the whole reactor.
 Pull requests then get a reduced matrix in which every selected dimension value
-appears at least once. Every other event gets the full matrix and unit suite.
+appears at least once. Merge groups scope unit tests to their combined diff.
+Main and release stay exhaustive.
 """
 
 import argparse
@@ -13,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -165,12 +167,19 @@ class Graph:
         return {m for m in self.poms if self.closure([m], profiles) & changed}
 
 
+def is_documentation(path):
+    # Packaged resources include Markdown templates such as Quarkus codestarts.
+    return path.startswith("website/") or path == "LICENSE" or (
+        path.endswith((".md", ".adoc")) and "/src/" not in "/" + path
+    )
+
+
 def classify(graph, paths):
     changed, triggers, reasons = set(), set(), []
     code = web = False
     for path in paths:
         web |= path.startswith("website/")
-        if path.endswith((".md", ".adoc")) or path.startswith("website/") or path == "LICENSE":
+        if is_documentation(path):
             continue
         code = True
         if path in {"pom.xml", ".github/workflows/ci.yml", "infra/ci/affected_lanes.py"} or path.startswith((".mvn/", ".github/actions/")):
@@ -284,18 +293,122 @@ def select(repo_root, paths=None):
     return outputs, changed, reasons
 
 
+def event_paths(root, event, payload):
+    """Return the complete change set, or None to require full validation."""
+    def git(*args):
+        return subprocess.check_output(["git", "-C", root, *args], stderr=subprocess.PIPE)
+
+    try:
+        if event == "pull_request":
+            parents = git("rev-list", "--parents", "-n1", "HEAD").split()
+            if len(parents) != 3:
+                return None
+            base = parents[1].decode()
+        elif event == "merge_group":
+            group = payload.get("merge_group") or {}
+            base = group.get("base_sha") or ""
+            if not re.fullmatch("[0-9a-f]{40}", base) or group.get("head_sha") != git("rev-parse", "HEAD").decode().strip():
+                return None
+            git("merge-base", "--is-ancestor", base, "HEAD")
+        else:
+            return None
+        # Treat moves as delete + add so the old owner is always represented.
+        diff = git("diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--")
+        return diff.decode().split("\0")[:-1] or None
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return None
+
+
+def validation_plan(root, event, paths):
+    """Keep release and main exhaustive. Only PRs and verified groups can narrow work."""
+    if event not in ("pull_request", "merge_group") or not paths:
+        return select(root)
+    plan, changed, reasons = select(root, paths)
+    if event == "merge_group":
+        # A script or other non-reactor input may alter every module. Do not
+        # interpret an unmapped code change as a group with no tests.
+        unmapped = any(
+            not is_documentation(path) and not any(path.startswith(m + "/") for m in changed)
+            for path in paths
+        )
+        if unmapped or (plan["code"] == "true" and plan["unit_scope"] == "none"):
+            return select(root)
+        plan["mode"] = "merge_group"
+    elif ".github/workflows/ci.yml" in paths:
+        # Workflow changes exercise every Java/Boot pairing.
+        plan["spring_runtime"] = json.dumps(LANES["spring_runtime"], separators=(",", ":"))
+    return plan, changed, reasons
+
+
+# Job IDs are the seam between the planner, workflow conditions and the gate.
+MATRIX_JOBS = {
+    "integration": "integration-test",
+    "quarkus_jvm": "quarkus-extension-verify",
+    "quarkus_jvm_v4": "quarkus4-extension-verify",
+    "quarkus_native": "quarkus-extension-native",
+    "spring_consumer": "spring-boot-consumer",
+    "spring_native": "spring-boot-native",
+    "spring_runtime": "spring-boot-runtime",
+    "spring_micrometer": "spring-boot-micrometer",
+    "micronaut_consumer": "micronaut-consumer",
+    "micronaut_native": "micronaut-native",
+}
+
+
+def required_jobs(plan, event, managed_only=False):
+    jobs = ["workflow-lint", "changes"]
+    if managed_only:
+        return jobs + ["build", "integration-test"]
+    if plan["code"] == "true":
+        jobs.extend(["build", "spotbugs", "license-gate"])
+    if plan["unit_scope"] != "none":
+        jobs.append("unit-tests")
+    if plan["has_mysql_read_committed"] == "true":
+        jobs.append("mysql-read-committed")
+    if event != "merge_group":
+        if plan["ee11_scope"] != "none":
+            jobs.append("ee11-verify")
+        if plan["web"] == "true":
+            jobs.append("a11y")
+        if plan["has_showcase"] == "true":
+            jobs.append("showcase-smoke")
+        jobs.extend(job for lane, job in MATRIX_JOBS.items() if plan["has_" + lane] == "true")
+    return jobs
+
+
+def shadow_plan(paths, plan):
+    """Report a possible narrower selection without ever changing job outputs."""
+    if paths and all(path.startswith("ratchet/src/test/java/") and path.endswith("Test.java")
+                     for path in paths):
+        rows = sum(len(json.loads(plan[lane])) for lane in LANES)
+        return f"Private ratchet tests only: try the owning module instead of {rows} matrix rows."
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--full", action="store_true")
     mode.add_argument("--changed-files", type=Path)
+    mode.add_argument("--github-event", action="store_true")
+    mode.add_argument("--managed-only", action="store_true")
     args = parser.parse_args()
-    paths = None if args.full else [line.strip() for line in args.changed_files.read_text().splitlines() if line.strip()]
+    event = os.environ.get("GITHUB_EVENT_NAME") if args.github_event else "pull_request"
     try:
-        outputs, changed, reasons = select(args.repo_root, paths)
+        paths = None
+        if args.github_event:
+            payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            paths = event_paths(args.repo_root, event, payload)
+        elif args.changed_files:
+            paths = [line.strip() for line in args.changed_files.read_text().splitlines() if line.strip()]
+        outputs, changed, reasons = validation_plan(args.repo_root, event, paths)
     except (ValueError, OSError, ET.ParseError) as error:
         parser.exit(1, f"affected_lanes: {error}\n")
+    if args.github_event or args.managed_only:
+        outputs["required_jobs"] = json.dumps(required_jobs(outputs, event, args.managed_only))
+        if args.managed_only:
+            outputs.update(mode="managed", code="false", web="false")
     content = "".join(f"{key}={value}\n" for key, value in outputs.items())
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
@@ -305,17 +418,28 @@ def main():
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
             stream.write(f"### Lane selection: {outputs['mode']}\n\n")
-            if reasons or args.full:
+            if reasons or outputs["mode"] == "full":
                 stream.write("Global: " + (", ".join(reasons) if reasons else "full mode") + "\n")
             else:
                 stream.write("Changed modules: " + (", ".join(sorted(changed)) or "none") + "\n")
+            if "required_jobs" in outputs:
+                stream.write(f"- Required jobs: {', '.join(json.loads(outputs['required_jobs']))}\n")
+            if args.managed_only:
+                stream.write(f"- Managed deployments: {len(LANES['integration'])}\n")
+                return
+            stream.write(f"- Unit scope: {outputs['unit_scope']} {outputs['unit_modules']}\n")
+            stream.write(f"- mysql_read_committed: {outputs['has_mysql_read_committed']}\n")
+            if event == "merge_group":
+                stream.write("- Queue validation excludes PR-only matrices.\n")
+                return
+            if proposal := shadow_plan(paths, outputs):
+                stream.write(f"- Shadow only (no jobs skipped): {proposal}\n")
             for lane in LANES:
                 rows = json.loads(outputs[lane])
                 owned = set().union(*(row_model(lane, row)[2] for row in rows))
                 stores = [store for store in DATABASES if store in owned]
                 stream.write(f"- {lane}: {len(rows)} rows; databases/stores: {', '.join(stores) or 'none'}\n")
             stream.write(f"- showcase: {outputs['has_showcase']}\n")
-            stream.write(f"- mysql_read_committed: {outputs['has_mysql_read_committed']}\n")
 
 
 if __name__ == "__main__":

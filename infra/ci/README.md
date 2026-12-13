@@ -126,3 +126,38 @@ Consumer rows pair mn4 with Java 17 and mn5 with Java 25; native jobs use Java 2
 PR diagonal reduction preserves these pairs and covers every selected store and
 lane. Changes in the independent Micronaut consumer-tests reactor trigger both
 Micronaut lanes, just as Spring consumer-tests changes trigger the Spring lanes.
+
+## PR and merge queue validation
+
+The CI workflow calls `affected_lanes.py --github-event` against the checked-out
+merge commit. The planner compares PRs with their first parent and merge groups
+with the event's base SHA. A missing, empty or unverifiable diff selects full
+validation for the event. Queue groups with unmapped code also retain the full
+unit suite. Pushes to main and release verification retain the complete matrix.
+
+The planner emits the required job IDs, Maven scopes and matrix inputs.
+`CI required` checks that each selected job succeeded. Chaos remains outside
+that gate. CodeQL and OWASP share the Java impact decision. Website-only
+changes still run the website build and accessibility checks on the PR.
+Qodana runs on main, release branches, manual dispatch and configuration PRs.
+
+Inspect the selection summary in Actions. A shadow suggestion for an engine
+test change does not remove any jobs. To replay a PR locally, supply a file
+with one path per line to `python3 infra/ci/affected_lanes.py --changed-files FILE`.
+Use `--full` for the release matrix.
+
+### Measuring a completed CI attempt
+
+Set GH_BIN to the GitHub CLI executable and RUN_ID and ATTEMPT to the
+workflow run ID and attempt number.
+
+```sh
+"$GH_BIN" api --paginate --slurp \
+  "repos/ratchet-run/ratchet/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" |
+  python3 infra/ci/run_metrics.py
+```
+
+Elapsed time spans the first job creation through the last executed job's
+completion. Runner minutes sum execution durations across parallel jobs.
+These are operational timings, not billed usage. Compare like events and
+change categories separately. Reruns may execute only a subset of jobs.

@@ -16,7 +16,12 @@ permissions:
   actions: read
 
 jobs:
+  changes:
+    uses: ./.github/workflows/java-impact.yml
+
   owasp:
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     env:
       # Keep in step with the digest pinned on the scan steps below.

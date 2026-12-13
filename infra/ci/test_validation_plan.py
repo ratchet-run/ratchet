@@ -1,0 +1,194 @@
+"""Exercise the event-to-plan interface against actual Git history."""
+import json
+import os
+import re
+import textwrap
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import affected_lanes as lanes
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ValidationPlanTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git("init", "-q")
+        self.base = self.commit("pom.xml")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
+
+    def commit(self, path):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("test")
+        self.git("add", "--all")
+        self.git("-c", "user.name=CI", "-c", "user.email=ci@example.org",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def group(self, base=None):
+        return lanes.event_paths(self.root, "merge_group", {
+            "merge_group": {"base_sha": base or self.base, "head_sha": self.git("rev-parse", "HEAD")}
+        })
+
+    def test_cli_on_a_website_group(self):
+        self.commit("website/package.json")
+        # Let Git provide the fixture diff while the planner reads the real reactor.
+        payload = self.root / "event.json"
+        payload.write_text(json.dumps({"merge_group": {
+            "head_sha": self.git("rev-parse", "HEAD"), "base_sha": self.base
+        }}))
+        output = self.root / "output"
+        summary = self.root / "summary"
+        env = dict(os.environ, GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(payload),
+                   GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
+                   GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root))
+        subprocess.run([sys.executable, str(ROOT / "infra/ci/affected_lanes.py"), "--github-event"],
+                       env=env, check=True)
+        plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(json.loads(plan["required_jobs"]), ["workflow-lint", "changes"])
+        self.assertEqual(plan["code"], "false")
+        self.assertIn("Queue validation", summary.read_text())
+
+    def test_queue_includes_whole_group_and_both_sides_of_a_move(self):
+        self.commit("ratchet/src/main/java/A.java")
+        self.commit("README.md")
+        self.assertEqual(self.group(), ["README.md", "ratchet/src/main/java/A.java"])
+        self.git("mv", "pom.xml", "new.md")
+        self.commit("docs.md")
+        self.assertIn("pom.xml", self.group())
+
+    def test_unknown_or_mismatched_history_runs_full_validation(self):
+        self.commit("website/docs/a.md")
+        self.assertIsNone(self.group("a" * 40))
+        self.assertIsNone(self.group("HEAD"))
+        self.assertIsNone(lanes.event_paths(self.root, "merge_group", {}))
+        self.assertIsNone(lanes.event_paths(self.root, "merge_group", {
+            "merge_group": {"base_sha": self.base, "head_sha": "a" * 40}
+        }))
+        self.assertIsNone(lanes.event_paths(self.root, "pull_request", {}))
+        self.assertIsNone(lanes.event_paths(self.root, "push", {}))
+        self.assertIsNone(self.group(self.git("rev-parse", "HEAD")))
+
+    def test_pr_uses_first_parent_and_preserves_path_boundaries(self):
+        self.git("checkout", "-qb", "feature")
+        change = self.commit("website/docs/a\nb.md")
+        self.git("checkout", "-qb", "base", self.base)
+        self.commit("ratchet/Other.java")
+        self.git("-c", "user.name=CI", "-c", "user.email=ci@example.org",
+                 "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", change)
+        self.assertEqual(lanes.event_paths(self.root, "pull_request", {}), ["website/docs/a\nb.md"])
+
+    def test_docs_website_mixed_and_unknown(self):
+        for event in ("pull_request", "merge_group"):
+            for paths in (["README.md"], ["website/package-lock.json", "website/package.json"]):
+                plan = lanes.validation_plan(ROOT, event, paths)[0]
+                self.assertEqual(plan["code"], "false")
+                self.assertEqual(plan["unit_scope"], "none")
+                self.assertEqual(plan["has_mysql_read_committed"], "false")
+                self.assertEqual(plan["web"], str(paths[0].startswith("website/")).lower())
+            for paths in (None, [], ["unknown"], ["pom.xml", "website/docs/a.md"]):
+                plan = lanes.validation_plan(ROOT, event, paths)[0]
+                self.assertEqual(plan["code"], "true")
+                self.assertEqual(plan["unit_scope"], "all")
+
+    def test_packaged_markdown_is_code(self):
+        path = "integrations/ratchet-quarkus/runtime/src/main/codestarts/base/README.tpl.qute.md"
+        self.assertEqual(lanes.validation_plan(ROOT, "pull_request", [path])[0]["code"], "true")
+
+    def test_queue_scopes_known_modules_preserves_unknown_coverage(self):
+        plan = lanes.validation_plan(ROOT, "merge_group", ["stores/ratchet-store-mysql/pom.xml"])[0]
+        self.assertEqual(plan["unit_scope"], "modules")
+        self.assertIn("stores/ratchet-store-mysql", plan["unit_modules"].split(","))
+        self.assertEqual(plan["has_mysql_read_committed"], "true")
+        for path in ["scripts/build-javadoc.sh", ".github/workflows/ci.yml"]:
+            self.assertEqual(lanes.validation_plan(ROOT, "merge_group", [path])[0]["unit_scope"], "all")
+
+    def test_no_reduction_for_main_release_or_manual(self):
+        for event in ("push", "workflow_dispatch", "workflow_call"):
+            plan = lanes.validation_plan(ROOT, event, ["README.md"])[0]
+            self.assertEqual(plan, lanes.select(ROOT)[0])
+
+    def test_private_tests_are_shadow_only(self):
+        paths = ["ratchet/src/test/java/run/ratchet/ExampleTest.java"]
+        plan = lanes.validation_plan(ROOT, "pull_request", paths)[0]
+        self.assertEqual(plan, lanes.select(ROOT, paths)[0])
+        self.assertTrue(json.loads(plan["integration"]))
+        self.assertIn("ratchet", lanes.shadow_plan(paths, plan))
+        self.assertIsNone(lanes.shadow_plan(paths + ["ratchet/src/main/java/A.java"], plan))
+        self.assertIsNone(lanes.shadow_plan(["stores/ratchet-store-mysql/src/test/java/CaseTest.java"], plan))
+
+
+class RequiredChecksTest(unittest.TestCase):
+    def test_workflow_and_plan_agree_on_all_gate_dependencies(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = workflow.split("  ci-required:\n", 1)[1]
+        needs = re.search(r"needs: \[(.+)\]", gate)[1].split(", ")
+        self.assertCountEqual(lanes.MATRIX_JOBS, lanes.LANES)
+        self.assertCountEqual(needs, lanes.required_jobs(lanes.select(ROOT)[0], "push"))
+        for job in set(needs) - {"changes", "workflow-lint"}:
+            block = re.search(rf"(?ms)^  {job}:\n.*?(?=^  [\w-]+:|\Z)", workflow)[0]
+            self.assertIn("    needs: changes\n", block)
+            self.assertIn(f"contains(fromJSON(needs.changes.outputs.required_jobs), '{job}')", block)
+
+    def test_gate_accepts_only_expected_skips(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        script = textwrap.dedent(workflow.split("  ci-required:\n", 1)[1].split("run: |\n")[1])
+        def passes(jobs, status, extra="skipped"):
+            needs = {
+                "changes": {"result": "success", "outputs": {"required_jobs": jobs}},
+                "workflow-lint": {"result": "success"},
+                "unit-tests": {"result": status},
+                "build": {"result": extra},
+            }
+            return subprocess.run(["bash", "-ec", script], capture_output=True,
+                                  env=dict(os.environ, RESULTS=json.dumps(needs))).returncode == 0
+
+        required = json.dumps(["changes", "workflow-lint", "unit-tests"])
+        self.assertTrue(passes(required, "success"))
+        self.assertTrue(passes(json.dumps(["changes", "workflow-lint"]), "skipped"))
+        for status in ("skipped", "failure", "cancelled"):
+            self.assertFalse(passes(required, status))
+        self.assertFalse(passes(required, "success", "failure"))
+        for missing in (None, "", "[]", "{}", "invalid", '["changes","workflow-lint","lost"]'):
+            self.assertFalse(passes(missing, "success"))
+
+    def test_website_and_queue_jobs(self):
+        for event in ("pull_request", "merge_group"):
+            plan = lanes.validation_plan(ROOT, event, ["website/package.json"])[0]
+            expected = ["workflow-lint", "changes"]
+            if event == "pull_request":
+                expected.append("a11y")
+            self.assertCountEqual(lanes.required_jobs(plan, event), expected)
+        broad = lanes.select(ROOT)[0]
+        self.assertCountEqual(lanes.required_jobs(broad, "merge_group"), [
+            "changes", "workflow-lint", "unit-tests", "build", "spotbugs", "license-gate", "mysql-read-committed"
+        ])
+        self.assertCountEqual(lanes.required_jobs(broad, "workflow_dispatch", True),
+                              ["changes", "workflow-lint", "build", "integration-test"])
+
+
+class RunMetricsTest(unittest.TestCase):
+    def test_counts_parallel_work_and_rejects_incomplete_or_duplicate_pages(self):
+        from run_metrics import summarize
+        first = dict(id=1, run_id=23, run_attempt=1, name="first", status="completed", conclusion="success",
+                     runner_id=10, created_at="2026-12-12T12:00:00Z", started_at="2026-12-12T12:01:00Z",
+                     completed_at="2026-12-12T12:05:00Z")
+        second = dict(first, id=2, name="second", completed_at="2026-12-12T12:06:00Z")
+        pages = [dict(total_count=3, jobs=[first, second]),
+                 dict(total_count=3, jobs=[dict(first, id=3, conclusion="skipped")])]
+        result = summarize(pages)
+        self.assertEqual(result["runner_minutes"], 9)
+        self.assertEqual(result["elapsed_minutes"], 6)
+        self.assertEqual(result["longest_job"], "second")
+        for invalid in (pages[:1], pages + [pages[1]]):
+            with self.assertRaises(ValueError):
+                summarize(invalid)
