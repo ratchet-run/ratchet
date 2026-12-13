@@ -15,11 +15,16 @@ Each run starts the selected real Testcontainers database and supplies only the 
 
 On a host with limited Docker overlay storage, set `RATCHET_TEST_TMPFS=true` to put PostgreSQL, MySQL, or SQL Server data in a 16 GiB tmpfs-backed anonymous Docker volume. Oracle's image-seeded files require persistent storage across container creation and startup: set `RATCHET_TEST_DATA_DIRECTORY` to an existing writable host directory instead. The Oracle fixture creates a unique child directory, mounts it through a local-driver volume with image-data copy enabled, and removes that child after stopping the container. These options affect only test storage; they do not change database configuration.
 
-To run against locally staged artifacts, first install Ratchet into an isolated Maven repository from the repository root:
+Run the wrapper from the Ratchet repository root. Install the current checkout into your local Maven repository before running the independent consumer reactor. Repeat the install after changing Ratchet or switching checkouts. On a shared Linux build host, run the install and the selected consumer commands in the same locked shell. Exit the shell when finished. This keeps another checkout from replacing the artifacts between commands.
 
 ```bash
-staged_repo="$(mktemp -d)"
-mvn -B -ntp -Dmaven.repo.local="$staged_repo" \
+flock /tmp/ratchet-matrix.lock bash
+```
+
+Install the local artifacts first.
+
+```bash
+./mvnw -B -ntp \
   -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-tck-api,:ratchet-tck-store -am \
   install -Pgithub -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true
 ```
@@ -27,16 +32,16 @@ mvn -B -ntp -Dmaven.repo.local="$staged_repo" \
 Then run the independent consumer reactor. These commands do not use Ratchet's root parent:
 
 ```bash
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=3.5.16 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=3.5.16 -Dstore=postgresql \
   -pl :sql-consumer -am verify
 
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=4.1.1 -Dstore=mysql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 -Dstore=mysql \
   -pl :sql-consumer -am verify
 
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=4.1.1 \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 \
   -pl :mongodb-consumer -am verify
 ```
 
@@ -49,7 +54,7 @@ The test checks both nested libraries, starts the executable against PostgreSQL,
 startup to fail with both installed provider names. Stage both store artifacts first.
 
 ```bash
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
   -Dspring-boot.version=4.1.1 -Dstore=postgresql -Pmultiple-sql-dialects \
   -pl :sql-consumer -am -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=MultipleSqlDialectsIT -Dfailsafe.failIfNoSpecifiedTests=false verify
@@ -60,8 +65,8 @@ mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
 Run the same PostgreSQL consumer with EclipseLink and Hibernate excluded:
 
 ```bash
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=4.1.1 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 -Dstore=postgresql \
   -P eclipselink,postgresql -pl :sql-consumer -am clean verify
 ```
 
@@ -97,17 +102,17 @@ Boot's parent or its native profile.
 
 ```bash
 # Generated Spring application running on the JVM, including the packaged/recovery harness.
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=3.5.16 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=3.5.16 -Dstore=postgresql \
   -pl :sql-consumer -am -Paot clean verify
 
 # Actual executable, with Testcontainers and assertions remaining in the JVM harness.
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=3.5.16 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=3.5.16 -Dstore=postgresql \
   -pl :sql-consumer -am -Pnative clean verify
 
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=4.1.1 \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 \
   -pl :mongodb-consumer -am -Pnative clean verify
 ```
 
@@ -165,21 +170,21 @@ it checks that every `ratchet.queue.*` gauge has been removed.
 Stage the starter, Micrometer, and PostgreSQL artifacts from the repository root:
 
 ```bash
-mvn -B -ntp -Dmaven.repo.local="$staged_repo" \
+./mvnw -B -ntp \
   -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true \
   -pl :ratchet-spring-boot-starter,:ratchet-micrometer,:ratchet-store-postgresql \
   -Pgithub -am install
 
 # Packaged JVM application.
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=3.5.16 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=3.5.16 -Dstore=postgresql \
   -pl :sql-consumer -am -Pmicrometer clean verify \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=SqlMicrometerIT -Dfailsafe.failIfNoSpecifiedTests=false
 
 # Native executable; use GraalVM 25 as described above.
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dmaven.repo.local="$staged_repo" -Dspring-boot.version=4.1.1 -Dstore=postgresql \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+  -Dspring-boot.version=4.1.1 -Dstore=postgresql \
   -pl :sql-consumer -am -Pmicrometer,native clean verify \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=SqlMicrometerIT -Dfailsafe.failIfNoSpecifiedTests=false
@@ -197,7 +202,7 @@ matrices remain in place. `runtime-boot4` supplies Boot 4's separate Flyway/Liqu
 modules. Use both profiles on Boot 4 and just `runtime` on Boot 3:
 
 ```bash
-mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
   -Dspring-boot.version=4.1.1 -Dstore=postgresql -Pruntime,runtime-boot4 verify \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
   '-Dit.test=*RuntimeIT' -Dfailsafe.failIfNoSpecifiedTests=false
@@ -249,7 +254,7 @@ The oracle checks delivery, duplicate attempts, overlapping owners, and cleanup.
 PostgreSQL and MySQL are supported. Stage the Ratchet artifacts first, as above.
 
 ```sh
-mvn -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+./mvnw -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
   -Pchaos -Dstore=postgresql -Dspring-boot.version=3.5.16 \
   '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
