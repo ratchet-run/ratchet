@@ -189,6 +189,7 @@ class RunMetricsTest(unittest.TestCase):
         self.assertEqual(result["runner_minutes"], 9)
         self.assertEqual(result["elapsed_minutes"], 6)
         self.assertEqual(result["longest_job"], "second")
-        for invalid in (pages[:1], pages + [pages[1]]):
+        inconsistent = [pages[0], dict(pages[1], total_count=4)]
+        for invalid in (pages[:1], pages + [pages[1]], inconsistent):
             with self.assertRaises(ValueError):
                 summarize(invalid)

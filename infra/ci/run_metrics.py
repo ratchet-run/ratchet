@@ -6,7 +6,8 @@ from datetime import datetime
 
 def summarize(pages):
     jobs = [job for page in pages for job in page["jobs"]]
-    if not jobs or len(jobs) != pages[0]["total_count"] or len({job["id"] for job in jobs}) != len(jobs):
+    unique_jobs = len({job["id"] for job in jobs})
+    if not jobs or unique_jobs != len(jobs) or any(page["total_count"] != unique_jobs for page in pages):
         raise ValueError("Missing or incomplete job pages")
     if len({(job["run_id"], job["run_attempt"]) for job in jobs}) != 1:
         raise ValueError("Use a single workflow run attempt")
