@@ -170,11 +170,13 @@ Pluggable stores, optional cluster coordinators (PostgreSQL `LISTEN`/`NOTIFY`, J
 
 ## Building from Source
 
+Run the Maven wrapper from the repository root with a JDK installed. It downloads Maven 3.10.0 on first use. On Windows, use `mvnw.cmd`.
+
 ```bash
-mvn clean compile        # compile all modules
-mvn clean test           # unit tests
-mvn clean verify         # unit + integration tests (requires Docker for Testcontainers)
-mvn spotless:apply       # auto-format (Google Java Format)
+./mvnw clean compile        # compile all modules
+./mvnw clean test           # unit tests
+./mvnw clean verify         # unit + integration tests (requires Docker for Testcontainers)
+./mvnw spotless:apply       # auto-format (Google Java Format)
 ```
 
 ## Project Status
