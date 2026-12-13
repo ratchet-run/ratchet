@@ -159,6 +159,7 @@ jobs:
       ee11_scope: ${{ steps.select.outputs.ee11_scope }}
       ee11_modules: ${{ steps.select.outputs.ee11_modules }}
       integration: ${{ steps.select.outputs.integration }}
+      store_its: ${{ steps.select.outputs.store_its }}
       quarkus_jvm: ${{ steps.select.outputs.quarkus_jvm }}
       quarkus_jvm_v4: ${{ steps.select.outputs.quarkus_jvm_v4 }}
       quarkus_native: ${{ steps.select.outputs.quarkus_native }}
@@ -395,6 +396,41 @@ jobs:
             **/target/failsafe-reports/
             **/target/*.log
 
+  # Store Failsafe tests use Testcontainers, independently of the managed
+  # server. The planner assigns each store to one job, including coverage.
+  store-integration:
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'store-integration') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ${{ fromJSON(needs.changes.outputs.store_its) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: m2-shared-
+      - name: Verify store integration tests
+        run: >-
+          mvn -B -ntp verify -pl :ratchet-store-${{ matrix.database }} -am
+          -Dspotbugs.skip=true -Dcyclonedx.skip=true
+          -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Retain store test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: store-${{ matrix.database }}-integration-reports
+          path: stores/ratchet-store-${{ matrix.database }}/target/failsafe-reports/TEST-*.xml
+          if-no-files-found: error
+
   integration-test:
     needs: changes
     # Skipped in the merge queue (merge_group) — see ee11-verify above. The PR
@@ -483,14 +519,16 @@ jobs:
         # Maven process — the forked JVM and the app server survive as
         # orphans so the next step can thread-dump them.
         #
-        # -Dtest=ZZZ_NoMatch skips surefire across the -am dependency closure:
-        # the server/database profiles only affect the testsuite ITs, so
-        # re-running every upstream module's unit tests (Testcontainers suites
-        # included) in every cell is pure redundancy — the unit-tests job
-        # already covers them. The pom ignores -Dsurefire.skip, hence the
-        # no-match pattern; failsafe filters on -Dit.test, so the ITs still run.
+        # Suppress Surefire in all cells. Keep Failsafe's default inner-class
+        # exclusion and omit store ITs outside the aggregate coverage cell.
+        # The deployment suite lives in run/ratchet/testsuite.
         if: ${{ !inputs.managed-only }}
-        run: &managed_recipe timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }} -B -Dspotbugs.skip=true -Dcyclonedx.skip=true -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false -pl :ratchet-testsuite,:ratchet-coverage -am
+        run: &managed_recipe >-
+          timeout --kill-after=60 45m mvn verify -P ${{ matrix.server }},${{ matrix.database }}
+          -B -Dspotbugs.skip=true -Dcyclonedx.skip=true
+          -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+          '-Dfailsafe.excludes=**/*$*${{ !matrix.coverage && ',run/ratchet/store/**' || '' }}'
+          -pl :ratchet-testsuite,:ratchet-coverage -am
       - name: Integration tests and attest the managed deployment
         if: inputs.managed-only
         env:
@@ -498,6 +536,15 @@ jobs:
           MANAGED_SERVER: ${{ matrix.server }}
           MANAGED_DATABASE: ${{ matrix.database }}
         run: python3 infra/ci/verify_managed_cell.py
+      - name: Check managed test reports
+        env:
+          COVERAGE: ${{ matrix.coverage }}
+        run: |
+          compgen -G 'testing/ratchet-testsuite/target/failsafe-reports/TEST-*.xml' >/dev/null
+          if [[ "$COVERAGE" != true ]] && compgen -G 'stores/*/target/failsafe-reports/TEST-*.xml'; then
+            echo "::error::Store tests ran again in a deployment-only job"
+            exit 1
+          fi
       - name: Retain managed deployment attestation
         if: inputs.managed-only
         uses: actions/upload-artifact@v7
@@ -528,7 +575,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: Upload coverage report
-        if: matrix.server == 'wildfly-managed' && matrix.database == 'mysql'
+        if: matrix.coverage
         uses: actions/upload-artifact@v7
         with:
           name: coverage-report
@@ -1579,7 +1626,7 @@ jobs:
   ci-required:
     name: ${{ inputs.managed-only && 'Managed integration required' || 'CI required' }}
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, spotbugs, ee11-verify, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, spotbugs, ee11-verify, store-integration, integration-test, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

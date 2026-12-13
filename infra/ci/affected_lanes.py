@@ -34,6 +34,7 @@ MICRONAUT_STORES = ["postgresql", "mysql", "oracle", "sqlserver", "mongodb"]
 MICRONAUT_VERSIONS = [("mn4", 17), ("mn5", 25)]
 TESTSUITE = "testing/ratchet-testsuite"
 COVERAGE = "testing/ratchet-coverage"
+COVERAGE_CELL = {"server": "wildfly-managed", "database": "mysql"}
 QUARKUS_ROOT = "integrations/ratchet-quarkus"
 QUARKUS_V4 = f"{QUARKUS_ROOT}/v4"
 QUARKUS = f"{QUARKUS_ROOT}/integration-tests"
@@ -257,6 +258,24 @@ def diagonal(rows):
     return result
 
 
+def standalone_stores(graph, rows):
+    """Preserve the union of store ITs in the selected Maven reactors.
+
+    The coverage cell keeps its store executions because JaCoCo aggregates
+    their execution data locally. Other cells only run deployment ITs.
+    """
+    required = set()
+    retained = set()
+    for row in rows:
+        profiles = {row["server"], row["database"]}
+        modules = graph.closure([TESTSUITE, COVERAGE], profiles)
+        required.update(modules)
+        if row == COVERAGE_CELL:
+            retained.update(modules)
+    missing = required - retained
+    return [db for db, module in STORE_MODULES.items() if module in missing]
+
+
 def select(repo_root, paths=None):
     graph = Graph(repo_root)
     full = paths is None
@@ -288,6 +307,7 @@ def select(repo_root, paths=None):
             selected = reduce_rows(lane, selected)
         outputs[lane] = json.dumps(selected, separators=(",", ":"))
         outputs["has_" + lane] = str(bool(selected)).lower()
+    outputs["store_its"] = json.dumps(standalone_stores(graph, json.loads(outputs["integration"])))
     outputs["has_showcase"] = str(affected("showcase", {})).lower()
     outputs["has_mysql_read_committed"] = str(affected("mysql_read_committed", {})).lower()
     return outputs, changed, reasons
@@ -357,6 +377,8 @@ MATRIX_JOBS = {
 
 def required_jobs(plan, event, managed_only=False):
     jobs = ["workflow-lint", "changes"]
+    if event != "merge_group" and json.loads(plan["store_its"]):
+        jobs.append("store-integration")
     if managed_only:
         return jobs + ["build", "integration-test"]
     if plan["code"] == "true":
@@ -406,6 +428,10 @@ def main():
     except (ValueError, OSError, ET.ParseError) as error:
         parser.exit(1, f"affected_lanes: {error}\n")
     if args.github_event or args.managed_only:
+        # Only the Actions adapter needs the coverage flag. Leave the public
+        # --full matrix used by the conformance report tools unchanged.
+        rows = json.loads(outputs["integration"])
+        outputs["integration"] = json.dumps([dict(row, coverage=row == COVERAGE_CELL) for row in rows])
         outputs["required_jobs"] = json.dumps(required_jobs(outputs, event, args.managed_only))
         if args.managed_only:
             outputs.update(mode="managed", code="false", web="false")
@@ -424,6 +450,8 @@ def main():
                 stream.write("Changed modules: " + (", ".join(sorted(changed)) or "none") + "\n")
             if "required_jobs" in outputs:
                 stream.write(f"- Required jobs: {', '.join(json.loads(outputs['required_jobs']))}\n")
+            if event != "merge_group":
+                stream.write(f"- Standalone store ITs: {', '.join(json.loads(outputs['store_its'])) or 'none'}\n")
             if args.managed_only:
                 stream.write(f"- Managed deployments: {len(LANES['integration'])}\n")
                 return
