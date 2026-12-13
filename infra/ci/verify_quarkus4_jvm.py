@@ -26,6 +26,8 @@ MONGO_TESTS = {
     ("v4/mongodb-deployment", "MongoOnlyBootTest"): ("bootsMongoStoreWithoutJpa",),
 }
 POSTGRES_TESTS = {
+    ("integration-tests", "NamedSeedTest"): ("honorsExplicitRatchetSeed",),
+    ("integration-tests", "DefaultSeedTest"): ("runsApplicationSeedOnce",),
     ("integration-tests", "RatchetQuarkusSmokeTest"): (
         "applicationDefaultPersistenceUnitCoexistsWithRatchet",
     ),

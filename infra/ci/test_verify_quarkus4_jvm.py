@@ -63,6 +63,20 @@ class Quarkus4JvmReportTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "ExampleTest did not pass: submits"):
                     checker.verify_reports(self.root, self.expected)
 
+    def test_only_postgres_requires_both_seed_profiles(self):
+        for row in LANES["quarkus_jvm_v4"]:
+            with self.subTest(database=row["db"]):
+                expected = checker.expected_tests(row["db"])
+                for suite, method in (
+                    ("DefaultSeedTest", "runsApplicationSeedOnce"),
+                    ("NamedSeedTest", "honorsExplicitRatchetSeed"),
+                ):
+                    key = ("integration-tests", suite)
+                    if row["db"] == "postgres":
+                        self.assertEqual(expected[key], (method,))
+                    else:
+                        self.assertNotIn(key, expected)
+
     def test_lambda_processor_runs_once_in_quarkus4_postgresql(self):
         suite = "RatchetNativeLambdaProcessorTest"
         for row in LANES["quarkus_jvm_v4"]:
