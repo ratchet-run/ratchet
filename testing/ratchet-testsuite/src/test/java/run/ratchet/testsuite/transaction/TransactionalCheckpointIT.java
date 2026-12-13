@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import jakarta.inject.Inject;
 import jakarta.persistence.TransactionRequiredException;
 import jakarta.transaction.TransactionalException;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,14 +35,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.AttemptSupersededException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobStateStore;
+import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.testsuite.app.TestJobService;
@@ -107,6 +111,40 @@ class TransactionalCheckpointIT extends BaseRatchetIT {
       TransactionalUnitProbe.reset();
       probe.clear();
     }
+  }
+
+  @Test
+  @EnabledIfSystemProperty(named = "ratchet.test.db.type", matches = "postgresql")
+  void checkpointInsertDistinguishesSerializationFailureFromVisibleDuplicate() {
+    var handle = submit("insertConflict");
+    awaitStatus(handle, JobStatus.SUCCEEDED);
+
+    assertSerializationFailure("insert claim state");
+    assertEquals(List.of(Optional.empty()), attempt.received);
+    assertEquals(StateWriteResult.VERSION_CONFLICT, attempt.duplicateResult);
+    assertCheckpoint(handle, "winner");
+    assertEquals(0, states().getState(handle.id(), "ratchet.checkpoint").orElseThrow().version());
+  }
+
+  @Test
+  @EnabledIfSystemProperty(named = "ratchet.test.db.type", matches = "postgresql")
+  void checkpointUpdateReloadsCommittedValueAfterSerializationFailure() {
+    var handle = submit("updateConflict");
+    awaitStatus(handle, JobStatus.SUCCEEDED);
+
+    assertSerializationFailure("update claim state");
+    assertEquals(List.of(Optional.of("before"), Optional.of("before")), attempt.received);
+    assertCheckpoint(handle, "after");
+    assertEquals(1, states().getState(handle.id(), "ratchet.checkpoint").orElseThrow().version());
+  }
+
+  private void assertSerializationFailure(String operation) {
+    assertEquals(1, attempt.writes.get(), "The competing transaction must have committed");
+    var failure = assertInstanceOf(RatchetTransientStoreException.class, attempt.failure.get());
+    assertTrue(failure.getMessage().contains(operation), failure::toString);
+    Throwable cause = failure.getCause();
+    while (cause != null && !(cause instanceof SQLException)) cause = cause.getCause();
+    assertEquals("40001", assertInstanceOf(SQLException.class, cause).getSQLState());
   }
 
   @Test
