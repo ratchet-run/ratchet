@@ -503,7 +503,7 @@ class RealRepoTest(unittest.TestCase):
         self.assertNotIn("actions/cache/save@", steps)
 
     def test_workflow_output_keys(self):
-        keys = set(select(REPO)[0]) | {'required_jobs'}
+        keys = set(select(REPO)[0]) | {'required_jobs', 'unit_groups', 'ee11_groups'}
         refs = set(re.findall(r'needs\.changes\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
         outputs = keys | {'m2_shared_key'}
         self.assertTrue(refs <= outputs, refs - outputs)

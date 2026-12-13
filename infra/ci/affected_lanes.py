@@ -183,7 +183,7 @@ def classify(graph, paths):
         if is_documentation(path):
             continue
         code = True
-        if path in {"pom.xml", ".github/workflows/ci.yml", "infra/ci/affected_lanes.py"} or path.startswith((".mvn/", ".github/actions/")):
+        if path in {"pom.xml", ".github/workflows/ci.yml", "infra/ci/affected_lanes.py", "infra/ci/parallel_tests.py"} or path.startswith((".mvn/", ".github/actions/")):
             reasons.append(path)
         elif path.startswith("integrations/ratchet-spring-boot/consumer-tests/"):
             triggers.update({"spring_consumer", "spring_native", "spring_runtime", "spring_micrometer"})
@@ -379,6 +379,10 @@ def required_jobs(plan, event, managed_only=False):
     jobs = ["workflow-lint", "changes"]
     if event != "merge_group" and json.loads(plan["store_its"]):
         jobs.append("store-integration")
+    if event == "pull_request" and not managed_only and any(
+            all(row[k] == value for k, value in COVERAGE_CELL.items())
+            for row in json.loads(plan["integration"])):
+        jobs.append("managed-coverage")
     if managed_only:
         return jobs + ["build", "integration-test"]
     if plan["code"] == "true":
@@ -433,6 +437,8 @@ def main():
         rows = json.loads(outputs["integration"])
         outputs["integration"] = json.dumps([dict(row, coverage=row == COVERAGE_CELL) for row in rows])
         outputs["required_jobs"] = json.dumps(required_jobs(outputs, event, args.managed_only))
+        from parallel_tests import expand
+        expand(outputs, Graph(args.repo_root), STORE_MODULES, "workflow_dispatch" if args.managed_only else event)
         if args.managed_only:
             outputs.update(mode="managed", code="false", web="false")
     content = "".join(f"{key}={value}\n" for key, value in outputs.items())

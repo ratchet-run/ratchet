@@ -101,6 +101,24 @@ closures contain changed modules. Pull requests use a reduced matrix that
 covers every selected dimension value. Every other event selects the full
 matrix and the full unit suite; the merge queue still skips heavy lanes.
 
+### Parallel tests
+
+After selecting the affected rows, `parallel_tests.py` divides long PR jobs
+among runners. Unit tests and Jakarta EE 11 tests use disjoint sets of Maven
+modules. The merge queue also uses the unit split. Main, manual validation
+and releases keep their original test invocations.
+
+On PRs, each managed pair has three jobs. One runs core and resource tests,
+one runs the TCK and batch tests, and the third runs everything else. The
+WildFly/MySQL jobs save JaCoCo execution files. A required job rebuilds the
+aggregate report from all three sets, including the MongoDB store data.
+
+Spring Boot and Micronaut split the slower SQL consumer rows by test class.
+The remaining job runs every class outside the named groups and all packaged
+integration tests. Quarkus separates extension tests from their dependencies.
+Spring Boot AOT and native verification run independently. When adding a
+test, keep the default Maven naming conventions so it runs automatically.
+
 Each selected server and database pair runs the managed deployment suite.
 The planner collects the store modules that Maven builds for those pairs.
 WildFly/MySQL runs its store integration tests in place because the aggregate
