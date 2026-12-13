@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 from check_owasp_reports import check
 from compatibility_baseline import MANIFEST
-from stage_owasp import InventoryError, NS, artifact, fetch_copied_poms, main, read_json, stage
+from stage_owasp import InventoryError, NS, artifact, digest, fetch_copied_poms, main, read_json, stage
 from test_spring_cache_workflow import job_steps, setting, shared_cache_key
 
 
@@ -86,6 +86,13 @@ class OwaspTest(unittest.TestCase):
         ]))
         self.write_module("deployment", node("deployment", "", [node("docker-java")]))
         self.write_module("it", node("it", "", [node("test-server")]))
+
+    def test_digest_empty_and_multichunk_files(self):
+        path = self.root / "artifact.bin"
+        for data in (b"", bytes(range(256)) * 4096 + b"final partial chunk"):
+            with self.subTest(size=len(data)):
+                path.write_bytes(data)
+                self.assertEqual(digest(path), hashlib.sha256(data).hexdigest())
 
     def write_artifacts(self, tree):
         _, binary, pom = artifact(tree)

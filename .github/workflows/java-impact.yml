@@ -1,0 +1,24 @@
+name: Java impact
+
+on:
+  workflow_call:
+    outputs:
+      code:
+        description: Whether this change needs Java analysis
+        value: ${{ jobs.plan.outputs.code }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.select.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
+          persist-credentials: false
+      - id: select
+        run: python3 infra/ci/affected_lanes.py --github-event

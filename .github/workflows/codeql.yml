@@ -13,29 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  # See ci.yml for the rationale: code == 'false' marks a docs-only pull request.
-  # Only pull_request events are eligible; pushes, the merge queue, and the weekly
-  # schedule always run the full scan.
   changes:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      code: ${{ steps.filter.outputs.code }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
-        id: filter
-        if: github.event_name == 'pull_request'
-        with:
-          filters: |
-            code:
-              - '**'
-              - '!**/*.md'
-              - '!**/*.adoc'
-              - '!website/**'
-              - '!LICENSE'
+    uses: ./.github/workflows/java-impact.yml
 
   analyze:
     name: Analyze (Java)
@@ -44,6 +23,7 @@ jobs:
     # hard-block docs-only PRs. Instead the job runs and the expensive steps are
     # individually guarded, so a docs-only change reports success in seconds.
     needs: changes
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -53,9 +33,13 @@ jobs:
       contents: read
 
     steps:
+      - name: Require a valid impact decision
+        if: needs.changes.result != 'success' || !contains(fromJSON('["true","false"]'), needs.changes.outputs.code)
+        run: exit 1
+
       - name: Skip notice (docs-only change)
         if: needs.changes.outputs.code == 'false'
-        run: echo "Docs-only pull request — skipping CodeQL analysis."
+        run: echo "Documentation or website change — skipping CodeQL analysis."
 
       - uses: actions/checkout@v7
         if: needs.changes.outputs.code != 'false'

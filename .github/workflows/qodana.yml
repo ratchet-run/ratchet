@@ -1,7 +1,13 @@
 name: Qodana
 on:
   workflow_dispatch:
+  # Full uncached scans still run on main. Exercise configuration changes before merge.
   pull_request:
+    paths:
+      - '.github/workflows/qodana.yml'
+      - 'qodana.yaml'
+      - 'qodana.sarif.json'
+      - '.idea/inspectionProfiles/**'
   push:
     branches: # Specify your branches here
       - main # The 'main' branch

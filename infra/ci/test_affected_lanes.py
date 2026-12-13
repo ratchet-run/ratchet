@@ -476,12 +476,14 @@ class RealRepoTest(unittest.TestCase):
         self.assertNotIn("actions/cache/save@", steps)
 
     def test_workflow_output_keys(self):
-        keys = set(select(REPO)[0])
+        keys = set(select(REPO)[0]) | {'required_jobs'}
         refs = set(re.findall(r'needs\.changes\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
         outputs = keys | {'m2_shared_key'}
         self.assertTrue(refs <= outputs, refs - outputs)
         mapped = set(re.findall(r'steps\.select\.outputs\.(\w+)', (REPO / '.github/workflows/ci.yml').read_text()))
-        self.assertEqual(mapped, keys)
+        # The workflow consumes matrices and a single list of job IDs.
+        internal = {key for key in keys if key.startswith('has_')} | {'web', 'mode'}
+        self.assertEqual(mapped, keys - internal)
 
     def test_cli_output_append_and_summary(self):
         with tempfile.TemporaryDirectory() as temp:
