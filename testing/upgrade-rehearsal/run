@@ -12,9 +12,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 case "$phase:$version" in
-  accept-seed:0.5.0|accept-inspect:0.5.0|accept-repair:0.5.0|key-seed:0.5.0|key-repair:0.5.0|seed:0.5.0|rollback:0.5.0|reconcile:0.5.0) ;;
+  seed:0.5.0|rollback:0.5.0|reconcile:0.5.0|seed:0.6.1|rollback:0.6.1|reconcile:0.6.1) ;;
+  seed:*|rollback:*|reconcile:*) echo "Workflow seed, rollback and reconciliation require published 0.5.0 or 0.6.1." >&2; exit 2 ;;
+  accept-seed:0.5.0|accept-inspect:0.5.0|accept-repair:0.5.0|key-seed:0.5.0|key-repair:0.5.0) ;;
   accept-refusal:*|accept-clean:*|accept-migrated:*|accept-claim:*|key-refusal:*|key-clean:*|key-migrate:*|upgrade:*) [[ "$version" != 0.5.0 ]] || exit 2 ;;
-  *) echo 'Seed and rollback require the published 0.5.0 version.' >&2; exit 2 ;;
+  *) echo 'Unknown phase or legacy fixture version. Legacy key and acceptance fixtures require published 0.5.0.' >&2; exit 2 ;;
 esac
 [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[[:alnum:].-]+)?$ ]] || exit 2
 starter=ratchet-spring-boot-starter
@@ -68,7 +70,7 @@ fi
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 maven=(flock /tmp/ratchet-matrix.lock mvn)
-if [[ -x "$repo/mvnw" ]]; then maven=("$repo/mvnw"); fi
+if [[ -x "$repo/mvnw" ]]; then maven=(flock /tmp/ratchet-matrix.lock "$repo/mvnw"); fi
 "${maven[@]}" -B -ntp -f "$here/pom.xml" -Dratchet.version="$version" \
   -Dratchet.store="ratchet-store-$store" -Dratchet.starter="$starter" "${driver[@]}" \
   org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \

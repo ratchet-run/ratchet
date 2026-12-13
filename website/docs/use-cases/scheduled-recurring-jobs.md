@@ -12,7 +12,7 @@ The usual answer is Quartz, or a `@Scheduled` method, or a cron line on one box.
 Ratchet treats a scheduled run as what it already is: a job. It gets written to your database before it runs, claimed by exactly one node, retried on failure, and picked up again after a crash. The schedule is a row, not a thread on a single machine. If you already run Ratchet for background work, recurring work is the same engine with a cron string attached.
 
 ::: tip Verified
-The Java on this page compiles against `ratchet-api` `0.6.2-SNAPSHOT`. It shows real API usage, not pseudocode. The running app needs a Jakarta EE server and a configured store.
+The complete `MaintenanceService` and `ReportScheduler` classes compile against `ratchet-api` `0.7.0-SNAPSHOT` with Jakarta CDI and Inject. The shorter examples are excerpts. To run the jobs, deploy the beans to a Jakarta EE server with a configured store.
 :::
 
 ## The declarative path: `@Recurring`
@@ -93,10 +93,14 @@ public class ReportScheduler {
         .withMisfirePolicy(RecurringMisfirePolicy.catchUp(3))
         .submit();
   }
+
+  public void generateReport(String tenantId) {
+    // Generate the report for this tenant here.
+  }
 }
 ```
 
-The `withBusinessKey` here is doing real work. It scopes the recurring master per tenant, so re-running this method for the same tenant does not stack up a second schedule. The lambda is a method reference on a CDI bean. Ratchet serializes only the arguments (`tenantId`) and resolves the bean from CDI when the job runs, so injected dependencies are live at execution time, not captured at submission.
+The `withBusinessKey` here is doing real work. It scopes the recurring master per tenant, so re-running this method for the same tenant does not stack up a second schedule. The lambda calls a method on the CDI bean. Ratchet serializes only the arguments (`tenantId`) and resolves the bean from CDI when the job runs, so injected dependencies are live at execution time, not captured at submission.
 
 ## After downtime: misfire policies
 
@@ -116,7 +120,7 @@ The annotation form uses `misfirePolicy` and, for catch-up only, `maxCatchUpExec
     misfirePolicy = RecurringMisfirePolicy.Action.CATCH_UP,
     maxCatchUpExecutions = 3)
 public void importFeed() {
-  // At most three overdue hourly occurrences are created after downtime.
+  // At most three overdue one-minute occurrences are created after downtime.
 }
 ```
 

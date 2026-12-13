@@ -87,7 +87,7 @@ public class Verify {
       if (phase.equals("seed")) {
         ids = seed(jobs, query, drain, context.getBean(Tasks.class));
         try (var output = Files.newOutputStream(inventory, StandardOpenOption.CREATE_NEW)) {
-          ids.store(output, "0.5.0 rehearsal inventory");
+          ids.store(output, "Previous-release rehearsal inventory");
         }
       } else {
         try (var input = Files.newInputStream(inventory)) {
