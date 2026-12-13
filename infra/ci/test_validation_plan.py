@@ -128,6 +128,29 @@ class ValidationPlanTest(unittest.TestCase):
 
 
 class RequiredChecksTest(unittest.TestCase):
+    def test_actions_keeps_one_coverage_cell_and_requires_remaining_stores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory) / "event.json"
+            payload.write_text("{}")
+            env = dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH=str(payload),
+                       GITHUB_OUTPUT="", GITHUB_STEP_SUMMARY="")
+            for mode in ("--github-event", "--managed-only", "--full"):
+                with self.subTest(mode=mode):
+                    output = subprocess.check_output([sys.executable, lanes.__file__, mode], env=env, text=True)
+                    plan = dict(line.split("=", 1) for line in output.splitlines())
+                    rows = json.loads(plan["integration"])
+                    if mode != "--full":
+                        coverage = [row for row in rows if row.pop("coverage")]
+                        self.assertEqual(coverage, [lanes.COVERAGE_CELL])
+                        self.assertEqual(json.loads(plan["store_its"]), ["sqlserver"])
+                        self.assertIn("store-integration", json.loads(plan["required_jobs"]))
+                    self.assertEqual(rows, lanes.LANES["integration"])
+
+    def test_store_filter_cannot_hide_deployment_tests(self):
+        suite = ROOT / lanes.TESTSUITE / "src/test/java"
+        self.assertTrue(list(suite.rglob("*IT.java")))
+        self.assertFalse(list((suite / "run/ratchet/store").rglob("*.java")))
+
     def test_workflow_and_plan_agree_on_all_gate_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("  ci-required:\n", 1)[1]
@@ -173,7 +196,7 @@ class RequiredChecksTest(unittest.TestCase):
             "changes", "workflow-lint", "unit-tests", "build", "spotbugs", "license-gate", "mysql-read-committed"
         ])
         self.assertCountEqual(lanes.required_jobs(broad, "workflow_dispatch", True),
-                              ["changes", "workflow-lint", "build", "integration-test"])
+                              ["changes", "workflow-lint", "build", "store-integration", "integration-test"])
 
 
 class RunMetricsTest(unittest.TestCase):

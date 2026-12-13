@@ -170,6 +170,33 @@ class RealRepoTest(unittest.TestCase):
             self.assertEqual(outputs[prefix + '_modules'], '')
         self.assertEqual(outputs['mode'], 'full')
 
+    def test_store_its_cover_exactly_the_original_managed_reactor(self):
+        graph = Graph(REPO)
+        coverage = {"server": "wildfly-managed", "database": "mysql"}
+        for paths in [None, ["README.md"], ["ratchet/pom.xml"],
+                      *([module + "/pom.xml"] for module in STORE_MODULES.values())]:
+            with self.subTest(paths=paths):
+                plan = select(REPO, paths)[0]
+                managed = self.rows(plan, "integration")
+                expected = set()
+                retained = set()
+                for row in managed:
+                    modules = graph.closure([TESTSUITE, COVERAGE], set(row.values()))
+                    stores = {db for db, module in STORE_MODULES.items() if module in modules}
+                    expected.update(stores)
+                    if row == coverage:
+                        retained.update(stores)
+                self.assertCountEqual([*retained, *self.rows(plan, "store_its")], expected)
+
+    def test_store_its_follow_coverage_row_and_sqlserver_profile(self):
+        self.assertEqual(self.rows(select(REPO)[0], "store_its"), ["sqlserver"])
+        self.assertEqual(self.rows(self.output("ratchet/pom.xml"), "store_its"), ["sqlserver"])
+        self.assertEqual(self.rows(self.output(STORE_MODULES["mysql"] + "/pom.xml"), "store_its"), [])
+        self.assertCountEqual(self.rows(self.output(STORE_MODULES["sqlserver"] + "/pom.xml"), "store_its"),
+                              DATABASES)
+        self.assertCountEqual(self.rows(self.output(STORE_MODULES["oracle"] + "/pom.xml"), "store_its"),
+                              set(DATABASES) - {"sqlserver"})
+
     def test_core(self):
         outputs = self.output('ratchet/src/main/java/run/ratchet/Foo.java')
         self.reduced_all(outputs)

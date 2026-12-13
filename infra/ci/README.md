@@ -101,6 +101,14 @@ closures contain changed modules. Pull requests use a reduced matrix that
 covers every selected dimension value. Every other event selects the full
 matrix and the full unit suite; the merge queue still skips heavy lanes.
 
+Each selected server and database pair runs the managed deployment suite.
+The planner collects the store modules that Maven builds for those pairs.
+WildFly/MySQL runs its store integration tests in place because the aggregate
+JaCoCo report reads their execution data. The required `store-integration`
+matrix runs each remaining store once. On a full run that leaves SQL Server.
+If a PR skips WildFly/MySQL, the matrix takes all stores in the selected
+reactors. Merge groups skip both matrices.
+
 The `mysql-read-committed` job runs the MySQL store suite with
 `-Dratchet.mysql.test.isolation=2` whenever the MySQL store's module closure
 changes (the store, the shared store code, the TCK or anything they depend on),
