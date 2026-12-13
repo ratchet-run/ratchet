@@ -110,22 +110,23 @@ and releases keep their original test invocations.
 
 On PRs, each managed pair has three jobs. One runs core and resource tests,
 one runs the TCK and batch tests, and the third runs everything else. The
-WildFly/MySQL jobs save JaCoCo execution files. A required job rebuilds the
-aggregate report from all three sets, including the MongoDB store data.
+required `store-integration` matrix runs each store in the selected Maven
+reactors once. When WildFly/MySQL is selected, a required job rebuilds
+aggregate coverage from its three deployment jobs and the store jobs.
+It checks for all three deployment inputs and MongoDB execution data.
 
 Spring Boot and Micronaut split the slower SQL consumer rows by test class.
 The remaining job runs every class outside the named groups and all packaged
 integration tests. Quarkus separates extension tests from their dependencies.
-Spring Boot AOT and native verification run independently. When adding a
+Spring Boot SQL AOT and native verification run independently. When adding a
 test, keep the default Maven naming conventions so it runs automatically.
 
-Each selected server and database pair runs the managed deployment suite.
-The planner collects the store modules that Maven builds for those pairs.
-WildFly/MySQL runs its store integration tests in place because the aggregate
-JaCoCo report reads their execution data. The required `store-integration`
-matrix runs each remaining store once. On a full run that leaves SQL Server.
-If a PR skips WildFly/MySQL, the matrix takes all stores in the selected
-reactors. Merge groups skip both matrices.
+On PRs the chaos jobs separate crash and stale-owner scenarios from the
+remaining scenarios. Both groups run against PostgreSQL and MySQL.
+
+On main and release builds WildFly/MySQL still runs its store tests locally
+for JaCoCo. That leaves SQL Server in the standalone store matrix. Merge
+groups skip the managed and standalone store matrices.
 
 The `mysql-read-committed` job runs the MySQL store suite with
 `-Dratchet.mysql.test.isolation=2` whenever the MySQL store's module closure

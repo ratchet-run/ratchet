@@ -435,6 +435,13 @@ jobs:
           mvn -B -ntp verify -pl :ratchet-store-${{ matrix.database }} -am
           -Dspotbugs.skip=true -Dcyclonedx.skip=true
           -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Save store coverage for the PR aggregate
+        if: contains(fromJSON(needs.changes.outputs.required_jobs), 'managed-coverage')
+        uses: actions/upload-artifact@v7
+        with:
+          name: managed-exec-store-${{ matrix.database }}
+          path: '**/target/*.exec'
+          if-no-files-found: ${{ matrix.database == 'mongodb' && 'error' || 'ignore' }}
       - name: Retain store test reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -551,7 +558,7 @@ jobs:
         run: python3 infra/ci/verify_managed_cell.py
       - name: Check managed test reports
         env:
-          COVERAGE: ${{ matrix.coverage && (!matrix.part || matrix.part == 'remaining') }}
+          COVERAGE: ${{ matrix.coverage && !matrix.part }}
         run: |
           compgen -G 'testing/ratchet-testsuite/target/failsafe-reports/TEST-*.xml' >/dev/null
           if [[ "$COVERAGE" != true ]] && compgen -G 'stores/*/target/failsafe-reports/TEST-*.xml'; then
@@ -617,7 +624,7 @@ jobs:
             **/target/*.log
 
   managed-coverage:
-    needs: [changes, integration-test]
+    needs: [changes, integration-test, store-integration]
     if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'managed-coverage') }}
     runs-on: ubuntu-latest
     steps:
@@ -638,16 +645,18 @@ jobs:
       - name: Combine WildFly coverage across PR jobs
         run: |
           for part in core contracts remaining; do
-            dir="$RUNNER_TEMP/coverage/managed-exec-$part"
-            test -s "$dir/testing/ratchet-testsuite/target/jacoco-it.exec"
+            test -s "$RUNNER_TEMP/coverage/managed-exec-$part/testing/ratchet-testsuite/target/jacoco-it.exec"
+          done
+          for dir in "$RUNNER_TEMP"/coverage/managed-exec-*; do
+            part="${dir##*/managed-exec-}"
             while IFS= read -r -d '' file; do
               dest="${file#"$dir/"}"
               mkdir -p "$(dirname "$dest")"
               cp "$file" "${dest%.exec}-$part.exec"
             done < <(find "$dir" -name '*.exec' -print0)
           done
-          test -s stores/ratchet-store-mongodb/target/jacoco-remaining.exec
-          mvn -B -ntp verify -P wildfly-managed,mysql -DskipTests -Dspotbugs.skip=true -Dcyclonedx.skip=true \
+          test -s stores/ratchet-store-mongodb/target/jacoco-store-mongodb.exec
+          mvn -B -ntp verify -P mysql -DskipTests -Dspotless.skip=true -Dspotbugs.skip=true -Dcyclonedx.skip=true \
             -pl :ratchet-coverage -am
       - uses: actions/upload-artifact@v7
         with:
@@ -1083,13 +1092,14 @@ jobs:
     if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    name: chaos (Java 21, Boot 3.5.16, ${{ matrix.store }})
+    name: chaos (Java 21, Boot 3.5.16, ${{ matrix.store }}, ${{ matrix.part }})
     env:
       CHAOS_BOOT_VERSION: '3.5.16'
     strategy:
       fail-fast: false
       matrix:
         store: [postgresql, mysql]
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["crash", "remaining"]' || '["all"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -1127,18 +1137,26 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
       - name: Verify chaos scenarios
-        run: >-
-          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml
-          -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository"
-          -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version="$CHAOS_BOOT_VERSION"
-          '-Dit.test=*ChaosIT' -Dfailsafe.failIfNoSpecifiedTests=false
-          -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
-          -pl :sql-consumer -am verify
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            crash) tests='*Crash*ChaosIT,*StaleOwnerChaosIT' ;;
+            remaining) tests='*ChaosIT,!*Crash*ChaosIT,!*StaleOwnerChaosIT' ;;
+            all) tests='*ChaosIT' ;;
+            *) exit 1 ;;
+          esac
+          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+            -Dmaven.repo.local="$RUNNER_TEMP/ratchet-chaos-repository" \
+            -Pchaos -Dstore=${{ matrix.store }} -Dspring-boot.version="$CHAOS_BOOT_VERSION" \
+            "-Dit.test=$tests" -Dfailsafe.failIfNoSpecifiedTests=false \
+            -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
+            -pl :sql-consumer -am verify
       - name: Retain chaos evidence
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: chaos-${{ matrix.store }}
+          name: chaos-${{ matrix.store }}-${{ matrix.part }}
           path: |
             integrations/ratchet-spring-boot/consumer-tests/**/target/runtime-*.log
             integrations/ratchet-spring-boot/consumer-tests/**/target/chaos-reports/
@@ -1286,7 +1304,7 @@ jobs:
             -pl :ratchet-spring-boot-starter,:ratchet-spring-boot-starter-mongodb,:ratchet-store-${{ matrix.store }} \
             -Pgithub -am install 2>&1 | tee native-stage.log
       - name: Verify generated AOT application on the JVM
-        if: ${{ !matrix.part || matrix.part == 'aot' }}
+        if: ${{ matrix.part != 'native' }}
         run: |
           set -o pipefail
           consumer=:sql-consumer
@@ -1300,7 +1318,7 @@ jobs:
           cp -r integrations/ratchet-spring-boot/consumer-tests/*/target/failsafe-reports aot-evidence/
           find integrations/ratchet-spring-boot/consumer-tests -path '*/target/*.log' -exec cp {} aot-evidence/ \;
       - name: Build and verify native executable
-        if: ${{ !matrix.part || matrix.part == 'native' }}
+        if: ${{ matrix.part != 'aot' }}
         run: |
           set -o pipefail
           consumer=:sql-consumer

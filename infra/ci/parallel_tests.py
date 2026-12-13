@@ -13,14 +13,13 @@ def partitions(groups, plugin="surefire", omit=()):
     yield "remaining", [f"-D{plugin}.excludes=" + ",".join(excludes)]
 
 
-def managed_parts(coverage):
-    # Keep both conformance reports together. The remaining WildFly job also
-    # runs the upstream store tests that contribute aggregate coverage.
+def managed_parts():
+    # Keep both conformance reports together. PR store tests have their own jobs.
     groups = {"core": ("core", "resource"), "contracts": ("tck", "batch")}
     patterns = {name: [f"run/ratchet/testsuite/{package}/**/{pattern}.java"
                        for package in packages for pattern in ("IT*", "*IT", "*ITCase")]
                 for name, packages in groups.items()}
-    return partitions(patterns, "failsafe", () if coverage else ("run/ratchet/store/**",))
+    return partitions(patterns, "failsafe", ("run/ratchet/store/**",))
 
 
 def consumer_parts(lane):
@@ -43,10 +42,10 @@ def consumer_parts(lane):
 
 def parts(lane, row):
     if lane == "integration":
-        yield from managed_parts(row["coverage"])
+        yield from managed_parts()
     elif lane in ("spring_consumer", "micronaut_consumer") and row["store"] in ("mysql", "sqlserver", "oracle"):
         yield from consumer_parts(lane)
-    elif lane == "spring_native":
+    elif lane == "spring_native" and row["store"] != "mongodb":
         yield "aot", []
         yield "native", []
     elif lane == "quarkus_jvm" and row["db"] in ("mysql", "sqlserver", "oracle"):

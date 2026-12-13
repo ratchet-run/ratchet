@@ -62,14 +62,27 @@ class PartitionTest(unittest.TestCase):
 
     def test_deployments_and_store_coverage(self):
         roots = list((ROOT / lanes.TESTSUITE / "src/test").glob("java*"))
-        for coverage in (True, False):
-            parts = list(parallel.managed_parts(coverage))
-            self.assertEqual(self.check_classes(parts, roots, "failsafe", "IT.java"),
-                             {"core", "contracts", "remaining"})
-            self.assertEqual(list(selected(parts, "run/ratchet/testsuite/tck/ExampleIT.java", "failsafe")),
-                             ["contracts"])
-            self.assertEqual(list(selected(parts, "run/ratchet/store/mysql/ExampleIT.java", "failsafe")),
-                             ["remaining"] if coverage else [])
+        parts = list(parallel.managed_parts())
+        self.assertEqual(self.check_classes(parts, roots, "failsafe", "IT.java"),
+                         {"core", "contracts", "remaining"})
+        self.assertEqual(list(selected(parts, "run/ratchet/testsuite/tck/ExampleIT.java", "failsafe")),
+                         ["contracts"])
+        self.assertEqual(list(selected(parts, "run/ratchet/store/mysql/ExampleIT.java", "failsafe")),
+                         [])
+
+    def test_pr_coverage_moves_all_upstream_store_tests_to_the_store_matrix(self):
+        for paths in (["ratchet/pom.xml"], [lanes.STORE_MODULES["mysql"] + "/pom.xml"],
+                      [lanes.STORE_MODULES["oracle"] + "/pom.xml"], ["README.md"]):
+            plan = lanes.select(ROOT, paths)[0]
+            rows = json.loads(plan["integration"])
+            expected = set(json.loads(plan["store_its"]))
+            if lanes.COVERAGE_CELL in rows:
+                expected.update(set(lanes.DATABASES) - {"sqlserver"})
+            lanes.configure_actions(plan, self.graph, "pull_request")
+            self.assertCountEqual(json.loads(plan["store_its"]), expected)
+            jobs = json.loads(plan["required_jobs"])
+            self.assertEqual("store-integration" in jobs, bool(expected))
+            self.assertEqual("managed-coverage" in jobs, lanes.COVERAGE_CELL in rows)
 
     def test_consumers_keep_packaged_tests_and_future_classes(self):
         for lane, project in (("spring_consumer", "ratchet-spring-boot"), ("micronaut_consumer", "ratchet-micronaut")):
@@ -106,7 +119,10 @@ class PartitionTest(unittest.TestCase):
                         for option in shlex.split(copy.get("options", "")):
                             self.assertTrue(option.startswith("-D"))
             self.assertEqual(len(json.loads(plan["integration"])), len(rows) * 3)
-            self.assertEqual(len(json.loads(plan["spring_native"])), 2 * len(json.loads(original["spring_native"])))
+            for row in json.loads(original["spring_native"]):
+                parts = [item["part"] for item in json.loads(plan["spring_native"])
+                         if item["store"] == row["store"] and item["boot"] == row["boot"]]
+                self.assertCountEqual(parts, ["all"] if row["store"] == "mongodb" else ["native", "aot"])
             self.assertIn("managed-coverage", lanes.required_jobs(plan, event))
             narrow = lanes.select(ROOT, [lanes.STORE_MODULES["oracle"] + "/pom.xml"])[0]
             self.assertNotIn("managed-coverage", lanes.required_jobs(narrow, event))

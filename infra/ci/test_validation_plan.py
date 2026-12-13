@@ -161,7 +161,7 @@ class RequiredChecksTest(unittest.TestCase):
         self.assertCountEqual(set(needs) - {"managed-coverage"}, lanes.required_jobs(full, "push"))
         for job in set(needs) - {"changes", "workflow-lint"}:
             block = re.search(rf"(?ms)^  {job}:\n.*?(?=^  [\w-]+:|\Z)", workflow)[0]
-            dependencies = "[changes, integration-test]" if job == "managed-coverage" else "changes"
+            dependencies = "[changes, integration-test, store-integration]" if job == "managed-coverage" else "changes"
             self.assertIn(f"    needs: {dependencies}\n", block)
             self.assertIn(f"contains(fromJSON(needs.changes.outputs.required_jobs), '{job}')", block)
 
