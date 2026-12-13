@@ -183,7 +183,7 @@ def classify(graph, paths):
         if is_documentation(path):
             continue
         code = True
-        if path in {"pom.xml", ".github/workflows/ci.yml", "infra/ci/affected_lanes.py"} or path.startswith((".mvn/", ".github/actions/")):
+        if path in {"pom.xml", ".github/workflows/ci.yml", "infra/ci/affected_lanes.py", "infra/ci/parallel_tests.py"} or path.startswith((".mvn/", ".github/actions/")):
             reasons.append(path)
         elif path.startswith("integrations/ratchet-spring-boot/consumer-tests/"):
             triggers.update({"spring_consumer", "spring_native", "spring_runtime", "spring_micrometer"})
@@ -258,11 +258,11 @@ def diagonal(rows):
     return result
 
 
-def standalone_stores(graph, rows):
+def standalone_stores(graph, rows, *, separate_coverage=False):
     """Preserve the union of store ITs in the selected Maven reactors.
 
-    The coverage cell keeps its store executions because JaCoCo aggregates
-    their execution data locally. Other cells only run deployment ITs.
+    Unsplit runs keep coverage inputs local. PRs collect the execution
+    data from the store matrix and managed jobs in a separate job.
     """
     required = set()
     retained = set()
@@ -270,7 +270,7 @@ def standalone_stores(graph, rows):
         profiles = {row["server"], row["database"]}
         modules = graph.closure([TESTSUITE, COVERAGE], profiles)
         required.update(modules)
-        if row == COVERAGE_CELL:
+        if not separate_coverage and row == COVERAGE_CELL:
             retained.update(modules)
     missing = required - retained
     return [db for db, module in STORE_MODULES.items() if module in missing]
@@ -379,6 +379,10 @@ def required_jobs(plan, event, managed_only=False):
     jobs = ["workflow-lint", "changes"]
     if event != "merge_group" and json.loads(plan["store_its"]):
         jobs.append("store-integration")
+    if event == "pull_request" and not managed_only and any(
+            all(row[k] == value for k, value in COVERAGE_CELL.items())
+            for row in json.loads(plan["integration"])):
+        jobs.append("managed-coverage")
     if managed_only:
         return jobs + ["build", "integration-test"]
     if plan["code"] == "true":
@@ -407,6 +411,20 @@ def shadow_plan(paths, plan):
     return None
 
 
+def configure_actions(plan, graph, event, managed_only=False):
+    """Keep Actions metadata out of the public conformance matrices."""
+    from parallel_tests import expand
+
+    rows = json.loads(plan["integration"])
+    if event == "pull_request" and not managed_only:
+        plan["store_its"] = json.dumps(standalone_stores(graph, rows, separate_coverage=True))
+    plan["required_jobs"] = json.dumps(required_jobs(plan, event, managed_only))
+    plan["integration"] = json.dumps([dict(row, coverage=row == COVERAGE_CELL) for row in rows])
+    expand(plan, graph, STORE_MODULES, "workflow_dispatch" if managed_only else event)
+    if managed_only:
+        plan.update(mode="managed", code="false", web="false")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -428,13 +446,7 @@ def main():
     except (ValueError, OSError, ET.ParseError) as error:
         parser.exit(1, f"affected_lanes: {error}\n")
     if args.github_event or args.managed_only:
-        # Only the Actions adapter needs the coverage flag. Leave the public
-        # --full matrix used by the conformance report tools unchanged.
-        rows = json.loads(outputs["integration"])
-        outputs["integration"] = json.dumps([dict(row, coverage=row == COVERAGE_CELL) for row in rows])
-        outputs["required_jobs"] = json.dumps(required_jobs(outputs, event, args.managed_only))
-        if args.managed_only:
-            outputs.update(mode="managed", code="false", web="false")
+        configure_actions(outputs, Graph(args.repo_root), event, args.managed_only)
     content = "".join(f"{key}={value}\n" for key, value in outputs.items())
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:

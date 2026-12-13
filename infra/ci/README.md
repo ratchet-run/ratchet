@@ -101,13 +101,32 @@ closures contain changed modules. Pull requests use a reduced matrix that
 covers every selected dimension value. Every other event selects the full
 matrix and the full unit suite; the merge queue still skips heavy lanes.
 
-Each selected server and database pair runs the managed deployment suite.
-The planner collects the store modules that Maven builds for those pairs.
-WildFly/MySQL runs its store integration tests in place because the aggregate
-JaCoCo report reads their execution data. The required `store-integration`
-matrix runs each remaining store once. On a full run that leaves SQL Server.
-If a PR skips WildFly/MySQL, the matrix takes all stores in the selected
-reactors. Merge groups skip both matrices.
+### Parallel tests
+
+After selecting the affected rows, `parallel_tests.py` divides long PR jobs
+among runners. Unit tests and Jakarta EE 11 tests use disjoint sets of Maven
+modules. The merge queue also uses the unit split. Main, manual validation
+and releases keep their original test invocations.
+
+On PRs, each managed pair has three jobs. One runs core and resource tests,
+one runs the TCK and batch tests, and the third runs everything else. The
+required `store-integration` matrix runs each store in the selected Maven
+reactors once. When WildFly/MySQL is selected, a required job rebuilds
+aggregate coverage from its three deployment jobs and the store jobs.
+It checks for all three deployment inputs and MongoDB execution data.
+
+Spring Boot and Micronaut split the slower SQL consumer rows by test class.
+The remaining job runs every class outside the named groups and all packaged
+integration tests. Quarkus separates extension tests from their dependencies.
+Spring Boot SQL AOT and native verification run independently. When adding a
+test, keep the default Maven naming conventions so it runs automatically.
+
+On PRs the chaos jobs separate crash and stale-owner scenarios from the
+remaining scenarios. Both groups run against PostgreSQL and MySQL.
+
+On main and release builds WildFly/MySQL still runs its store tests locally
+for JaCoCo. That leaves SQL Server in the standalone store matrix. Merge
+groups skip the managed and standalone store matrices.
 
 The `mysql-read-committed` job runs the MySQL store suite with
 `-Dratchet.mysql.test.isolation=2` whenever the MySQL store's module closure

@@ -156,10 +156,13 @@ class RequiredChecksTest(unittest.TestCase):
         gate = workflow.split("  ci-required:\n", 1)[1]
         needs = re.search(r"needs: \[(.+)\]", gate)[1].split(", ")
         self.assertCountEqual(lanes.MATRIX_JOBS, lanes.LANES)
-        self.assertCountEqual(needs, lanes.required_jobs(lanes.select(ROOT)[0], "push"))
+        full = lanes.select(ROOT)[0]
+        self.assertCountEqual(needs, lanes.required_jobs(full, "pull_request"))
+        self.assertCountEqual(set(needs) - {"managed-coverage"}, lanes.required_jobs(full, "push"))
         for job in set(needs) - {"changes", "workflow-lint"}:
             block = re.search(rf"(?ms)^  {job}:\n.*?(?=^  [\w-]+:|\Z)", workflow)[0]
-            self.assertIn("    needs: changes\n", block)
+            dependencies = "[changes, integration-test, store-integration]" if job == "managed-coverage" else "changes"
+            self.assertIn(f"    needs: {dependencies}\n", block)
             self.assertIn(f"contains(fromJSON(needs.changes.outputs.required_jobs), '{job}')", block)
 
     def test_gate_accepts_only_expected_skips(self):
