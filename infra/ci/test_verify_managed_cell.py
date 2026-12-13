@@ -32,6 +32,13 @@ class ManagedCellTest(unittest.TestCase):
         self.source = Path(temporary.name)
         self.suite = self.source / managed.SUITE
 
+    def test_digest_empty_and_multichunk_files(self):
+        path = self.source / "artifact.bin"
+        for data in (b"", bytes(range(256)) * 4096 + b"final partial chunk"):
+            with self.subTest(size=len(data)):
+                path.write_bytes(data)
+                self.assertEqual(managed.digest(path), hashlib.sha256(data).hexdigest())
+
     def source_service(self, interface, provider=PROVIDER):
         resource = self.source / "stores/ratchet-store-postgresql/src/main/resources" / (SERVICE + interface)
         write(resource, provider + "\n")
