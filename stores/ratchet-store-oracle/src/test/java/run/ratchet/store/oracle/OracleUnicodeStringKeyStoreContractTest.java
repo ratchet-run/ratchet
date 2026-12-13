@@ -35,6 +35,18 @@ class OracleUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySt
   private final OracleTestFixture fixture = new OracleTestFixture();
 
   @Test
+  void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyMixedOwnerCleanup(connection);
+    }
+  }
+
+  @Test
+  void resetChecksExactOwnerAndFollowingClaimSequence() {
+    verifyExactClaimReset();
+  }
+
+  @Test
   void startupRejectsAnUnsupportedDatabaseCharacterSet() throws SQLException {
     // Shadow the public dictionary synonym in the isolated fixture schema.
     try (var c = fixture.openConnection();

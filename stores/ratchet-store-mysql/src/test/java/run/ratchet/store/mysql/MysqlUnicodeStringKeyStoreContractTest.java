@@ -27,6 +27,18 @@ class MysqlUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
   @Test
+  void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
+    try (var connection = fixture.openConnection()) {
+      verifyMixedOwnerCleanup(connection);
+    }
+  }
+
+  @Test
+  void resetChecksExactOwnerAndFollowingClaimSequence() {
+    verifyExactClaimReset();
+  }
+
+  @Test
   void paddedHeartbeatCannotRefreshAnotherNode() {
     verifyPaddedHeartbeatCollision();
   }
