@@ -106,6 +106,7 @@ class GraphFixtureTest(unittest.TestCase):
               'spotbugs-include.xml', '.gitignore', '.dockerignore', 'NOTICE'], set(), set(), False, True, False),
             (['pom.xml', '.mvn/x', '.github/actions/x', '.github/workflows/ci.yml', 'infra/ci/affected_lanes.py'],
              set(), set(), True, True, False),
+            (['infra/ci/parallel_tests.py'], set(), set(), True, True, False),
             (['unknown.txt'], set(), set(), True, True, False),
             ([], set(), set(), True, False, False),
             (['integrations/ratchet-spring-boot/consumer-tests/sql/pom.xml'], set(),
