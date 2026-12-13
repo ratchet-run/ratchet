@@ -9155,13 +9155,36 @@ class JobTaskTest {
   }
 
   @Test
+  void cancelWithoutClaimAuditUsesTheStartedExecution() throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    scenario.job().setBusinessKey("held");
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING, JobStatus.CANCELED);
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+
+    jobTask.call();
+
+    Assertions.assertTrue(bodyRan.get());
+    verify(observabilityFacade).startExecution(JOB_UUID, 1, "node-1");
+    verify(observabilityFacade).saveExecution(same(scenario.execution()));
+    Assertions.assertEquals(ExecutionStatus.CANCELED, scenario.execution().getStatus());
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
+  }
+
+  @Test
   void trackedAuditFencedOutBeforeBeginDoesNotRunTheBody() throws Exception {
     AtomicBoolean bodyRan = new AtomicBoolean();
-    continuationScenario(() -> bodyRan.set(true), 2);
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    scenario.job().setBusinessKey("held");
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
         .when(jobStore.capability(ClaimExecutionAuditStore.class))
         .thenReturn(Optional.of(audit));
+
+    // A cancellation of the replacement claim gives this worker no authority.
+    when(jobStore.wasCanceledUnderClaim(eq(JOB_UUID), anyLong()))
+        .thenAnswer(call -> call.getArgument(1, Long.class) == 8L);
 
     jobTask.call();
 
@@ -9169,6 +9192,10 @@ class JobTaskTest {
     verify(audit)
         .beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
     verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
+    verify(jobStore).wasCanceledUnderClaim(JOB_UUID, 7L);
+    verify(jobStore, never()).releaseBusinessKeyHold(any(), anyLong());
+    verify(observabilityFacade, never()).recordJobCancellation(any());
+    verify(audit, never()).finishFailedExecution(any(), anyLong());
     verify(observabilityFacade, never()).recordJobStart(any());
     verify(observabilityFacade, never()).saveExecution(any());
   }
@@ -9213,9 +9240,16 @@ class JobTaskTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  @CsvSource({
+    "false,false,INLINE", "true,false,INLINE", "false,true,INLINE", "true,true,INLINE",
+    "false,false,DELAYED", "true,false,DELAYED", "false,true,DELAYED", "true,true,DELAYED",
+    "true,false,REPLACED", "true,true,REPLACED"
+  })
   void exhaustedAuditStartRepliesSettleOnlyTheExactExistingRow(
-      boolean startCommitted, boolean retry) throws Exception {
+      boolean startCommitted, boolean retry, AuditSettlement settlement) throws Exception {
+    boolean delayed = settlement != AuditSettlement.INLINE;
+    boolean replaced = settlement == AuditSettlement.REPLACED;
+    if (delayed) recordOutcomeRetries();
     if (retry) jobStore = mock(JobStore.class, withSettings().extraInterfaces(JobAuditStore.class));
     AtomicBoolean bodyRan = new AtomicBoolean();
     var scenario = continuationScenario(() -> bodyRan.set(true), 2);
@@ -9224,6 +9258,7 @@ class JobTaskTest {
         .when(jobStore.capability(ClaimExecutionAuditStore.class))
         .thenReturn(Optional.of(audit));
     var replyFailure = new RatchetTransientStoreException("start reply unavailable");
+    var liveClaim = new AtomicLong(7L);
     var durableExecution = new AtomicReference<UUID>();
     var savedFailure = new AtomicReference<FailedExecution>();
     when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
@@ -9236,21 +9271,33 @@ class JobTaskTest {
       scenario.job().setMaxRetries(3);
       when(retryPolicy.shouldRetry(1, replyFailure)).thenReturn(true);
       when(retryPolicy.getDelay(1)).thenReturn(Duration.ZERO);
-      when(lifecycleFacade.retryClaim(eq(jobStore), any(ClaimRetry.class)))
-          .thenAnswer(
-              call -> {
-                FailedExecution failure = call.<ClaimRetry>getArgument(1).failedExecution();
-                if (failure != null
-                    && (!failure.existingClaimOnly()
-                        || failure.id().equals(durableExecution.get()))) {
-                  savedFailure.set(failure);
-                }
-                return ClaimRetryResult.SCHEDULED;
-              });
+      var write = when(lifecycleFacade.retryClaim(eq(jobStore), retryRequest(7L, 0)));
+      if (delayed) {
+        // Exhaust both the worker write and the inline retry.
+        write = write.thenThrow(replyFailure).thenThrow(replyFailure);
+      }
+      write.thenAnswer(
+          call -> {
+            ClaimRetry request = call.getArgument(1);
+            if (request.claimSeq() != liveClaim.get()) return ClaimRetryResult.SUPERSEDED;
+            FailedExecution failure = request.failedExecution();
+            if (failure != null
+                && (!failure.existingClaimOnly() || failure.id().equals(durableExecution.get()))) {
+              savedFailure.set(failure);
+            }
+            return ClaimRetryResult.SCHEDULED;
+          });
     } else {
       when(validationFacade.shouldNotRetry(replyFailure)).thenReturn(true);
-      when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0))
-          .thenReturn(true);
+      var write =
+          when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 0));
+      if (delayed) {
+        write =
+            write.thenThrow(
+                new AttemptOutcome.UnconfirmedCompletion(
+                    "terminal reply unavailable", replyFailure, () -> false));
+      }
+      write.thenAnswer(call -> call.<JobEntity>getArgument(0).getClaimSeq() == liveClaim.get());
       lenient()
           .when(audit.finishFailedExecution(any(), eq(7L)))
           .thenAnswer(
@@ -9264,39 +9311,78 @@ class JobTaskTest {
 
     jobTask.call();
 
+    if (delayed) {
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertNull(savedFailure.get());
+      verify(audit, never()).finishFailedExecution(any(), anyLong());
+      verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+      if (replaced) liveClaim.incrementAndGet();
+      runOutcomeRetryOffWorker();
+      Assertions.assertTrue(outcomePending.isEmpty());
+    }
     Assertions.assertFalse(bodyRan.get());
     var ids = ArgumentCaptor.forClass(UUID.class);
     verify(audit, times(JobTask.TRANSIENT_STORE_TRIES))
         .beginClaimExecution(
             ids.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
     Assertions.assertEquals(1, ids.getAllValues().stream().distinct().count());
+    verify(observabilityFacade, never()).recordJobStart(any());
+    verify(observabilityFacade, never()).saveExecution(any());
+    verify(observabilityFacade, times(retry && !replaced ? 1 : 0))
+        .publishEvent(any(JobRetryingEvent.class));
+    verify(observabilityFacade, times(!retry && replaced ? 0 : 1))
+        .recordJobFailure(any(), same(replyFailure), eq(1));
     FailedExecution failure;
     if (retry) {
       var request = ArgumentCaptor.forClass(ClaimRetry.class);
-      verify(lifecycleFacade).retryClaim(eq(jobStore), request.capture());
+      verify(lifecycleFacade, times(delayed ? 3 : 1)).retryClaim(eq(jobStore), request.capture());
+      Assertions.assertEquals(1, request.getAllValues().stream().distinct().count());
+      Assertions.assertEquals(7L, request.getValue().claimSeq());
+      Assertions.assertEquals(1, request.getValue().attemptsToStore());
       failure = request.getValue().failedExecution();
       verify(audit, never()).finishFailedExecution(any(), anyLong());
     } else {
       var history = ArgumentCaptor.forClass(FailedExecution.class);
       InOrder order = inOrder(lifecycleFacade, audit);
-      order.verify(lifecycleFacade).completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+      order
+          .verify(lifecycleFacade, times(delayed ? 2 : 1))
+          .completeFailure(scenario.job(), JobStatus.RUNNING, false, 0);
+      if (replaced) {
+        verifyNoMoreInteractions(audit);
+        verify(jobStore).wasCanceledUnderClaim(JOB_UUID, 7L);
+        return;
+      }
       order.verify(audit).finishFailedExecution(history.capture(), eq(7L));
       failure = history.getValue();
     }
+    verifyNoMoreInteractions(audit);
     Assertions.assertNotNull(failure);
-    Assertions.assertTrue(failure.existingClaimOnly());
-    Assertions.assertEquals(ids.getValue(), failure.id());
-    Assertions.assertEquals(JOB_UUID, failure.jobId());
-    Assertions.assertEquals(FIXED_NOW, failure.startedAt());
-    Assertions.assertEquals(FIXED_NOW, failure.endedAt());
-    if (startCommitted) {
+    assertExistingClaimFailure(failure, ids.getValue());
+    Assertions.assertEquals(replyFailure.getClass().getName(), failure.errorClass());
+    if (replaced) {
+      Assertions.assertNull(savedFailure.get());
+    } else if (startCommitted) {
       Assertions.assertEquals(failure, savedFailure.get());
     } else {
       Assertions.assertNull(savedFailure.get());
       Assertions.assertNull(durableExecution.get());
     }
-    verify(observabilityFacade, never()).recordJobStart(any());
-    verify(observabilityFacade, never()).saveExecution(any());
+  }
+
+  private enum AuditSettlement {
+    INLINE,
+    DELAYED,
+    REPLACED
+  }
+
+  private static void assertExistingClaimFailure(FailedExecution failure, UUID executionId) {
+    Assertions.assertTrue(failure.existingClaimOnly());
+    Assertions.assertEquals(executionId, failure.id());
+    Assertions.assertEquals(JOB_UUID, failure.jobId());
+    Assertions.assertEquals(1, failure.attempt());
+    Assertions.assertEquals("node-1", failure.nodeId());
+    Assertions.assertEquals(FIXED_NOW, failure.startedAt());
+    Assertions.assertEquals(FIXED_NOW, failure.endedAt());
   }
 
   private enum AuditCancellationDispatch {
@@ -9372,6 +9458,9 @@ class JobTaskTest {
     verify(audit, times(canceled && recovered ? 1 : 0))
         .finishCanceledExecution(ids.getValue(), JOB_UUID, 7L, FIXED_NOW);
     verify(jobStore, times(canceled && recovered ? 1 : 0)).releaseBusinessKeyHold(JOB_UUID, 7L);
+    verify(observabilityFacade, times(canceled && recovered ? 1 : 0))
+        .recordJobCancellation(scenario.job());
+    verifyNoMoreInteractions(audit);
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
@@ -9537,7 +9626,8 @@ class JobTaskTest {
     var job = storedRow(JobStatus.RUNNING);
     job.setMaxRetries(retry ? 3 : 0);
     var timeoutRetries = mock(JobStore.class, withSettings().extraInterfaces(JobAuditStore.class));
-    var handler = realTimeoutHandler(new DefaultRetryPolicy(), null, timeoutRetries);
+    var events = mock(InternalEventPublisher.class);
+    var handler = realTimeoutHandler(new DefaultRetryPolicy(), events, timeoutRetries);
     var future = new FutureTask<>(() -> null);
     AtomicReference<UUID> executionId = new AtomicReference<>();
     AtomicBoolean startReturned = new AtomicBoolean();
@@ -9589,27 +9679,45 @@ class JobTaskTest {
       jobTask.call();
       watchdogRun.get(10, TimeUnit.SECONDS);
     } finally {
+      auditStarted.countDown();
+      watchdogDone.countDown();
       watchdog.shutdownNow();
+      Assertions.assertTrue(watchdog.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     Assertions.assertTrue(startReturned.get(), "the audit reply must follow watchdog settlement");
     Assertions.assertTrue(future.isCancelled());
     Assertions.assertTrue(timeoutSettledBeforeAuditReply.get());
     Assertions.assertFalse(bodyRan.get());
+    verify(audit).beginClaimExecution(executionId.get(), JOB_UUID, 7L, "node-1", 1, FIXED_NOW);
+    FailedExecution failure;
     if (retry) {
       var request = ArgumentCaptor.forClass(ClaimRetry.class);
       verify(lifecycleFacade).retryClaimInCurrentTransaction(eq(timeoutRetries), request.capture());
-      Assertions.assertNotNull(request.getValue().failedExecution());
-      Assertions.assertEquals(executionId.get(), request.getValue().failedExecution().id());
-      Assertions.assertTrue(request.getValue().failedExecution().existingClaimOnly());
-      Assertions.assertEquals(
-          TimeoutException.class.getName(), request.getValue().failedExecution().errorClass());
+      Assertions.assertEquals(1, request.getValue().attemptsToStore());
+      failure = request.getValue().failedExecution();
+      verify(events).publish(any(JobExecutionTimedOutEvent.class));
+      verify(events).publish(any(JobRetryingEvent.class));
+      verify(lifecycleFacade, never())
+          .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
     } else {
       var execution = ArgumentCaptor.forClass(FailedExecution.class);
       verify(audit).finishFailedExecution(execution.capture(), eq(7L));
-      Assertions.assertEquals(executionId.get(), execution.getValue().id());
-      Assertions.assertEquals(TimeoutException.class.getName(), execution.getValue().errorClass());
+      failure = execution.getValue();
+      verify(lifecycleFacade)
+          .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any());
+      Assertions.assertEquals(1, job.getAttempts());
+      Assertions.assertEquals(JobStatus.FAILED, job.getStatus());
+      verify(lifecycleFacade, never()).retryClaimInCurrentTransaction(any(), any());
     }
+    Assertions.assertNotNull(failure);
+    assertExistingClaimFailure(failure, executionId.get());
+    Assertions.assertEquals(TimeoutException.class.getName(), failure.errorClass());
+    verifyNoMoreInteractions(audit, events);
+    verify(lifecycleFacade, never()).retryClaim(any(), any());
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verify(observabilityFacade, never()).recordJobStart(any());
     verify(observabilityFacade, never()).saveExecution(any());
   }
 
