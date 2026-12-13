@@ -17,8 +17,12 @@ def summarize(pages):
     if not executed:
         raise ValueError("No jobs ran")
 
+    def timestamp(value):
+        # Python 3.10 needs an explicit UTC offset for GitHub timestamps.
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
     def minutes(start, end):
-        return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60
+        return (timestamp(end) - timestamp(start)).total_seconds() / 60
 
     return {
         "run": jobs[0]["run_id"],
