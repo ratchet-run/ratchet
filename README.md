@@ -170,7 +170,7 @@ Pluggable stores, optional cluster coordinators (PostgreSQL `LISTEN`/`NOTIFY`, J
 
 ## Building from Source
 
-Run the Maven wrapper from the repository root with a JDK installed. It downloads Maven 3.10.0 on first use. On Windows, use `mvnw.cmd`.
+Install a JDK and run the Maven wrapper from the repository root. On Unix, install `unzip` and either `sha256sum` or `shasum` before the first run. The wrapper downloads Maven 3.10.0 and verifies the ZIP checksum. On Windows, use `mvnw.cmd`.
 
 ```bash
 ./mvnw clean compile        # compile all modules
