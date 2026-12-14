@@ -18,6 +18,7 @@ package run.ratchet.store.sql;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.HELD_BY_NODE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -72,6 +74,74 @@ class DialectSqlSnapshotTest {
       sequence.verify(query).setParameter(2 + i, expected.get(i));
     }
     verifyNoMoreInteractions(query);
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
+  void ownerComparisonRetainsItsSqlAndOrderedParametersAfterInputMutation(SqlDialectCodec dialect) {
+    var owners = new ArrayList<>(List.of("a", "A🚀"));
+    var comparison = dialect.exactTextKeys(HELD_BY_NODE, owners);
+    owners.set(0, "mutated");
+    owners.clear();
+    var expected =
+        switch (dialect) {
+          case MYSQL -> List.of("a", 1, "A🚀", 5);
+          case SQLSERVER -> List.of("a", 2, "A🚀", 6);
+          case POSTGRESQL, ORACLE -> List.of("a", "A🚀");
+        };
+    var single = ownerEquality(dialect);
+    assertEquals(
+        switch (dialect) {
+          case MYSQL, SQLSERVER -> "((" + single + ") OR (" + single + "))";
+          case POSTGRESQL, ORACLE -> "held_by_node IN (?,?)";
+        },
+        comparison.sql());
+    assertEquals(expected, comparison.parameters());
+    assertThrows(UnsupportedOperationException.class, () -> comparison.parameters().clear());
+    for (int start : List.of(2, 3)) {
+      var query = mock(Query.class, RETURNS_SELF);
+      int next = comparison.bind(query, start);
+      query.setParameter(next, 17L);
+      var sequence = inOrder(query);
+      for (int i = 0; i < expected.size(); i++) {
+        sequence.verify(query).setParameter(start + i, expected.get(i));
+      }
+      sequence.verify(query).setParameter(start + expected.size(), 17L);
+      verifyNoMoreInteractions(query);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
+  void distinguishesOneKeyFromASingletonList(SqlDialectCodec dialect) {
+    var key = "A🚀 ";
+    var equality = dialect.exactTextKey(HELD_BY_NODE, key);
+    var list = dialect.exactTextKeys(HELD_BY_NODE, List.of(key));
+    assertEquals(ownerEquality(dialect), equality.sql());
+    assertEquals(
+        switch (dialect) {
+          case MYSQL, SQLSERVER -> "((" + equality.sql() + "))";
+          case POSTGRESQL, ORACLE -> "held_by_node IN (?)";
+        },
+        list.sql());
+    assertEquals(
+        switch (dialect) {
+          case MYSQL -> List.of(key, 6);
+          case SQLSERVER -> List.of(key, 8);
+          case POSTGRESQL, ORACLE -> List.of(key);
+        },
+        equality.parameters());
+    assertEquals(equality.parameters(), list.parameters());
+    assertThrows(
+        IllegalArgumentException.class, () -> dialect.exactTextKeys(HELD_BY_NODE, List.of()));
+  }
+
+  private static String ownerEquality(SqlDialectCodec dialect) {
+    return switch (dialect) {
+      case MYSQL -> "held_by_node = ? AND OCTET_LENGTH(held_by_node) = ?";
+      case SQLSERVER -> "held_by_node = ? AND DATALENGTH(held_by_node) = ?";
+      case POSTGRESQL, ORACLE -> "held_by_node = ?";
+    };
   }
 
   @ParameterizedTest

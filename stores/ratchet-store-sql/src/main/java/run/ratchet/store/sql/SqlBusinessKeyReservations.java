@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.HELD_BY_NODE;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -233,8 +235,8 @@ public abstract class SqlBusinessKeyReservations {
             for (int start = 0; start < nodeIds.size(); start += OWNER_PAGE_SIZE) {
               List<String> chunk =
                   nodeIds.subList(start, Math.min(start + OWNER_PAGE_SIZE, nodeIds.size()));
-              String predicate =
-                  "held_until IS NOT NULL AND " + codec.exactTextKeys("held_by_node", chunk.size());
+              var owners = codec.exactTextKeys(HELD_BY_NODE, chunk);
+              String predicate = "held_until IS NOT NULL AND " + owners.sql();
               Query select =
                   NativeQueries.create(
                       ctx.em(),
@@ -244,11 +246,10 @@ public abstract class SqlBusinessKeyReservations {
                           WHERE %s
                           """
                           .formatted(predicate));
-              codec.bindExactTextKeys(select, 1, chunk);
+              owners.bind(select, 1);
               List<?> keys = select.getResultList();
-              List<Object> ownerParameters = codec.exactTextKeyParameters(chunk);
-              Map<String, Hold> locked = lockHolds(keys, predicate, ownerParameters);
-              deleted += deleteLocked(locked, deleteHoldSql(predicate), ownerParameters);
+              Map<String, Hold> locked = lockHolds(keys, predicate, owners.parameters());
+              deleted += deleteLocked(locked, deleteHoldSql(predicate), owners.parameters());
             }
             return deleted;
           } catch (RuntimeException e) {

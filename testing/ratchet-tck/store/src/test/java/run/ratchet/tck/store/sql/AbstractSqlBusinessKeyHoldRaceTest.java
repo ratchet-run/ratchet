@@ -24,6 +24,7 @@ import static run.ratchet.tck.store.sql.SqlRaceFailures.rootMessage;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,6 +53,8 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
@@ -469,6 +472,90 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {500, 501})
+  void nodeReleasePagesOwnersAtFiveHundred(int size) throws Exception {
+    var owners = new ArrayList<String>();
+    for (int i = 0; i < 499; i++) owners.add("node-" + i);
+    owners.add("A🚀");
+    owners.add("last");
+    var until = Instant.now().plusSeconds(3600);
+    var first = createHolds("page-first-", owners.get(0), until, 1).get(0);
+    var boundary = createHolds("page-boundary-", owners.get(499), until, 1).get(0);
+    var last = createHolds("page-last-", owners.get(500), until, 1).get(0);
+
+    List<List<String>> pages = new ArrayList<>();
+    fixture()
+        .observeNativeQueries(
+            (sql, event) -> {
+              if (isHoldDiscovery(sql, event)) {
+                pages.add(discoveredKeys(event));
+              }
+            });
+    try {
+      assertEquals(
+          size == 500 ? 2 : 3, fixture().store().releaseBusinessKeyHolds(owners.subList(0, size)));
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+    }
+    var firstPage = List.of(boundary, first);
+    assertEquals(size == 500 ? List.of(firstPage) : List.of(firstPage, List.of(last)), pages);
+    assertEquals(size == 500 ? List.of(last) : List.of(), remainingHoldKeys("page-"));
+  }
+
+  @Test
+  void nodeReleaseRechecksTheExactOwnerAfterDiscovery() throws Exception {
+    var store = fixture().store();
+    String owner = "A🚀";
+    String replacement = owner + " ";
+    String key = createHolds("moved-", owner, Instant.now().plusSeconds(3600), 1).get(0);
+    var original = store.findBusinessKeyHolder(key).orElseThrow();
+    var moved = new AtomicBoolean();
+    fixture()
+        .observeNativeQueries(
+            (sql, event) -> {
+              if (isHoldDiscovery(sql, event) && moved.compareAndSet(false, true)) {
+                assertEquals(List.of(key), discoveredKeys(event));
+                // Keep the job and claim unchanged. Only the owner predicate can reject this hold.
+                try (var connection = fixture().openConnection();
+                    var update =
+                        connection.prepareStatement(
+                            "UPDATE scheduler_business_key_reservation SET held_by_node = ? WHERE business_key = ?")) {
+                  update.setQueryTimeout(10);
+                  update.setString(1, replacement);
+                  update.setString(2, key);
+                  assertEquals(1, update.executeUpdate());
+                } catch (SQLException failure) {
+                  throw new AssertionError(failure);
+                }
+              }
+            });
+    try {
+      assertEquals(0, store.releaseBusinessKeyHolds(List.of("other", owner)));
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+    }
+    assertTrue(moved.get());
+    assertEquals(original, store.findBusinessKeyHolder(key).orElseThrow());
+    assertEquals(1, store.releaseBusinessKeyHolds(List.of(replacement)));
+    assertTrue(store.findBusinessKeyHolder(key).isEmpty());
+  }
+
+  private static List<String> discoveredKeys(JpaContainerFixture.NativeQueryEvent event) {
+    var rows = (List<?>) event.result();
+    return rows.stream().map(row -> (String) ((Object[]) row)[0]).sorted().toList();
+  }
+
+  private static boolean isHoldDiscovery(String sql, JpaContainerFixture.NativeQueryEvent event) {
+    if (!event.completed() || !event.operation().equals("getResultList")) return false;
+    String normalized = sql.replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
+    return normalized.startsWith("SELECT")
+        && normalized.contains("SCHEDULER_BUSINESS_KEY_RESERVATION")
+        && !normalized.contains("FOR UPDATE")
+        && !normalized.contains("UPDLOCK")
+        && !normalized.contains("READPAST");
+  }
+
   @Test
   void nodeReleaseKeepsAHoldThatReplacedTheSelectedOne() throws Exception {
     assertSweepKeepsReplacement(false);
@@ -498,15 +585,8 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
       fixture()
           .observeNativeQueries(
               (sql, event) -> {
-                String normalized = sql.replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
                 if (Thread.currentThread() == caller
-                    && event.completed()
-                    && event.operation().equals("getResultList")
-                    && normalized.startsWith("SELECT")
-                    && normalized.contains("SCHEDULER_BUSINESS_KEY_RESERVATION")
-                    && !normalized.contains("FOR UPDATE")
-                    && !normalized.contains("UPDLOCK")
-                    && !normalized.contains("READPAST")
+                    && isHoldDiscovery(sql, event)
                     && fired.compareAndSet(false, true)) {
                   try {
                     executor
