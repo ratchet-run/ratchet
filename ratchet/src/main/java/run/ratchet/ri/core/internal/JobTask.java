@@ -77,13 +77,9 @@ import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionEntity;
-import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
-import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
-import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.PartitionStore;
@@ -163,7 +159,6 @@ public class JobTask implements Callable<Void> {
   private JobClaimDto claim;
   private volatile int claimAttempts;
   private Long loadedClaimSeq;
-  private @Nullable ClaimExecutionAuditStore claimAuditStore;
   private @Nullable AttemptHistory unmonitoredHistory;
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
@@ -487,21 +482,28 @@ public class JobTask implements Callable<Void> {
         }
 
         Long claimSeq = expectedClaimSeq();
-        claimAuditStore =
+        var claimAuditStore =
             attempt != null && claimSeq != null && claimSeq > 0
                 ? jobStore.capability(ClaimExecutionAuditStore.class).orElse(null)
                 : null;
         if (claimAuditStore == null) observabilityFacade.recordJobStart(jobEntity);
 
+        var recording =
+            new AttemptHistory.Services(jobStore, observabilityFacade, writes, claimAuditStore);
         int attemptNumber = jobEntity.getAttempts() + 1;
         try {
           if (claimAuditStore == null) {
-            history().untracked(observabilityFacade.startExecution(jobId, attemptNumber, nodeId));
+            history().beginUntracked(recording, jobId, attemptNumber, nodeId);
           } else {
             attempt.enableClaimAudit();
             try (var permit = attempt.enterFreshFinalization()) {
               if (permit == null) return null;
-              if (!beginClaimExecution(jobId, attemptNumber, nodeId, claimSeq)) return null;
+              if (!history()
+                  .beginTracked(
+                      recording,
+                      new AttemptHistory.Claim(jobId, claimSeq, nodeId, attemptNumber, effective()),
+                      this::retryTransientStoreOperation,
+                      this::handleCanceledDuringExecution)) return null;
             }
             if (attempt.isRevoked()) return null;
             observabilityFacade.recordJobStart(jobEntity);
@@ -656,77 +658,11 @@ public class JobTask implements Callable<Void> {
     return permit;
   }
 
-  private AttemptHistory history() {
+  AttemptHistory history() {
     if (attempt != null) return attempt.history;
     synchronized (this) {
       if (unmonitoredHistory == null) unmonitoredHistory = new AttemptHistory(null);
       return unmonitoredHistory;
-    }
-  }
-
-  private boolean beginClaimExecution(UUID jobId, int attemptNumber, String nodeId, long claimSeq) {
-    var claimStart =
-        new AttemptHistory.Claim(
-            jobId, claimSeq, nodeId, attemptNumber, effective(), this::finishClaimTimeout);
-    var start =
-        attempt.history.begin(
-            claimStart,
-            request -> retryTransientStoreOperation(() -> request.writeTo(claimAuditStore)));
-    if (start == null) return false;
-    if (start.confirmed()) return true;
-    boolean canceled;
-    try {
-      canceled =
-          retryTransientStoreOperation(() -> jobStore.wasCanceledUnderClaim(jobId, claimSeq));
-    } catch (RuntimeException unavailable) {
-      // A rejected start may belong to another worker of this claim. Resolve only cancellation.
-      if (writes != null && AttemptCompletions.isTransientStoreFailure(unavailable)) {
-        writes.deferGuardedOutcome(
-            "fenced start cancellation for job " + jobId,
-            () ->
-                retryClaimHistory(
-                    attempt,
-                    jobId,
-                    () -> {
-                      if (!jobStore.wasCanceledUnderClaim(jobId, claimSeq)) return false;
-                      try {
-                        finishClaimCancellation(start.row(), effective().instant());
-                      } finally {
-                        attempt.finishCancelFoundByTimeout();
-                      }
-                      return true;
-                    }));
-      } else {
-        log.warnf(unavailable, "Job %s fenced start cancellation left to recovery", jobId);
-      }
-      return false;
-    }
-    if (canceled) {
-      attempt.history.confirmCancellation();
-      handleCanceledDuringExecution(claimStart.startedAt());
-    }
-    return false;
-  }
-
-  private void finishClaimTimeout(FailedExecution failure, long claimSeq) {
-    finishClaimFailure(
-        failure, "timed-out", () -> claimAuditStore.finishFailedExecution(failure, claimSeq));
-  }
-
-  private void finishClaimFailure(FailedExecution failure, String reason, BooleanSupplier finish) {
-    try {
-      if (finish.getAsBoolean()) {
-        history().acknowledge(failure);
-      }
-    } catch (RuntimeException storeFailure) {
-      if (writes != null && AttemptCompletions.isTransientStoreFailure(storeFailure)) {
-        log.warnf(storeFailure, "Job %s %s execution will be retried", failure.jobId(), reason);
-        writes.deferGuardedOutcome(
-            reason + " execution history for job " + failure.jobId(),
-            () -> retryClaimHistory(attempt, failure.jobId(), finish));
-      } else {
-        log.warnf(storeFailure, "Job %s %s execution left to recovery", failure.jobId(), reason);
-      }
     }
   }
 
@@ -1185,36 +1121,17 @@ public class JobTask implements Callable<Void> {
     long delayMs = resilienceStrategy.getRetryDelay(serviceName).toMillis();
     Instant newScheduledTime = effective().instant().plusMillis(delayMs);
 
-    var currentExecution = history().execution();
-    FailedExecution trackedFailure = null;
-    if (currentExecution != null) {
-      String errorClass = rejection.getClass().getName();
-      String error = sanitizeError(rejection);
-      if (hasTrackedExecution()) {
-        trackedFailure = history().failure(errorClass, error, null);
-      } else {
-        currentExecution.markFailed(errorClass, error);
-        observabilityFacade.saveExecution(currentExecution);
-      }
-    }
-
-    FailedExecution execution = trackedFailure;
-    String reason = "Circuit breaker OPEN for service: " + serviceName;
-    int attempts = claimAttempts;
-    long claimSeq = expectedClaimSeq();
-    claimRelease(
-            new AttemptRelease.Request(
+    var release =
+        history()
+            .circuitRelease(
                 jobEntity.getId(),
-                reason,
+                "Circuit breaker OPEN for service: " + serviceName,
                 newScheduledTime,
-                attempts,
-                claimSeq,
-                execution == null
-                    ? null
-                    : () ->
-                        claimAuditStore.releaseClaimWithFailedExecution(
-                            execution, reason, newScheduledTime, attempts, claimSeq)))
-        .forOpenCircuit(execution == null ? null : () -> history().acknowledge(execution));
+                claimAttempts,
+                expectedClaimSeq(),
+                rejection.getClass().getName(),
+                () -> sanitizeError(rejection));
+    claimRelease(release.request()).forOpenCircuit(release.accepted());
   }
 
   boolean wasJobCanceledDuringExecution() {
@@ -1237,31 +1154,8 @@ public class JobTask implements Callable<Void> {
 
   /** Ends this attempt's execution CANCELED and records the cancellation. */
   void recordCanceledAttempt(Instant start) {
-    var history = history();
     log.infof("Job %s was canceled during execution - result discarded", job.getId());
-
-    Instant endTime = effective().instant();
-    long executionMs = Duration.between(start, endTime).toMillis();
-
-    history.finishLock.lock();
-    try {
-      job.setExecutionStartTime(start);
-      job.setExecutionEndTime(endTime);
-      job.setExecutionDurationMs(executionMs);
-
-      var currentExecution = history.execution();
-      if (currentExecution != null) {
-        if (claimAuditStore == null) {
-          currentExecution.markCanceled();
-          saveCanceledExecution(currentExecution);
-        } else {
-          finishClaimCancellation(currentExecution, endTime);
-        }
-      }
-    } finally {
-      history.finishLock.unlock();
-    }
-
+    history().cancel(job, start, effective().instant());
     observabilityFacade.recordJobCancellation(job);
   }
 
@@ -1297,55 +1191,6 @@ public class JobTask implements Callable<Void> {
         if (interrupted) Thread.currentThread().interrupt();
       }
     }
-  }
-
-  private void finishClaimCancellation(JobExecutionEntity execution, Instant endedAt) {
-    var audit = claimAuditStore;
-    UUID executionId = execution.getId();
-    UUID jobId = execution.getJobId();
-    long claimSeq = expectedClaimSeq();
-    BooleanSupplier finish =
-        () -> audit.finishCanceledExecution(executionId, jobId, claimSeq, endedAt);
-    try {
-      if (finish.getAsBoolean()) execution.markCanceled(endedAt);
-    } catch (RuntimeException failure) {
-      if (writes != null && AttemptCompletions.isTransientStoreFailure(failure)) {
-        log.warnf(
-            failure, "Job %s canceled execution could not be closed; scheduling retry", jobId);
-        Attempt current = attempt;
-        writes.deferGuardedOutcome(
-            "canceled execution history for job " + jobId,
-            () -> retryClaimHistory(current, jobId, finish));
-      } else {
-        log.warnf(failure, "Job %s canceled execution left to recovery", jobId);
-      }
-    }
-  }
-
-  private static void retryClaimHistory(
-      @Nullable Attempt attempt, UUID jobId, BooleanSupplier finish) {
-    try (var permit =
-        attempt == null ? FinalizationAdmission.UNRESTRICTED : attempt.enterFreshFinalization()) {
-      // Recovery handles unfinished history once finalization has closed.
-      if (permit == null) return;
-      try {
-        finish.getAsBoolean();
-      } catch (RuntimeException failure) {
-        if (AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-        log.warnf(failure, "Job %s claim-bound execution history left to recovery", jobId);
-      }
-    }
-  }
-
-  private void saveCanceledExecution(JobExecutionEntity currentExecution) {
-    AttemptCancellation.saveHistory(
-        job.getId(),
-        () -> observabilityFacade.saveExecution(currentExecution),
-        writes == null
-            ? null
-            : () ->
-                writes.retryHistory(
-                    job.getId(), currentExecution, observabilityFacade, history().finishLock));
   }
 
   Instant cancelStart() {
@@ -1401,20 +1246,6 @@ public class JobTask implements Callable<Void> {
     AttemptOutcome.finishTimeoutMiss(jobStore, attempt, Miss.WRITE_MISSED);
   }
 
-  boolean hasTrackedExecution() {
-    return claimAuditStore != null && history().execution() != null;
-  }
-
-  void saveUnboundExecution(IllegalStateException unbound) {
-    var currentExecution = history().execution();
-    if (hasTrackedExecution()) {
-      saveAcceptedExecutionFailure(unbound.getClass().getName(), sanitizeError(unbound), null);
-    } else if (currentExecution != null) {
-      currentExecution.markFailed(unbound.getClass().getName(), sanitizeError(unbound));
-      observabilityFacade.saveExecution(currentExecution);
-    }
-  }
-
   private AttemptCancellation cancellation() {
     return workerOutcome().cancellation(this, attempt, jobStore);
   }
@@ -1447,6 +1278,7 @@ public class JobTask implements Callable<Void> {
                         nodeIdProvider,
                         errorSanitizer,
                         timeoutHandler),
+                    history(),
                     new FailureEffects()));
   }
 
@@ -1468,52 +1300,8 @@ public class JobTask implements Callable<Void> {
     }
 
     @Override
-    public JobExecutionEntity execution() {
-      return history().execution();
-    }
-
-    @Override
     public void flushState() {
       flushStateQuietly();
-    }
-
-    @Override
-    public void saveTerminalHistory(String errorClass, String error) {
-      var currentExecution = history().execution();
-      if (currentExecution != null) {
-        currentExecution.markFailed(errorClass, error);
-        observabilityFacade.saveExecution(currentExecution);
-      }
-    }
-
-    @Override
-    public void saveDeferredHistory(String errorClass, String error, @Nullable Instant endedAt) {
-      saveDeferredExecutionFailure(errorClass, error, endedAt);
-    }
-
-    @Override
-    public void finishDiscardedHistory() {
-      finishDiscardedClaimExecution();
-    }
-
-    @Override
-    public boolean hasTrackedHistory() {
-      return hasTrackedExecution();
-    }
-
-    @Override
-    public void saveAcceptedHistory(String errorClass, String error, @Nullable Instant endedAt) {
-      saveAcceptedExecutionFailure(errorClass, error, endedAt);
-    }
-
-    @Override
-    public @Nullable FailedExecution failedHistory(String errorClass, String error) {
-      return history().failure(errorClass, error, null);
-    }
-
-    @Override
-    public void acknowledgeFailedHistory(FailedExecution history) {
-      history().acknowledge(history);
     }
 
     @Override
@@ -1527,92 +1315,18 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  private void saveDeferredExecutionFailure(Throwable ex) {
-    saveDeferredExecutionFailure(ex.getClass().getName(), sanitizeError(ex));
-  }
-
-  private void saveDeferredExecutionFailure(String errorClass, String errorMessage) {
-    saveDeferredExecutionFailure(errorClass, errorMessage, null);
-  }
-
-  private void saveDeferredExecutionFailure(
-      String errorClass, String errorMessage, @Nullable Instant endedAt) {
-    if (!hasTrackedExecution()) saveAcceptedExecutionFailure(errorClass, errorMessage, endedAt);
-  }
-
-  private void saveAcceptedExecutionFailure(
-      String errorClass, String errorMessage, @Nullable Instant endedAt) {
-    var history = history();
-    var published = history.published();
-    JobExecutionEntity execution = published.execution();
-    if (execution == null) return;
-    if (published.existingOnly()) {
-      var failure = history.failure(errorClass, errorMessage, endedAt);
-      if (failure != null) {
-        long claimSeq = expectedClaimSeq();
-        finishClaimFailure(
-            failure, "failed", () -> claimAuditStore.finishFailedExecution(failure, claimSeq));
-      }
-      return;
-    }
-    history.finishLock.lock();
-    try {
-      if (execution.getStatus() != ExecutionStatus.RUNNING) return;
-      execution.markFailed(
-          errorClass, errorMessage, endedAt == null ? executionEndTime() : endedAt);
-      AttemptFailure.saveFailedHistory(
-          job.getId(), execution, observabilityFacade, writes, history.finishLock);
-    } finally {
-      history.finishLock.unlock();
-    }
-  }
-
-  private Instant executionEndTime() {
-    return claimAuditStore == null ? Instant.now() : effective().instant();
-  }
-
   ReleaseOutcome releaseContinuation(
       Instant scheduled, Runnable rejected, Runnable accepted, Runnable dropped) {
     long claimSeq = expectedClaimSeq();
-    BooleanSupplier write = continuationReleaseWrite(scheduled, claimSeq);
+    int attempts = claimAttempts;
+    var write = history().continuationReleaseWrite(scheduled, attempts);
     if (write == null) {
       return rescheduleWithoutChargingAttempt(
-          job.getId(), null, scheduled, claimAttempts, claimSeq, rejected, accepted, dropped);
+          job.getId(), null, scheduled, attempts, claimSeq, rejected, accepted, dropped);
     }
     var request =
-        new AttemptRelease.Request(job.getId(), null, scheduled, claimAttempts, claimSeq, write);
+        new AttemptRelease.Request(job.getId(), null, scheduled, attempts, claimSeq, write);
     return claimRelease(request).apply(rejected, accepted, dropped);
-  }
-
-  private @Nullable BooleanSupplier continuationReleaseWrite(Instant scheduled, long claimSeq) {
-    var history = history();
-    JobExecutionEntity execution = history.execution();
-    var audit = claimAuditStore;
-    if (audit == null || execution == null) return null;
-    Instant endedAt = effective().instant();
-    var succeeded =
-        new SucceededExecution(
-            execution.getId(),
-            execution.getJobId(),
-            endedAt,
-            Math.max(0, endedAt.toEpochMilli() - execution.getStartedAt().toEpochMilli()));
-    int attempts = claimAttempts;
-    return () -> {
-      var released =
-          audit.releaseClaimWithSucceededExecution(succeeded, scheduled, attempts, claimSeq);
-      if (released.isEmpty()) {
-        return jobStore.releaseClaim(succeeded.jobId(), null, scheduled, attempts, claimSeq);
-      }
-      if (released.get()) {
-        history.finishLock.lock();
-        try {
-          if (execution.getStatus() == ExecutionStatus.RUNNING) execution.markSucceeded(endedAt);
-        } finally {
-          history.finishLock.unlock();
-        }
-      }
-      return released.get();
-    };
   }
 
   void waitForCounterRetry() throws InterruptedException {
@@ -1622,37 +1336,7 @@ public class JobTask implements Callable<Void> {
   }
 
   void discardExecution() {
-    if (hasTrackedExecution()) {
-      finishDiscardedClaimExecution();
-    } else {
-      saveDeferredExecutionFailure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE);
-    }
-  }
-
-  private void finishDiscardedClaimExecution() {
-    if (attempt == null || attempt.isRevoked()) return;
-    try (var permit = enterFreshFinalization()) {
-      if (permit == null) return;
-      var discarded =
-          history().failure(null, JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, null);
-      if (discarded == null) return;
-      long claimSeq = expectedClaimSeq();
-      finishClaimFailure(
-          discarded,
-          "discarded",
-          () -> {
-            // An absent live row can mean the original claim already accepted a terminal result.
-            // Require a newer durable sequence before recording a discard.
-            var liveClaim = jobStore.currentClaim(discarded.jobId()).orElse(null);
-            boolean newer = liveClaim != null && liveClaim.claimSeq() > claimSeq;
-            if (!newer && !attempt.isRevoked()) {
-              newer = claimAuditStore.hasClaimAfter(discarded.jobId(), claimSeq);
-            }
-            return newer
-                && !attempt.isRevoked()
-                && claimAuditStore.finishFailedExecution(discarded, claimSeq);
-          });
-    }
+    history().discard();
   }
 
   void endContinuationSpan(Instant start) {
@@ -1660,20 +1344,10 @@ public class JobTask implements Callable<Void> {
   }
 
   void publishContinuation(long next, Instant scheduled, Duration delay) {
-    var history = history();
     job.setStatus(JobStatus.PENDING);
     job.setScheduledTime(scheduled);
     job.setLastError(null);
-    history.finishLock.lock();
-    try {
-      var currentExecution = history.execution();
-      if (currentExecution != null && currentExecution.getStatus() != ExecutionStatus.SUCCEEDED) {
-        currentExecution.markSucceeded();
-        observabilityFacade.saveExecution(currentExecution);
-      }
-    } finally {
-      history.finishLock.unlock();
-    }
+    history().succeed();
     log.infof(
         "Job %s continuing (%d/%d) in %d ms",
         job.getId(), next, maxContinuations, delay.toMillis());
@@ -2007,11 +1681,7 @@ public class JobTask implements Callable<Void> {
       String resultType) {
     observabilityFacade.recordJobSuccess(job, executionMs);
     currentScope.success(executionMs);
-    var currentExecution = history().execution();
-    if (currentExecution != null) {
-      currentExecution.markSucceeded();
-      observabilityFacade.saveExecution(currentExecution);
-    }
+    history().succeed();
     job.setStatus(JobStatus.SUCCEEDED);
     job.setJobResult(resultJson);
     job.setResultType(resultType);

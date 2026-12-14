@@ -112,12 +112,15 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.tck.api.ManualScheduler;
@@ -1057,18 +1060,10 @@ class JobTimeoutHandlerTest {
     var clock = Clock.fixed(now, ZoneOffset.UTC);
     var attempt = handler.newAttempt(JOB_ID, 30, now.minusSeconds(30), 0, 7L, "node-1");
     var auditId = UUID.randomUUID();
-    var terminal = new AtomicBoolean();
+    var audit = mock(ClaimExecutionAuditStore.class);
     var claim =
-        new AttemptHistory.Claim(
-            auditId,
-            JOB_ID,
-            7L,
-            "node-1",
-            1,
-            now.minusSeconds(30),
-            clock,
-            (ignored, sequence) -> terminal.set(true));
-    attempt.history.begin(claim, ignored -> true);
+        new AttemptHistory.Claim(auditId, JOB_ID, 7L, "node-1", 1, now.minusSeconds(30), clock);
+    beginTrackedHistory(attempt, claim, audit);
     var services =
         new AttemptTimeout.Services(
             jobCrudStore,
@@ -1094,7 +1089,7 @@ class JobTimeoutHandlerTest {
       assertEquals(history.errorClass(), execution.getErrorClass());
       assertEquals(history.errorMessage(), execution.getErrorMessage());
     }
-    assertFalse(terminal.get());
+    verify(audit, never()).finishFailedExecution(any(), anyLong());
   }
 
   @Test
@@ -1502,15 +1497,19 @@ class JobTimeoutHandlerTest {
     attempt.bindFinalizationAdmission(admission);
     attempt.enableClaimAudit();
     List<String> terminalHistory = new ArrayList<>();
+    var audit = mock(ClaimExecutionAuditStore.class);
     var claim =
         new AttemptHistory.Claim(
-            JOB_ID,
-            claimSeq,
-            "node-1",
-            1,
-            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC),
-            (failure, sequence) -> terminalHistory.add(failure.errorMessage()));
-    attempt.history.begin(claim, ignored -> true);
+            JOB_ID, claimSeq, "node-1", 1, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+    lenient()
+        .when(audit.finishFailedExecution(any(), eq(claimSeq)))
+        .thenAnswer(
+            call -> {
+              FailedExecution failure = call.getArgument(0);
+              terminalHistory.add(failure.errorMessage());
+              return true;
+            });
+    beginTrackedHistory(attempt, claim, audit);
     AtomicBoolean receiptRead = new AtomicBoolean();
     var unresolved =
         new AttemptOutcome.UnconfirmedCompletion(
@@ -3545,5 +3544,28 @@ class JobTimeoutHandlerTest {
                 attempt, mock(Future.class), scheduler, Instant.EPOCH));
     assertTrue(handler.localAttemptsStartedBefore(Instant.MAX).isEmpty());
     assertFalse(handler.requestUserCancel(JOB_ID));
+  }
+
+  private static void beginTrackedHistory(
+      Attempt attempt, AttemptHistory.Claim claim, ClaimExecutionAuditStore audit) {
+    var services =
+        new AttemptHistory.Services(
+            mock(JobStore.class), mock(ExecutionObserver.class), null, audit);
+    when(audit.beginClaimExecution(
+            claim.id(),
+            claim.jobId(),
+            claim.claimSeq(),
+            claim.nodeId(),
+            claim.number(),
+            claim.startedAt()))
+        .thenReturn(true);
+    assertTrue(
+        attempt.history.beginTracked(
+            services,
+            claim,
+            Supplier::get,
+            ignored -> {
+              throw new AssertionError("unexpected cancellation");
+            }));
   }
 }

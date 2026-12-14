@@ -75,28 +75,4 @@ final class AttemptCancellation {
       worker.releaseHeldBusinessKey(jobId, businessKey, worker.expectedClaimSeq());
     }
   }
-
-  /**
-   * The job is already CANCELED. Retry its history once inline and retain a transient failure for
-   * the history drain.
-   */
-  static void saveHistory(UUID jobId, Runnable save, @Nullable Runnable defer) {
-    try {
-      save.run();
-    } catch (RuntimeException failure) {
-      log.warnf(failure, "Job %s could not save its canceled execution; retrying", jobId);
-      try {
-        save.run();
-      } catch (RuntimeException retryFailure) {
-        if (defer != null && AttemptCompletions.isTransientStoreFailure(retryFailure)) {
-          defer.run();
-          return;
-        }
-        log.errorf(
-            retryFailure,
-            "Job %s could not save its canceled execution; its history keeps the earlier status",
-            jobId);
-      }
-    }
-  }
 }

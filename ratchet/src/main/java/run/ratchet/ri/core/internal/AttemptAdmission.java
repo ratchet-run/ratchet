@@ -102,7 +102,7 @@ final class AttemptAdmission {
 
   void unboundPayload(JobEntity jobEntity, IllegalStateException unbound) {
     try {
-      if (worker.hasTrackedExecution()) {
+      if (worker.history().hasTrackedExecution()) {
         JobEntity snapshot =
             PostExecutionHandler.completionSnapshot(jobEntity, jobEntity.getStatus());
         worker.settleTrackedTerminal(
@@ -111,11 +111,17 @@ final class AttemptAdmission {
                     snapshot, unbound, worker.claimAttempts()),
             () -> {
               owner.recordWrite();
-              worker.saveUnboundExecution(unbound);
+              worker
+                  .history()
+                  .acceptedFailure(
+                      unbound.getClass().getName(), worker.sanitizeError(unbound), null);
             },
             this::unboundPayloadRejected);
       } else {
-        worker.saveUnboundExecution(unbound);
+        if (worker.history().execution() != null)
+          worker
+              .history()
+              .terminalFailure(unbound.getClass().getName(), worker.sanitizeError(unbound));
         if (lifecycle.moveToDlqAndHandlePermanentFailure(
             jobEntity, unbound, worker.claimAttempts())) {
           owner.recordWrite();

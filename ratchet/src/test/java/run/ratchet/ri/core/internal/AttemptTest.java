@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -44,6 +46,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -51,10 +54,13 @@ import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.store.spi.JobStore;
 
 class AttemptTest {
   @Test
@@ -175,57 +181,61 @@ class AttemptTest {
     var attempt = claimedAttempt();
     if (revoked) attempt.revoke();
     else attempt.markSuperseded();
-    var claim =
-        new AttemptHistory.Claim(
-            attempt.jobId(),
-            7L,
-            "node-1",
-            1,
-            Clock.systemUTC(),
-            (failure, sequence) -> {
-              throw new AssertionError("unexpected timeout write");
-            });
-
-    assertNull(
-        attempt.history.begin(
+    var audit = mock(ClaimExecutionAuditStore.class);
+    var services =
+        new AttemptHistory.Services(
+            mock(JobStore.class), mock(ExecutionObserver.class), null, audit);
+    var claim = new AttemptHistory.Claim(attempt.jobId(), 7L, "node-1", 1, Clock.systemUTC());
+    assertFalse(
+        attempt.history.beginTracked(
+            services,
             claim,
+            Supplier::get,
             ignored -> {
-              throw new AssertionError("unexpected start write");
+              throw new AssertionError("unexpected cancellation");
             }));
     assertNull(attempt.history.execution());
     assertNull(attempt.history.timeout("timeout", "deadline"));
     attempt.history.finishTimeout("timeout", "deadline");
+    verifyNoInteractions(audit, services.store());
   }
 
   @Test
   void lateStartReplyKeepsTheWatchdogsAcknowledgedFailure() {
     var attempt = claimedAttempt();
     var clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
-    var claim =
-        new AttemptHistory.Claim(
-            attempt.jobId(),
-            7L,
-            "node-1",
-            1,
-            clock,
-            (failure, sequence) -> {
+    var audit = mock(ClaimExecutionAuditStore.class);
+    var services =
+        new AttemptHistory.Services(
+            mock(JobStore.class), mock(ExecutionObserver.class), null, audit);
+    var claim = new AttemptHistory.Claim(attempt.jobId(), 7L, "node-1", 1, clock);
+    when(audit.finishFailedExecution(any(), eq(7L)))
+        .thenAnswer(
+            call -> {
               assertFalse(Thread.holdsLock(attempt));
-              assertEquals(7L, sequence);
+              FailedExecution failure = call.getArgument(0);
+              assertEquals(7L, (long) call.getArgument(1));
               assertTrue(failure.existingClaimOnly());
-              attempt.history.acknowledge(failure);
+              return true;
             });
-
-    attempt.history.begin(
-        claim,
-        request -> {
-          assertFalse(Thread.holdsLock(attempt));
-          assertFalse(attempt.history.finishLock.isHeldByCurrentThread());
-          assertNull(attempt.history.execution());
-          assertTrue(attempt.claimTimeoutForWatchdog());
-          attempt.history.finishTimeout("timeout", "deadline");
-          return true;
-        });
-
+    when(audit.beginClaimExecution(claim.id(), claim.jobId(), 7L, "node-1", 1, Instant.EPOCH))
+        .thenAnswer(
+            call -> {
+              assertFalse(Thread.holdsLock(attempt));
+              assertFalse(attempt.history.finishLockHeldByCurrentThread());
+              assertNull(attempt.history.execution());
+              assertTrue(attempt.claimTimeoutForWatchdog());
+              attempt.history.finishTimeout("timeout", "deadline");
+              return true;
+            });
+    assertTrue(
+        attempt.history.beginTracked(
+            services,
+            claim,
+            Supplier::get,
+            ignored -> {
+              throw new AssertionError("unexpected cancellation");
+            }));
     var row = attempt.history.execution();
     assertEquals(claim.id(), row.getId());
     assertEquals(ExecutionStatus.FAILED, row.getStatus());

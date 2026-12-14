@@ -9520,6 +9520,29 @@ class JobTaskTest {
     verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
   }
 
+  @Test
+  void fencedContinuationNeverFallsBackToASeparateRelease() throws Exception {
+    var scenario = preparedContinuation();
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    when(audit.releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L)))
+        .thenReturn(Optional.of(false));
+
+    jobTask.call();
+
+    verify(audit).releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L));
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(observabilityFacade, never()).saveExecution(any());
+    Assertions.assertTrue(scenario.attempt().isSuperseded());
+    Assertions.assertEquals(
+        ExecutionStatus.RUNNING, scenario.attempt().history.execution().getStatus());
+    assertContinuationUncharged(scenario);
+  }
+
   private enum ContinuationReleaseReply {
     ACCEPTED,
     UNSUPPORTED,
