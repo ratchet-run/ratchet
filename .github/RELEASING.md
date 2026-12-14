@@ -23,9 +23,20 @@ PR for `0.4.1-SNAPSHOT`. It never pushes a release commit directly to `main`.
 
 ## Workflow output
 
-The workflow runs the full CI gate, sets release versions, builds and signs artifacts,
-and stages them in Central. It checks that the expected JARs and SBOMs exist, creates a
-verified release commit and tag, and opens a draft GitHub release with reviewed notes.
+After the full CI gate, Maven builds and signs a local bundle with uploads disabled.
+The release workflow checks every filename against [the Central inventory](../infra/ci/central_bundle.py).
+When adding a module, declare it there or mark it as skipped in its POM and exclude it
+in the root Central profile. Review new classifiers separately.
+
+The SQL store test JARs stay available to the integration testsuite. The workflow removes
+those four classifiers and their sidecars when writing `target/central/checked.zip`.
+It keeps the public TCK store fixtures and both Quarkus codestarts. Missing or unexpected
+files stop the release before upload. GitHub attestations and SBOMs use the same files
+as the checked bundle.
+
+Only the upload step has Central credentials. It submits the checked ZIP for manual
+publication and waits for Central to report `VALIDATED` before the workflow creates a
+verified release commit, tag and draft GitHub release with reviewed notes.
 It also opens the next-development PR without auto-merge, because that PR updates public
 examples to the release being staged.
 

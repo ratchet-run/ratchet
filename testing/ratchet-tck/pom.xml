@@ -16,6 +16,11 @@
     <name>Ratchet :: TCK</name>
     <description>Aggregator for the Ratchet Technology Compatibility Kit modules</description>
 
+    <!-- Aggregator only. The public contracts inherit ratchet-parent directly. -->
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+    </properties>
+
     <modules>
         <module>util</module>
         <module>store</module>
