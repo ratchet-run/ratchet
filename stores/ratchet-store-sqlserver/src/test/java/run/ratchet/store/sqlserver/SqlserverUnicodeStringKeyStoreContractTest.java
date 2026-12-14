@@ -27,6 +27,11 @@ class SqlserverUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKe
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Test
+  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+    verifyNodeDeletionCutoff();
+  }
+
+  @Test
   void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
     try (var connection = fixture.openConnection()) {
       verifyMixedOwnerCleanup(connection);

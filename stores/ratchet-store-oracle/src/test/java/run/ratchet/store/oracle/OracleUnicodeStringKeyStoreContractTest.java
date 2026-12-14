@@ -35,6 +35,11 @@ class OracleUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySt
   private final OracleTestFixture fixture = new OracleTestFixture();
 
   @Test
+  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+    verifyNodeDeletionCutoff();
+  }
+
+  @Test
   void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
     try (var connection = fixture.openConnection()) {
       verifyMixedOwnerCleanup(connection);

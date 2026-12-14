@@ -226,8 +226,8 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertEquals(JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE, closed.getErrorMessage());
   }
 
-  @Test
-  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+  // The SPI default preserves legacy cleanup. Built-in stores opt into the cutoff check.
+  protected void verifyNodeDeletionCutoff() {
     Instant cutoff = Instant.parse("2026-05-12T12:00:00Z");
     store().upsertHeartbeat("A🚀", cutoff);
     store().upsertHeartbeat("a", cutoff.minusSeconds(1));
