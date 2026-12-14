@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PICKED_BY;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -326,6 +328,7 @@ final class MysqlJobClaimOperations implements JobClaimStore {
         return claimed;
       }
 
+      var owner = SqlDialectCodec.MYSQL.exactTextKey(PICKED_BY, nodeId);
       // language=MySQL
       String selectSql =
           """
@@ -333,10 +336,10 @@ final class MysqlJobClaimOperations implements JobClaimStore {
           WHERE job_id IN (%s) AND status = 'RUNNING' AND %s
           ORDER BY job_id ASC
           """
-              .formatted(placeholders, SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
+              .formatted(placeholders, owner.sql());
       Query selectQuery = NativeQueries.create(ctx.em(), selectSql);
       int parameter = JobClaimSqlSupport.bindJobIds(selectQuery, jobIds, SqlDialectCodec.MYSQL, 1);
-      SqlDialectCodec.MYSQL.bindExactTextKey(selectQuery, parameter, nodeId);
+      owner.bind(selectQuery, parameter);
       @SuppressWarnings("unchecked")
       List<?> claimedRows = selectQuery.getResultList();
 

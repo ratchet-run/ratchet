@@ -22,6 +22,8 @@ import java.time.Instant;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.sql.SqlSignalOperations;
 
 /** Native Signal statements and value conversions for PostgreSQL. */
@@ -60,7 +62,7 @@ final class PostgresqlSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public String deliverByKeySql() {
+  public String deliverByKeySql(ExactText key) {
     return """
     UPDATE scheduler_job_queue
     SET status = 'PENDING',
@@ -72,13 +74,14 @@ final class PostgresqlSignalOperations implements SqlSignalOperations.Dialect {
         signal_delivered_by = ?,
         signal_delivery_id = ?,
         updated_at = NOW(), version = version + 1
-    WHERE signal_key = ? AND status = 'WAITING'
-    """;
+    WHERE %s AND status = 'WAITING'
+    """
+        .formatted(key.sql());
   }
 
   @Override
-  public Object jobIdParameter(UUID jobId) {
-    return jobId;
+  public SqlDialectCodec codec() {
+    return SqlDialectCodec.POSTGRESQL;
   }
 
   @Override

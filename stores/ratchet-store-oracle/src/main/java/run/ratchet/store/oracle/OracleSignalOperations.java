@@ -22,6 +22,8 @@ import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.sql.SqlSignalOperations;
 import run.ratchet.store.util.RowValues;
 
@@ -48,8 +50,8 @@ final class OracleSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public String deliverByKeySql() {
-    return deliverySql("signal_key = ?");
+  public String deliverByKeySql(ExactText key) {
+    return deliverySql(key.sql());
   }
 
   private static String deliverySql(String selectorPredicate) {
@@ -71,8 +73,8 @@ final class OracleSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public Object jobIdParameter(UUID jobId) {
-    return UuidRawConverter.toBytes(jobId);
+  public SqlDialectCodec codec() {
+    return SqlDialectCodec.ORACLE;
   }
 
   @Override

@@ -49,6 +49,31 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 class MysqlAuxiliaryOperationsTest {
 
   @Test
+  void missingNodeCleanupReusesEachChunkBeforeTheCutoffAndResourceBinds() {
+    List<Object[]> nodes = new ArrayList<>();
+    for (int i = 0; i < 499; i++) nodes.add(new Object[] {"n" + i, ("n" + i).length()});
+    nodes.add(new Object[] {"A🚀", 5});
+    nodes.add(new Object[] {"A🚀 ", 6});
+    var sequence =
+        new NativeSequence(nodes, List.of("z"), List.of("a"), List.of(), List.of(), List.of());
+    assertEquals(0, sequence.operations().cleanupPermitsOfMissingNodes(DUE.toInstant()));
+    var first = sequence.parameters.get(1);
+    assertEquals(1000, first.size());
+    assertEquals("A🚀", first.get(999));
+    assertEquals(5, first.get(1000));
+    assertEquals(Map.of(1, "A🚀 ", 2, 6), sequence.parameters.get(2));
+    for (int i = 0; i < 2; i++) {
+      var expected = new HashMap<>(sequence.parameters.get(1 + i));
+      int next = expected.size() + 1;
+      expected.put(next++, DUE);
+      expected.put(next++, "a");
+      expected.put(next, "z");
+      assertEquals(expected, sequence.parameters.get(4 + i));
+    }
+    sequence.assertConsumed();
+  }
+
+  @Test
   void cleanupLocksUnionAcrossChunksBeforeDeletesForBothCallers() {
     for (boolean missingNodes : List.of(false, true)) {
       List<String> nodes = new ArrayList<>();
@@ -182,7 +207,8 @@ class MysqlAuxiliaryOperationsTest {
             2);
     assertEquals(2, sequence.operations().cleanupOrphanedPermits(List.of("stale")));
     assertTrue(sequence.sql.get(0).contains("SELECT DISTINCT"));
-    assertTrue(sequence.sql.get(0).contains("WHERE ((node_id = ? AND OCTET_LENGTH(node_id) = ?))"));
+    assertTrue(
+        sequence.sql.get(0).contains("WHERE ((p.node_id = ? AND OCTET_LENGTH(p.node_id) = ?))"));
     assertEquals(Map.of(1, "stale", 2, 5), sequence.parameters.get(0));
     assertTrue(sequence.sql.get(1).contains("WHERE resource_name IN (?,?)"));
     assertEquals("A", sequence.parameters.get(2).get(1));

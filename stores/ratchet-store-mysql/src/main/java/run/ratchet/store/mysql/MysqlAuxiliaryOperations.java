@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PERMIT_NODE_ID;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -44,6 +46,7 @@ import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.ResourceWaiterLease;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
 import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.sql.SqlExecutionHistory;
 import run.ratchet.store.sql.SqlOperations;
 import run.ratchet.store.sql.SqlResourcePermitOperations;
@@ -599,26 +602,27 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     }
   }
 
-  private List<String> discoverPermitResources(List<String> staleNodeIds) {
-    var codec = SqlDialectCodec.MYSQL;
+  private List<String> discoverPermitResources(ExactText staleNodes) {
     Query discovery =
         NativeQueries.create(
             ctx.em(),
             """
-                SELECT DISTINCT resource_name FROM scheduler_resource_permit
+                SELECT DISTINCT resource_name FROM scheduler_resource_permit p
                 WHERE %s
                 """
-                .formatted(codec.exactTextKeys("node_id", staleNodeIds.size())));
-    codec.bindExactTextKeys(discovery, 1, staleNodeIds);
+                .formatted(staleNodes.sql()));
+    staleNodes.bind(discovery, 1);
     return ((List<?>) discovery.getResultList()).stream().map(Object::toString).toList();
   }
 
   private int cleanupPermits(List<String> nodeIds, ExclusiveMicrosecondCutoff acquiredBefore) {
-    List<List<String>> chunks = new ArrayList<>();
+    List<ExactText> chunks = new ArrayList<>();
     Set<String> discovered = new TreeSet<>();
     for (int start = 0; start < nodeIds.size(); start += PERMIT_CLEANUP_CHUNK_SIZE) {
-      List<String> chunk =
-          nodeIds.subList(start, Math.min(start + PERMIT_CLEANUP_CHUNK_SIZE, nodeIds.size()));
+      var chunk =
+          SqlDialectCodec.MYSQL.exactTextKeys(
+              PERMIT_NODE_ID,
+              nodeIds.subList(start, Math.min(start + PERMIT_CLEANUP_CHUNK_SIZE, nodeIds.size())));
       chunks.add(chunk);
       discovered.addAll(discoverPermitResources(chunk));
     }
@@ -663,7 +667,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
     // is locked.
     List<Object> deletableIds = new ArrayList<>();
     String resourcePlaceholders = String.join(",", Collections.nCopies(resources.size(), "?"));
-    for (List<String> chunk : chunks) {
+    for (ExactText chunk : chunks) {
       var codec = SqlDialectCodec.MYSQL;
       Query deletable =
           NativeQueries.create(
@@ -675,8 +679,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                   WHERE %s
                   """
                       .formatted(
-                          codec.exactTextColumnMatch("q.picked_by", "p.node_id"),
-                          codec.exactTextKeys("p.node_id", chunk.size()))
+                          codec.exactTextColumnMatch("q.picked_by", "p.node_id"), chunk.sql())
                   + (acquiredBefore == null
                       ? ""
                       : "AND p.acquired_at " + acquiredBefore.operator() + " ?\n")
@@ -684,7 +687,7 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
                       AND p.resource_name IN (%s) AND q.job_id IS NULL
                       """
                       .formatted(resourcePlaceholders));
-      int parameter = codec.bindExactTextKeys(deletable, 1, chunk);
+      int parameter = chunk.bind(deletable, 1);
       if (acquiredBefore != null) {
         deletable.setParameter(parameter++, acquiredBefore.timestamp());
       }

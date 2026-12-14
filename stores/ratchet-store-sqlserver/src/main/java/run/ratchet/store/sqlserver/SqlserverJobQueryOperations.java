@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.QUEUE_PICKED_BY;
+
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -222,8 +224,9 @@ final class SqlserverJobQueryOperations extends SqlJobQueryOperations {
     appendStringEq("c.target_class", filter.targetClass(), where, params);
     appendStringEq("c.caller_principal", filter.callerPrincipal(), where, params);
     if (filter.pickedBy() != null && !filter.pickedBy().isEmpty()) {
-      and(where, SqlDialectCodec.SQLSERVER.exactTextKey("q.picked_by"));
-      params.addAll(SqlDialectCodec.SQLSERVER.exactTextKeyParameters(List.of(filter.pickedBy())));
+      var owner = SqlDialectCodec.SQLSERVER.exactTextKey(QUEUE_PICKED_BY, filter.pickedBy());
+      and(where, owner.sql());
+      params.addAll(owner.parameters());
     }
     appendStringEq("c.resource_name", filter.resourceName(), where, params);
     appendStringEq(

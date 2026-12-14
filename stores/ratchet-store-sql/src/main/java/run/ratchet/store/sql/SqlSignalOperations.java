@@ -31,6 +31,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.util.RowValues;
 
 /** Runs the common signal transitions using the installed dialect's native statements. */
@@ -40,13 +41,9 @@ public final class SqlSignalOperations implements SignalStore {
 
     String deliverByIdSql();
 
-    String deliverByKeySql();
+    String deliverByKeySql(ExactText key);
 
-    default Query bindDeliveryKey(Query query, int position, String signalKey) {
-      return query.setParameter(position, signalKey);
-    }
-
-    Object jobIdParameter(UUID jobId);
+    SqlDialectCodec codec();
 
     UUID timeoutRowId(Object value);
 
@@ -161,7 +158,7 @@ public final class SqlSignalOperations implements SignalStore {
               deliveredBy,
               deliveredAt,
               deliveryId);
-      int updated = query.setParameter(8, dialect.jobIdParameter(jobId)).executeUpdate();
+      int updated = query.setParameter(8, dialect.codec().uuid(jobId)).executeUpdate();
       log.debugf("deliverSignalById(%s): %s row(s) updated", jobId, updated);
       return updated;
     } catch (RuntimeException e) {
@@ -183,9 +180,10 @@ public final class SqlSignalOperations implements SignalStore {
       throw new IllegalArgumentException("signal key must not be null or blank");
     }
     try {
+      var key = dialect.codec().exactSignalKey(signalKey);
       Query query =
           deliveryQuery(
-              dialect.deliverByKeySql(),
+              dialect.deliverByKeySql(key),
               payload,
               payloadType,
               outcome,
@@ -193,7 +191,8 @@ public final class SqlSignalOperations implements SignalStore {
               deliveredBy,
               deliveredAt,
               deliveryId);
-      int updated = dialect.bindDeliveryKey(query, 8, signalKey).executeUpdate();
+      key.bind(query, 8);
+      int updated = query.executeUpdate();
       log.debugf("deliverSignalByKey('%s'): %s row(s) updated", signalKey, updated);
       return updated;
     } catch (RuntimeException e) {

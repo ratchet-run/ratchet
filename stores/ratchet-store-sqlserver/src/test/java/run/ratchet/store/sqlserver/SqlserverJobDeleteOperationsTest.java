@@ -213,8 +213,8 @@ class SqlserverJobDeleteOperationsTest {
 
   @Test
   void startupReleasesExhaustedOwnersWithinPageOnly() {
-    for (int i = 1; i <= 6; i++) seed(i, i % 2, "dead");
-    var result = operations().resetOrphanJobsForNode("dead", 1, 2);
+    for (int i = 1; i <= 6; i++) seed(i, i % 2, "A🚀");
+    var result = operations().resetOrphanJobsForNode("A🚀", 1, 2);
     assertEquals(2, result.scanned());
     assertEquals(1, result.reset());
     assertEquals(1, result.released());
@@ -234,6 +234,9 @@ class SqlserverJobDeleteOperationsTest {
     assertFalse(release.sql().contains("picked_at ="));
     assertFalse(release.sql().contains("claim_seq ="));
     assertFalse(release.sql().contains("status ="));
+    assertEquals(Map.of(1, "A🚀", 2, 6), statements.get(0).parameters());
+    assertEquals("A🚀", statements.get(1).parameters().get(3));
+    assertEquals(6, statements.get(1).parameters().get(4));
     String lock = statements.get(1).sql();
     assertFalse(lock.contains("scheduler_node"));
     assertTrue(lock.contains("ORDER BY job_id"));
