@@ -25,6 +25,8 @@ public final class RuntimeCallbackJob {
   private static final ConcurrentMap<UUID, JobContext> SUCCESSES = new ConcurrentHashMap<>();
   private static final ConcurrentMap<UUID, Failure> FAILURES = new ConcurrentHashMap<>();
 
+  private static final ConcurrentMap<UUID, Integer> CALLS = new ConcurrentHashMap<>();
+
   private RuntimeCallbackJob() {}
 
   public static void succeed() {}
@@ -34,10 +36,12 @@ public final class RuntimeCallbackJob {
   }
 
   public static void onSuccess(JobContext context) {
+    CALLS.merge(context.jobId(), 1, Integer::sum);
     SUCCESSES.put(context.jobId(), context);
   }
 
   public static void onFailure(JobContext context, Throwable error) {
+    CALLS.merge(context.jobId(), 1, Integer::sum);
     FAILURES.put(context.jobId(), new Failure(context, error));
   }
 
@@ -49,7 +53,12 @@ public final class RuntimeCallbackJob {
     return FAILURES.get(id);
   }
 
+  public static int calls(UUID id) {
+    return CALLS.getOrDefault(id, 0);
+  }
+
   public static void reset() {
+    CALLS.clear();
     SUCCESSES.clear();
     FAILURES.clear();
   }

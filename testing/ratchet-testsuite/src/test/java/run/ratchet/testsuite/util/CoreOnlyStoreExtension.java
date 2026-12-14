@@ -25,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
@@ -58,6 +59,7 @@ public class CoreOnlyStoreExtension implements Extension {
       Set.of(
           RecurringJobStore.class,
           BatchStore.class,
+          ClaimExecutionAuditStore.class,
           PartitionStore.class,
           WorkflowConditionStore.class,
           SignalStore.class,

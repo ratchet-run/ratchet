@@ -42,23 +42,28 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.ri.core.JobExecutorService;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStateStore;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.testsuite.app.ProgressJob;
+import run.ratchet.testsuite.app.RuntimeCallbackJob;
 import run.ratchet.testsuite.app.SimpleJob;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.util.BaseRatchetIT;
+import run.ratchet.testsuite.util.CoreOnlyStoreDecorator;
 import run.ratchet.testsuite.util.CoreOnlyStoreExtension;
 import run.ratchet.testsuite.util.JobAssertions;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
@@ -78,6 +83,8 @@ class CoreOnlyStoreDeploymentIT extends BaseRatchetIT {
   @Inject private TestJobService jobService;
   @Inject private JobQueryService queries;
   @Inject private JobCrudStore jobCrudStore;
+  @Inject private JobStore store;
+  @Inject private JobExecutorService executor;
   @Inject private JobSchedulerService scheduler;
   @Inject private BusinessKeyLookup businessKeys;
   @Inject private IdempotencyKeyLookup idempotencyKeys;
@@ -103,7 +110,13 @@ class CoreOnlyStoreDeploymentIT extends BaseRatchetIT {
     return RatchetArchiveBuilder.create()
         .addRatchetDependencies(profile, dbType)
         .addClasses(
-            SimpleJob.class, ProgressJob.class, TestJobService.class, CoreOnlyStoreExtension.class)
+            SimpleJob.class,
+            ProgressJob.class,
+            RuntimeCallbackJob.class,
+            RuntimeCallbackJob.Failure.class,
+            TestJobService.class,
+            CoreOnlyStoreExtension.class,
+            CoreOnlyStoreDecorator.class)
         .addStoreInfrastructure()
         .addBeansXml()
         .build()
@@ -139,11 +152,21 @@ class CoreOnlyStoreDeploymentIT extends BaseRatchetIT {
   }
 
   @Test
-  void coreJobRunsEndToEndWithoutCapabilities() {
-    JobHandle handle = jobService.enqueueNow(SimpleJob::execute);
-
-    assertNotNull(handle);
-    JobAssertions.assertJobCompleted(jobCrudStore, handle);
+  void coreJobRunsEndToEndWithoutCapabilities() throws InterruptedException {
+    assertTrue(
+        store.capability(ClaimExecutionAuditStore.class).isEmpty(),
+        "The worker must run without claim audit even when the backing store supports it");
+    try {
+      JobHandle handle =
+          jobService.enqueue(SimpleJob::execute).onSuccess(RuntimeCallbackJob::onSuccess).submit();
+      assertNotNull(handle);
+      JobAssertions.assertJobCompleted(jobCrudStore, handle);
+      assertTrue(executor.awaitIdle(Duration.ofSeconds(30)), "Core job worker did not exit");
+      assertEquals(1, RuntimeCallbackJob.calls(handle.id()));
+      assertEquals(handle.id(), RuntimeCallbackJob.success(handle.id()).jobId());
+    } finally {
+      RuntimeCallbackJob.reset();
+    }
   }
 
   @Test

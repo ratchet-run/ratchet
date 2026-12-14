@@ -19,6 +19,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
 import java.time.Duration;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobHandle;
+import run.ratchet.ri.core.JobExecutorService;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.testsuite.app.RuntimeCallbackJob;
 import run.ratchet.testsuite.app.TestJobService;
@@ -38,6 +40,7 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 class RuntimeCallbackArgumentsIT extends BaseRatchetIT {
   @Inject private TestJobService jobService;
   @Inject private JobCrudStore jobCrudStore;
+  @Inject private JobExecutorService executor;
 
   @Deployment
   public static WebArchive createDeployment() {
@@ -59,7 +62,7 @@ class RuntimeCallbackArgumentsIT extends BaseRatchetIT {
   }
 
   @Test
-  void callbacksReceiveContextAndFinalFailureAfterPersistence() {
+  void callbacksReceiveContextAndFinalFailureAfterPersistence() throws InterruptedException {
     JobHandle success =
         jobService
             .enqueue(RuntimeCallbackJob::succeed)
@@ -85,5 +88,8 @@ class RuntimeCallbackArgumentsIT extends BaseRatchetIT {
               assertInstanceOf(IllegalStateException.class, recorded.error());
               assertEquals("callback integration failure", recorded.error().getMessage());
             });
+    assertTrue(executor.awaitIdle(Duration.ofSeconds(30)), "Callback workers did not exit");
+    assertEquals(1, RuntimeCallbackJob.calls(success.id()));
+    assertEquals(1, RuntimeCallbackJob.calls(failure.id()));
   }
 }
