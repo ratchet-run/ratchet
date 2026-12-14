@@ -117,6 +117,10 @@ final class AttemptHistory {
   // the start write takes this lock, and acknowledgement never needs the attempt monitor.
   private final ReentrantLock finishLock = new ReentrantLock();
 
+  // A replay can miss because the first write committed. Only a positive reply proves failure,
+  // but an ambiguous result also bars a late generic success save for that execution.
+  private @Nullable UUID uncertainFailureId;
+
   boolean finishLockHeldByCurrentThread() {
     return finishLock.isHeldByCurrentThread();
   }
@@ -174,10 +178,7 @@ final class AttemptHistory {
     var claim = published.claim();
     if (claim == null) return;
     var failure = claim.timeout(errorClass, error);
-    finishClaimFailure(
-        failure,
-        "timed-out",
-        () -> published.services().audit.finishFailedExecution(failure, claim.claimSeq()));
+    finishClaimFailure(failure, "timed-out", () -> true);
   }
 
   @Nullable FailedExecution failure(@Nullable String errorClass, String error, @Nullable Instant endedAt) {
@@ -258,11 +259,29 @@ final class AttemptHistory {
     return false;
   }
 
-  private void finishClaimFailure(FailedExecution failure, String reason, BooleanSupplier finish) {
-    var services = start.services();
+  private void finishClaimFailure(
+      FailedExecution failure, String reason, BooleanSupplier eligible) {
+    var published = start;
+    var services = published.services();
+    long claimSeq = published.claim().claimSeq();
     Runnable settle =
         () -> {
-          if (finish.getAsBoolean()) acknowledge(failure);
+          finishLock.lock();
+          try {
+            // Recheck discard authority after waiting for any concurrent save. A failed probe
+            // must retry without making the execution look like it had an uncertain write.
+            if (!eligible.getAsBoolean()) return;
+            boolean updated;
+            try {
+              updated = services.audit.finishFailedExecution(failure, claimSeq);
+            } catch (RuntimeException uncertain) {
+              uncertainFailureId = failure.id();
+              throw uncertain;
+            }
+            if (updated) acknowledge(failure);
+          } finally {
+            finishLock.unlock();
+          }
         };
     try {
       settle.run();
@@ -424,6 +443,7 @@ final class AttemptHistory {
       var execution = execution();
       // Atomic release already acknowledged success. A late completion cannot replace cancellation.
       if (execution == null || execution.getStatus() != ExecutionStatus.RUNNING) return;
+      if (uncertainFailureId != null && uncertainFailureId.equals(execution.getId())) return;
       execution.markSucceeded();
       services.observer.saveExecution(execution);
     } finally {
@@ -473,9 +493,7 @@ final class AttemptHistory {
     if (published.existingOnly()) {
       var failure = failure(errorClass, errorMessage, endedAt);
       if (failure != null) {
-        long claimSeq = published.claim().claimSeq();
-        finishClaimFailure(
-            failure, "failed", () -> services.audit.finishFailedExecution(failure, claimSeq));
+        finishClaimFailure(failure, "failed", () -> true);
       }
       return;
     }
@@ -580,9 +598,7 @@ final class AttemptHistory {
             if (!newer && !attempt.isRevoked()) {
               newer = services.audit.hasClaimAfter(discarded.jobId(), claimSeq);
             }
-            return newer
-                && !attempt.isRevoked()
-                && services.audit.finishFailedExecution(discarded, claimSeq);
+            return newer && !attempt.isRevoked();
           });
     }
   }

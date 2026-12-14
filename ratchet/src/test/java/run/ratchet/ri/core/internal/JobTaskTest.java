@@ -9520,8 +9520,16 @@ class JobTaskTest {
     verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
   }
 
-  @Test
-  void fencedContinuationNeverFallsBackToASeparateRelease() throws Exception {
+  @ParameterizedTest
+  @CsvSource({
+    "false, false, false",
+    "true,  false, true",
+    "false, true,  true",
+    "true,  false, false"
+  })
+  void fencedContinuationNeverFallsBackToASeparateRelease(
+      boolean newerLiveClaim, boolean newerArchivedClaim, boolean discardAccepted)
+      throws Exception {
     var scenario = preparedContinuation();
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
@@ -9531,15 +9539,48 @@ class JobTaskTest {
         .thenReturn(true);
     when(audit.releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L)))
         .thenReturn(Optional.of(false));
+    if (newerLiveClaim) {
+      when(jobStore.currentClaim(JOB_UUID))
+          .thenReturn(Optional.of(new ClaimState(JobStatus.RUNNING, 8L, 0)));
+    } else {
+      when(audit.hasClaimAfter(JOB_UUID, 7L)).thenReturn(newerArchivedClaim);
+    }
+    if (newerLiveClaim || newerArchivedClaim) {
+      when(audit.finishFailedExecution(any(), eq(7L))).thenReturn(discardAccepted);
+    }
 
     jobTask.call();
 
-    verify(audit).releaseClaimWithSucceededExecution(any(), eq(FIXED_NOW), eq(0), eq(7L));
+    var executionId = ArgumentCaptor.forClass(UUID.class);
+    verify(audit)
+        .beginClaimExecution(
+            executionId.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+    verify(audit)
+        .releaseClaimWithSucceededExecution(
+            new SucceededExecution(executionId.getValue(), JOB_UUID, FIXED_NOW, 0),
+            FIXED_NOW,
+            0,
+            7L);
+    // Only independent evidence of a newer claim permits discarding claim 7.
+    if (newerLiveClaim || newerArchivedClaim) {
+      var discarded = ArgumentCaptor.forClass(FailedExecution.class);
+      var sequence = ArgumentCaptor.forClass(Long.class);
+      verify(audit).finishFailedExecution(discarded.capture(), sequence.capture());
+      Assertions.assertEquals(7L, sequence.getValue());
+      Assertions.assertEquals(executionId.getValue(), discarded.getValue().id());
+      Assertions.assertEquals(JOB_UUID, discarded.getValue().jobId());
+      Assertions.assertEquals(
+          JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, discarded.getValue().errorMessage());
+    } else {
+      verify(audit, never()).finishFailedExecution(any(), anyLong());
+    }
+    verify(audit, never()).finishCanceledExecution(any(), any(), anyLong(), any());
     verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
     verify(observabilityFacade, never()).saveExecution(any());
     Assertions.assertTrue(scenario.attempt().isSuperseded());
     Assertions.assertEquals(
-        ExecutionStatus.RUNNING, scenario.attempt().history.execution().getStatus());
+        discardAccepted ? ExecutionStatus.FAILED : ExecutionStatus.RUNNING,
+        scenario.attempt().history.execution().getStatus());
     assertContinuationUncharged(scenario);
   }
 

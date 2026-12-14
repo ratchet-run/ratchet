@@ -57,9 +57,7 @@ class AttemptHistoryTest {
   private final AttemptWrites writes = mock(AttemptWrites.class);
   private final ClaimExecutionAuditStore audit = mock(ClaimExecutionAuditStore.class);
 
-  @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void deferredReceiptSurvivesLateSuccess(boolean canceled) {
+  private AttemptHistory.Claim beginTracked() {
     var services = new AttemptHistory.Services(mock(JobStore.class), observer, writes, audit);
     var claim =
         new AttemptHistory.Claim(
@@ -80,6 +78,42 @@ class AttemptHistoryTest {
             ignored -> {
               throw new AssertionError("unexpected cancellation");
             }));
+    return claim;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void lostFailureReplyCannotAuthorizeSuccessOrProveFailure(boolean committed) {
+    var claim = beginTracked();
+    List<FailedExecution> durable = new ArrayList<>();
+    when(audit.finishFailedExecution(any(), eq(7L)))
+        .thenAnswer(
+            call -> {
+              FailedExecution failure = call.getArgument(0);
+              assertEquals(claim.id(), failure.id());
+              if (committed) durable.add(failure);
+              throw new RatchetTransientStoreException("reply lost");
+            })
+        .thenReturn(false);
+    history.finishTimeout("timeout", "deadline");
+    var retry = ArgumentCaptor.forClass(Runnable.class);
+    verify(writes).deferGuardedOutcome(anyString(), retry.capture());
+    retry.getValue().run();
+    history.succeed();
+
+    var writesToStore = ArgumentCaptor.forClass(FailedExecution.class);
+    verify(audit, times(2)).finishFailedExecution(writesToStore.capture(), eq(7L));
+    assertEquals(writesToStore.getAllValues().get(0), writesToStore.getValue());
+    assertEquals(committed ? List.of(writesToStore.getValue()) : List.of(), durable);
+    // An already finished row and a genuine miss both return false. Neither proves acceptance.
+    assertEquals(ExecutionStatus.RUNNING, history.execution().getStatus());
+    verifyNoInteractions(observer);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void deferredReceiptSurvivesLateSuccess(boolean canceled) {
+    var claim = beginTracked();
     var unavailable = new RatchetTransientStoreException("reply unavailable");
     if (canceled) {
       when(audit.finishCanceledExecution(claim.id(), id, 7L, endedAt))
