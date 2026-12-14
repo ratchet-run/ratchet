@@ -114,7 +114,7 @@ final class AttemptTimeout {
         if (confirmed) {
           // The receipt proves this transition already won. Finish its exact audit row before
           // calling application code, even when shutdown has closed admission to fresh writes.
-          attempt.recordAcceptedTimeout(
+          attempt.history.finishTimeout(
               pending.failure().getClass().getName(), pending.job().getLastError());
           effects.invokeTerminalTimeoutCallback(
               pending.job(), pending.failure(), workerContextBound);
@@ -153,9 +153,9 @@ final class AttemptTimeout {
                 ? terminalJob.getLastError()
                 : acceptedRetryError.get();
         if (attempt != null && acceptedRetryAudit.get() != null) {
-          attempt.acknowledgeTimeoutRetry(acceptedRetryAudit.get());
+          attempt.history.acknowledge(acceptedRetryAudit.get());
         } else if (attempt != null && acceptedError != null) {
-          attempt.recordAcceptedTimeout(timeoutEx.getClass().getName(), acceptedError);
+          attempt.history.finishTimeout(timeoutEx.getClass().getName(), acceptedError);
         }
         if (attempt != null && (miss.get() == Miss.CANCELED || miss.get() == Miss.SUPERSEDED)) {
           attempt.outcome().recordRetryMiss(miss.get());
@@ -163,7 +163,7 @@ final class AttemptTimeout {
       }
     } catch (AttemptOutcome.UnconfirmedCompletion unknown) {
       JobEntity terminalJob = proposedTerminalJob.get();
-      if (attempt != null && attempt.hasTrackedTimeoutHistory() && terminalJob != null) {
+      if (attempt != null && attempt.history.tracked() && terminalJob != null) {
         pendingTerminal = new PendingTerminal(unknown, terminalJob, timeoutEx);
       }
       throw unknown;
@@ -234,7 +234,7 @@ final class AttemptTimeout {
     if (retryTime != null) {
       FailedExecution history =
           attempt != null && services.retries instanceof JobAuditStore
-              ? attempt.timeoutHistory(timeoutEx.getClass().getName(), sanitizedError)
+              ? attempt.history.timeout(timeoutEx.getClass().getName(), sanitizedError)
               : null;
       ClaimRetryResult result =
           services.lifecycle.retryClaimInCurrentTransaction(

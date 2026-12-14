@@ -109,6 +109,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.JobAuditStore;
@@ -117,7 +118,6 @@ import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
-import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.tck.api.ManualScheduler;
@@ -1057,15 +1057,18 @@ class JobTimeoutHandlerTest {
     var clock = Clock.fixed(now, ZoneOffset.UTC);
     var attempt = handler.newAttempt(JOB_ID, 30, now.minusSeconds(30), 0, 7L, "node-1");
     var auditId = UUID.randomUUID();
-    var saved = new AtomicReference<FailedExecution>();
     var terminal = new AtomicBoolean();
-    attempt.attachTimeoutHistory(
-        new Attempt.TimeoutHistory(
-            (errorClass, error) ->
-                new FailedExecution(
-                    auditId, JOB_ID, 1, "node-1", now.minusSeconds(30), now, errorClass, error),
-            saved::set,
-            (errorClass, error) -> terminal.set(true)));
+    var claim =
+        new AttemptHistory.Claim(
+            auditId,
+            JOB_ID,
+            7L,
+            "node-1",
+            1,
+            now.minusSeconds(30),
+            clock,
+            (ignored, sequence) -> terminal.set(true));
+    attempt.history.begin(claim, ignored -> true);
     var services =
         new AttemptTimeout.Services(
             jobCrudStore,
@@ -1081,7 +1084,16 @@ class JobTimeoutHandlerTest {
     var history = request.getValue().failedExecution();
     assertEquals(auditId, history.id());
     assertEquals(7L, request.getValue().claimSeq());
-    assertEquals(accepted ? history : null, saved.get());
+    assertTrue(history.existingClaimOnly());
+    var execution = attempt.history.execution();
+    assertEquals(
+        accepted ? ExecutionStatus.FAILED : ExecutionStatus.RUNNING, execution.getStatus());
+    if (accepted) {
+      assertEquals(history.id(), execution.getId());
+      assertEquals(history.endedAt(), execution.getEndedAt());
+      assertEquals(history.errorClass(), execution.getErrorClass());
+      assertEquals(history.errorMessage(), execution.getErrorMessage());
+    }
     assertFalse(terminal.get());
   }
 
@@ -1490,9 +1502,15 @@ class JobTimeoutHandlerTest {
     attempt.bindFinalizationAdmission(admission);
     attempt.enableClaimAudit();
     List<String> terminalHistory = new ArrayList<>();
-    attempt.attachTimeoutHistory(
-        new Attempt.TimeoutHistory(
-            (type, error) -> null, ignored -> {}, (type, error) -> terminalHistory.add(error)));
+    var claim =
+        new AttemptHistory.Claim(
+            JOB_ID,
+            claimSeq,
+            "node-1",
+            1,
+            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC),
+            (failure, sequence) -> terminalHistory.add(failure.errorMessage()));
+    attempt.history.begin(claim, ignored -> true);
     AtomicBoolean receiptRead = new AtomicBoolean();
     var unresolved =
         new AttemptOutcome.UnconfirmedCompletion(
