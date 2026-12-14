@@ -288,6 +288,17 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
             .stream()
             .map(JobEntity::getId)
             .toList());
+    var filter =
+        JobFilter.builder()
+            .statuses(JobStatus.RUNNING)
+            .pickedBy("current-node ")
+            .createdAfter(Instant.EPOCH)
+            .build();
+    assertEquals(1, queryStore().countJobs(filter));
+    assertEquals(
+        List.of(historical),
+        queryStore().searchJobs(filter, 1, 0).stream().map(JobEntity::getId).toList());
+    assertTrue(queryStore().searchJobs(filter, 1, 1).isEmpty());
     long claimSeq = historicalRow.getClaimSeq();
     assertFalse(store().resetRunningJob(historical, "current-node", claimSeq));
     assertEquals(1, store().resetOrphanJobsForNode("current-node", 3, 10).reset());

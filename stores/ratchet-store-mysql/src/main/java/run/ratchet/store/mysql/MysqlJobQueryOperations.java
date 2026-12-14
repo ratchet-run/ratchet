@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.QUEUE_PICKED_BY;
+
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -224,8 +226,9 @@ final class MysqlJobQueryOperations extends SqlJobQueryOperations {
     appendStringEq("c.target_class", filter.targetClass(), where, params);
     appendStringEq("c.caller_principal", filter.callerPrincipal(), where, params);
     if (filter.pickedBy() != null && !filter.pickedBy().isEmpty()) {
-      and(where, SqlDialectCodec.MYSQL.exactTextKey("q.picked_by"));
-      params.addAll(SqlDialectCodec.MYSQL.exactTextKeyParameters(List.of(filter.pickedBy())));
+      var owner = SqlDialectCodec.MYSQL.exactTextKey(QUEUE_PICKED_BY, filter.pickedBy());
+      and(where, owner.sql());
+      params.addAll(owner.parameters());
     }
     appendStringEq("c.resource_name", filter.resourceName(), where, params);
     appendStringEq("c.trace_id_extracted", filter.traceCorrelationId(), where, params);

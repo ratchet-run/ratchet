@@ -23,6 +23,8 @@ import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.sql.SqlDialectCodec;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.sql.SqlSignalOperations;
 
 /** Native Signal statements and value conversions for MySQL. */
@@ -48,16 +50,8 @@ final class MysqlSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public String deliverByKeySql() {
-    // utf8mb4_bin ignores trailing spaces in equality. Keep the indexed predicate and check length.
-    return deliverySql("signal_key = ? AND CHAR_LENGTH(signal_key) = ?");
-  }
-
-  @Override
-  public Query bindDeliveryKey(Query query, int position, String signalKey) {
-    return query
-        .setParameter(position, signalKey)
-        .setParameter(position + 1, signalKey.codePointCount(0, signalKey.length()));
+  public String deliverByKeySql(ExactText key) {
+    return deliverySql(key.sql());
   }
 
   private static String deliverySql(String selectorPredicate) {
@@ -79,8 +73,8 @@ final class MysqlSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public Object jobIdParameter(UUID jobId) {
-    return UuidByteArrayConverter.toBytes(jobId);
+  public SqlDialectCodec codec() {
+    return SqlDialectCodec.MYSQL;
   }
 
   @Override

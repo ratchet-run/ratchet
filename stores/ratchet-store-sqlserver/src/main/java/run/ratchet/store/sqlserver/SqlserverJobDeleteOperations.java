@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PICKED_BY;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -145,9 +147,10 @@ final class SqlserverJobDeleteOperations implements SqlJobCrudOperations.Deletes
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
+    var owner = SqlDialectCodec.SQLSERVER.exactTextKey(PICKED_BY, nodeId);
     return recoverOrphans(
-        "status = 'RUNNING' AND " + SqlDialectCodec.SQLSERVER.exactTextKey("picked_by"),
-        SqlDialectCodec.SQLSERVER.exactTextKeyParameters(List.of(nodeId)),
+        "status = 'RUNNING' AND " + owner.sql(),
+        owner.parameters(),
         maxCrashRedeliveries,
         limit,
         true,

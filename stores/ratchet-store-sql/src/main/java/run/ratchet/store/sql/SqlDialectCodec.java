@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.ToIntFunction;
 
 /** Native parameter representations and SQL fragments used by the bundled SQL stores. */
 public enum SqlDialectCodec {
@@ -169,7 +170,8 @@ public enum SqlDialectCodec {
     OWNER_NODE("owner_node"),
     NODE_ID("node_id"),
     PERMIT_NODE_ID("p.node_id"),
-    PICKED_BY("picked_by");
+    PICKED_BY("picked_by"),
+    QUEUE_PICKED_BY("q.picked_by");
 
     private final String sql;
 
@@ -198,29 +200,76 @@ public enum SqlDialectCodec {
 
     /** Binds starting at the given position and returns the next free position. */
     public int bind(Query query, int position) {
-      return bindParameters(query, position, parameters);
+      for (Object value : parameters) {
+        query.setParameter(position++, value);
+      }
+      return position;
     }
   }
 
-  public ExactText exactTextKey(TextColumn column, String key) {
-    return new ExactText(exactTextKey(column.sql), exactTextKeyParameters(List.of(key)));
-  }
-
-  public ExactText exactTextKeys(TextColumn column, List<String> keys) {
-    var snapshot = List.copyOf(keys);
-    if (snapshot.isEmpty()) throw new IllegalArgumentException("Expected at least one text key");
-    return new ExactText(
-        exactTextKeys(column.sql, snapshot.size()), exactTextKeyParameters(snapshot));
-  }
-
-  // Retained for callers migrating from separate SQL and binding steps.
   /** Keeps the indexed equality and rejects a different trailing-space spelling. */
-  public String exactTextKey(String column) {
+  public ExactText exactTextKey(TextColumn column, String key) {
+    return comparison(column.sql, List.of(key), false);
+  }
+
+  /** Matches a nonempty set of exact stored text keys. */
+  public ExactText exactTextKeys(TextColumn column, List<String> keys) {
+    return comparison(column.sql, List.copyOf(keys), true);
+  }
+
+  /** Preserve the indexed signal lookup, which measures MySQL keys in characters. */
+  ExactText exactSignalKey(String key) {
+    if (this == MYSQL) {
+      return paddedComparison(
+          "signal_key",
+          List.of(key),
+          false,
+          "CHAR_LENGTH",
+          value -> value.codePointCount(0, value.length()));
+    }
+    return comparison(this == SQLSERVER ? "q.signal_key" : "signal_key", List.of(key), false);
+  }
+
+  private ExactText comparison(String column, List<String> keys, boolean list) {
+    if (keys.isEmpty()) throw new IllegalArgumentException("Expected at least one text key");
     return switch (this) {
-      case MYSQL -> column + " = ? AND OCTET_LENGTH(" + column + ") = ?";
-      case SQLSERVER -> column + " = ? AND DATALENGTH(" + column + ") = ?";
-      default -> column + " = ?";
+      case MYSQL ->
+          paddedComparison(
+              column,
+              keys,
+              list,
+              "OCTET_LENGTH",
+              key -> key.getBytes(StandardCharsets.UTF_8).length);
+      case SQLSERVER ->
+          paddedComparison(column, keys, list, "DATALENGTH", key -> key.length() * Character.BYTES);
+      case POSTGRESQL, ORACLE ->
+          new ExactText(
+              list
+                  ? column + " IN (" + String.join(",", Collections.nCopies(keys.size(), "?")) + ")"
+                  : column + " = ?",
+              List.copyOf(keys));
     };
+  }
+
+  private static ExactText paddedComparison(
+      String column,
+      List<String> keys,
+      boolean list,
+      String lengthFunction,
+      ToIntFunction<String> length) {
+    String equality = column + " = ? AND " + lengthFunction + "(" + column + ") = ?";
+    var parameters = new ArrayList<Object>();
+    for (String key : keys) {
+      parameters.add(key);
+      parameters.add(length.applyAsInt(key));
+    }
+    String predicate =
+        list
+            ? "("
+                + String.join(" OR ", Collections.nCopies(keys.size(), "(" + equality + ")"))
+                + ")"
+            : equality;
+    return new ExactText(predicate, parameters);
   }
 
   /** Compares stored text columns without trailing-space aliases. */
@@ -240,50 +289,5 @@ public enum SqlDialectCodec {
       case SQLSERVER -> column + ", DATALENGTH(" + column + ")";
       default -> column;
     };
-  }
-
-  /** Binds the text key and the extra length on dialects with padded equality. */
-  public int bindExactTextKey(Query query, int parameter, String key) {
-    return bindExactTextKeys(query, parameter, Collections.singletonList(key));
-  }
-
-  /** Matches a nonempty set of exact stored text keys. */
-  public String exactTextKeys(String column, int count) {
-    if (hasPaddedEquality()) {
-      return "("
-          + String.join(" OR ", Collections.nCopies(count, "(" + exactTextKey(column) + ")"))
-          + ")";
-    }
-    return column + " IN (" + String.join(",", Collections.nCopies(count, "?")) + ")";
-  }
-
-  public int bindExactTextKeys(Query query, int parameter, List<String> keys) {
-    return bindParameters(query, parameter, exactTextKeyParameters(keys));
-  }
-
-  private static int bindParameters(Query query, int parameter, List<Object> values) {
-    for (Object value : values) {
-      query.setParameter(parameter++, value);
-    }
-    return parameter;
-  }
-
-  public List<Object> exactTextKeyParameters(List<String> keys) {
-    var parameters = new ArrayList<Object>();
-    for (String key : keys) {
-      parameters.add(key);
-      if (hasPaddedEquality()) parameters.add(textKeyLength(key));
-    }
-    return parameters;
-  }
-
-  private boolean hasPaddedEquality() {
-    return this == MYSQL || this == SQLSERVER;
-  }
-
-  private int textKeyLength(String key) {
-    return this == MYSQL
-        ? key.getBytes(StandardCharsets.UTF_8).length
-        : key.length() * Character.BYTES;
   }
 }

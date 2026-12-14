@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.HELD_BY_NODE;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.LOCK_NAME;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.OWNER_NODE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -57,17 +59,40 @@ class DialectSqlSnapshotTest {
 
   @ParameterizedTest
   @EnumSource(SqlDialectCodec.class)
+  void signalComparisonPreservesDialectLengthUnitsAfterDeliveryFields(SqlDialectCodec dialect) {
+    String value = "A🚀 ";
+    var key = dialect.exactSignalKey(value);
+    assertEquals(
+        switch (dialect) {
+          case MYSQL -> "signal_key = ? AND CHAR_LENGTH(signal_key) = ?";
+          case SQLSERVER -> "q.signal_key = ? AND DATALENGTH(q.signal_key) = ?";
+          case POSTGRESQL, ORACLE -> "signal_key = ?";
+        },
+        key.sql());
+    var query = mock(Query.class, RETURNS_SELF);
+    key.bind(query, 8);
+    verify(query).setParameter(8, value);
+    if (dialect == SqlDialectCodec.MYSQL) verify(query).setParameter(9, 3);
+    if (dialect == SqlDialectCodec.SQLSERVER) verify(query).setParameter(9, 8);
+    verifyNoMoreInteractions(query);
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
   void exactOwnerBindingsPreserveByteLengthsAndTheNextParameter(SqlDialectCodec dialect) {
-    var owners = List.of("a", "A🚀");
+    var name = dialect.exactTextKey(LOCK_NAME, "a");
+    var owner = dialect.exactTextKey(OWNER_NODE, "A🚀");
     var expected =
         switch (dialect) {
           case MYSQL -> List.of("a", 1, "A🚀", 5);
           case SQLSERVER -> List.of("a", 2, "A🚀", 6);
-          case POSTGRESQL, ORACLE -> owners;
+          case POSTGRESQL, ORACLE -> List.of("a", "A🚀");
         };
-    assertEquals(expected, dialect.exactTextKeyParameters(owners));
+    var parameters = new ArrayList<>(name.parameters());
+    parameters.addAll(owner.parameters());
+    assertEquals(expected, parameters);
     var query = mock(Query.class, RETURNS_SELF);
-    int next = dialect.bindExactTextKeys(query, 2, owners);
+    int next = owner.bind(query, name.bind(query, 2));
     assertEquals(2 + expected.size(), next);
     var sequence = inOrder(query);
     for (int i = 0; i < expected.size(); i++) {

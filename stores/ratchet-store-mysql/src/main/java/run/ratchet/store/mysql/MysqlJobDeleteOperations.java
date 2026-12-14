@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PICKED_BY;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -148,9 +150,10 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
+    var owner = SqlDialectCodec.MYSQL.exactTextKey(PICKED_BY, nodeId);
     return recoverOrphans(
-        "status = 'RUNNING' AND " + SqlDialectCodec.MYSQL.exactTextKey("picked_by"),
-        SqlDialectCodec.MYSQL.exactTextKeyParameters(List.of(nodeId)),
+        "status = 'RUNNING' AND " + owner.sql(),
+        owner.parameters(),
         maxCrashRedeliveries,
         limit,
         true,

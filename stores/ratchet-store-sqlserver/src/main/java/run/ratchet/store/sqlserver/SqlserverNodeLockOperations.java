@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.LOCK_NAME;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.OWNER_NODE;
 import static run.ratchet.store.util.LockValidation.durationMicros;
 import static run.ratchet.store.util.LockValidation.requireLockName;
 import static run.ratchet.store.util.LockValidation.requirePositiveDuration;
@@ -96,6 +98,8 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
       // DATEADD's interval argument is a 32-bit int; microseconds overflow it at ~35.8 minutes, so
       // add whole seconds and the sub-second microsecond remainder separately. Whole seconds fit an
       // int for any realistic lease.
+      var lockName = SqlDialectCodec.SQLSERVER.exactTextKey(LOCK_NAME, name);
+      var owner = SqlDialectCodec.SQLSERVER.exactTextKey(OWNER_NODE, nodeId);
       // language=SQL Server
       String sql =
           """
@@ -104,15 +108,13 @@ final class SqlserverNodeLockOperations implements SqlNodeLockOperations.Dialect
                                    DATEADD(SECOND, ? / 1000000, SYSUTCDATETIME()))
           WHERE %s AND %s
           """
-              .formatted(
-                  SqlDialectCodec.SQLSERVER.exactTextKey("lock_name"),
-                  SqlDialectCodec.SQLSERVER.exactTextKey("owner_node"));
+              .formatted(lockName.sql(), owner.sql());
       var update =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, extensionMicros)
               .setParameter(2, extensionMicros);
-      var codec = SqlDialectCodec.SQLSERVER;
-      codec.bindExactTextKey(update, codec.bindExactTextKey(update, 3, name), nodeId);
+      int ownerPosition = lockName.bind(update, 3);
+      owner.bind(update, ownerPosition);
       return update.executeUpdate() > 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("renew lock", e);
