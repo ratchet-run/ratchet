@@ -15,6 +15,10 @@
  */
 package run.ratchet.store.sql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.HELD_BY_NODE;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.LOCK_NAME;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.NODE_ID;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.OWNER_NODE;
 import static run.ratchet.store.util.LockValidation.requireLockName;
 
 import jakarta.persistence.Query;
@@ -30,6 +34,7 @@ import java.util.Optional;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 
 /** Common SQL node and lease operations used by the existing store transaction boundary. */
 public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
@@ -99,13 +104,12 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
     try {
       requireLockName(name);
       Objects.requireNonNull(nodeId, "nodeId");
-      String sql =
-          "DELETE FROM scheduler_lock WHERE "
-              + codec.exactTextKey("lock_name")
-              + " AND "
-              + codec.exactTextKey("owner_node");
+      var lockName = codec.exactTextKey(LOCK_NAME, name);
+      var owner = codec.exactTextKey(OWNER_NODE, nodeId);
+      String sql = "DELETE FROM scheduler_lock WHERE " + lockName.sql() + " AND " + owner.sql();
       Query query = NativeQueries.create(ctx.em(), sql);
-      codec.bindExactTextKey(query, codec.bindExactTextKey(query, 1, name), nodeId);
+      int ownerPosition = lockName.bind(query, 1);
+      owner.bind(query, ownerPosition);
       return query.executeUpdate() != 0;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("unlock", e);
@@ -125,12 +129,11 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
   @Override
   public Optional<NodeEntity> findNodeById(String nodeId) {
     try {
+      var node = codec.exactTextKey(NODE_ID, nodeId);
       var query =
           NativeQueries.create(
-              ctx.em(),
-              "SELECT * FROM scheduler_node WHERE " + codec.exactTextKey("node_id"),
-              NodeEntity.class);
-      codec.bindExactTextKey(query, 1, nodeId);
+              ctx.em(), "SELECT * FROM scheduler_node WHERE " + node.sql(), NodeEntity.class);
+      node.bind(query, 1);
       List<?> nodes = query.getResultList();
       return nodes.isEmpty() ? Optional.empty() : Optional.of((NodeEntity) nodes.get(0));
     } catch (RuntimeException e) {
@@ -209,8 +212,7 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         var heldQuery =
             nodeIdsQuery(
                 heldSql,
-                "held_by_node",
-                ids.subList(offset, end),
+                codec.exactTextKeys(HELD_BY_NODE, ids.subList(offset, end)),
                 null,
                 " GROUP BY " + codec.exactTextGrouping("held_by_node"));
         for (Object heldByNode : heldQuery.getResultList()) {
@@ -226,8 +228,7 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         var query =
             nodeIdsQuery(
                 "DELETE FROM scheduler_node WHERE ",
-                "node_id",
-                ids.subList(offset, end),
+                codec.exactTextKeys(NODE_ID, ids.subList(offset, end)),
                 bound,
                 "");
         deleted += query.executeUpdate();
@@ -241,18 +242,16 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
 
   private Query nodeIdsQuery(
       String sqlPrefix,
-      String column,
-      List<String> ids,
+      ExactText match,
       @Nullable ExclusiveMicrosecondCutoff cutoff,
       String suffix) {
-    String match = codec.exactTextKeys(column, ids.size());
     String sql =
         sqlPrefix
-            + match
+            + match.sql()
             + (cutoff == null ? "" : " AND heartbeat_ts " + cutoff.operator() + " ?")
             + suffix;
     Query query = NativeQueries.create(ctx.em(), sql);
-    int parameter = codec.bindExactTextKeys(query, 1, ids);
+    int parameter = match.bind(query, 1);
     if (cutoff != null) {
       query.setParameter(parameter, cutoff.timestamp());
     }

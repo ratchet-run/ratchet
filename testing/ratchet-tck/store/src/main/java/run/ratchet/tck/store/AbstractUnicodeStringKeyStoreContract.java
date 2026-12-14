@@ -44,6 +44,8 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.migration.SchemaMigrationException;
@@ -207,13 +209,33 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertTrue(store().resetRunningJob(selected, "A🚀", claim));
     assertFalse(store().resetRunningJob(selected, "A🚀", claim));
     assertEquals(JobStatus.PENDING, store().getJobStatus(selected));
+    auditStore().saveExecution(JobExecutionEntity.start(historical, 1, "A🚀 "));
     assertEquals(0, store().resetRunningJobs("A🚀"));
+    assertEquals(
+        ExecutionStatus.RUNNING,
+        auditStore().findExecutionsByJobId(historical, 1, 0).get(0).getStatus());
     var survivor = store().findById(historical).orElseThrow();
     assertEquals(JobStatus.RUNNING, survivor.getStatus());
     assertEquals("A🚀 ", survivor.getPickedBy());
     assertEquals(otherClaim, survivor.getClaimSeq());
     assertEquals(1, store().resetRunningJobs("A🚀 "));
     assertEquals(JobStatus.PENDING, store().getJobStatus(historical));
+    // Closing history depends on the queue row still being RUNNING on this owner.
+    var closed = auditStore().findExecutionsByJobId(historical, 1, 0).get(0);
+    assertEquals(ExecutionStatus.FAILED, closed.getStatus());
+    assertEquals(JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE, closed.getErrorMessage());
+  }
+
+  @Test
+  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+    Instant cutoff = Instant.parse("2026-05-12T12:00:00Z");
+    store().upsertHeartbeat("A🚀", cutoff);
+    store().upsertHeartbeat("a", cutoff.minusSeconds(1));
+    store().upsertHeartbeat("neighbor", cutoff.minusSeconds(1));
+    assertEquals(1, store().deleteInactiveNodesByIds(List.of("A🚀", "a"), cutoff));
+    assertTrue(store().findNodeById("A🚀").isPresent());
+    assertTrue(store().findNodeById("a").isEmpty());
+    assertTrue(store().findNodeById("neighbor").isPresent());
   }
 
   protected void verifyHistoricalNodeCleanup(Connection connection) throws SQLException {

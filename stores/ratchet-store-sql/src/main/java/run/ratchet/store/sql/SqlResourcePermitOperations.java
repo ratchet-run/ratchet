@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sql;
 
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PERMIT_NODE_ID;
+
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.time.Duration;
@@ -153,6 +155,7 @@ public final class SqlResourcePermitOperations {
   }
 
   private int cleanupOrphanedPermitsChunk(List<String> staleNodeIds) {
+    var stale = codec.exactTextKeys(PERMIT_NODE_ID, staleNodeIds);
     String sql =
         permitDeletePrefix()
             + """
@@ -160,11 +163,9 @@ public final class SqlResourcePermitOperations {
               SELECT 1 FROM scheduler_job_queue q
               WHERE q.job_id = p.job_id AND q.status = 'RUNNING' AND %s)
             """
-                .formatted(
-                    codec.exactTextKeys("p.node_id", staleNodeIds.size()),
-                    codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
+                .formatted(stale.sql(), codec.exactTextColumnMatch("q.picked_by", "p.node_id"));
     Query query = NativeQueries.create(ctx.em(), sql);
-    codec.bindExactTextKeys(query, 1, staleNodeIds);
+    stale.bind(query, 1);
     return query.executeUpdate();
   }
 
