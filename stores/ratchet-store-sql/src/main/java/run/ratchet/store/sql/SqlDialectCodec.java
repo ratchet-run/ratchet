@@ -162,6 +162,53 @@ public enum SqlDialectCodec {
         + (this == SQLSERVER ? "" : " FOR UPDATE");
   }
 
+  /** Only store-owned expressions can be part of an exact text comparison. */
+  public enum TextColumn {
+    HELD_BY_NODE("held_by_node");
+
+    private final String sql;
+
+    TextColumn(String sql) {
+      this.sql = sql;
+    }
+  }
+
+  /** A predicate and its ordered native parameters, reusable across statements. */
+  public static final class ExactText {
+    private final String sql;
+    private final List<Object> parameters;
+
+    private ExactText(String sql, List<Object> parameters) {
+      this.sql = sql;
+      this.parameters = List.copyOf(parameters);
+    }
+
+    public String sql() {
+      return sql;
+    }
+
+    public List<Object> parameters() {
+      return parameters;
+    }
+
+    /** Binds starting at the given position and returns the next free position. */
+    public int bind(Query query, int position) {
+      return bindParameters(query, position, parameters);
+    }
+  }
+
+  public ExactText exactTextKey(TextColumn column, String key) {
+    return new ExactText(exactTextKey(column.sql), exactTextKeyParameters(List.of(key)));
+  }
+
+  public ExactText exactTextKeys(TextColumn column, List<String> keys) {
+    var snapshot = List.copyOf(keys);
+    if (snapshot.isEmpty()) throw new IllegalArgumentException("Expected at least one text key");
+    return new ExactText(
+        exactTextKeys(column.sql, snapshot.size()), exactTextKeyParameters(snapshot));
+  }
+
+  // Retained for callers migrating from separate SQL and binding steps.
   /** Keeps the indexed equality and rejects a different trailing-space spelling. */
   public String exactTextKey(String column) {
     return switch (this) {
@@ -192,9 +239,7 @@ public enum SqlDialectCodec {
 
   /** Binds the text key and the extra length on dialects with padded equality. */
   public int bindExactTextKey(Query query, int parameter, String key) {
-    query.setParameter(parameter++, key);
-    if (hasPaddedEquality()) query.setParameter(parameter++, textKeyLength(key));
-    return parameter;
+    return bindExactTextKeys(query, parameter, Collections.singletonList(key));
   }
 
   /** Matches a nonempty set of exact stored text keys. */
@@ -208,8 +253,12 @@ public enum SqlDialectCodec {
   }
 
   public int bindExactTextKeys(Query query, int parameter, List<String> keys) {
-    for (String key : keys) {
-      parameter = bindExactTextKey(query, parameter, key);
+    return bindParameters(query, parameter, exactTextKeyParameters(keys));
+  }
+
+  private static int bindParameters(Query query, int parameter, List<Object> values) {
+    for (Object value : values) {
+      query.setParameter(parameter++, value);
     }
     return parameter;
   }
