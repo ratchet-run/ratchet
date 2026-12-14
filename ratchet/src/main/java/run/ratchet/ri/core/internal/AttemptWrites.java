@@ -20,15 +20,12 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.spi.ExecutorProvider;
-import run.ratchet.store.entity.JobExecutionEntity;
-import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.JobRetryStore;
 
 /**
@@ -43,7 +40,6 @@ class AttemptWrites {
       Logger.getLogger("run.ratchet.ri.core.internal.ClaimReschedules");
   private static final Logger outcomeLog =
       Logger.getLogger("run.ratchet.ri.core.internal.OutcomeWriteRetries");
-  private static final Logger workerLog = Logger.getLogger(JobTask.class);
   private final Supplier<ScheduledExecutorService> scheduler;
   private final ReleaseRetries outcomes;
   private final JobRetryStore store;
@@ -170,33 +166,6 @@ class AttemptWrites {
         "orphan recovery once this node stops heartbeating",
         Logger.Level.WARN,
         write);
-  }
-
-  void retryHistory(
-      UUID jobId,
-      JobExecutionEntity execution,
-      ExecutionObserver observer,
-      ReentrantLock finishLock) {
-    retryOutcome(
-        "execution history save for job " + jobId,
-        () -> {
-          finishLock.lock();
-          try {
-            if (execution.getStatus() != ExecutionStatus.RUNNING) {
-              try {
-                observer.saveExecution(execution);
-              } catch (RuntimeException saveFailure) {
-                if (AttemptCompletions.isTransientStoreFailure(saveFailure)) throw saveFailure;
-                workerLog.warnf(
-                    saveFailure,
-                    "Job %s could not save deferred execution failure; stopping retry",
-                    execution.getJobId());
-              }
-            }
-          } finally {
-            finishLock.unlock();
-          }
-        });
   }
 
   /**

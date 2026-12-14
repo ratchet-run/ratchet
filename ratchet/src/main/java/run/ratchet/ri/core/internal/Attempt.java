@@ -31,7 +31,6 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.CancellationRequestedException;
 import run.ratchet.api.internal.CancellationIdentities;
-import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
 
@@ -246,24 +245,6 @@ final class Attempt {
     return claimAuditEnabled && admission != null
         ? admission.enter()
         : FinalizationAdmission.UNRESTRICTED;
-  }
-
-  Runnable cooperativeTimeoutFinisher(
-      JobTimeoutHandler handler,
-      ExecutionObserver observer,
-      @Nullable JobExecutionEntity unsavedExecution) {
-    return new Runnable() {
-      private JobExecutionEntity pendingHistory = unsavedExecution;
-
-      @Override
-      public void run() {
-        if (pendingHistory != null) {
-          observer.saveExecution(pendingHistory);
-          pendingHistory = null;
-        }
-        handler.processCooperativeTimeout(Attempt.this);
-      }
-    };
   }
 
   /**
