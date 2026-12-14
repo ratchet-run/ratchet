@@ -29,23 +29,23 @@ import run.ratchet.store.sql.SqlJobResetAndTagCancellation;
 
 final class OracleCancelJobsByTag {
 
-  private static final String RESET_ONE_SQL =
+  private static final String RESET_ONE_TEMPLATE =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP),
           version = version + 1
-      WHERE job_id = ? AND status = 'RUNNING' AND picked_by = ? AND claim_seq = ?
+      WHERE job_id = ? AND status = 'RUNNING' AND %s AND claim_seq = ?
       """;
 
-  private static final String RESET_ALL_SQL =
+  private static final String RESET_ALL_TEMPLATE =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP),
           version = version + 1
-      WHERE status = 'RUNNING' AND picked_by = ?
+      WHERE status = 'RUNNING' AND %s
       """;
 
-  private static final String CLOSE_EXECUTIONS_SQL =
+  private static final String CLOSE_EXECUTIONS_TEMPLATE =
       """
       UPDATE scheduler_job_execution
       SET status = 'FAILED',
@@ -53,7 +53,7 @@ final class OracleCancelJobsByTag {
           error_message = ?
       WHERE status = 'RUNNING' AND cancel_accepted_at IS NULL AND job_id IN (
         SELECT job_id FROM scheduler_job_queue
-        WHERE status = 'RUNNING' AND picked_by = ?
+        WHERE status = 'RUNNING' AND %s
       )
       """;
 
@@ -66,9 +66,9 @@ final class OracleCancelJobsByTag {
     return new SqlJobResetAndTagCancellation(
         ctx,
         SqlDialectCodec.ORACLE,
-        RESET_ONE_SQL,
-        RESET_ALL_SQL,
-        CLOSE_EXECUTIONS_SQL,
+        RESET_ONE_TEMPLATE,
+        RESET_ALL_TEMPLATE,
+        CLOSE_EXECUTIONS_TEMPLATE,
         strategy::cancel);
   }
 

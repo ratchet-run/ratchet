@@ -29,25 +29,23 @@ import run.ratchet.store.sql.SqlJobResetAndTagCancellation;
 
 final class MysqlCancelJobsByTag {
 
-  private static final String RESET_ONE_SQL =
+  private static final String RESET_ONE_TEMPLATE =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
           version = version + 1
       WHERE job_id = ? AND status = 'RUNNING' AND %s AND claim_seq = ?
-      """
-          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
+      """;
 
-  private static final String RESET_ALL_SQL =
+  private static final String RESET_ALL_TEMPLATE =
       """
       UPDATE scheduler_job_queue
       SET status = 'PENDING', picked_by = NULL, picked_at = NULL, updated_at = NOW(3),
           version = version + 1
       WHERE status = 'RUNNING' AND %s
-      """
-          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
+      """;
 
-  private static final String CLOSE_EXECUTIONS_SQL =
+  private static final String CLOSE_EXECUTIONS_TEMPLATE =
       """
       UPDATE scheduler_job_execution
       SET status = 'FAILED', ended_at = NOW(3),
@@ -56,8 +54,7 @@ final class MysqlCancelJobsByTag {
         SELECT job_id FROM scheduler_job_queue
         WHERE status = 'RUNNING' AND %s
       )
-      """
-          .formatted(SqlDialectCodec.MYSQL.exactTextKey("picked_by"));
+      """;
 
   private final MysqlStoreContext ctx;
   private final MysqlBusinessKeyReservations reservations;
@@ -68,9 +65,9 @@ final class MysqlCancelJobsByTag {
     return new SqlJobResetAndTagCancellation(
         ctx,
         SqlDialectCodec.MYSQL,
-        RESET_ONE_SQL,
-        RESET_ALL_SQL,
-        CLOSE_EXECUTIONS_SQL,
+        RESET_ONE_TEMPLATE,
+        RESET_ALL_TEMPLATE,
+        CLOSE_EXECUTIONS_TEMPLATE,
         strategy::cancel);
   }
 

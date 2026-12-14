@@ -27,6 +27,11 @@ class PostgresqlUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringK
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
 
   @Test
+  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+    verifyNodeDeletionCutoff();
+  }
+
+  @Test
   void mixedOwnerCleanupChecksExactKeysHeartbeatsAndLiveClaims() throws SQLException {
     try (var connection = fixture.openConnection()) {
       verifyMixedOwnerCleanup(connection);

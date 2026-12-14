@@ -16,6 +16,7 @@
 package run.ratchet.store.sql;
 
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
+import static run.ratchet.store.sql.SqlDialectCodec.TextColumn.PICKED_BY;
 
 import java.util.UUID;
 import java.util.function.ToIntFunction;
@@ -25,23 +26,23 @@ import run.ratchet.store.internal.NativeQueries;
 public final class SqlJobResetAndTagCancellation {
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
-  private final String resetOneSql;
-  private final String resetAllSql;
-  private final String closeExecutionsSql;
+  private final String resetOneTemplate;
+  private final String resetAllTemplate;
+  private final String closeExecutionsTemplate;
   private final ToIntFunction<String> cancelByTag;
 
   public SqlJobResetAndTagCancellation(
       AbstractSqlStoreContext ctx,
       SqlDialectCodec codec,
-      String resetOneSql,
-      String resetAllSql,
-      String closeExecutionsSql,
+      String resetOneTemplate,
+      String resetAllTemplate,
+      String closeExecutionsTemplate,
       ToIntFunction<String> cancelByTag) {
     this.ctx = ctx;
     this.codec = codec;
-    this.resetOneSql = resetOneSql;
-    this.resetAllSql = resetAllSql;
-    this.closeExecutionsSql = closeExecutionsSql;
+    this.resetOneTemplate = resetOneTemplate;
+    this.resetAllTemplate = resetAllTemplate;
+    this.closeExecutionsTemplate = closeExecutionsTemplate;
     this.cancelByTag = cancelByTag;
   }
 
@@ -49,9 +50,11 @@ public final class SqlJobResetAndTagCancellation {
     return ctx.timedStoreOperation(
             "reset_running_job",
             () -> {
+              var owner = codec.exactTextKey(PICKED_BY, nodeId);
               var reset =
-                  NativeQueries.create(ctx.em(), resetOneSql).setParameter(1, codec.uuid(id));
-              int claimSeqParameter = codec.bindExactTextKey(reset, 2, nodeId);
+                  NativeQueries.create(ctx.em(), resetOneTemplate.formatted(owner.sql()))
+                      .setParameter(1, codec.uuid(id));
+              int claimSeqParameter = owner.bind(reset, 2);
               return reset.setParameter(claimSeqParameter, expectedClaimSeq).executeUpdate();
             },
             updated -> updated > 0 ? "updated" : "miss")
@@ -62,13 +65,14 @@ public final class SqlJobResetAndTagCancellation {
     return ctx.timedStoreOperation(
         "reset_running_jobs",
         () -> {
+          var owner = codec.exactTextKey(PICKED_BY, nodeId);
           var close =
-              NativeQueries.create(ctx.em(), closeExecutionsSql)
+              NativeQueries.create(ctx.em(), closeExecutionsTemplate.formatted(owner.sql()))
                   .setParameter(1, SHUTDOWN_RELEASE_ERROR_MESSAGE);
-          codec.bindExactTextKey(close, 2, nodeId);
+          owner.bind(close, 2);
           close.executeUpdate();
-          var reset = NativeQueries.create(ctx.em(), resetAllSql);
-          codec.bindExactTextKey(reset, 1, nodeId);
+          var reset = NativeQueries.create(ctx.em(), resetAllTemplate.formatted(owner.sql()));
+          owner.bind(reset, 1);
           return reset.executeUpdate();
         },
         updated -> updated > 0 ? "updated" : "miss");

@@ -164,7 +164,12 @@ public enum SqlDialectCodec {
 
   /** Only store-owned expressions can be part of an exact text comparison. */
   public enum TextColumn {
-    HELD_BY_NODE("held_by_node");
+    HELD_BY_NODE("held_by_node"),
+    LOCK_NAME("lock_name"),
+    OWNER_NODE("owner_node"),
+    NODE_ID("node_id"),
+    PERMIT_NODE_ID("p.node_id"),
+    PICKED_BY("picked_by");
 
     private final String sql;
 

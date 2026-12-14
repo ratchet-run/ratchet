@@ -54,6 +54,11 @@ class MongoUnicodeStringKeyStoreContractTest extends AbstractUnicodeStringKeySto
   }
 
   @Test
+  void nodeDeletionChecksTheCutoffAcrossTheWholeOwnerList() {
+    verifyNodeDeletionCutoff();
+  }
+
+  @Test
   void checksLegacyKeysBeforeStartup() {
     fixture
         .database()
