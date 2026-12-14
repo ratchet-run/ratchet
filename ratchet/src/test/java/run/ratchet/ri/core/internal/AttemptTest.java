@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 import java.lang.management.ManagementFactory;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -49,6 +50,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -165,6 +167,70 @@ class AttemptTest {
   private Attempt claimedAttempt() {
     return new Attempt(
         new UUID(0L, 42L), Instant.EPOCH.plusSeconds(30), 30, Instant.EPOCH, 0, 7L, "node-1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void lostClaimCannotReserveOrWriteExecutionHistory(boolean revoked) {
+    var attempt = claimedAttempt();
+    if (revoked) attempt.revoke();
+    else attempt.markSuperseded();
+    var claim =
+        new AttemptHistory.Claim(
+            attempt.jobId(),
+            7L,
+            "node-1",
+            1,
+            Clock.systemUTC(),
+            (failure, sequence) -> {
+              throw new AssertionError("unexpected timeout write");
+            });
+
+    assertNull(
+        attempt.history.begin(
+            claim,
+            ignored -> {
+              throw new AssertionError("unexpected start write");
+            }));
+    assertNull(attempt.history.execution());
+    assertNull(attempt.history.timeout("timeout", "deadline"));
+    attempt.history.finishTimeout("timeout", "deadline");
+  }
+
+  @Test
+  void lateStartReplyKeepsTheWatchdogsAcknowledgedFailure() {
+    var attempt = claimedAttempt();
+    var clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
+    var claim =
+        new AttemptHistory.Claim(
+            attempt.jobId(),
+            7L,
+            "node-1",
+            1,
+            clock,
+            (failure, sequence) -> {
+              assertFalse(Thread.holdsLock(attempt));
+              assertEquals(7L, sequence);
+              assertTrue(failure.existingClaimOnly());
+              attempt.history.acknowledge(failure);
+            });
+
+    attempt.history.begin(
+        claim,
+        request -> {
+          assertFalse(Thread.holdsLock(attempt));
+          assertFalse(attempt.history.finishLock.isHeldByCurrentThread());
+          assertNull(attempt.history.execution());
+          assertTrue(attempt.claimTimeoutForWatchdog());
+          attempt.history.finishTimeout("timeout", "deadline");
+          return true;
+        });
+
+    var row = attempt.history.execution();
+    assertEquals(claim.id(), row.getId());
+    assertEquals(ExecutionStatus.FAILED, row.getStatus());
+    assertEquals("deadline", row.getErrorMessage());
+    assertNull(attempt.history.failure("worker", "late", null));
   }
 
   @Test

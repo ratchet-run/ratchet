@@ -24,10 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
-import java.util.function.BiConsumer;
-import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import org.jboss.logging.Logger;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobStatus;
@@ -37,7 +34,6 @@ import run.ratchet.api.internal.CancellationIdentities;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobClaimStore;
-import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /**
  * State shared by the worker and watchdog for one execution attempt. Retries get a fresh flag. A
@@ -224,10 +220,7 @@ final class Attempt {
     return outcome;
   }
 
-  record TimeoutHistory(
-      BiFunction<String, String, FailedExecution> snapshot,
-      Consumer<FailedExecution> acknowledge,
-      BiConsumer<String, String> terminal) {}
+  final AttemptHistory history = new AttemptHistory(this);
 
   private volatile @Nullable FinalizationAdmission finalizationAdmission;
   private volatile boolean claimAuditEnabled;
@@ -253,40 +246,6 @@ final class Attempt {
     return claimAuditEnabled && admission != null
         ? admission.enter()
         : FinalizationAdmission.UNRESTRICTED;
-  }
-
-  private volatile @Nullable TimeoutHistory timeoutHistory;
-
-  /**
-   * Publishes the claim's audit identity before its start write, unless the worker lost ownership.
-   */
-  synchronized boolean reserveTimeoutHistory(TimeoutHistory history) {
-    if (authority != ClaimAuthority.CURRENT) return false;
-    attachTimeoutHistory(history);
-    return true;
-  }
-
-  void attachTimeoutHistory(TimeoutHistory history) {
-    timeoutHistory = history;
-  }
-
-  boolean hasTrackedTimeoutHistory() {
-    return timeoutHistory != null;
-  }
-
-  @Nullable FailedExecution timeoutHistory(String errorClass, String error) {
-    var history = timeoutHistory;
-    return history == null ? null : history.snapshot().apply(errorClass, error);
-  }
-
-  void acknowledgeTimeoutRetry(FailedExecution failed) {
-    var history = timeoutHistory;
-    if (history != null) history.acknowledge().accept(failed);
-  }
-
-  void recordAcceptedTimeout(String errorClass, String error) {
-    var history = timeoutHistory;
-    if (history != null) history.terminal().accept(errorClass, error);
   }
 
   Runnable cooperativeTimeoutFinisher(
