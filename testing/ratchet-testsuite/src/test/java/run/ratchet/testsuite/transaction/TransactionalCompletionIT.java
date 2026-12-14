@@ -40,8 +40,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
+import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.app.TransactionalJobProbe;
 import run.ratchet.testsuite.app.TransactionalJobProbe.Attempt;
@@ -53,6 +55,7 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 class TransactionalCompletionIT extends BaseRatchetIT {
   @Inject private TestJobService scheduler;
   @Inject private JobCrudStore jobs;
+  @Inject private JobStore store;
   @Inject private JobAuditStore audit;
   @Inject private TransactionalJobProbe probe;
   @Inject private BusinessKeyLookup lookup;
@@ -182,12 +185,17 @@ class TransactionalCompletionIT extends BaseRatchetIT {
 
   @Test
   void changedClaimRollsBackApplicationWriteAndDiscardsSupersededAttempt() throws Exception {
+    assertTrue(store.capability(ClaimExecutionAuditStore.class).isPresent());
     JobHandle handle = submitBlocked();
     long claim;
+    UUID executionId;
     try {
       assertTrue(
           attempt.written.await(30, TimeUnit.SECONDS), "Body must write before moving its claim");
       claim = jobs.findById(handle.id()).orElseThrow().getClaimSeq();
+      var running = audit.findLatestExecution(handle.id()).orElseThrow();
+      assertEquals(ExecutionStatus.RUNNING, running.getStatus());
+      executionId = running.getId();
       assertTrue(attempt.context.get().isCurrentAttempt());
       assertEquals(1, probe.moveClaim(handle.id(), claim));
       assertFalse(attempt.context.get().isCurrentAttempt());
@@ -200,7 +208,10 @@ class TransactionalCompletionIT extends BaseRatchetIT {
     assertEquals(claim + 1, job.getClaimSeq().longValue());
     assertEquals(
         JobStatus.RUNNING, job.getStatus(), "Old attempt must not finalize the moved claim");
-    var execution = audit.findLatestExecution(handle.id()).orElseThrow();
+    var executions = audit.findExecutionsByJobId(handle.id(), 2, 0);
+    assertEquals(1, executions.size(), "Discard must close the original row without inserting");
+    var execution = executions.get(0);
+    assertEquals(executionId, execution.getId());
     assertEquals(ExecutionStatus.FAILED, execution.getStatus());
     assertEquals(JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, execution.getErrorMessage());
     assertEquals(1, attempt.bodies.get());

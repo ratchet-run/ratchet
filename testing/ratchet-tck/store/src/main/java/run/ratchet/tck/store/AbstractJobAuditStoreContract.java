@@ -17,17 +17,22 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 
 /** Base contract tests for {@code JobAuditStore} (execution history and per-job logs). */
 public abstract class AbstractJobAuditStoreContract implements JobStoreContractFixture {
@@ -50,6 +55,57 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
 
     assertEquals(1, executions.size(), "findExecutionsByJobId should return the saved execution");
     assertEquals(job.getId(), executions.get(0).getJobId());
+  }
+
+  @Test
+  void replayedFailureClosesOnlyTheOriginalExecutionOnce() {
+    var claims = claimExecutionAuditStore();
+    var history = auditStore();
+    var jobId = store().create(newPendingJob()).getId();
+    var started = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS);
+    String owner = "failure-owner";
+    assertTrue(store().tryPickUpJob(jobId, owner));
+    var original = store().findById(jobId).orElseThrow();
+    long sequence = original.getClaimSeq();
+    var id = UUID.randomUUID();
+    var failure =
+        new FailedExecution(
+            id, jobId, 1, owner, started, started.plusSeconds(2), "timeout", "expired", true);
+
+    // An uncertain start may have left no row. A finish cannot create one.
+    assertFalse(claims.finishFailedExecution(failure, sequence));
+    assertEquals(0, history.countExecutionAttempts(jobId));
+    assertTrue(claims.beginClaimExecution(id, jobId, sequence, owner, 1, started));
+    assertTrue(store().releaseClaim(jobId, null, started, original.getAttempts(), sequence));
+    assertTrue(store().tryPickUpJob(jobId, owner));
+    var replacement = store().findById(jobId).orElseThrow();
+    var nextId = UUID.randomUUID();
+    assertTrue(replacement.getClaimSeq() > sequence);
+    assertTrue(
+        claims.beginClaimExecution(
+            nextId, jobId, replacement.getClaimSeq(), owner, 1, started.plusSeconds(3)));
+
+    // The owner and attempt number are the same. Only the exact execution and claim can match.
+    assertFalse(claims.finishFailedExecution(failure, replacement.getClaimSeq()));
+    assertTrue(claims.finishFailedExecution(failure, sequence));
+    // The first write committed but its caller lost the reply.
+    assertFalse(claims.finishFailedExecution(failure, sequence));
+
+    var rows = history.findExecutionsByJobId(jobId, 10, 0);
+    assertEquals(2, rows.size());
+    var failed = rows.stream().filter(row -> id.equals(row.getId())).findFirst().orElseThrow();
+    assertEquals(ExecutionStatus.FAILED, failed.getStatus());
+    assertEquals(started, failed.getStartedAt());
+    assertEquals(failure.endedAt(), failed.getEndedAt());
+    assertEquals(2_000L, failed.getDurationMs());
+    assertEquals(failure.errorClass(), failed.getErrorClass());
+    assertEquals(failure.errorMessage(), failed.getErrorMessage());
+    var running = rows.stream().filter(row -> nextId.equals(row.getId())).findFirst().orElseThrow();
+    assertEquals(ExecutionStatus.RUNNING, running.getStatus());
+    assertNull(running.getEndedAt());
+    var current = store().findById(jobId).orElseThrow();
+    assertEquals(replacement.getClaimSeq(), current.getClaimSeq());
+    assertEquals(original.getAttempts(), current.getAttempts());
   }
 
   @Test
