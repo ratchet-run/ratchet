@@ -148,7 +148,7 @@
     <maven-javadoc-plugin.version>3.12.0</maven-javadoc-plugin.version>
     <maven-gpg-plugin.version>3.2.8</maven-gpg-plugin.version>
     <maven-release-plugin.version>3.3.1</maven-release-plugin.version>
-    <central-publishing-maven-plugin.version>0.10.0</central-publishing-maven-plugin.version>
+    <central-publishing-maven-plugin.version>0.12.0</central-publishing-maven-plugin.version>
     <build-helper-maven-plugin.version>3.6.0</build-helper-maven-plugin.version>
     <spotless-maven-plugin.version>3.10.3</spotless-maven-plugin.version>
     <google-java-format.version>1.35.0</google-java-format.version>
@@ -1059,18 +1059,15 @@
             <extensions>true</extensions>
             <configuration>
               <publishingServerId>central</publishingServerId>
-              <autoPublish>false</autoPublish>
-              <waitUntil>validated</waitUntil>
-              <!-- Literal artifact id, not ${project.artifactId}: the aggregated upload runs
-                   in the last reactor module's deploy phase, so ${project.artifactId} would
-                   label the whole bundle after whichever module sorts last (e.g.
-                   ratchet-arch-tests) even though that module's jar is excluded. -->
-              <deploymentName>run.ratchet:ratchet:${project.version}</deploymentName>
+              <!-- Only the checked bundle from the release workflow may be uploaded. -->
+              <skipUpload>true</skipUpload>
+              <forcedOutputDirectory>${maven.multiModuleProjectDirectory}/target/central</forcedOutputDirectory>
               <!-- Test/dev infrastructure stays out of the Central bundle. Central artifacts
                    are immutable, so a stray deploy of these could never be undone. Each of
                    these modules also sets maven.deploy.skip=true, which guards the plain
                    mvn-deploy path (e.g. GitHub Packages snapshots). -->
               <excludeArtifacts>
+                <excludeArtifact>ratchet-tck</excludeArtifact>
                 <excludeArtifact>ratchet-testsuite</excludeArtifact>
                 <excludeArtifact>ratchet-testsuite-jpms</excludeArtifact>
                 <excludeArtifact>ratchet-version-compatibility</excludeArtifact>

@@ -84,12 +84,6 @@ jobs:
           java-version: '21'
           distribution: temurin
           cache: maven
-          # OSSRH_USERNAME/OSSRH_TOKEN are a Central Portal token generated at
-          # https://central.sonatype.com/account (the names keep mjml-java/magika-java
-          # parity; the credentials are NOT legacy oss.sonatype.org).
-          server-id: central
-          server-username: OSSRH_USERNAME
-          server-password: OSSRH_TOKEN
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
@@ -117,107 +111,23 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Releasing ${RELEASE_VERSION}; next development version ${NEXT_VERSION}"
 
-      - name: Set release version, build, sign, and deploy to Maven Central
+      - name: Build and sign the local Central bundle
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dstyle.color=always versions:set -P quarkus4-distribution \
+          ./mvnw -B -ntp -Dstyle.color=always versions:set -P quarkus4-distribution \
             -DnewVersion="${RELEASE_VERSION}" -DprocessAllModules=true -DgenerateBackupPoms=false
-          # Include the Quarkus 4 artifacts in the signed bundle. The Central Portal
-          # validates the bundle and stages it for manual publication.
-          mvn -B -ntp -Dstyle.color=always -DskipTests -Dspotbugs.skip=true deploy -P central,sign,quarkus4-distribution
+          ./mvnw -B -ntp -Dstyle.color=always -DskipTests -Dspotbugs.skip=true deploy -P central,sign,quarkus4-distribution
+        env:
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+
+      - name: Check Central inventory and collect release JARs and SBOMs
+        run: python3 infra/ci/central_bundle.py "$RELEASE_VERSION"
+
+      - name: Stage the checked bundle for manual publication and wait for validation
+        run: bash infra/ci/stage-central.sh
         env:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
           OSSRH_TOKEN: ${{ secrets.OSSRH_TOKEN }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-
-      # cyclonedx makeBom (bound in the default build) drops bom.{json,xml} into each
-      # module's target/. Collect the published jars and their SBOMs under versioned
-      # names so release-asset downloads identify their module/version.
-      - name: Collect release artifacts (JARs + SBOMs)
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          missing=0
-          # Every Central-published jar artifact, listed as <dir>:<artifactId>.
-          # Stores live under stores/, coordinators under coordinators/, the
-          # observability jars under observability/, and ratchet-tck's five
-          # sub-modules under testing/ratchet-tck/. ratchet-bom and the
-          # ratchet-tck aggregator are pom-packaging (no jar). The test/dev
-          # modules are never published.
-          JAR_PATHS=""
-          for m in ratchet-api ratchet-security-jakarta ratchet ratchet-encryption; do
-            JAR_PATHS="$JAR_PATHS ${m}:${m}"
-          done
-          for m in ratchet-store-core ratchet-store-sql ratchet-store-mysql \
-                   ratchet-store-postgresql ratchet-store-oracle \
-                   ratchet-store-sqlserver ratchet-store-mongodb; do
-            JAR_PATHS="$JAR_PATHS stores/${m}:${m}"
-          done
-          for m in ratchet-coordinator-common ratchet-coordinator-postgresql \
-                   ratchet-coordinator-jms ratchet-coordinator-infinispan \
-                   ratchet-coordinator-hazelcast; do
-            JAR_PATHS="$JAR_PATHS coordinators/${m}:${m}"
-          done
-          for m in ratchet-micrometer ratchet-otel; do
-            JAR_PATHS="$JAR_PATHS observability/${m}:${m}"
-          done
-          for entry in \
-            core:ratchet-quarkus-core \
-            core-deployment:ratchet-quarkus-core-deployment \
-            runtime:ratchet-quarkus \
-            deployment:ratchet-quarkus-deployment \
-            mongodb:ratchet-quarkus-mongodb \
-            mongodb-deployment:ratchet-quarkus-mongodb-deployment; do
-            JAR_PATHS="$JAR_PATHS integrations/ratchet-quarkus/${entry}"
-          done
-          for entry in \
-            core:ratchet-quarkus4-core \
-            core-deployment:ratchet-quarkus4-core-deployment \
-            runtime:ratchet-quarkus4 \
-            deployment:ratchet-quarkus4-deployment \
-            mongodb:ratchet-quarkus4-mongodb \
-            mongodb-deployment:ratchet-quarkus4-mongodb-deployment; do
-            JAR_PATHS="$JAR_PATHS integrations/ratchet-quarkus/v4/${entry}"
-          done
-          for m in ratchet-spring-boot-autoconfigure \
-                   ratchet-spring-boot-autoconfigure-jpa \
-                   ratchet-spring-boot-autoconfigure-mongodb \
-                   ratchet-spring-boot-starter \
-                   ratchet-spring-boot-starter-mongodb; do
-            JAR_PATHS="$JAR_PATHS integrations/ratchet-spring-boot/${m}:${m}"
-          done
-          for m in ratchet-micronaut ratchet-micronaut-jpa ratchet-micronaut-mongodb ratchet-micronaut-processor; do
-            JAR_PATHS="$JAR_PATHS integrations/ratchet-micronaut/${m}:${m}"
-          done
-          for m in util store api jakarta coordinator; do
-            JAR_PATHS="$JAR_PATHS testing/ratchet-tck/${m}:ratchet-tck-${m}"
-          done
-          for entry in $JAR_PATHS; do
-            dir="${entry%%:*}"; artifact="${entry##*:}"
-            jar="${dir}/target/${artifact}-${RELEASE_VERSION}.jar"
-            if [ -f "$jar" ]; then
-              cp "$jar" "release-assets/"
-            else
-              echo "::error::Expected JAR not found at $jar"
-              missing=1
-            fi
-            # SBOMs — both formats, required for every published jar module: a missing
-            # SBOM means cyclonedx didn't run and the release config is broken.
-            for fmt in json xml; do
-              src="${dir}/target/bom.${fmt}"
-              if [ -f "$src" ]; then
-                cp "$src" "release-assets/${artifact}-${RELEASE_VERSION}-cyclonedx.${fmt}"
-              else
-                echo "::error::Expected SBOM not found at $src"
-                missing=1
-              fi
-            done
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "::error::Required release artifacts are missing (see errors above); aborting before tag/Release"
-            exit 1
-          fi
-          ls -la release-assets/
 
       - name: Attest build provenance for JARs
         uses: actions/attest-build-provenance@v4
@@ -230,7 +140,7 @@ jobs:
           # The release-version poms live only on this tag, never on main. Branch
           # protection and the merge queue govern refs/heads/main, not refs/tags/*, so
           # the tag is allowed where a direct push of these commits to main is not.
-          # Deploy validated the Central staging bundle; publication is still manual.
+          # Central validated the staged bundle. Publication is still manual.
           #
           # The tagged commit is made through the GitHub GraphQL createCommitOnBranch
           # mutation so it is signed by GitHub and shows as Verified — no signing key to
@@ -322,7 +232,7 @@ jobs:
           MAIN_OID="$(git rev-parse origin/main)"
 
           # Bump the reactor poms and the non-pom references to the next -SNAPSHOT.
-          mvn -B -ntp versions:set -P quarkus4-distribution \
+          ./mvnw -B -ntp versions:set -P quarkus4-distribution \
             -DnewVersion="${NEXT_VERSION}" -DprocessAllModules=true -DgenerateBackupPoms=false
           scripts/sync-version.sh "${NEXT_VERSION}"
 
