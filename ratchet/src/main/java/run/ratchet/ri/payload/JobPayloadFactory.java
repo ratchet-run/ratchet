@@ -27,9 +27,9 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.jboss.logging.Logger;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.InspectionResult;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.InvocationStep;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.RuntimeParameter;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.InspectionResult;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.InvocationStep;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.RuntimeParameter;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.store.entity.JobPayload;
 
@@ -43,7 +43,7 @@ import run.ratchet.store.entity.JobPayload;
  * the configured class policy before jobs are persisted or executed.
  *
  * @see JobPayload
- * @see AsmLambdaAnalyzer
+ * @see LambdaBytecodeAnalyzer
  */
 public final class JobPayloadFactory {
 
@@ -118,7 +118,7 @@ public final class JobPayloadFactory {
   private static JobInvocation toInvocationInternal(
       Serializable lambda, List<Object> runtimeArgs, boolean condition, boolean evaluate) {
     SerializedLambda sl = toSerializedLambda(lambda);
-    InspectionResult inspection = AsmLambdaAnalyzer.inspect(sl);
+    InspectionResult inspection = LambdaBytecodeAnalyzer.inspect(sl);
 
     if (inspection.steps().size() != 1) {
       throw new IllegalArgumentException(
@@ -153,11 +153,12 @@ public final class JobPayloadFactory {
             step.isStatic(),
             mergeInvocationArguments(step, runtimeArgs),
             step.receiver());
-    AsmLambdaAnalyzer.requireResolved(step);
+    LambdaBytecodeAnalyzer.requireResolved(step);
     List<Object> args =
         new ArrayList<>(
             evaluate
-                ? AsmLambdaAnalyzer.evaluateArguments(step.arguments(), step.methodDescriptor())
+                ? LambdaBytecodeAnalyzer.evaluateArguments(
+                    step.arguments(), step.methodDescriptor())
                 : step.arguments());
     List<Integer> indexes = new ArrayList<>(args.size());
     for (int i = 0; i < args.size(); i++) {
@@ -192,9 +193,10 @@ public final class JobPayloadFactory {
 
   /** Resolves construction plans after target policy validation, before argument validation. */
   public static JobPayload evaluateArguments(JobPayload payload) {
-    if (payload == null || !AsmLambdaAnalyzer.hasDeferredArguments(payload.args())) return payload;
+    if (payload == null || !LambdaBytecodeAnalyzer.hasDeferredArguments(payload.args()))
+      return payload;
     List<Object> args =
-        AsmLambdaAnalyzer.evaluateArguments(payload.args(), payload.methodDescriptor());
+        LambdaBytecodeAnalyzer.evaluateArguments(payload.args(), payload.methodDescriptor());
     return new JobPayload(
         payload.target(),
         payload.method(),
@@ -381,7 +383,7 @@ public final class JobPayloadFactory {
       return null;
     }
 
-    InspectionResult nestedInvocation = AsmLambdaAnalyzer.inspect(nestedSerializedLambda);
+    InspectionResult nestedInvocation = LambdaBytecodeAnalyzer.inspect(nestedSerializedLambda);
     if (nestedInvocation.steps().size() != 1) {
       throw new IllegalArgumentException(
           singleInvocationError(

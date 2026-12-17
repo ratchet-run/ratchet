@@ -67,8 +67,9 @@ public class SpiBindingLogger {
    * Seams resolved to a single winner. {@link PayloadEncryption} is reported separately below since
    * several engines may legitimately be installed at once (algorithm rotation), so "the resolved
    * bean" is not a meaningful question for it. {@code LambdaAnalyzer} is deliberately excluded:
-   * {@code AsmLambdaAnalyzer} is invoked as a static utility ({@code
-   * AsmLambdaAnalyzer.inspect(...)}), never through CDI resolution, so it has no binding to report.
+   * {@code LambdaBytecodeAnalyzer} is invoked as a static utility ({@code
+   * LambdaBytecodeAnalyzer.inspect(...)}), never through CDI resolution, so it has no binding to
+   * report.
    */
   private static final List<Class<?>> SINGLE_RESOLUTION_SEAMS =
       List.of(

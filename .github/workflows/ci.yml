@@ -306,7 +306,7 @@ jobs:
         if: steps.unit-tests.outputs.ri-coverage == 'true'
         run: >-
           mvn -B -ntp -pl ratchet -am clean test -Dmaven.compiler.testRelease=27
-          -Dtest=AsmLambdaAnalyzerTest,CapturedArgumentRoundTripTest,JobPayloadFactoryTest
+          -Dtest=LambdaBytecodeAnalyzerTest,LambdaBytecodeCacheTest,AsmLambdaBodyReaderTest,CapturedArgumentRoundTripTest,JobPayloadFactoryTest
           -Dsurefire.failIfNoSpecifiedTests=false
 
   # MySQL supports REPEATABLE READ and READ COMMITTED. The default suite runs

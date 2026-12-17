@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 
-class AsmLambdaBytecodeCacheTest {
+class LambdaBytecodeCacheTest {
   @Test
   void repeatedAnalysisReadsBytecodeOnceButUsesEachCallsCapturedArguments() {
     var loader = new BytecodeLoader("work");
@@ -101,10 +101,10 @@ class AsmLambdaBytecodeCacheTest {
         });
   }
 
-  private static AsmLambdaAnalyzer.InvocationStep inspect(String className, String captured) {
-    return AsmLambdaAnalyzer.inspect(
+  private static LambdaBytecodeAnalyzer.InvocationStep inspect(String className, String captured) {
+    return LambdaBytecodeAnalyzer.inspect(
             new SerializedLambda(
-                AsmLambdaBytecodeCacheTest.class,
+                LambdaBytecodeCacheTest.class,
                 "java/lang/Runnable",
                 "run",
                 "()V",

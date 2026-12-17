@@ -129,10 +129,10 @@ class JobPayloadFactoryTest {
     JobPayload payload = JobPayloadFactory.fromLambda(callback);
     assertEquals(Arrays.asList(null, null), payload.args());
     assertEquals(indexes, payload.runtimeArgIndexes());
-    assertEquals(indexes, new AsmLambdaAnalyzer().analyze(callback).runtimeArgIndexes());
+    assertEquals(indexes, new LambdaBytecodeAnalyzer().analyze(callback).runtimeArgIndexes());
     assertEquals(
         Arrays.asList(null, null),
-        Arrays.asList(new AsmLambdaAnalyzer().analyze(callback).capturedArgs()));
+        Arrays.asList(new LambdaBytecodeAnalyzer().analyze(callback).capturedArgs()));
   }
 
   @Test
@@ -142,7 +142,7 @@ class JobPayloadFactoryTest {
         (ctx, err) -> PayloadTarget.withKey(orderId, err);
     JobPayload payload = JobPayloadFactory.fromLambda(callback);
     assertEquals(
-        Arrays.asList(null, 1), new AsmLambdaAnalyzer().analyze(callback).runtimeArgIndexes());
+        Arrays.asList(null, 1), new LambdaBytecodeAnalyzer().analyze(callback).runtimeArgIndexes());
     assertEquals(Arrays.asList(orderId, null), payload.args());
     assertEquals(Arrays.asList(null, 1), payload.runtimeArgIndexes());
   }
