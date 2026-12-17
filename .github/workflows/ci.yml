@@ -295,6 +295,19 @@ jobs:
         with:
           name: tck-conformance-reports${{ matrix.part != 'all' && format('-{0}', matrix.part) || '' }}
           path: stores/ratchet-store-*/target/tck-conformance-report.md
+      # Submitting an inline lambda reads the application's own class file. Keep one run on class
+      # files newer than the LTS releases used elsewhere.
+      - uses: actions/setup-java@v6
+        if: steps.unit-tests.outputs.ri-coverage == 'true'
+        with:
+          java-version: '27'
+          distribution: 'temurin'
+      - name: Read lambdas compiled for Java 27
+        if: steps.unit-tests.outputs.ri-coverage == 'true'
+        run: >-
+          mvn -B -ntp -pl ratchet -am clean test -Dmaven.compiler.testRelease=27
+          -Dtest=AsmLambdaAnalyzerTest,CapturedArgumentRoundTripTest,JobPayloadFactoryTest
+          -Dsurefire.failIfNoSpecifiedTests=false
 
   # MySQL supports REPEATABLE READ and READ COMMITTED. The default suite runs
   # REPEATABLE READ. Locking reads, gap locks and fenced-write checks depend on the level.
