@@ -30,6 +30,7 @@ import run.ratchet.api.JobContext;
 import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.SerializableConsumer;
+import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
 import run.ratchet.store.entity.JobPayload;
 
@@ -81,6 +82,66 @@ class JobPayloadFactoryTest {
                 JobPayloadFactory.fromConditionLambda(
                     (SerializableConsumer<Item>) value -> value.withArg(1)));
     assertTrue(error.getMessage().contains("condition calls a method on its parameter"));
+  }
+
+  @Test
+  void predicatesCannotReplaceTheCallResultWithAConstant() {
+    SerializablePredicate<Item> alwaysTrue =
+        item -> {
+          item.isOk();
+          return true;
+        };
+    SerializablePredicate<Item> alwaysFalse =
+        item -> {
+          item.isOk();
+          return false;
+        };
+    for (var predicate : List.of(alwaysTrue, alwaysFalse)) {
+      var error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> JobPayloadFactory.fromConditionLambda(predicate));
+      assertTrue(error.getMessage().contains("Return the call's result directly"));
+    }
+  }
+
+  @Test
+  void valueReturningLambdasCannotSubstituteAnotherValue() {
+    String captured = "captured";
+    SerializableFunction<String, String> constant =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return "5";
+        };
+    SerializableFunction<String, String> missing =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return null;
+        };
+    SerializableFunction<String, String> replacement =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return captured;
+        };
+    SerializableConsumer<String> wrapper = value -> replacement.apply(value);
+    for (Serializable function : List.of(constant, missing, replacement, wrapper)) {
+      var error =
+          assertThrows(
+              IllegalArgumentException.class, () -> JobPayloadFactory.fromLambda(function));
+      assertTrue(error.getMessage().contains("Return the call's result directly"));
+    }
+  }
+
+  @Test
+  void callResultsCanBeReturnedThroughALocalOrDiscardedByAVoidLambda() {
+    SerializablePredicate<Item> predicate =
+        item -> {
+          boolean ok = item.isOk();
+          return ok;
+        };
+    assertEquals("isOk", JobPayloadFactory.fromConditionLambda(predicate).method());
+    SerializableCheckedRunnable task = () -> PayloadTarget.uppercase("hello");
+    assertEquals("uppercase", JobPayloadFactory.fromLambda(task).method());
   }
 
   @Test

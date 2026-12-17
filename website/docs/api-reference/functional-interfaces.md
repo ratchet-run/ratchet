@@ -21,7 +21,7 @@ scheduler.enqueue(() -> orderService.process(orderId)).submit();
 The lambda `() -> orderService.process(orderId)` must be serializable so Ratchet can inspect it, store a portable payload, and execute it later on another node. All functional interfaces in Ratchet extend `Serializable` to make this possible.
 
 :::warning Method Reference Constraint
-Job tasks and workflow condition predicates must contain **exactly one method invocation** (a single method reference or method call). Multi-statement lambdas and inline boolean logic fail at submission time with `IllegalArgumentException`. This constraint applies to task-defining interfaces and to condition interfaces used by `when()`, `whenResult()`, and `thenWhenBatch()`.
+Job tasks and workflow condition predicates must contain **exactly one method invocation** (a single method reference or method call). A lambda that returns a value must return the result of that call. Multi-statement lambdas and inline boolean logic fail at submission time with `IllegalArgumentException`. This constraint applies to task-defining interfaces and to condition interfaces used by `when()`, `whenResult()`, and `thenWhenBatch()`.
 
 Objects built inside a submission lambda are constructed by Ratchet on the submitting thread during `submit()`, before their values are stored as job arguments. Compute other values first and capture them in a local variable, or pass them as method reference arguments. If a constructor has side effects or depends on its caller (for example through `StackWalker`), call it before the lambda and capture the result.
 

@@ -30,6 +30,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -37,7 +38,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntBinaryOperator;
 import run.ratchet.ri.payload.LambdaBody.ClassLiteral;
 import run.ratchet.ri.payload.LambdaBody.Constant;
@@ -83,7 +87,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
     // Method reference
     if (!serializedLambda.getImplMethodName().startsWith("lambda$")) {
-      return new InspectionResult(List.of(handleMethodReference(serializedLambda)));
+      return new InspectionResult(List.of(handleMethodReference(serializedLambda)), false);
     }
 
     // Inline lambda
@@ -135,7 +139,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
             resolvedReceiver));
 
     if (!type.returnType().equals(ConstantDescs.CD_void)) {
-      operandStack.push(UnknownValue.INSTANCE);
+      operandStack.push(InvocationResult.INSTANCE);
     }
   }
 
@@ -181,6 +185,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
     Deque<Value> operandStack = new ArrayDeque<>();
     List<InvocationStep> invocationList = new ArrayList<>();
+    boolean returnsOtherValue = false;
     for (Instruction instruction : body.instructions()) {
       if (instruction instanceof Constant constant) {
         operandStack.push(new ConstantValue(constant.value()));
@@ -221,7 +226,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
             /* no stack effect */
           }
           case RETURN_VALUE -> {
-            if (!operandStack.isEmpty()) popOperand(operandStack, "returning value");
+            returnsOtherValue |= operandStack.poll() != InvocationResult.INSTANCE;
           }
         }
       } else {
@@ -244,7 +249,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
           "Lambda body contained no method calls that could be inspected");
     }
 
-    return new InspectionResult(List.copyOf(invocationList));
+    return new InspectionResult(List.copyOf(invocationList), returnsOtherValue);
   }
 
   private static InvocationStep handleMethodReference(SerializedLambda serializedLambda) {
@@ -309,6 +314,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     }
     Value receiver = popOperand(stack, "reading constructor receiver");
     if (receiver instanceof NewInstanceMarker marker && marker.desc.equals(method.owner())) {
+      marker.order = NewInstanceMarker.NEXT_ORDER.getAndIncrement();
       marker.constructorDescriptor = method.descriptor();
       marker.arguments = immutableListAllowingNulls(args);
     }
@@ -398,9 +404,22 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
             .anyMatch(value -> value instanceof NewInstanceMarker || value instanceof EnumConstant);
   }
 
+  private static void collectConstructions(List<Object> arguments, Set<NewInstanceMarker> plans) {
+    for (Object argument : arguments) {
+      if (argument instanceof NewInstanceMarker marker && plans.add(marker)) {
+        collectConstructions(marker.arguments, plans);
+      }
+    }
+  }
+
   static List<Object> evaluateArguments(List<Object> arguments, String descriptor) {
     MethodTypeDesc type = MethodTypeDesc.ofDescriptor(descriptor);
     Map<NewInstanceMarker, Object> instances = new IdentityHashMap<>();
+    Set<NewInstanceMarker> plans = new TreeSet<>(Comparator.comparingLong(marker -> marker.order));
+    collectConstructions(arguments, plans);
+    for (NewInstanceMarker marker : plans) {
+      instances.put(marker, construct(marker, instances));
+    }
     List<Object> evaluated = new ArrayList<>(arguments.size());
     for (int i = 0; i < arguments.size(); i++) {
       Object value = arguments.get(i);
@@ -417,8 +436,11 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
   private static Object evaluate(Object value, Map<NewInstanceMarker, Object> instances) {
     if (value instanceof EnumConstant constant) return constant.value();
-    if (!(value instanceof NewInstanceMarker marker)) return value;
-    if (instances.containsKey(marker)) return instances.get(marker);
+    return value instanceof NewInstanceMarker marker ? instances.get(marker) : value;
+  }
+
+  private static Object construct(
+      NewInstanceMarker marker, Map<NewInstanceMarker, Object> instances) {
     String name = marker.desc.replace('/', '.');
     try {
       Class<?> type = Class.forName(name, false, marker.loader);
@@ -441,9 +463,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
           else if (parameterTypes[i] == char.class) args[i] = (char) number.intValue();
         }
       }
-      Object instance = constructor.newInstance(args);
-      instances.put(marker, instance);
-      return instance;
+      return constructor.newInstance(args);
     } catch (InvocationTargetException failure) {
       throw new IllegalArgumentException(
           "Constructor for " + name + " failed during job submission", failure.getCause());
@@ -531,7 +551,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     } else if (abstractValue instanceof RuntimeParamValue param) {
       return new RuntimeParameter(param.index());
     }
-    return abstractValue;
+    return abstractValue == InvocationResult.INSTANCE ? UnknownValue.INSTANCE : abstractValue;
   }
 
   @Override
@@ -551,8 +571,11 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     INSTANCE
   }
 
-  private sealed interface Value
-      permits ConstantValue, CapturedValue, RuntimeParamValue, NewInstanceMarker, UnknownValue {}
+  private enum InvocationResult implements Value {
+    INSTANCE
+  }
+
+  private sealed interface Value {}
 
   record RuntimeParameter(int index) {}
 
@@ -566,7 +589,15 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
       List<Object> arguments,
       Object receiver) {}
 
-  record InspectionResult(List<InvocationStep> steps) {
+  record InspectionResult(List<InvocationStep> steps, boolean returnsOtherValue) {
+
+    void requireInvocationResult() {
+      if (returnsOtherValue) {
+        throw new IllegalArgumentException(
+            "The lambda returns a different value from the method call. Return the call's result"
+                + " directly, or move the logic into one public method.");
+      }
+    }
 
     public InvocationStep last() {
       if (steps.isEmpty()) {
@@ -582,8 +613,12 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
   // Identity is essential: NEW and its DUP aliases must refer to the same construction plan.
   private static final class NewInstanceMarker implements Value {
+    // Keep constructor order across separate simulations of a wrapper and its nested adapter.
+    private static final AtomicLong NEXT_ORDER = new AtomicLong();
+
     private final String desc;
     private final ClassLoader loader;
+    private long order;
     private String constructorDescriptor;
     private List<Object> arguments;
 

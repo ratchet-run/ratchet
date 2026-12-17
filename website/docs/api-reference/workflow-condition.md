@@ -385,7 +385,7 @@ WorkflowCondition.custom(result -> myService.evaluate(result))
 
 ### Constraint: single method call
 
-Predicates must contain exactly one method invocation. Multi-step inline logic fails at scheduling time with an `IllegalArgumentException`:
+Predicates must contain exactly one method invocation. A lambda that returns a value must return the result of that call. Multi-step inline logic fails at scheduling time with an `IllegalArgumentException`:
 
 ```java
 // FAILS at scheduling — two operations (isSuccess + getValue) not reducible to one call

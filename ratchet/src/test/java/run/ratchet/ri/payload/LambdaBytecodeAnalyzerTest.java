@@ -159,8 +159,15 @@ class LambdaBytecodeAnalyzerTest {
   public static final class CountedArgument {
     static int constructions;
 
+    final int sequence = ++constructions;
+    final CountedArgument child;
+
     public CountedArgument() {
-      constructions++;
+      this(null);
+    }
+
+    public CountedArgument(CountedArgument child) {
+      this.child = child;
     }
   }
 
@@ -296,6 +303,46 @@ class LambdaBytecodeAnalyzerTest {
   }
 
   public static void twoCounted(CountedArgument first, CountedArgument second) {}
+
+  @Test
+  void swappedArgumentsAreConstructedInCodeOrder() {
+    CountedArgument.constructions = 0;
+    SerializableCheckedRunnable task =
+        () -> {
+          var first = new CountedArgument();
+          var second = new CountedArgument();
+          twoCounted(second, first);
+        };
+    var args = JobPayloadFactory.fromLambda(task).args();
+    assertEquals(2, ((CountedArgument) args.get(0)).sequence);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+  }
+
+  @Test
+  void nestedConstructionFollowsTheSiblingAndPrecedesItsParent() {
+    CountedArgument.constructions = 0;
+    SerializableCheckedRunnable task =
+        () -> {
+          var sibling = new CountedArgument();
+          twoCounted(new CountedArgument(new CountedArgument()), sibling);
+        };
+    var args = JobPayloadFactory.fromLambda(task).args();
+    var parent = (CountedArgument) args.get(0);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+    assertEquals(2, parent.child.sequence);
+    assertEquals(3, parent.sequence);
+  }
+
+  @Test
+  void wrapperArgumentsAreConstructedBeforeAdapterArguments() {
+    CountedArgument.constructions = 0;
+    SerializableConsumer<CountedArgument> adapter =
+        first -> twoCounted(new CountedArgument(), first);
+    SerializableCheckedRunnable wrapper = () -> adapter.accept(new CountedArgument());
+    var args = JobPayloadFactory.fromLambda(wrapper).args();
+    assertEquals(2, ((CountedArgument) args.get(0)).sequence);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+  }
 
   @Test
   void localAliasesOfAConstructedObjectAreEvaluatedOnlyOnce() {
