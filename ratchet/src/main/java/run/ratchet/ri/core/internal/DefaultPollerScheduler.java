@@ -79,6 +79,10 @@ public class DefaultPollerScheduler implements PollerScheduler {
     log.info("DefaultPollerScheduler started");
   }
 
+  public void stopOnOutOfMemory(OutOfMemoryError failure) {
+    pollerCycleExecutor.stopOnOutOfMemory(failure);
+  }
+
   @Override
   public void stop() {
     if (!started.compareAndSet(true, false)) {

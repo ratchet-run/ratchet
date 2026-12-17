@@ -274,23 +274,27 @@ public class Poller {
     for (JobClaimDto claim : claims) {
       try {
         jobExecutionCoordinator.submit(claim);
-      } catch (RuntimeException | OutOfMemoryError failure) {
+      } catch (RuntimeException | Error failure) {
         if (!stopOnOutOfMemory(failure)) {
-          log.errorf(failure, "Dispatch failed for claim %s; retaining it for retry", claim.id());
+          logClaimFailure(failure, "Dispatch failed for claim %s; retaining it for retry", claim);
         }
         try {
           jobExecutionCoordinator.retainUnsubmittedClaim(claim);
-        } catch (RuntimeException | OutOfMemoryError retentionFailure) {
-          if (!stopOnOutOfMemory(retentionFailure)) {
-            log.errorf(
-                retentionFailure,
-                "Could not retain claim %s; orphan recovery must retry",
-                claim.id());
-          }
+        } catch (RuntimeException | Error retentionFailure) {
+          stopOnOutOfMemory(retentionFailure);
+          logClaimFailure(retentionFailure, "Could not retain claim %s; restart required", claim);
         }
       }
     }
     log.debugv("Claimed {0} job(s) for execution", jobCount);
+  }
+
+  private void logClaimFailure(Throwable failure, String message, JobClaimDto claim) {
+    try {
+      log.errorf(failure, message, claim.id());
+    } catch (RuntimeException | OutOfMemoryError loggingFailure) {
+      stopOnOutOfMemory(loggingFailure);
+    }
   }
 
   private long pollOnce() {

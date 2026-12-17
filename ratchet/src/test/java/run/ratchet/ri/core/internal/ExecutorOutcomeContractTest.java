@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -49,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -82,7 +84,6 @@ import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
 import run.ratchet.ri.core.ExecutionResult;
 import run.ratchet.ri.core.JobStateManager;
 import run.ratchet.ri.core.JobTransaction;
-import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.payload.JobPayloadFactory;
@@ -128,6 +129,10 @@ public class ExecutorOutcomeContractTest {
   private final MetricsCollector metrics = mock(MetricsCollector.class);
   private final RetryPolicy retries = mock(RetryPolicy.class);
   private final ScriptedPermits permits = new ScriptedPermits();
+  private final ExecutorProvider provider = mock(ExecutorProvider.class);
+  private final PoolRegistry registry = mock(PoolRegistry.class);
+  private final ExecutorService workers = mock(ExecutorService.class);
+  private final PollerFixture fixture = new PollerFixture(new DefaultDrainController());
   private DefaultJobExecutorService service;
   private JobTimeoutHandler watchdog;
 
@@ -150,12 +155,9 @@ public class ExecutorOutcomeContractTest {
     RatchetOptions options = RatchetOptions.defaults();
     var publisher = new InternalEventPublisher();
     publisher.addListener(events::add);
-    var provider = mock(ExecutorProvider.class);
     when(provider.getReleaseExecutor()).thenReturn(scheduler);
     when(provider.getScheduledExecutor()).thenReturn(scheduler);
-    var registry = mock(PoolRegistry.class);
     var pool = mock(ThreadPoolManager.class);
-    var workers = mock(ExecutorService.class);
     when(registry.pool("platform")).thenReturn(pool);
     when(pool.getExecutor()).thenReturn(workers);
     doAnswer(
@@ -183,7 +185,7 @@ public class ExecutorOutcomeContractTest {
             afterCommit);
     var sanitizer = new DefaultErrorSanitizer();
     var dlq = new DeadLetterService(store, store, null, publisher, sanitizer, clock, afterCommit);
-    var poller = mock(PollerScheduler.class);
+    var poller = new DefaultPollerScheduler(new PollerCycleExecutor(fixture.poller));
     var timing =
         new ExecutionTiming(clock, scheduler::nanoTime, scheduler::sleep, scheduler::await);
     var lifecycle =
@@ -324,6 +326,54 @@ public class ExecutorOutcomeContractTest {
     assertEquals(history, entries.get(0).getStatus());
     assertEquals(error, entries.get(0).getErrorMessage());
     assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void executorMemoryFailurePreservesSingleExecutionAndPermits(boolean started) {
+    fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
+    var type = JobExecutionType.SINGLE;
+    var pool =
+        spy(
+            new ThreadPoolManager(
+                "platform",
+                provider,
+                null,
+                ThreadPoolManager.AccountingMode.SEMAPHORE,
+                Map.of(type, 1)));
+    when(registry.pool("platform")).thenReturn(pool);
+    when(provider.getJobExecutor("platform")).thenReturn(Optional.of(workers));
+    doAnswer(
+            invocation -> {
+              queued.set(invocation.getArgument(0));
+              if (started) runWorker();
+              throw new OutOfMemoryError("executor");
+            })
+        .doAnswer(
+            invocation -> {
+              queued.set(invocation.getArgument(0));
+              return null;
+            })
+        .when(workers)
+        .execute(any());
+    var executions = new AtomicInteger();
+    assertTrue(pool.tryAcquirePermit(type));
+    if (started) {
+      assertTrue(submit(0, executions::incrementAndGet).future().isDone());
+      fixture.assertClaims(0);
+    } else {
+      assertThrows(OutOfMemoryError.class, () -> submit(0, executions::incrementAndGet));
+      assertEquals(1, pool.getAvailableCapacity(type));
+      assertTrue(watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1)).isEmpty());
+      runWorker();
+      assertEquals(0, executions.get());
+      assertTrue(pool.tryAcquirePermit(type));
+      assertFalse(service.execute(claim, "platform").isRejected());
+      runWorker();
+    }
+    assertEquals(1, executions.get());
+    verify(pool, times(started ? 1 : 2)).releasePermit(type);
+    assertEquals(1, pool.getAvailableCapacity(type));
   }
 
   @Test

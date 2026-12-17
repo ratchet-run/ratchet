@@ -288,7 +288,10 @@ If the poller or a scheduled engine task encounters an `OutOfMemoryError`, the n
 claiming new jobs. It keeps sending heartbeats and finishes jobs it has already claimed,
 including work waiting in its retry buffer. Other nodes pick up new work. The affected node
 can claim again only after a restart. Clearing drain mode has no effect on this stop.
+If the node can neither start nor keep a claim, the log names the claim and it stays with
+the node until restart.
 
+An `OutOfMemoryError` in a job timeout callback or a retried write does not stop claiming.
 An `OutOfMemoryError` in a job body follows the usual job failure and retry rules. Jobs share
 the JVM heap. The JVM reports the error on whichever thread asks for memory next, so a job
 that uses too much memory can cause an engine thread to fail and stop new claims.

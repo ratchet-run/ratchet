@@ -87,7 +87,7 @@ class RetryBufferDrainerTest {
     var engine = new EngineScheduler(scheduledExecutor, fixture.poller);
     fixture.poller.init(engine);
     Runnable task = startAndCaptureTask(RatchetOptions.defaults(), engine);
-    doThrow(new OutOfMemoryError("fake")).doNothing().when(jobStateFlusher).retryRejectedSchedule();
+    doThrow(new OutOfMemoryError("fake")).when(jobStateFlusher).retryRejectedSchedule();
     var claim = bufferedClaim(99L);
     when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
         .thenReturn(platformCapacity(1));
@@ -96,12 +96,13 @@ class RetryBufferDrainerTest {
     when(poolRegistry.canAcceptWork(JobExecutionType.SINGLE, ExecutorTargets.PLATFORM))
         .thenReturn(true);
     when(retryBufferManager.pollBatchFromBuffer(eq(JobExecutionType.SINGLE), any(), eq(1)))
-        .thenReturn(List.of(claim));
+        .thenReturn(List.of(claim))
+        .thenReturn(List.of());
 
     task.run();
+    verify(jobSubmissionService).submitBuffered(claim.toClaimDto());
     fixture.assertClaims(0);
     task.run();
-    verify(jobSubmissionService).submitBuffered(claim.toClaimDto());
     verify(drainController, never()).setDraining(true);
     drainController.setDraining(false);
     fixture.assertClaims(0);

@@ -189,19 +189,35 @@ public class DefaultJobExecutorService implements JobExecutorService {
       if (task.isDone()) {
         cancelTimeoutHandles(handlesRef);
       }
-      return ExecutionResult.success(task);
-    } catch (RuntimeException e) {
+      return task.success;
+    } catch (RuntimeException | OutOfMemoryError e) {
       // An executor is allowed to fail after handing the task to a runner. Once execution has
       // begun, keep ownership here instead of rebuffering another execution of the same claim.
       if (!task.cancelBeforeStart()) {
-        log.warnf(e, "Executor reported failure after starting job %s", jobId);
-        return ExecutionResult.success(task);
+        reportStartedTaskFailure(jobId, e);
+        return task.success;
       }
       cancelTimeoutHandles(handlesRef);
+      if (e instanceof OutOfMemoryError oom) throw oom;
       return ExecutionResult.rejected(
           e instanceof RejectedExecutionException rejected
               ? rejected
               : new RejectedExecutionException("Could not schedule execution", e));
+    }
+  }
+
+  private void reportStartedTaskFailure(UUID jobId, Throwable failure) {
+    try {
+      if (failure instanceof OutOfMemoryError oom) {
+        if (pollerScheduler instanceof DefaultPollerScheduler scheduler) {
+          scheduler.stopOnOutOfMemory(oom);
+          return;
+        }
+        if (pollerScheduler != null) pollerScheduler.stop();
+      }
+      log.warnf(failure, "Executor reported failure after starting job %s", jobId);
+    } catch (RuntimeException | OutOfMemoryError ignored) {
+      // Reporting must never hand a started claim back to the caller.
     }
   }
 
@@ -342,6 +358,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   private final class TrackingFutureTask extends FutureTask<Void> {
 
+    // Once the runner starts, reporting success must not need another allocation.
+    private final ExecutionResult success = ExecutionResult.success(this);
     private final AtomicBoolean runnerStarted = new AtomicBoolean(false);
     private final CountDownLatch runnerExited = new CountDownLatch(1);
     private final Runnable release;

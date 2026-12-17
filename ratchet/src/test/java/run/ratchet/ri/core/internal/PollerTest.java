@@ -29,11 +29,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -208,6 +211,52 @@ class PollerTest {
     verify(jobExecutionCoordinator).retainUnsubmittedClaim(first);
     verify(jobExecutionCoordinator).submit(second);
     verify(jobExecutionCoordinator, never()).retainUnsubmittedClaim(second);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void dispatchErrorContinuesWithLaterClaimsEvenIfRetentionFails(boolean retentionFails) {
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(3));
+    var first = claim(92L, JobExecutionType.SINGLE, "first");
+    var second = claim(93L, JobExecutionType.SINGLE, "second");
+    var third = claim(94L, JobExecutionType.SINGLE, "third");
+    when(jobClaimStore.claimNextBatchOptimized(
+            eq(JobExecutionType.SINGLE), anyInt(), anyString(), any(), any()))
+        .thenReturn(List.of(first, second, third));
+    Mockito.doThrow(
+            retentionFails
+                ? new IllegalStateException("dispatch")
+                : new ExceptionInInitializerError(new OutOfMemoryError("dispatch")))
+        .when(jobExecutionCoordinator)
+        .submit(first);
+    if (retentionFails) {
+      Mockito.doThrow(new OutOfMemoryError("retain"))
+          .when(jobExecutionCoordinator)
+          .retainUnsubmittedClaim(first);
+    }
+    var logger = Logger.getLogger(Poller.class.getName());
+    var handler = Mockito.mock(Handler.class);
+    logger.addHandler(handler);
+    try {
+      poller.tick();
+    } finally {
+      logger.removeHandler(handler);
+    }
+    verify(jobExecutionCoordinator).retainUnsubmittedClaim(first);
+    verify(jobExecutionCoordinator).submit(second);
+    verify(jobExecutionCoordinator).submit(third);
+    verify(metricsCollector).pollerClaimingStopped();
+    if (retentionFails) {
+      verify(handler)
+          .publish(
+              Mockito.argThat(
+                  record ->
+                      record.getMessage().contains("Could not retain claim")
+                          && (record.getMessage().contains(first.id().toString())
+                              || Arrays.toString(record.getParameters())
+                                  .contains(first.id().toString()))));
+    }
   }
 
   @ParameterizedTest

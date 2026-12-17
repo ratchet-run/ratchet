@@ -121,7 +121,18 @@ public class RetryBufferDrainer {
   }
 
   private void tick(@Nullable Runnable recoverGuardedOutcome) {
-    retryRejectedFlushSafely();
+    try {
+      retryRejectedFlushSafely();
+    } finally {
+      try {
+        recoverGuardedOutcomeSafely(recoverGuardedOutcome);
+      } finally {
+        drainRetryBuffersSafely();
+      }
+    }
+  }
+
+  private void recoverGuardedOutcomeSafely(@Nullable Runnable recoverGuardedOutcome) {
     if (started.get() && recoverGuardedOutcome != null) {
       try {
         recoverGuardedOutcome.run();
@@ -132,7 +143,6 @@ public class RetryBufferDrainer {
         log.warn("Guarded outcome recovery failed", failure);
       }
     }
-    drainRetryBuffersSafely();
   }
 
   private void retryRejectedFlushSafely() {
