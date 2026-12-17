@@ -13,18 +13,28 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.quarkus.deployment;
+package run.ratchet.quarkus.sql.deployment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import io.smallrye.config.SmallRyeConfigBuilderCustomizer;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import org.junit.jupiter.api.Test;
 
 class RatchetHibernateOrmDefaultsTest {
+
+  @Test
+  void discoversHibernateDefaultsThroughServiceLoader() {
+    assertTrue(
+        ServiceLoader.load(SmallRyeConfigBuilderCustomizer.class).stream()
+            .map(ServiceLoader.Provider::type)
+            .anyMatch(RatchetHibernateOrmDefaults.class::equals));
+  }
 
   @Test
   void mappingFileDefaultIsScopedToRatchetPersistenceUnit() {

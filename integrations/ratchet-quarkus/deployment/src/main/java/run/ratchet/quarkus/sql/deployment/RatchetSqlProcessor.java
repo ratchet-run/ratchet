@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.quarkus.deployment;
+package run.ratchet.quarkus.sql.deployment;
 
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.ExcludedTypeBuildItem;
@@ -28,7 +28,7 @@ import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
 import jakarta.persistence.EntityManager;
 import java.util.List;
-import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
+import run.ratchet.quarkus.sql.runtime.QuarkusRatchetEntityManagerProvider;
 
 /** Hibernate-backed SQL flavor wiring for the existing {@code ratchet-quarkus} artifact. */
 class RatchetSqlProcessor {
