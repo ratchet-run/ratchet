@@ -69,13 +69,16 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.SerializableConsumer;
+import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.JobCompletedEvent;
 import run.ratchet.api.event.JobDlqEvent;
 import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.BatchService;
 import run.ratchet.ri.core.DefaultJobLoggerFactory;
 import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
@@ -85,6 +88,7 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
+import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -100,6 +104,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobStateStore;
@@ -128,6 +133,8 @@ public class ExecutorOutcomeContractTest {
   private final MetricsCollector metrics = mock(MetricsCollector.class);
   private final RetryPolicy retries = mock(RetryPolicy.class);
   private final ScriptedPermits permits = new ScriptedPermits();
+  private final WorkflowConditionStore conditions = mock(WorkflowConditionStore.class);
+  private final WorkflowConditionEvaluator evaluator = mock(WorkflowConditionEvaluator.class);
   private DefaultJobExecutorService service;
   private JobTimeoutHandler watchdog;
 
@@ -172,15 +179,7 @@ public class ExecutorOutcomeContractTest {
         (AfterCommitRegistrar) action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION;
     var workflow =
         new WorkflowScheduler(
-            store,
-            store,
-            store,
-            options,
-            (WorkflowConditionStore) null,
-            null,
-            clock,
-            publisher,
-            afterCommit);
+            store, store, store, options, conditions, evaluator, clock, publisher, afterCommit);
     var sanitizer = new DefaultErrorSanitizer();
     var dlq =
         new DeadLetterService(
@@ -328,6 +327,153 @@ public class ExecutorOutcomeContractTest {
     assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
   }
 
+  private UUID addBranch(ConditionType type) {
+    var child = new JobEntity();
+    child.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    child.setStatus(JobStatus.PENDING);
+    child.setScheduledTime(Instant.parse("9999-12-31T00:00:00Z"));
+    child.setPayload(store.findById(id).orElseThrow().getPayload());
+    var childId = store.create(child).getId();
+    var condition = new WorkflowConditionEntity();
+    condition.setId(UUID.randomUUID());
+    condition.setChildJobId(childId);
+    condition.setConditionType(type);
+    when(conditions.findConditionsByParentJobId(id)).thenReturn(List.of(condition));
+    return childId;
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 7})
+  void keyOutageRetriesOnlyBranchSelection(int failures) {
+    assertBranchRecovery(new KeyProviderUnavailableException("provider down"), failures);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void keyOutageLoadingABranchKeepsTheResultEvenIfNoConditionReadsIt(boolean wrapped) {
+    var outage = new KeyProviderUnavailableException("provider down");
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.SUCCESS);
+    when(evaluator.evaluate(any(), any())).thenReturn(true);
+    var reads = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (reads.incrementAndGet() <= 7) {
+                throw wrapped ? new IllegalStateException(outage) : outage;
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .findByIds(any());
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(8, reads.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.SUCCEEDED, row.getStatus());
+    assertEquals("\"done\"", row.getJobResult());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
+    verify(metrics, never()).successFinalizationMinimal(id, row.getPublicJobType());
+  }
+
+  @Test
+  void unsupportedEnvelopeRetriesOnlyBranchSelection() {
+    assertBranchRecovery(new UnsupportedEnvelopeVersionException(2, 1), 1);
+  }
+
+  private void assertBranchRecovery(RuntimeException failure, int failures) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.CUSTOM);
+    var evaluations = new AtomicInteger();
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(
+            call -> {
+              if (evaluations.incrementAndGet() <= failures) throw failure;
+              return call.getArgument(1, JobEntity.class).getJobResult() != null;
+            });
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(failures + 1, evaluations.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.SUCCEEDED, row.getStatus());
+    assertEquals(0, row.getAttempts());
+    assertNotNull(row.getJobResult());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
+    assertFalse(events.stream().anyMatch(JobRetryingEvent.class::isInstance));
+    if (failures > 5) verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 7})
+  void revocationStopsBranchRetriesDuringKeyOutage(int revokeAt) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.CUSTOM);
+    var attempt = activeAttempt();
+    var evaluations = new AtomicInteger();
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(
+            call -> {
+              int count = evaluations.incrementAndGet();
+              assertTrue(count <= revokeAt);
+              if (count == revokeAt) attempt.revoke();
+              throw new KeyProviderUnavailableException("provider down");
+            });
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(revokeAt, evaluations.get());
+    assertEquals(JobStatus.RUNNING, store.findById(id).orElseThrow().getStatus());
+    assertEquals(JobStatus.PENDING, store.findById(child).orElseThrow().getStatus());
+    verify(store, never()).commitCompletion(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void resultBranchKeepsTheReturnedValueAfterFullWriteRetries(boolean failFallbackLookup) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.RESULT_VALUE);
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(call -> call.getArgument(1, JobEntity.class).getJobResult() != null);
+    if (failFallbackLookup) {
+      var branches = conditions.findConditionsByParentJobId(id);
+      var reads = new AtomicInteger();
+      when(conditions.findConditionsByParentJobId(id))
+          .thenAnswer(
+              call -> {
+                if (reads.incrementAndGet() == 6) throw new IllegalStateException("read failed");
+                return branches;
+              });
+    }
+    var commits = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (commits.incrementAndGet() <= 5) {
+                throw new RatchetTransientStoreException("commit unavailable");
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(6, commits.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals("\"done\"", row.getJobResult());
+    verify(metrics, never()).successFinalizationMinimal(id, row.getPublicJobType());
+    if (failFallbackLookup) verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
+  }
+
   @Test
   void successPersistsOneOutcome() {
     submit(2, () -> {});
@@ -465,7 +611,8 @@ public class ExecutorOutcomeContractTest {
 
   @Test
   void lateConfirmationOfMinimalSuccessKeepsTheMinimalOutcome() {
-    submit(2, () -> {});
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
     var minimalToken = new AtomicReference<UUID>();
     doAnswer(
             call -> {
@@ -493,6 +640,7 @@ public class ExecutorOutcomeContractTest {
 
     runWorker();
 
+    assertEquals(1, bodies.get());
     assertNotNull(minimalToken.get());
     verify(store, times(4))
         .wasCompletionCommitted(id, JobStatus.SUCCEEDED, claim.claimSeq(), minimalToken.get());

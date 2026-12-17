@@ -45,6 +45,7 @@ import run.ratchet.api.SerializablePredicate;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -491,6 +492,17 @@ class WorkflowConditionEvaluatorTest {
             evaluator.evaluate(
                 conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, expression),
                 parent));
+  }
+
+  @Test
+  void batchCondition_transientStoreFailure_propagatesInsteadOfReadingAsFalse() {
+    JobEntity parent = batchParent(JobStatus.SUCCEEDED);
+    when(batchStore.findBatchById(parent.getId()))
+        .thenThrow(new RatchetTransientStoreException("read failed"));
+
+    assertThrows(
+        RatchetTransientStoreException.class,
+        () -> evaluator.evaluate(condition(WorkflowCondition.ConditionType.BATCH_SUCCESS), parent));
   }
 
   @Test

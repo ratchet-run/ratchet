@@ -18,7 +18,9 @@ package run.ratchet.ri.core.internal;
 import static run.ratchet.ri.core.internal.AttemptCompletions.SUCCESS_LOG;
 
 import java.io.Serial;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -27,7 +29,9 @@ import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.internal.AttemptCompletions.Outcome;
 import run.ratchet.ri.core.internal.AttemptCompletions.Success;
 import run.ratchet.spi.PayloadSerializer;
@@ -240,15 +244,21 @@ final class AttemptOutcome {
   // retries.
   private UnconfirmedCompletion uncertain;
   private Outcome originalOutcome;
+  private RuntimeException retriedFailure;
 
-  private Outcome write(Outcome onSuccess, BooleanSupplier write) {
+  private Outcome write(AttemptCompletions writes, Success success, boolean fallback) {
     if (uncertain != null) {
       boolean committed = uncertain.confirm();
       uncertain = null;
       if (committed) return originalOutcome;
     }
+    // A key or envelope failure says nothing about the store, so the result is still worth saving.
+    boolean minimal =
+        fallback && !isKeyFailure(retriedFailure) && !writes.requiresResult(success.job());
+    Outcome onSuccess = minimal ? Outcome.COMPLETED_MINIMAL : Outcome.COMPLETED_FULL;
     try {
-      return write.getAsBoolean() ? onSuccess : Outcome.TERMINAL_SKIPPED;
+      boolean committed = minimal ? writes.writeMinimal(success) : writes.writeFull(success);
+      return committed ? onSuccess : Outcome.TERMINAL_SKIPPED;
     } catch (UnconfirmedCompletion failure) {
       originalOutcome = onSuccess;
       uncertain = failure;
@@ -425,24 +435,39 @@ final class AttemptOutcome {
     }
   }
 
+  private static boolean isKeyFailure(@Nullable Throwable failure) {
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+      if (cause instanceof KeyProviderUnavailableException
+          || cause instanceof UnsupportedEnvelopeVersionException) return true;
+    }
+    return false;
+  }
+
+  private static boolean retryableSuccessFailure(RuntimeException failure) {
+    return AttemptCompletions.isTransientStoreFailure(failure) || isKeyFailure(failure);
+  }
+
   Outcome completeSuccess(AttemptCompletions writes, Success success) {
     JobEntity job = success.job();
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        return write(Outcome.COMPLETED_FULL, () -> writes.writeFull(success));
+        return write(writes, success, false);
       } catch (RuntimeException e) {
-        if (!AttemptCompletions.isTransientStoreFailure(e)) throw e;
+        if (!retryableSuccessFailure(e)) throw e;
+        retriedFailure = e;
+        if (uncertain == null && this.attempt != null && this.attempt.isRevoked()) {
+          return Outcome.STUCK;
+        }
         writes.observer.recordSuccessFinalizationRetry(job);
         if (attempt == MAX_ATTEMPTS) {
-          SUCCESS_LOG.warnf(
-              "Job %s exhausted success finalization retries after transient store conflicts: %s",
-              job.getId(), e.getMessage());
+          SUCCESS_LOG.warnf("Job %s exhausted success finalization retries: %s", job.getId(), e);
           break;
         }
 
         SUCCESS_LOG.warnf(
-            "Job %s transient success finalization failure on attempt %s/%s: %s",
-            job.getId(), attempt, MAX_ATTEMPTS, e.getMessage());
+            "Job %s success finalization failure on attempt %s/%s: %s",
+            job.getId(), attempt, MAX_ATTEMPTS, e);
         if (!writes.sleepBeforeRetry(job, attempt)) {
           return Outcome.INTERRUPTED;
         }
@@ -455,22 +480,19 @@ final class AttemptOutcome {
   Outcome completeMinimal(AttemptCompletions writes, Success success, boolean reportStuck) {
     JobEntity job = success.job();
     try {
-      Outcome outcome = write(Outcome.COMPLETED_MINIMAL, () -> writes.writeMinimal(success));
+      Outcome outcome = write(writes, success, true);
       if (outcome == Outcome.COMPLETED_MINIMAL) {
         writes.observer.recordSuccessFinalizationMinimal(job);
-        SUCCESS_LOG.warnf(
-            "Job %s persisted minimal success after transient store finalization conflicts",
-            job.getId());
+        SUCCESS_LOG.warnf("Job %s persisted minimal success", job.getId());
       }
       return outcome;
     } catch (RuntimeException e) {
-      if (!AttemptCompletions.isTransientStoreFailure(e)) throw e;
+      if (!retryableSuccessFailure(e)) throw e;
+      retriedFailure = e;
       if (reportStuck) {
         writes.observer.recordSuccessFinalizationStuck(job);
         SUCCESS_LOG.errorf(
-            e,
-            "Job %s succeeded but success finalization is stuck after transient store conflicts",
-            job.getId());
+            e, "Job %s succeeded but success finalization is stuck: %s", job.getId(), e);
       }
       return Outcome.STUCK;
     }

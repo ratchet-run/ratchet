@@ -49,9 +49,9 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, grouped by bounded exception family |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
-| `ratchet.store.finalization.retries` | Counter | `type` | Transient conflicts while persisting a successful result |
+| `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal success write |
-| `ratchet.store.finalization.stuck` | Counter | `type` | Both finalization paths were exhausted; the job remains `RUNNING` for recovery |
+| `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
@@ -274,7 +274,7 @@ after its live `scheduler_job_queue` row is removed.
 | Pending queue depth growing | **Warning** | Scale up nodes or increase thread pool |
 | `ratchet.queue.stuck` > 0 | **Warning** | Check long-running jobs and worker health |
 | `ratchet.queue.oldest.pending.age` keeps rising | **Warning** | Check poller health, available workers, and queue capacity |
-| `ratchet.store.finalization.stuck` > 0 | **Critical** | Check store health; successful work is waiting for recovery |
+| `ratchet.store.finalization.stuck` > 0 | **Critical** | Check the logged cause, including store health, key availability and envelope versions |
 | `ratchet.poller.breaker.state` remains `2` | **Critical** | Investigate claim-path store failures |
 | `ratchet.encryption.integrity.violations` > 0 | **Critical** | Investigate a downgrade, lagging writer, or encryption bug |
 | `ratchet.encryption.envelope.version_skew` persists after rollout | **Warning** | Find and upgrade the lagging node |
