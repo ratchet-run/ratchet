@@ -1,1 +1,1 @@
-run.ratchet.quarkus.deployment.RatchetHibernateOrmDefaults
+run.ratchet.quarkus.sql.deployment.RatchetHibernateOrmDefaults
