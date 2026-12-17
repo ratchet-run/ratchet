@@ -24,7 +24,6 @@ import java.util.Objects;
 import java.util.concurrent.Future;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
-import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -220,10 +219,8 @@ public final class AttemptRunner {
     this.connectionPoolSize = connectionPoolSize;
     this.poolRegistry = poolRegistry;
     this.timeoutHandler = timeoutHandler;
-    this.releaseParallelism =
-        options == null
-            ? RatchetConfigKeys.WORKER_RELEASE_THREADS.defaultValue()
-            : options.execution().releaseThreads();
+    this.options = Objects.requireNonNull(options, "options");
+    this.releaseParallelism = this.options.execution().releaseThreads();
     this.holdReleases =
         new HeldKeyReleases(
             releaseParallelism,
@@ -257,7 +254,6 @@ public final class AttemptRunner {
     this.jobStateFlusher = jobStateFlusher;
     this.payloadSerializer = payloadSerializer;
     this.timing = timing;
-    this.options = options;
     this.argResolver = argResolver;
   }
 

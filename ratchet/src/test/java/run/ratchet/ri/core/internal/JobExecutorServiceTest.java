@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -462,15 +463,28 @@ class JobExecutorServiceTest {
 
   @Test
   void preparesSeparateWorkersWithTheSameNodeWrites() {
+    when(timeoutHandler.newAttempt(JOB_ID, 30, FIXED_NOW, 0, 7L, "node-1"))
+        .thenReturn(new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
+    when(timeoutHandler.newAttempt(JOB_ID, 30, FIXED_NOW, 0, 8L, "node-1"))
+        .thenReturn(new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 8L, "node-1"));
     var job = new JobEntity();
+    job.setTimeoutSec(30);
+    job.setPickedBy("node-1");
     job.setId(JOB_ID);
     job.setClaimSeq(7L);
     var admission = new FinalizationAdmission();
     var first = service.attempts.prepare(job, FIXED_NOW, admission);
     var reclaimed = new JobEntity();
     reclaimed.setId(JOB_ID);
+    reclaimed.setTimeoutSec(30);
+    reclaimed.setPickedBy("node-1");
     reclaimed.setClaimSeq(8L);
     var second = service.attempts.prepare(reclaimed, FIXED_NOW, admission);
+    assertNotNull(first.attempt());
+    assertNotNull(second.attempt());
+    assertNotSame(first.attempt(), second.attempt());
+    assertEquals(7L, first.attempt().claimSeq());
+    assertEquals(8L, second.attempt().claimSeq());
     assertNotSame(first.worker(), second.worker());
     assertEquals(7L, first.worker().expectedClaimSeq());
     assertEquals(8L, second.worker().expectedClaimSeq());
