@@ -16,9 +16,7 @@
 package run.ratchet.ri.core.internal;
 
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.NoSuchElementException;
@@ -36,33 +34,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
+import java.util.function.Function;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
-import run.ratchet.api.RatchetOptions;
-import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.ExecutionResult;
 import run.ratchet.ri.core.JobExecutorService;
-import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
-import run.ratchet.ri.core.ResourcePermitService;
-import run.ratchet.spi.AfterCommitRegistrar;
-import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutorProvider;
-import run.ratchet.spi.JobAuthorizationPolicy;
-import run.ratchet.spi.JobLoggerFactory;
-import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.spi.PayloadSerializer;
-import run.ratchet.spi.PreExecutionArgResolver;
-import run.ratchet.spi.ResilienceStrategy;
-import run.ratchet.spi.ResultPersistenceStrategy;
-import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
-import run.ratchet.store.spi.ClaimExecutionAuditStore;
-import run.ratchet.store.spi.JobStore;
 
 /**
  * Executes jobs on the configured executor. A permit must be acquired before calling {@link
@@ -73,335 +55,26 @@ import run.ratchet.store.spi.JobStore;
 public class DefaultJobExecutorService implements JobExecutorService {
 
   private static final Logger log = Logger.getLogger(DefaultJobExecutorService.class);
-  private ConnectionPoolSize connectionPoolSize;
-
-  public void configureConnectionPoolWarning(ConnectionPoolSize size) {
-    this.connectionPoolSize = size;
-  }
-
-  private final PoolRegistry poolRegistry;
-  private final JobTimeoutHandler timeoutHandler;
-  private final HeldKeyReleases holdReleases;
-  private final PermitReleases permitReleases;
-  private final int releaseParallelism;
-  private final Object writeBinding = new Object();
-  private volatile @Nullable AttemptWrites writes;
-  private final ExecutorProvider executorProvider;
-  private final RatchetOptions options;
-  private final JobStore jobStore;
-  private final ResourcePermitService resourcePermitService;
-  private final PostExecutionHandler postExecutionHandler;
-  private final NodeIdentityProvider nodeIdProvider;
-  private final ExecutionObserver executionObserver;
-  private final PreExecutionValidator preExecutionValidator;
-  private final JobPayloadInvoker payloadInvoker;
-  private final JobTransaction jobTransaction;
-  private final AttemptCompletions successFinalizer;
-  private final RetryPolicy retryPolicy;
-  private final ResilienceStrategy resilienceStrategy;
-  private final ErrorSanitizer errorSanitizer;
-  private final JobLoggerFactory jobLoggerFactory;
-  private final ResultPersistenceStrategy resultPersistenceStrategy;
-  private final JobAuthorizationPolicy authorizationPolicy;
-  private final AfterCommitRegistrar afterCommitRegistrar;
-  private final JobStateFlusher jobStateFlusher;
-  private final PayloadSerializer payloadSerializer;
+  final AttemptRunner attempts;
   private final PollerScheduler pollerScheduler;
-  private final ExecutionTiming timing;
-  private final PreExecutionArgResolver argResolver;
   private final Object submissionLock = new Object();
   private final FinalizationAdmission finalizationAdmission = new FinalizationAdmission();
   private final AtomicBoolean acceptingExecutions = new AtomicBoolean(true);
   private final Set<TrackingFutureTask> activeFutures = ConcurrentHashMap.newKeySet();
 
   protected DefaultJobExecutorService() {
-    this.poolRegistry = null;
-    this.timeoutHandler = null;
-    this.holdReleases = null;
-    this.permitReleases = null;
-    this.releaseParallelism = 0;
-    this.executorProvider = null;
-    this.options = null;
-    this.jobStore = null;
-    this.resourcePermitService = null;
-    this.postExecutionHandler = null;
-    this.nodeIdProvider = null;
-    this.executionObserver = null;
-    this.preExecutionValidator = null;
-    this.payloadInvoker = null;
-    this.jobTransaction = null;
-    this.successFinalizer = null;
-    this.retryPolicy = null;
-    this.resilienceStrategy = null;
-    this.errorSanitizer = null;
-    this.jobLoggerFactory = null;
-    this.resultPersistenceStrategy = null;
-    this.authorizationPolicy = null;
-    this.afterCommitRegistrar = null;
-    this.jobStateFlusher = null;
-    this.payloadSerializer = null;
-    this.pollerScheduler = null;
-    this.timing = ExecutionTiming.system(null);
-    this.argResolver = null;
+    attempts = null;
+    pollerScheduler = null;
   }
 
   @Inject
-  public DefaultJobExecutorService(
-      PoolRegistry poolRegistry,
-      JobTimeoutHandler timeoutHandler,
-      ExecutorProvider executorProvider,
-      JobStore jobStore,
-      ResourcePermitService resourcePermitService,
-      PostExecutionHandler postExecutionHandler,
-      NodeIdentityProvider nodeIdProvider,
-      ExecutionObserver executionObserver,
-      PreExecutionValidator preExecutionValidator,
-      JobPayloadInvoker payloadInvoker,
-      JobTransaction jobTransaction,
-      AttemptCompletions successFinalizer,
-      RetryPolicy retryPolicy,
-      ResilienceStrategy resilienceStrategy,
-      ErrorSanitizer errorSanitizer,
-      PollerScheduler pollerScheduler,
-      JobLoggerFactory jobLoggerFactory,
-      ResultPersistenceStrategy resultPersistenceStrategy,
-      JobAuthorizationPolicy authorizationPolicy,
-      PayloadSerializer payloadSerializer,
-      AfterCommitRegistrar afterCommitRegistrar,
-      JobStateFlusher jobStateFlusher,
-      Clock clock,
-      Instance<PreExecutionArgResolver> argResolver,
-      Instance<ConnectionPoolSize> connectionPoolSize,
-      RatchetOptions options) {
-    this(
-        argResolver != null && argResolver.isResolvable() ? argResolver.get() : null,
-        poolRegistry,
-        timeoutHandler,
-        executorProvider,
-        jobStore,
-        resourcePermitService,
-        postExecutionHandler,
-        nodeIdProvider,
-        executionObserver,
-        preExecutionValidator,
-        payloadInvoker,
-        jobTransaction,
-        successFinalizer,
-        retryPolicy,
-        resilienceStrategy,
-        errorSanitizer,
-        pollerScheduler,
-        jobLoggerFactory,
-        resultPersistenceStrategy,
-        authorizationPolicy,
-        payloadSerializer,
-        afterCommitRegistrar,
-        jobStateFlusher,
-        clock,
-        options);
-    this.connectionPoolSize =
-        connectionPoolSize != null && connectionPoolSize.isResolvable()
-            ? connectionPoolSize.get()
-            : null;
-  }
-
-  public DefaultJobExecutorService(
-      PoolRegistry poolRegistry,
-      JobTimeoutHandler timeoutHandler,
-      ExecutorProvider executorProvider,
-      JobStore jobStore,
-      ResourcePermitService resourcePermitService,
-      PostExecutionHandler postExecutionHandler,
-      NodeIdentityProvider nodeIdProvider,
-      ExecutionObserver executionObserver,
-      PreExecutionValidator preExecutionValidator,
-      JobPayloadInvoker payloadInvoker,
-      JobTransaction jobTransaction,
-      AttemptCompletions successFinalizer,
-      RetryPolicy retryPolicy,
-      ResilienceStrategy resilienceStrategy,
-      ErrorSanitizer errorSanitizer,
-      PollerScheduler pollerScheduler,
-      JobLoggerFactory jobLoggerFactory,
-      ResultPersistenceStrategy resultPersistenceStrategy,
-      JobAuthorizationPolicy authorizationPolicy,
-      PayloadSerializer payloadSerializer,
-      AfterCommitRegistrar afterCommitRegistrar,
-      JobStateFlusher jobStateFlusher,
-      Clock clock,
-      Instance<PreExecutionArgResolver> argResolver,
-      RatchetOptions options) {
-    this(
-        poolRegistry,
-        timeoutHandler,
-        executorProvider,
-        jobStore,
-        resourcePermitService,
-        postExecutionHandler,
-        nodeIdProvider,
-        executionObserver,
-        preExecutionValidator,
-        payloadInvoker,
-        jobTransaction,
-        successFinalizer,
-        retryPolicy,
-        resilienceStrategy,
-        errorSanitizer,
-        pollerScheduler,
-        jobLoggerFactory,
-        resultPersistenceStrategy,
-        authorizationPolicy,
-        payloadSerializer,
-        afterCommitRegistrar,
-        jobStateFlusher,
-        clock,
-        argResolver,
-        null,
-        options);
-  }
-
-  public DefaultJobExecutorService(
-      PreExecutionArgResolver argResolver,
-      PoolRegistry poolRegistry,
-      JobTimeoutHandler timeoutHandler,
-      ExecutorProvider executorProvider,
-      JobStore jobStore,
-      ResourcePermitService resourcePermitService,
-      PostExecutionHandler postExecutionHandler,
-      NodeIdentityProvider nodeIdProvider,
-      ExecutionObserver executionObserver,
-      PreExecutionValidator preExecutionValidator,
-      JobPayloadInvoker payloadInvoker,
-      JobTransaction jobTransaction,
-      AttemptCompletions successFinalizer,
-      RetryPolicy retryPolicy,
-      ResilienceStrategy resilienceStrategy,
-      ErrorSanitizer errorSanitizer,
-      PollerScheduler pollerScheduler,
-      JobLoggerFactory jobLoggerFactory,
-      ResultPersistenceStrategy resultPersistenceStrategy,
-      JobAuthorizationPolicy authorizationPolicy,
-      PayloadSerializer payloadSerializer,
-      AfterCommitRegistrar afterCommitRegistrar,
-      JobStateFlusher jobStateFlusher,
-      Clock clock,
-      RatchetOptions options) {
-    this(
-        ExecutionTiming.system(clock),
-        argResolver,
-        poolRegistry,
-        timeoutHandler,
-        executorProvider,
-        jobStore,
-        resourcePermitService,
-        postExecutionHandler,
-        nodeIdProvider,
-        executionObserver,
-        preExecutionValidator,
-        payloadInvoker,
-        jobTransaction,
-        successFinalizer,
-        retryPolicy,
-        resilienceStrategy,
-        errorSanitizer,
-        pollerScheduler,
-        jobLoggerFactory,
-        resultPersistenceStrategy,
-        authorizationPolicy,
-        payloadSerializer,
-        afterCommitRegistrar,
-        jobStateFlusher,
-        options);
-  }
-
-  DefaultJobExecutorService(
-      ExecutionTiming timing,
-      PreExecutionArgResolver argResolver,
-      PoolRegistry poolRegistry,
-      JobTimeoutHandler timeoutHandler,
-      ExecutorProvider executorProvider,
-      JobStore jobStore,
-      ResourcePermitService resourcePermitService,
-      PostExecutionHandler postExecutionHandler,
-      NodeIdentityProvider nodeIdProvider,
-      ExecutionObserver executionObserver,
-      PreExecutionValidator preExecutionValidator,
-      JobPayloadInvoker payloadInvoker,
-      JobTransaction jobTransaction,
-      AttemptCompletions successFinalizer,
-      RetryPolicy retryPolicy,
-      ResilienceStrategy resilienceStrategy,
-      ErrorSanitizer errorSanitizer,
-      PollerScheduler pollerScheduler,
-      JobLoggerFactory jobLoggerFactory,
-      ResultPersistenceStrategy resultPersistenceStrategy,
-      JobAuthorizationPolicy authorizationPolicy,
-      PayloadSerializer payloadSerializer,
-      AfterCommitRegistrar afterCommitRegistrar,
-      JobStateFlusher jobStateFlusher,
-      RatchetOptions options) {
-    this.poolRegistry = poolRegistry;
-    this.timeoutHandler = timeoutHandler;
-    this.releaseParallelism =
-        options == null
-            ? RatchetConfigKeys.WORKER_RELEASE_THREADS.defaultValue()
-            : options.execution().releaseThreads();
-    this.holdReleases =
-        new HeldKeyReleases(
-            releaseParallelism,
-            jobStore,
-            () -> executorProvider.getReleaseExecutor(),
-            timing.ticker());
-    this.permitReleases =
-        new PermitReleases(
-            releaseParallelism,
-            resourcePermitService,
-            () -> executorProvider.getReleaseExecutor(),
-            () -> executorProvider.getScheduledExecutor(),
-            timing.ticker());
-    this.executorProvider = executorProvider;
-    this.jobStore = jobStore;
-    this.resourcePermitService = resourcePermitService;
-    this.postExecutionHandler = postExecutionHandler;
-    this.nodeIdProvider = nodeIdProvider;
-    this.executionObserver = executionObserver;
-    this.preExecutionValidator = preExecutionValidator;
-    this.payloadInvoker = payloadInvoker;
-    this.jobTransaction = jobTransaction;
-    this.successFinalizer = successFinalizer;
-    this.retryPolicy = retryPolicy;
-    this.resilienceStrategy = resilienceStrategy;
-    this.errorSanitizer = errorSanitizer;
+  public DefaultJobExecutorService(AttemptRunner attempts, PollerScheduler pollerScheduler) {
+    this.attempts = attempts;
     this.pollerScheduler = pollerScheduler;
-    this.jobLoggerFactory = jobLoggerFactory;
-    this.resultPersistenceStrategy = resultPersistenceStrategy;
-    this.authorizationPolicy = authorizationPolicy;
-    this.afterCommitRegistrar = afterCommitRegistrar;
-    this.jobStateFlusher = jobStateFlusher;
-    this.payloadSerializer = payloadSerializer;
-    this.timing = timing;
-    this.options = options;
-    this.argResolver = argResolver;
   }
 
   AttemptWrites attemptWrites() {
-    AttemptWrites current = writes;
-    if (current != null) return current;
-    synchronized (writeBinding) {
-      if (writes == null && timeoutHandler != null) {
-        timeoutHandler.bindAttemptWrites(
-            releaseParallelism,
-            jobStore,
-            executorProvider,
-            timing.ticker(),
-            shared -> writes = shared);
-      }
-      if (writes == null) {
-        writes =
-            AttemptWrites.forNode(releaseParallelism, jobStore, executorProvider, timing.ticker());
-      }
-      return writes;
-    }
+    return attempts.attemptWrites();
   }
 
   public void startGuardedOutcomeRecovery() {
@@ -409,12 +82,12 @@ public class DefaultJobExecutorService implements JobExecutorService {
   }
 
   public void stopGuardedOutcomeRecovery() {
-    AttemptWrites current = writes;
+    AttemptWrites current = attempts.boundWrites();
     if (current != null) current.stopGuardedRecovery(this);
   }
 
   public void recoverGuardedOutcome() {
-    AttemptWrites current = writes;
+    AttemptWrites current = attempts.boundWrites();
     if (current != null) current.recoverGuardedOutcome();
   }
 
@@ -428,77 +101,46 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   @Override
   public ExecutionResult execute(JobEntity job, String poolName) {
-    Instant executionStartTime = timing.clock().instant();
-    JobExecutionType jobType = job.getJobType();
-    AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
-    ThreadPoolManager pool = poolRegistry.pool(poolName);
-    Runnable release = permitRelease(jobType, pool, handlesRef);
-    try {
-      Attempt attempt =
-          timeoutHandler.newAttempt(
-              job.getId(),
-              job.getTimeoutSec(),
-              executionStartTime,
-              job.getAttempts(),
-              Objects.requireNonNull(
-                  job.getClaimSeq(), "job " + job.getId() + " has no claim sequence"),
-              job.getPickedBy());
-      Callable<Void> callable =
-          createPermitAwareRunner(
-              jobType,
-              poolName,
-              handlesRef,
-              task -> {
-                task.init(job);
-                bindAttempt(task, attempt);
-              });
-      return execute(job.getId(), attempt, executionStartTime, callable, handlesRef, pool, release);
-    } catch (RuntimeException | Error failure) {
-      release.run();
-      throw failure;
-    }
+    return dispatch(
+        job.getId(),
+        job.getJobType(),
+        poolName,
+        start -> attempts.prepare(job, start, finalizationAdmission));
   }
 
   @Override
   public ExecutionResult execute(JobClaimDto claim, String poolName) {
-    Instant executionStartTime = timing.clock().instant();
-    JobExecutionType jobType = claim.jobType();
+    return dispatch(
+        claim.id(),
+        claim.jobType(),
+        poolName,
+        start -> attempts.prepare(claim, start, finalizationAdmission));
+  }
+
+  private ExecutionResult dispatch(
+      UUID jobId,
+      JobExecutionType type,
+      String poolName,
+      Function<Instant, AttemptRunner.Prepared> prepare) {
+    Instant start = attempts.timing.clock().instant();
     AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef = new AtomicReference<>();
-    ThreadPoolManager pool = poolRegistry.pool(poolName);
-    Runnable release = permitRelease(jobType, pool, handlesRef);
+    ThreadPoolManager pool = attempts.pool(poolName);
+    Runnable release = permitRelease(type, pool, handlesRef);
     try {
-      Attempt attempt =
-          timeoutHandler.newAttempt(
-              claim.id(),
-              claim.timeoutSec(),
-              executionStartTime,
-              claim.attempts(),
-              claim.claimSeq(),
-              claim.pickedBy());
-      Callable<Void> callable =
-          createPermitAwareRunner(
-              jobType,
-              poolName,
-              handlesRef,
-              task -> {
-                task.initFromClaim(claim);
-                bindAttempt(task, attempt);
-              });
-      return execute(claim.id(), attempt, executionStartTime, callable, handlesRef, pool, release);
+      var prepared = prepare.apply(start);
+      Callable<Void> worker =
+          () -> {
+            try {
+              return prepared.worker().call();
+            } finally {
+              cancelTimeoutHandles(handlesRef);
+            }
+          };
+      return execute(jobId, prepared.attempt(), start, worker, handlesRef, pool, release);
     } catch (RuntimeException | Error failure) {
       release.run();
       throw failure;
     }
-  }
-
-  private void bindAttempt(JobTask task, @Nullable Attempt attempt) {
-    if (attempt != null) {
-      attempt.bindFinalizationAdmission(finalizationAdmission);
-      if (jobStore != null && jobStore.capability(ClaimExecutionAuditStore.class).isPresent()) {
-        attempt.enableClaimAudit();
-      }
-    }
-    task.attach(attempt);
   }
 
   private Runnable permitRelease(
@@ -576,9 +218,9 @@ public class DefaultJobExecutorService implements JobExecutorService {
    */
   @Override
   public boolean awaitIdle(Duration timeout) throws InterruptedException {
-    long deadlineNanos = timing.nanoTime() + timeout.toNanos();
+    long deadlineNanos = attempts.timing.nanoTime() + timeout.toNanos();
     while (!activeFutures.isEmpty()) {
-      long remainingNanos = deadlineNanos - timing.nanoTime();
+      long remainingNanos = deadlineNanos - attempts.timing.nanoTime();
       if (remainingNanos <= 0) {
         break;
       }
@@ -589,7 +231,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         break;
       }
       boolean exited = snapshot.awaitRunnerExit(Math.min(remainingNanos, 50_000_000L));
-      if (!exited && timing.nanoTime() >= deadlineNanos) {
+      if (!exited && attempts.timing.nanoTime() >= deadlineNanos) {
         break;
       }
     }
@@ -621,16 +263,16 @@ public class DefaultJobExecutorService implements JobExecutorService {
       }
     }
 
-    long deadlineNanos = timing.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-    while (!activeFutures.isEmpty() && timing.nanoTime() < deadlineNanos) {
-      long remainingNanos = deadlineNanos - timing.nanoTime();
+    long deadlineNanos = attempts.timing.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (!activeFutures.isEmpty() && attempts.timing.nanoTime() < deadlineNanos) {
+      long remainingNanos = deadlineNanos - attempts.timing.nanoTime();
       if (remainingNanos <= 0) {
         break;
       }
       try {
         boolean exited =
             activeFutures.iterator().next().awaitRunnerExit(Math.min(remainingNanos, 10_000_000L));
-        if (!exited && timing.nanoTime() >= deadlineNanos) {
+        if (!exited && attempts.timing.nanoTime() >= deadlineNanos) {
           break;
         }
       } catch (InterruptedException e) {
@@ -645,65 +287,10 @@ public class DefaultJobExecutorService implements JobExecutorService {
     return activeFutures.size();
   }
 
-  private Callable<Void> createPermitAwareRunner(
-      JobExecutionType jobType,
-      String poolName,
-      AtomicReference<JobTimeoutHandler.TimeoutHandles> handlesRef,
-      Consumer<JobTask> initializer) {
-    JobTask task = createTask();
-    initializer.accept(task);
-
-    return () -> {
-      try {
-        return task.call();
-      } finally {
-        cancelTimeoutHandles(handlesRef);
-      }
-    };
-  }
-
-  private JobTask createTask() {
-    JobTask task =
-        new JobTask(
-            jobStore,
-            resourcePermitService,
-            postExecutionHandler,
-            nodeIdProvider,
-            executionObserver,
-            preExecutionValidator,
-            payloadInvoker,
-            jobTransaction,
-            successFinalizer,
-            retryPolicy,
-            resilienceStrategy,
-            errorSanitizer,
-            jobLoggerFactory,
-            resultPersistenceStrategy,
-            authorizationPolicy,
-            payloadSerializer,
-            afterCommitRegistrar,
-            jobStateFlusher,
-            timeoutHandler,
-            holdReleases,
-            permitReleases,
-            attemptWrites(),
-            timing.clock(),
-            argResolver,
-            options);
-    task.setRetrySleeper(timing.sleeper());
-    task.configureConnectionPoolWarning(connectionPoolSize, poolRegistry);
-    return task;
-  }
-
   private JobTimeoutHandler.TimeoutHandles scheduleWatchdog(
       UUID jobId, Attempt attempt, Future<?> fut, Instant executionStartTime) {
     try {
-      return timeoutHandler.scheduleTimeoutMonitoring(
-          attempt,
-          fut,
-          executorProvider.getScheduledExecutor(),
-          executionStartTime,
-          attemptWrites());
+      return attempts.scheduleWatchdog(attempt, fut, executionStartTime);
     } catch (Exception e) {
       log.warnf(e, "Watchdog scheduling error for job %s; rejecting execution", jobId);
       throw new RejectedExecutionException("Timeout monitoring could not be scheduled", e);
@@ -804,7 +391,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     }
 
     private boolean awaitRunnerExit(long timeoutNanos) throws InterruptedException {
-      return timing.waitForExit().await(runnerExited, timeoutNanos);
+      return attempts.timing.waitForExit().await(runnerExited, timeoutNanos);
     }
 
     private void markRunnerExited() {

@@ -40,6 +40,7 @@ import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.core.internal.AttemptCompletions;
+import run.ratchet.ri.core.internal.AttemptRunner;
 import run.ratchet.ri.core.internal.ConnectionPoolSize;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DefaultJobExecutorService;
@@ -346,9 +347,11 @@ class RatchetExecutionConfiguration {
       JobStateFlusher jobStateFlusher,
       Clock clock,
       RatchetOptions options) {
-    DefaultJobExecutorService service =
-        new DefaultJobExecutorService(
+    RatchetConnectionPoolSizeProvider poolSize = connectionPoolSize.getIfAvailable();
+    return new DefaultJobExecutorService(
+        new AttemptRunner(
             argResolver.getIfAvailable(),
+            poolSize == null ? null : (ConnectionPoolSize) poolSize::maximumPoolSize,
             poolRegistry,
             timeoutHandler,
             executorProvider,
@@ -364,7 +367,6 @@ class RatchetExecutionConfiguration {
             retryPolicy,
             resilienceStrategy,
             errorSanitizer,
-            pollerScheduler,
             jobLoggerFactory,
             resultPersistenceStrategy,
             authorizationPolicy,
@@ -372,11 +374,8 @@ class RatchetExecutionConfiguration {
             afterCommitRegistrar,
             jobStateFlusher,
             clock,
-            options);
-    RatchetConnectionPoolSizeProvider poolSize = connectionPoolSize.getIfAvailable();
-    service.configureConnectionPoolWarning(
-        poolSize == null ? null : (ConnectionPoolSize) poolSize::maximumPoolSize);
-    return service;
+            options),
+        pollerScheduler);
   }
 
   @Bean

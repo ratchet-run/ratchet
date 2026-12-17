@@ -56,6 +56,7 @@ import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.core.internal.AttemptCompletions;
+import run.ratchet.ri.core.internal.AttemptRunner;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DefaultJobExecutorService;
 import run.ratchet.ri.core.internal.DefaultPollerScheduler;
@@ -381,31 +382,33 @@ class RatchetExecutionConfiguration {
       Clock clock,
       RatchetOptions options) {
     return new DefaultJobExecutorService(
-        argResolver.orElse(null),
-        poolRegistry,
-        timeoutHandler,
-        executorProvider,
-        store,
-        resourcePermitService,
-        postExecutionHandler,
-        nodeIdProvider,
-        executionObserver,
-        preExecutionValidator,
-        payloadInvoker,
-        jobTransaction,
-        successFinalizer,
-        retryPolicy,
-        resilienceStrategy,
-        errorSanitizer,
-        pollerScheduler,
-        jobLoggerFactory,
-        resultPersistenceStrategy,
-        authorizationPolicy,
-        payloadSerializer,
-        afterCommitRegistrar,
-        jobStateFlusher,
-        clock,
-        options);
+        new AttemptRunner(
+            argResolver.orElse(null),
+            null,
+            poolRegistry,
+            timeoutHandler,
+            executorProvider,
+            store,
+            resourcePermitService,
+            postExecutionHandler,
+            nodeIdProvider,
+            executionObserver,
+            preExecutionValidator,
+            payloadInvoker,
+            jobTransaction,
+            successFinalizer,
+            retryPolicy,
+            resilienceStrategy,
+            errorSanitizer,
+            jobLoggerFactory,
+            resultPersistenceStrategy,
+            authorizationPolicy,
+            payloadSerializer,
+            afterCommitRegistrar,
+            jobStateFlusher,
+            clock,
+            options),
+        pollerScheduler);
   }
 
   @Singleton

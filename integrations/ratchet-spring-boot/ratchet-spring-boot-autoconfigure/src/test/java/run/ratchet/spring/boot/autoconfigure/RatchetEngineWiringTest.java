@@ -34,12 +34,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import run.ratchet.api.BusinessKeyLookup;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.IdempotencyKeyLookup;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
@@ -49,11 +52,9 @@ import run.ratchet.ri.core.PartitionService;
 import run.ratchet.ri.core.RatchetRuntime;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
 import run.ratchet.ri.core.internal.CancelStatusReader;
-import run.ratchet.ri.core.internal.DefaultJobExecutorService;
 import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.ExecutionTargetRouter;
 import run.ratchet.ri.core.internal.JobStateFlusher;
-import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.ri.core.internal.JobTimeoutHandler;
 import run.ratchet.ri.core.internal.NodeLiveness;
 import run.ratchet.ri.core.internal.PoolRegistry;
@@ -61,10 +62,15 @@ import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.NodeIdentityProvider;
+import run.ratchet.store.dto.JobCompletionPlan;
+import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.PartitionStore;
@@ -273,24 +279,50 @@ class RatchetEngineWiringTest {
             });
   }
 
+  public static class ContinuationJob {
+    public static void run() {
+      JobContext.current().requestContinuation();
+    }
+  }
+
   @Test
   void continuationLimitBindsThroughEngineOptions() {
     runner()
-        .withPropertyValues("ratchet.execution.max-continuations=250")
+        .withPropertyValues(
+            "ratchet.execution.max-continuations=250",
+            "ratchet.allowed-packages=run.ratchet.spring.boot.autoconfigure")
         .run(
             context -> {
               assertThat(context).hasNotFailed();
               assertThat(context.getBean(RatchetOptions.class).execution().maxContinuations())
                   .isEqualTo(250);
-              // Inspect the task built by the framework's default executor without starting
-              // workers.
+              var store = context.getBean(JobStore.class);
+              var state = mock(JobStateStore.class);
+              when(store.capability(JobStateStore.class)).thenReturn(Optional.of(state));
+              var job = new JobEntity();
+              job.setId(UUID.randomUUID());
+              job.setClaimSeq(1L);
+              job.setPickedBy(context.getBean(NodeIdentityProvider.class).getNodeId());
+              job.setJobType(JobExecutionType.SINGLE);
+              job.setStatus(JobStatus.RUNNING);
+              job.setTimeoutSec(30);
+              job.setPayload(
+                  new JobPayload(
+                      ContinuationJob.class.getName(), "run", "()V", true, List.of(), null));
+              when(store.getJobStatus(job.getId())).thenReturn(JobStatus.RUNNING);
+              when(store.commitCompletion(any(JobCompletionPlan.class)))
+                  .thenReturn(JobCompletionResult.durable(null));
+              when(state.getState(job.getId(), "ratchet.continuation"))
+                  .thenReturn(Optional.of(new JobStateStore.VersionedState("{\"count\":250}", 1)));
               var executor = context.getBean(JobExecutorService.class);
-              var createTask = DefaultJobExecutorService.class.getDeclaredMethod("createTask");
-              createTask.setAccessible(true);
-              var task = createTask.invoke(executor);
-              var limit = JobTask.class.getDeclaredField("maxContinuations");
-              limit.setAccessible(true);
-              assertThat(limit.getInt(task)).isEqualTo(250);
+              var pool = context.getBean(PoolRegistry.class).pool(ExecutorTargets.PLATFORM);
+              assertThat(pool.tryAcquirePermit(JobExecutionType.SINGLE)).isTrue();
+              var result = executor.execute(job, ExecutorTargets.PLATFORM);
+              result.future().get(10, TimeUnit.SECONDS);
+              var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+              verify(store).commitCompletion(plan.capture());
+              assertThat(plan.getValue().terminalStatus()).isEqualTo(JobStatus.FAILED);
+              assertThat(plan.getValue().errorMessage()).contains("Continuation limit 250 reached");
             });
   }
 
