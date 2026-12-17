@@ -92,7 +92,7 @@ npm run build
 If your change affects public behavior, examples, configuration, startup/logging expectations, or SPIs, update the docs in the same pull request.
 
 Doc parity is part of the public surface. Behavior changes should keep the
-root docs (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`), module READMEs, and the Docusaurus site consistent.
+root docs (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`), module READMEs, and the VitePress site consistent.
 
 ## Coding Expectations
 
