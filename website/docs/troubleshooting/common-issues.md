@@ -88,7 +88,7 @@ Verify the datasource is working by checking for connection errors in your serve
 
 ### Job task must be a single method invocation
 
-Ratchet uses ASM bytecode analysis to turn the task you submit into a stored payload. The task must
+Ratchet uses bytecode analysis to turn the task you submit into a stored payload. The task must
 contain **exactly one method invocation** — a method reference, or a lambda whose body is a single
 method call. Multi-statement lambdas and inline logic fail at submission with
 `IllegalArgumentException`:

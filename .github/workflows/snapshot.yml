@@ -29,7 +29,8 @@ jobs:
 
       - uses: actions/setup-java@v6
         with:
-          java-version: '21'
+          # The ratchet JAR gets its Java 25 classes only from a build on JDK 25 or later.
+          java-version: '25'
           distribution: temurin
           # setup-java materializes ~/.m2/settings.xml with a <server> entry whose id
           # matches the github profile's <distributionManagement><repository><id>.

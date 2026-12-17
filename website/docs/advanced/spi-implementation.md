@@ -72,7 +72,7 @@ Ratchet defines SPI interfaces across the API, RI, and store modules. Each entry
 
 **Module:** `ratchet-api`
 **Package:** `run.ratchet.spi`
-**Default:** ASM-based callback analysis
+**Default:** Bytecode analysis of the callback
 
 Resolves submitted callbacks into persisted job invocations.
 
