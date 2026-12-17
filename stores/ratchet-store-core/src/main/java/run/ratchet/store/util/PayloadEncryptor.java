@@ -24,6 +24,9 @@ import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import jakarta.json.stream.JsonParsingException;
 import java.io.StringReader;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.UnaryOperator;
 import run.ratchet.spi.EncryptionContext;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
@@ -40,17 +43,17 @@ import run.ratchet.store.converter.EncryptionHolder;
  *
  * <p><b>Framing and binding.</b> This class — not the engine — owns the {@link EncryptionEnvelope}
  * and the {@link EncryptionAad} computation. Each protected leaf is encrypted under the active
- * engine and key, wrapped in a versioned {@code rcph:e} frame, and bound to its {@link
+ * engine and key, wrapped in a versioned {@code rcph:e:} frame, and bound to its {@link
  * EncryptionTarget} so a ciphertext lifted into another row, surface, or signal fails the AEAD tag.
- * On read, only values carrying a complete frame are decrypted; everything else passes through, so
- * encrypted and legacy-plaintext rows coexist during a rollout.
+ * On read, {@code rcph:e:} always commits the stored value to decryption. Otherwise exactly one
+ * {@code rcph:p:} prefix is removed. Decrypted text is never unescaped.
  *
  * <p><b>The gate.</b> Every write-side method takes an {@code active} flag — the caller's single
  * decision, computed once via {@link EncryptionHolder#encryptionActiveFor(boolean)} so the same
  * value drives both the encryption and the row's {@code encrypted_payload}/{@code
- * encryption_key_id} columns. When {@code active} is false the input is returned unchanged with no
- * JSON walk, so an unencrypted deployment stores byte-for-byte identical data. Read-side methods
- * are driven purely by the frame marker, so they remain correct regardless of the gate.
+ * encryption_key_id} columns. Inactive writes preserve the input bytes unless a bare value,
+ * top-level JSON string or parameter value starts with either reserved prefix. Such strings get one
+ * leading {@code rcph:p:} escape.
  */
 public final class PayloadEncryptor {
 
@@ -61,53 +64,79 @@ public final class PayloadEncryptor {
 
   // ---- Single values (signal payload in TEXT; an individual parameter value) ----
 
-  /**
-   * Encrypts a single value into a frame, or returns it unchanged when encryption is not active for
-   * the owning job. The result is a bare token suitable for a TEXT column or string field.
-   */
+  /** Encrypts a bare value or escapes a reserved prefix when encryption is inactive. */
   public static String encryptValue(String value, boolean active, EncryptionTarget target) {
-    if (value == null || !active) {
-      return value;
+    if (value == null) {
+      return null;
     }
-    return encryptToFrame(value.getBytes(UTF_8), target);
+    return active ? encryptToFrame(value.getBytes(UTF_8), target) : escapePlain(value);
   }
 
-  /** Reverses {@link #encryptValue}; values without the frame marker are returned unchanged. */
+  private static String escapePlain(String value) {
+    return EncryptionEnvelope.isFramed(value) || value.startsWith(EncryptionEnvelope.PLAIN_MARKER)
+        ? EncryptionEnvelope.PLAIN_MARKER + value
+        : value;
+  }
+
+  private static String unescapePlain(String value) {
+    return value != null && value.startsWith(EncryptionEnvelope.PLAIN_MARKER)
+        ? value.substring(EncryptionEnvelope.PLAIN_MARKER.length())
+        : value;
+  }
+
+  /** Reverses {@link #encryptValue} without interpreting the restored text again. */
   public static String decryptValue(String value, EncryptionTarget target) {
     EncryptionEnvelope.Frame frame = EncryptionEnvelope.decode(value);
-    return frame == null ? value : new String(decryptFrame(frame, target), UTF_8);
+    return frame == null ? unescapePlain(value) : new String(decryptFrame(frame, target), UTF_8);
   }
 
   // ---- Whole JSON/JSONB column (job result) ----
 
   /**
    * Encrypts a whole serialized JSON document into a valid-JSON envelope: a single JSON string
-   * literal wrapping the frame. Suitable for a {@code JSON}/{@code JSONB} column. Returns the input
-   * unchanged when encryption is not active for the owning job.
+   * literal wrapping the frame. Inactive writes escape only top-level strings.
    */
   public static String encryptJsonColumn(String json, boolean active, EncryptionTarget target) {
-    if (json == null || json.isEmpty() || !active) {
+    if (json == null || json.isEmpty()) {
       return json;
+    }
+    if (!active) {
+      String raw = markerCandidate(json);
+      return raw == null ? json : replaceString(json, raw, escapePlain(raw));
     }
     return JsonProviderHolder.provider()
         .createValue(encryptToFrame(json.getBytes(UTF_8), target))
         .toString();
   }
 
-  /**
-   * Reverses {@link #encryptJsonColumn}. A stored value that is not a frame-carrying JSON string
-   * (legacy plaintext JSON, or a genuine string value) is returned unchanged.
-   */
+  /** Decrypts a framed document or removes one escape from a plain JSON string. */
   public static String decryptJsonColumn(String stored, EncryptionTarget target) {
-    if (stored == null || stored.isEmpty()) {
+    String raw = markerCandidate(stored);
+    if (raw == null) {
       return stored;
     }
-    JsonValue value = tryParse(stored);
-    if (value == null || value.getValueType() != JsonValue.ValueType.STRING) {
-      return stored;
+    EncryptionEnvelope.Frame frame = EncryptionEnvelope.decode(raw);
+    return frame == null
+        ? replaceString(stored, raw, unescapePlain(raw))
+        : new String(decryptFrame(frame, target), UTF_8);
+  }
+
+  private static String markerCandidate(String json) {
+    if (json == null) {
+      return null;
     }
-    EncryptionEnvelope.Frame frame = EncryptionEnvelope.decode(((JsonString) value).getString());
-    return frame == null ? stored : new String(decryptFrame(frame, target), UTF_8);
+    String trimmed = json.stripLeading();
+    // Both markers begin with r, which may itself be a JSON Unicode escape.
+    if (!trimmed.startsWith("\"r") && !trimmed.startsWith("\"\\")) {
+      return null;
+    }
+    return tryParse(json) instanceof JsonString string ? string.getString() : null;
+  }
+
+  private static String replaceString(String json, String raw, String transformed) {
+    return raw.equals(transformed)
+        ? json
+        : JsonProviderHolder.provider().createValue(transformed).toString();
   }
 
   // ---- Job payload (encrypt the args sub-tree; leave routing metadata cleartext) ----
@@ -200,23 +229,21 @@ public final class PayloadEncryptor {
 
   // ---- Parameter map (a JSON object of string values; encrypt each value) ----
 
-  /**
-   * Encrypts every string value of a serialized JSON object (a parameter map), leaving keys in
-   * cleartext. Returns the input unchanged when encryption is not active for the owning job.
-   */
+  /** Encrypts or escapes each string value, preserving the original JSON if nothing changes. */
   public static String encryptParamMap(String mapJson, boolean active, EncryptionTarget target) {
-    if (mapJson == null || mapJson.isEmpty() || !active) {
-      return mapJson;
-    }
-    return rebuildMap(mapJson, target, true);
+    return rebuildMap(mapJson, value -> encryptValue(value, active, target));
   }
 
-  /** Reverses {@link #encryptParamMap}; values without the marker are left unchanged. */
+  /** Reverses {@link #encryptParamMap}, leaving keys untouched. */
   public static String decryptParamMap(String mapJson, EncryptionTarget target) {
-    if (mapJson == null || mapJson.isEmpty()) {
-      return mapJson;
-    }
-    return rebuildMap(mapJson, target, false);
+    return rebuildMap(mapJson, value -> decryptValue(value, target));
+  }
+
+  /** Restores plain parameter keys after grouping stored values, leaving ciphertext opaque. */
+  public static Map<String, Long> unescapeParamCounts(Map<String, Long> stored) {
+    Map<String, Long> counts = new LinkedHashMap<>();
+    stored.forEach((key, count) -> counts.merge(unescapePlain(key), count, Long::sum));
+    return counts;
   }
 
   // ---- Internals ----
@@ -272,30 +299,29 @@ public final class PayloadEncryptor {
     return builder.build().toString();
   }
 
-  private static String rebuildMap(String mapJson, EncryptionTarget target, boolean encrypt) {
+  private static String rebuildMap(String mapJson, UnaryOperator<String> transform) {
+    if (mapJson == null || mapJson.isEmpty()) {
+      return mapJson;
+    }
     JsonValue root = tryParse(mapJson);
     if (root == null || root.getValueType() != JsonValue.ValueType.OBJECT) {
       return mapJson;
     }
     JsonObject object = root.asJsonObject();
-    JsonObjectBuilder builder = JsonProviderHolder.provider().createObjectBuilder();
+    JsonObjectBuilder builder = null;
     for (var entry : object.entrySet()) {
-      JsonValue value = entry.getValue();
-      if (value.getValueType() == JsonValue.ValueType.STRING) {
-        String raw = ((JsonString) value).getString();
-        String transformed =
-            encrypt ? encryptToFrame(raw.getBytes(UTF_8), target) : decryptStringValue(raw, target);
-        builder.add(entry.getKey(), transformed);
-      } else {
-        builder.add(entry.getKey(), value);
+      if (entry.getValue() instanceof JsonString string) {
+        String raw = string.getString();
+        String transformed = transform.apply(raw);
+        if (!raw.equals(transformed)) {
+          if (builder == null) {
+            builder = JsonProviderHolder.provider().createObjectBuilder(object);
+          }
+          builder.add(entry.getKey(), transformed);
+        }
       }
     }
-    return builder.build().toString();
-  }
-
-  private static String decryptStringValue(String raw, EncryptionTarget target) {
-    EncryptionEnvelope.Frame frame = EncryptionEnvelope.decode(raw);
-    return frame == null ? raw : new String(decryptFrame(frame, target), UTF_8);
+    return builder == null ? mapJson : builder.build().toString();
   }
 
   private static JsonValue parse(String json) {

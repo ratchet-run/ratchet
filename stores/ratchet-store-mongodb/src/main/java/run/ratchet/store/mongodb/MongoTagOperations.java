@@ -40,6 +40,7 @@ import org.bson.Document;
 import org.bson.conversions.Bson;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.util.PayloadEncryptor;
 
 /**
  * Tag operations. Thin because tags are embedded directly in the job document as a BSON array
@@ -156,9 +157,11 @@ final class MongoTagOperations implements TagStore {
 
   Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
     try {
-      return aggregateStringCountsByTag(
-          tag,
-          new Document("$getField", new Document("field", paramKey).append("input", "$params")));
+      return PayloadEncryptor.unescapeParamCounts(
+          aggregateStringCountsByTag(
+              tag,
+              new Document(
+                  "$getField", new Document("field", paramKey).append("input", "$params"))));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("count jobs by param for tag", e);
     }

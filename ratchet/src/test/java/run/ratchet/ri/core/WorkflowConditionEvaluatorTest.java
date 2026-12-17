@@ -53,6 +53,7 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.ResultPersistenceStrategy;
 import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.converter.EncryptionHolder;
@@ -127,6 +128,14 @@ class WorkflowConditionEvaluatorTest {
   public static final class TestConditions {
     public static boolean batchHasOneFailure(BatchContext ctx) {
       return ctx.failedItems() == 1;
+    }
+
+    public static boolean matchesText(String value) {
+      return "rcph:e:_w==".equals(value);
+    }
+
+    public static boolean matchesResult(JobResult<String> result) {
+      return matchesText(result.getValue());
     }
 
     public static boolean isHighValue(Object value) {
@@ -610,6 +619,27 @@ class WorkflowConditionEvaluatorTest {
         evaluator.evaluate(
             conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, expression),
             parentJob(JobStatus.SUCCEEDED)));
+  }
+
+  @Test
+  void resultAndCustomConditionsSeePlainTextWithCiphertextPrefix() {
+    JobEntity parent = parentJob(JobStatus.SUCCEEDED);
+    parent.setJobResult(
+        PayloadEncryptor.encryptJsonColumn(
+            "\"rcph:e:_w==\"",
+            false,
+            EncryptionTarget.rowBound(ProtectedSurface.RESULT, parent.getId())));
+    parent.setResultType(String.class.getName());
+    String value = serializeCondition((SerializablePredicate<String>) TestConditions::matchesText);
+    String custom =
+        serializeCondition(
+            (SerializablePredicate<JobResult<String>>) TestConditions::matchesResult);
+    assertTrue(
+        evaluator.evaluate(
+            conditionWithExpression(WorkflowCondition.ConditionType.RESULT_VALUE, value), parent));
+    assertTrue(
+        evaluator.evaluate(
+            conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, custom), parent));
   }
 
   @Test

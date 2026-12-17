@@ -31,6 +31,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.JobWriteSupport;
+import run.ratchet.store.util.PayloadEncryptor;
 
 /** Routes job operations to the installed SQL dialect within the composite's transaction. */
 public final class SqlJobCrudOperations implements SqlOperations.Jobs {
@@ -393,7 +394,7 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public Map<String, Long> countJobsByParamForTag(String tag, String paramKey) {
-    return tags.countJobsByParamForTag(tag, paramKey);
+    return PayloadEncryptor.unescapeParamCounts(tags.countJobsByParamForTag(tag, paramKey));
   }
 
   @Override

@@ -68,6 +68,7 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
@@ -80,6 +81,8 @@ import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.PayloadEncryptor;
 
 class BatchFoldTest {
   private final BatchStore batches = mock(BatchStore.class);
@@ -146,6 +149,32 @@ class BatchFoldTest {
     assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
     assertEquals("7", plan.getValue().resultJson());
     verify(workflow).planCompletion(parent, false, 7L);
+  }
+
+  @Test
+  void foldCompletesWithPlainTextThatLooksEncrypted() {
+    String type = String.class.getName();
+    SerializableBinaryOperator<String> combiner = BatchFoldTest::combineText;
+    batch.setReducer(
+        serializer.serialize(
+            new BatchReducer.Stored(JobPayloadFactory.fromLambda(combiner), "start:", type)));
+    when(policy.isAllowed(BatchFoldTest.class.getName())).thenReturn(true);
+    String stored =
+        PayloadEncryptor.encryptJsonColumn(
+            "\"rcph:e:_w==\"", false, EncryptionTarget.rowBound(ProtectedSurface.RESULT, child));
+    when(batches.findSucceededChildResults(id, null, 500))
+        .thenReturn(List.of(new ChildResult(child, stored, type)));
+
+    service.fold(id);
+
+    var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+    verify(terminal).commitCompletion(plan.capture());
+    assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
+    assertEquals("\"start:rcph:e:_w==\"", plan.getValue().resultJson());
+  }
+
+  public static String combineText(String left, String right) {
+    return left + right;
   }
 
   @Test

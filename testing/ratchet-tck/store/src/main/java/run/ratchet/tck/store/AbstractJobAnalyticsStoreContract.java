@@ -101,6 +101,21 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
   }
 
   @Test
+  void reservedParamPrefixesSurviveLoadingAndGrouping() {
+    var job = newPendingJob();
+    var params = Map.of("first", "rcph:e:_w==", "second", "rcph:p:x");
+    job.setParams(params);
+    var saved = persist(job);
+    store().insertTags(saved.getId(), List.of("prefix-tag"));
+
+    assertEquals(params, store().findById(saved.getId()).orElseThrow().getParams());
+    params.forEach(
+        (key, value) ->
+            assertEquals(
+                Map.of(value, 1L), analyticsStore().countJobsByParamForTag("prefix-tag", key)));
+  }
+
+  @Test
   void countJobsByParamForTag_supportsLiteralParamKeysWithDots() {
     var first = newPendingJob();
     first.setParams(Map.of("loadtest.enqueue.node", "node-a"));

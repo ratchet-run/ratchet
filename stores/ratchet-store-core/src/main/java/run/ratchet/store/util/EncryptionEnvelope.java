@@ -27,15 +27,10 @@ import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 /**
  * The versioned, self-describing envelope the framework wraps around each AEAD ciphertext.
  *
- * <p>The framework — not the engine — owns this framing. {@code rcph:e:} is a <b>reserved,
- * version-independent marker prefix</b>: a stored value is detected as a ciphertext frame when it
- * begins with the marker (a prefix check, see {@link #isFramed}), and the framework's encode path
- * is the only writer that emits the prefix, so plaintext and encrypted rows coexist safely during a
- * rollout. The marker is a commitment: a value that carries it but does not parse as a well-formed
- * frame is corrupt ciphertext (poison), not plaintext, and surfaces as {@link
- * PayloadDecryptionException} rather than passing silently through to a confusing deserialization
- * error downstream. A legacy value that merely begins with the reserved prefix is therefore read as
- * poison, not silently as plaintext — fail-closed, not fail-open.
+ * <p>A stored value starting with {@code rcph:e:} always denotes ciphertext. Malformed frames raise
+ * {@link PayloadDecryptionException}. To keep plain text distinct, {@link PayloadEncryptor}
+ * prepends {@code rcph:p:} to plain strings starting with either reserved prefix and removes one
+ * such escape on read.
  *
  * <p><b>Forward compatibility.</b> The version lives in the framed body, not the marker, so a value
  * written by a newer Ratchet (a higher version) is still <em>detected</em> as a frame and fails
@@ -67,6 +62,9 @@ public final class EncryptionEnvelope {
 
   /** Reserved, version-independent marker prefix that commits a stored value to being a frame. */
   public static final String MARKER = "rcph:e:";
+
+  /** Escape for plain text starting with either reserved prefix. */
+  public static final String PLAIN_MARKER = "rcph:p:";
 
   /** Current envelope version written by {@link #canonicalHeader}. */
   public static final byte VERSION = 1;
@@ -157,8 +155,7 @@ public final class EncryptionEnvelope {
    * Decodes a stored value.
    *
    * @param stored the stored column/field value
-   * @return the decoded {@link Frame}, or {@code null} when {@code stored} is not a frame (legacy
-   *     plaintext — left for the caller to pass through)
+   * @return the decoded {@link Frame}, or {@code null} when {@code stored} lacks the frame marker
    * @throws PayloadDecryptionException when the value carries the marker but is not a well-formed
    *     frame (corrupt or truncated ciphertext, or an invalid version)
    * @throws UnsupportedEnvelopeVersionException when the value carries a version newer than this
