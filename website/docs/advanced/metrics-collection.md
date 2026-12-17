@@ -20,6 +20,7 @@ Ratchet provides a `MetricsCollector` SPI that receives callbacks during the job
 | Wakeups and routing | `localWakeup`, `executionTargetFallback`, `clusterWakeupPublished`, `clusterWakeupReceived` |
 | Callbacks and signals | `callbackFailed`, `signalWaiting`, `signalDelivered`, `signalTimedOut`, `signalCancelled` |
 | Store health | `storeOperation` |
+| Poller memory failure | `pollerClaimingStopped` |
 | Circuit breakers | `pollerBreakerState`, `circuitBreakerState` |
 | Payload encryption | `encryptionIntegrityViolation`, `encryptionEnvelopeVersionSkew` |
 
@@ -99,6 +100,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.signal.timed_out` | Counter | `type`, `signal_key` | Signal waits that expired |
 | `ratchet.signal.cancelled` | Counter | `type`, `signal_key` | Signal waits cancelled before delivery |
 | `ratchet.store.operation` | Timer | `store`, `operation`, `outcome` | Timed store operations on claim and execution hot paths |
+| `ratchet.poller.claiming.stopped` | Gauge | — | `1` when an engine memory failure has stopped new claims until restart, otherwise `0` |
 | `ratchet.poller.breaker.state` | Gauge | `breaker` | Poller claim-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.circuit.breaker.state` | Gauge | `service`, `profile` | Application circuit-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.queue.jobs` | Gauge | `status` | Current jobs by status: `PENDING`, `RUNNING`, `WAITING`, `PAUSED`, `FAILED`, `SUCCEEDED`, `CANCELED` |
@@ -299,6 +301,7 @@ Use the metrics to set up alerts for common operational issues:
 | No jobs started in 15 minutes (when expected) | Critical: scheduler may be stalled |
 | `ratchet.jobs.failed` with a specific `family` tag spikes | Investigate the failing exception family |
 | `ratchet.store.finalization.stuck` is non-zero | Page an operator; successful work is waiting for recovery |
+| `ratchet.poller.claiming.stopped` is `1` | Investigate memory usage and restart the affected node |
 | `ratchet.poller.breaker.state` remains `2` | Investigate store availability and claim latency |
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
 | `ratchet.encryption.envelope.version_skew` persists after a rollout | Find and upgrade the lagging node |

@@ -103,7 +103,6 @@ class DefaultJobArchivingServiceTest {
         new DefaultJobArchivingService(
             archiveStore, singletonLeaseService, executorProvider, FIXED_CLOCK);
 
-    lenient().when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     lenient()
         .when(scheduledExecutor.schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class)))
         .thenAnswer(inv -> scheduledFuture);
@@ -111,7 +110,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void run_skipsAllStoreInteractions_whenDisabled() {
-    service.init(false, 7, 100, parsedCron());
+    service.init(scheduledExecutor, false, 7, 100, parsedCron());
 
     service.run();
 
@@ -123,7 +122,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void run_skipsArchiving_whenLockCannotBeAcquired() {
-    service.init(true, 7, 100, parsedCron());
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
 
     when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))
         .thenReturn(Optional.empty());
@@ -137,7 +136,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void run_acquiresLockWithTwoHourTtl_whenEnabled() {
-    service.init(true, 7, 100, parsedCron());
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
 
     when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))
         .thenReturn(Optional.empty());
@@ -149,7 +148,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void triggerArchiving_doesNotSubmitWork_whenDisabled() {
-    service.init(false, 7, 100, parsedCron());
+    service.init(scheduledExecutor, false, 7, 100, parsedCron());
 
     Future<?> result = service.triggerArchiving();
 
@@ -159,7 +158,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void triggerArchiving_submitsToJobExecutor_whenEnabled() {
-    service.init(true, 7, 100, parsedCron());
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
 
     when(executorProvider.getJobExecutor()).thenReturn(jobExecutor);
 
@@ -171,7 +170,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void run_doesNotCallFindOrArchive_whenNoJobsEligible() {
-    service.init(true, 7, 100, parsedCron());
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -186,7 +185,7 @@ class DefaultJobArchivingServiceTest {
   @Test
   void run_movesJobsAtomically_happyPathSingleBatch() {
     int batchSize = 50;
-    service.init(true, 7, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -209,7 +208,7 @@ class DefaultJobArchivingServiceTest {
   @Test
   void run_stopsAfterIncompleteBatch_withoutQueryingAgain() {
     int batchSize = 50;
-    service.init(true, 7, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -230,7 +229,7 @@ class DefaultJobArchivingServiceTest {
   @Test
   void run_queriesAgainAfterFullBatchUntilNoMoreJobs() {
     int batchSize = 2;
-    service.init(true, 7, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -254,7 +253,7 @@ class DefaultJobArchivingServiceTest {
   @Test
   void run_purgesOldArchivedJobs_afterArchivingCompletes() {
     int batchSize = 50;
-    service.init(true, 7, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -292,7 +291,7 @@ class DefaultJobArchivingServiceTest {
   @Test
   void run_stopsCurrentPass_whenAtomicMoveFails() {
     int batchSize = 2;
-    service.init(true, 7, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -315,7 +314,7 @@ class DefaultJobArchivingServiceTest {
   void performArchiveCleanup_usesCutoffOfThreeTimesRetentionPeriod() {
     int retentionDays = 10;
     int batchSize = 50;
-    service.init(true, retentionDays, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, retentionDays, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -341,7 +340,7 @@ class DefaultJobArchivingServiceTest {
   void runUsesFixedClockForArchiveCutoff() {
     int retentionDays = 7;
     int batchSize = 50;
-    service.init(true, retentionDays, batchSize, parsedCron());
+    service.init(scheduledExecutor, true, retentionDays, batchSize, parsedCron());
 
     when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
         .thenReturn(acquiredLease());
@@ -366,7 +365,7 @@ class DefaultJobArchivingServiceTest {
               singletonLeaseService,
               executorProvider,
               Clock.fixed(now, ZoneOffset.UTC));
-      service.init(true, 7, 100, cron);
+      service.init(scheduledExecutor, true, 7, 100, cron);
 
       verify(scheduledExecutor)
           .schedule(
@@ -382,7 +381,7 @@ class DefaultJobArchivingServiceTest {
   void initSchedulesNextExecutionFromFixedClock() {
     Cron cron = parsedCron();
 
-    service.init(true, 7, 100, cron);
+    service.init(scheduledExecutor, true, 7, 100, cron);
 
     Instant next =
         ExecutionTime.forCron(cron)
@@ -398,7 +397,7 @@ class DefaultJobArchivingServiceTest {
 
   @Test
   void stopPreventsRunFromSchedulingNextExecution() {
-    service.init(true, 7, 100, parsedCron());
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
     service.stop();
 
     when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))

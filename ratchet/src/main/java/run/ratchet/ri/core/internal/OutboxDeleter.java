@@ -105,17 +105,15 @@ public class OutboxDeleter {
       if (running || stopped) return;
       running = true;
     }
-    boolean success;
+    boolean success = false;
     try {
       success = drainBatches(MAX_BATCHES_PER_DRAIN);
     } finally {
       synchronized (this) {
         running = false;
         notifyAll();
+        schedule(success ? COALESCE_MS : backoffMs);
       }
-    }
-    synchronized (this) {
-      schedule(success ? COALESCE_MS : backoffMs);
     }
   }
 
@@ -134,12 +132,14 @@ public class OutboxDeleter {
           outage = false;
           backoffMs = 1000;
         }
-      } catch (RuntimeException failure) {
+      } catch (RuntimeException | OutOfMemoryError failure) {
         synchronized (this) {
-          if (!outage) log.warn("Outbox deletion failed; retrying", failure);
-          else log.debug("Outbox deletion still unavailable", failure);
+          boolean firstFailure = !outage;
           outage = true;
           backoffMs = Math.min(60000, backoffMs * 2);
+          EngineScheduler.rethrowOutOfMemory(failure);
+          if (firstFailure) log.warn("Outbox deletion failed; retrying", failure);
+          else log.debug("Outbox deletion still unavailable", failure);
         }
         return false;
       }

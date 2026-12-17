@@ -17,6 +17,7 @@ package run.ratchet.ri.core;
 
 import com.cronutils.model.Cron;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
  * SPI for moving completed jobs to archive storage on a retention schedule. Default implementation:
@@ -28,7 +29,12 @@ import java.util.concurrent.Future;
 public interface JobArchivingService {
 
   /** Initializes archive retention settings and schedules the first archive pass when enabled. */
-  void init(boolean enabled, long retentionDays, int batchSize, Cron cronExpression);
+  void init(
+      ScheduledExecutorService scheduler,
+      boolean enabled,
+      long retentionDays,
+      int batchSize,
+      Cron cronExpression);
 
   /** Submits an archive pass to the job executor without joining the caller's transaction. */
   Future<?> triggerArchiving();

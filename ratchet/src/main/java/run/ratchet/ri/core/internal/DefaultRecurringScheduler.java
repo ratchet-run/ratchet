@@ -36,7 +36,6 @@ import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.RecurringScheduler;
 import run.ratchet.ri.core.SchedulerUtils;
 import run.ratchet.ri.core.SingletonLease;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.spi.RecurringJobStore;
 
@@ -54,7 +53,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
 
   private final AtomicBoolean started = new AtomicBoolean();
   private final Object scheduleLock = new Object();
-  private final ExecutorProvider executorProvider;
   private final RecurringJobStore recurringJobStore;
   private final SingletonLeaseService singletonLeaseService;
   private final NodeIdentityProvider nodeIdentityProvider;
@@ -75,7 +73,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   private volatile ScheduledExecutorService executor;
 
   protected DefaultRecurringScheduler() {
-    this.executorProvider = null;
     this.recurringJobStore = null;
     this.singletonLeaseService = null;
     this.nodeIdentityProvider = null;
@@ -88,7 +85,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
 
   @Inject
   public DefaultRecurringScheduler(
-      ExecutorProvider executorProvider,
       Instance<RecurringJobStore> recurringJobStore,
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
@@ -97,7 +93,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       Clock clock,
       RatchetOptions options) {
     this(
-        executorProvider,
         recurringJobStore.isResolvable() ? recurringJobStore.get() : null,
         singletonLeaseService,
         nodeIdentityProvider,
@@ -109,7 +104,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
 
   /** Constructor for tests that supply a store directly (or {@code null} to disable scheduling). */
   public DefaultRecurringScheduler(
-      ExecutorProvider executorProvider,
       RecurringJobStore recurringJobStore,
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
@@ -119,7 +113,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       long leaseTtlSeconds) {
     this.leaseTtl = Duration.ofSeconds(leaseTtlSeconds);
     this.renewalPeriodSeconds = Math.max(1, leaseTtlSeconds * 2 / 5);
-    this.executorProvider = executorProvider;
     this.recurringJobStore = recurringJobStore;
     this.singletonLeaseService = singletonLeaseService;
     this.nodeIdentityProvider = nodeIdentityProvider;
@@ -139,7 +132,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   }
 
   @Override
-  public void init() {
+  public void init(ScheduledExecutorService scheduler) {
     if (recurringJobStore == null) {
       log.info(
           "RecurringJobStore capability not advertised by the store — recurring job scheduling"
@@ -151,7 +144,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       return;
     }
 
-    executor = executorProvider.getScheduledExecutor();
+    executor = scheduler;
     Config snapshot = config;
     currentDelayMs = snapshot.minPollMs();
     scheduleNext(snapshot.minPollMs());
@@ -235,7 +228,17 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
           nextDelay = calculateNextDelay(processedCount);
         }
       }
-    } catch (Exception ex) {
+    } catch (Exception | Error ex) {
+      boolean memoryFailure = EngineScheduler.outOfMemory(ex) != null;
+      if (ex instanceof Error || memoryFailure) {
+        if (!memoryFailure) {
+          log.error("RecurringScheduler failed with unrecoverable error", ex);
+        }
+        cancelRenewal(renewalTask);
+        lease.ifPresent(SingletonLease::close);
+        finishCycle(0, false);
+        throw ex;
+      }
       if (!started.get()) {
         reschedule = false;
       } else if (SchedulerUtils.isCdiContextGone(ex)) {
@@ -247,12 +250,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         log.error("RecurringScheduler failed", ex);
         nextDelay = config.minPollMs();
       }
-    } catch (Error error) {
-      log.error("RecurringScheduler failed with unrecoverable error", error);
-      cancelRenewal(renewalTask);
-      lease.ifPresent(SingletonLease::close);
-      finishCycle(0, false);
-      throw error;
     } finally {
       cancelRenewal(renewalTask);
       lease.ifPresent(SingletonLease::close);
@@ -279,6 +276,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       try {
         scheduleNextLocked(delayMs);
       } catch (Exception e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.debug("Cannot reschedule recurring scan — scheduler will restart on next deploy", e);
       }
     }
@@ -319,9 +317,10 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         log.warnf("RecurringScheduler could not renew singleton lease %s", lease.name());
         leaseValid.set(false);
       }
-    } catch (Exception e) {
-      log.warnf(e, "RecurringScheduler lease renewal failed for %s", lease.name());
+    } catch (Exception | OutOfMemoryError e) {
       leaseValid.set(false);
+      EngineScheduler.rethrowOutOfMemory(e);
+      log.warnf(e, "RecurringScheduler lease renewal failed for %s", lease.name());
     }
   }
 

@@ -251,6 +251,7 @@ public class OrphanRecoveryTimer {
         try {
           resourcePermitService.sweepUnownedPermits(localNodeId);
         } catch (RuntimeException e) {
+          EngineScheduler.rethrowOutOfMemory(e);
           log.warn("Local resource permit sweep failed; the next scan will retry", e);
         }
       }
@@ -281,8 +282,10 @@ public class OrphanRecoveryTimer {
 
         recoverOrphansWithLease();
       } catch (RatchetTransientStoreException e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.warn("Orphan recovery scan hit a transient store failure; the next scan will retry", e);
       } catch (Exception e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.error("Orphan recovery scan failed", e);
       }
     }
@@ -314,15 +317,19 @@ public class OrphanRecoveryTimer {
       try {
         resourcePermitService.sweepWaiters();
       } catch (RuntimeException e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.warn("Resource waiter sweep failed; the next scan will retry", e);
+      } finally {
+        try {
+          jobBulkStore.deleteExpiredBusinessKeyHolds(effective().instant(), EXPIRED_HOLD_LIMIT);
+        } catch (RuntimeException e) {
+          EngineScheduler.rethrowOutOfMemory(e);
+          log.warn("Expired business-key hold cleanup failed; the next scan will retry", e);
+        } finally {
+          // Runs after a failed recovery step too; it only touches execution rows.
+          closeStaleExecutions(cutoff);
+        }
       }
-      try {
-        jobBulkStore.deleteExpiredBusinessKeyHolds(effective().instant(), EXPIRED_HOLD_LIMIT);
-      } catch (RuntimeException e) {
-        log.warn("Expired business-key hold cleanup failed; the next scan will retry", e);
-      }
-      // Runs after a failed recovery step too; it only touches execution rows.
-      closeStaleExecutions(cutoff);
     }
   }
 
@@ -401,6 +408,7 @@ public class OrphanRecoveryTimer {
         log.infof("Orphan recovery: closed %s stale execution(s)", closed);
       }
     } catch (RuntimeException e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.warn("Stale execution cleanup failed", e);
     }
   }
@@ -417,6 +425,7 @@ public class OrphanRecoveryTimer {
         }
         job = loaded.get();
       } catch (Exception hydrationError) {
+        EngineScheduler.rethrowOutOfMemory(hydrationError);
         log.warnf(
             hydrationError,
             "Cannot hydrate exhausted orphan %s; failing from metadata",
@@ -440,6 +449,7 @@ public class OrphanRecoveryTimer {
       try {
         error = errorSanitizer.sanitize(failure);
       } catch (Throwable sanitizerError) {
+        EngineScheduler.rethrowOutOfMemory(sanitizerError);
         log.warnf(sanitizerError, "Cannot sanitize crash failure for %s", orphan.jobId());
         error = failure.getClass().getName();
       }
@@ -456,6 +466,7 @@ public class OrphanRecoveryTimer {
         failureCallback.accept(job, failure);
       }
     } catch (Exception failure) {
+      EngineScheduler.rethrowOutOfMemory(failure);
       log.errorf(failure, "Cannot fail exhausted orphan %s; next scan will retry", orphan.jobId());
     }
     return completed;

@@ -54,6 +54,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -681,6 +683,35 @@ class JobStateFlusherTest {
     verifyWritten(fixture);
     assertFalse(flusher.scheduleFailed());
     assertFalse(fixture.writer().hasUnflushed());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void memoryFailureSubmittingFlushStopsClaimsAndAllowsRetry(boolean wrapped) {
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(executor, fixture.poller);
+    fixture.poller.init(engine);
+    WriterFixture pending = writer();
+    var oom = new OutOfMemoryError("fake");
+    var attempts = new AtomicInteger();
+    flusher.start(
+        engine,
+        () -> {
+          if (attempts.getAndIncrement() == 0) {
+            if (wrapped) throw new IllegalStateException(oom);
+            throw oom;
+          }
+          return Runnable::run;
+        });
+    now.set(1_000_000_000L);
+
+    assertThrows(OutOfMemoryError.class, scheduled.get(0)::run);
+    assertTrue(flusher.scheduleFailed());
+    flusher.retryRejectedSchedule();
+    scheduled.get(1).run();
+    verifyWritten(pending);
+    assertFalse(flusher.scheduleFailed());
+    fixture.assertClaims(0);
   }
 
   @Test

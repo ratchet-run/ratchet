@@ -50,9 +50,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.ri.core.internal.EngineScheduler;
 import run.ratchet.ri.core.internal.JobStateFlusher;
+import run.ratchet.ri.core.internal.PollerFixture;
 import run.ratchet.ri.core.internal.PoolRegistry;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ExecutionTargetFilter;
@@ -60,7 +61,6 @@ import run.ratchet.store.spi.ExecutionTargetFilter;
 @ExtendWith(MockitoExtension.class)
 class RetryBufferDrainerTest {
 
-  @Mock private ExecutorProvider executorProvider;
   @Mock private ScheduledExecutorService scheduledExecutor;
   @Mock private ScheduledFuture<?> scheduledFuture;
   @Mock private RetryBufferManager retryBufferManager;
@@ -79,6 +79,32 @@ class RetryBufferDrainerTest {
     var order = inOrder(jobStateFlusher, drainController);
     order.verify(jobStateFlusher).retryRejectedSchedule();
     order.verify(drainController).isDraining();
+  }
+
+  @Test
+  void periodicDrainSurvivesMemoryFailureAndSubmitsBufferedWorkWhileClaimsStayStopped() {
+    var fixture = new PollerFixture(drainController);
+    var engine = new EngineScheduler(scheduledExecutor, fixture.poller);
+    fixture.poller.init(engine);
+    Runnable task = startAndCaptureTask(RatchetOptions.defaults(), engine);
+    doThrow(new OutOfMemoryError("fake")).doNothing().when(jobStateFlusher).retryRejectedSchedule();
+    var claim = bufferedClaim(99L);
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(poolRegistry.availableCapacity(JobExecutionType.SINGLE, ExecutorTargets.PLATFORM))
+        .thenReturn(1);
+    when(poolRegistry.canAcceptWork(JobExecutionType.SINGLE, ExecutorTargets.PLATFORM))
+        .thenReturn(true);
+    when(retryBufferManager.pollBatchFromBuffer(eq(JobExecutionType.SINGLE), any(), eq(1)))
+        .thenReturn(List.of(claim));
+
+    task.run();
+    fixture.assertClaims(0);
+    task.run();
+    verify(jobSubmissionService).submitBuffered(claim.toClaimDto());
+    verify(drainController, never()).setDraining(true);
+    drainController.setDraining(false);
+    fixture.assertClaims(0);
   }
 
   @Test
@@ -274,7 +300,6 @@ class RetryBufferDrainerTest {
   void shutdownDuringStart_cancelsScheduledTask() throws Exception {
     CountDownLatch scheduleEntered = new CountDownLatch(1);
     CountDownLatch releaseSchedule = new CountDownLatch(1);
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     doAnswer(
             invocation -> {
               scheduleEntered.countDown();
@@ -286,7 +311,6 @@ class RetryBufferDrainerTest {
 
     RetryBufferDrainer drainer =
         new RetryBufferDrainer(
-            executorProvider,
             retryBufferManager,
             jobSubmissionService,
             poolRegistry,
@@ -295,7 +319,7 @@ class RetryBufferDrainerTest {
             jobStateFlusher);
     ExecutorService executor = Executors.newFixedThreadPool(2);
     try {
-      Future<?> start = executor.submit(drainer::start);
+      Future<?> start = executor.submit(() -> drainer.start(scheduledExecutor));
       assertTrue(scheduleEntered.await(2, TimeUnit.SECONDS));
       Future<?> shutdown = executor.submit(drainer::shutdown);
 
@@ -316,24 +340,26 @@ class RetryBufferDrainerTest {
   }
 
   private Runnable startAndCaptureTask(RatchetOptions options) {
+    return startAndCaptureTask(options, scheduledExecutor);
+  }
+
+  private Runnable startAndCaptureTask(RatchetOptions options, ScheduledExecutorService engine) {
     ArgumentCaptor<Runnable> taskCaptor = ArgumentCaptor.forClass(Runnable.class);
     lenient().when(poolRegistry.availableCapacitiesByPool(any())).thenReturn(Map.of());
     lenient().when(poolRegistry.hasPool(ExecutorTargets.PLATFORM)).thenReturn(true);
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     doReturn(scheduledFuture)
         .when(scheduledExecutor)
         .scheduleAtFixedRate(taskCaptor.capture(), eq(1000L), eq(1000L), eq(TimeUnit.MILLISECONDS));
 
     RetryBufferDrainer drainer =
         new RetryBufferDrainer(
-            executorProvider,
             retryBufferManager,
             jobSubmissionService,
             poolRegistry,
             drainController,
             options,
             jobStateFlusher);
-    drainer.start();
+    drainer.start(engine);
     return taskCaptor.getValue();
   }
 

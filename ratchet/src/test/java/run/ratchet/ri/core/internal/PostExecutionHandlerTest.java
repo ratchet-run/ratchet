@@ -165,7 +165,6 @@ class PostExecutionHandlerTest {
     DeadLetterService dlq =
         new DeadLetterService(
             null,
-            null,
             jobTerminalStore,
             null,
             publisher,

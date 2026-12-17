@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.util.concurrent.ScheduledExecutorService;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.JobExecutorService;
 import run.ratchet.ri.core.JobStateManager;
@@ -78,16 +79,17 @@ public class JobExecutionCoordinator {
     }
   }
 
-  public void initRetryBufferDrainer() {
+  public void initRetryBufferDrainer(ScheduledExecutorService scheduler) {
     if (jobExecutorService instanceof DefaultJobExecutorService service) {
       try {
-        retryBufferDrainer.startWithGuardedOutcomeRecovery(service::recoverGuardedOutcome);
+        retryBufferDrainer.startWithGuardedOutcomeRecovery(
+            scheduler, service::recoverGuardedOutcome);
       } catch (RuntimeException | Error failure) {
         service.stopGuardedOutcomeRecovery();
         throw failure;
       }
     } else {
-      retryBufferDrainer.start();
+      retryBufferDrainer.start(scheduler);
     }
   }
 

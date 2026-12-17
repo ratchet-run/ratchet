@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
@@ -58,6 +59,7 @@ public class Poller {
   };
 
   private final AtomicBoolean started = new AtomicBoolean();
+  private final AtomicBoolean claimingStopped = new AtomicBoolean();
   private final AtomicBoolean running = new AtomicBoolean();
 
   private final JobTimeoutHandler timeoutHandler;
@@ -179,7 +181,7 @@ public class Poller {
   }
 
   /** Must be called after database migrations complete. */
-  public void init() {
+  public void init(ScheduledExecutorService scheduler) {
     if (!started.compareAndSet(false, true)) {
       log.warn("Poller already initialized; skipping re-init");
       return;
@@ -196,7 +198,7 @@ public class Poller {
                 options.polling().idleThreshold(),
                 batchSize));
 
-    pollerScheduler.start();
+    pollerScheduler.start(scheduler);
     publishClaimBreakerState();
 
     log.infof("Poller initialized (batch=%s)", batchSize);
@@ -239,26 +241,52 @@ public class Poller {
     try {
       return pollOnce();
     } catch (Throwable t) {
-      log.error("Poller tick failed", t);
+      if (!stopOnOutOfMemory(t)) log.error("Poller tick failed", t);
       return 5000;
     } finally {
       running.set(false);
     }
   }
 
+  /** Returns true for memory failures, including repeats after the first report. */
+  public boolean stopOnOutOfMemory(Throwable failure) {
+    OutOfMemoryError oom = EngineScheduler.outOfMemory(failure);
+    if (oom == null) return false;
+    if (claimingStopped.compareAndSet(false, true)) {
+      try {
+        log.error(
+            "Ratchet engine ran out of memory. This node has stopped claiming jobs and must be"
+                + " restarted.",
+            oom);
+      } catch (RuntimeException | OutOfMemoryError ignored) {
+        // Reporting is best effort while memory is scarce.
+      }
+      try {
+        if (metricsCollector != null) metricsCollector.pollerClaimingStopped();
+      } catch (RuntimeException | OutOfMemoryError ignored) {
+        // A failed metric must not cancel a periodic task.
+      }
+    }
+    return true;
+  }
+
   private void handleJobsFound(List<JobClaimDto> claims, int jobCount) {
     for (JobClaimDto claim : claims) {
       try {
         jobExecutionCoordinator.submit(claim);
-      } catch (RuntimeException failure) {
-        log.errorf(failure, "Dispatch failed for claim %s; retaining it for retry", claim.id());
+      } catch (RuntimeException | OutOfMemoryError failure) {
+        if (!stopOnOutOfMemory(failure)) {
+          log.errorf(failure, "Dispatch failed for claim %s; retaining it for retry", claim.id());
+        }
         try {
           jobExecutionCoordinator.retainUnsubmittedClaim(claim);
-        } catch (RuntimeException retentionFailure) {
-          log.errorf(
-              retentionFailure,
-              "Could not retain claim %s; orphan recovery must retry",
-              claim.id());
+        } catch (RuntimeException | OutOfMemoryError retentionFailure) {
+          if (!stopOnOutOfMemory(retentionFailure)) {
+            log.errorf(
+                retentionFailure,
+                "Could not retain claim %s; orphan recovery must retry",
+                claim.id());
+          }
         }
       }
     }
@@ -279,11 +307,13 @@ public class Poller {
 
     List<JobClaimDto> claims = new ArrayList<>();
     try {
-      claimJobsWithCircuitBreaker(claims);
+      if (!claimingStopped.get()) claimJobsWithCircuitBreaker(claims);
     } catch (RatchetTransientStoreException e) {
+      if (stopOnOutOfMemory(e)) return 5000;
       publishClaimBreakerState();
       return handleTransientClaimFailure(pollStartTime, e);
     } catch (CircuitBreakerOpenException e) {
+      if (stopOnOutOfMemory(e)) return 5000;
       publishClaimBreakerState();
       return handleOpenCircuit(pollStartTime, e);
     } finally {
@@ -303,6 +333,7 @@ public class Poller {
       try {
         timeoutHandler.scanSignalTimeouts();
       } catch (Exception e) {
+        if (stopOnOutOfMemory(e)) return 5000;
         log.warn("Signal timeout scan failed", e);
       }
     }
@@ -331,6 +362,7 @@ public class Poller {
       for (ExecutionTargetClaimPlanner.PoolClaimBudget budget : claimPlanner.budgets(jobType)) {
         int claimLimit = computeClaimLimit(budget.availableCapacity());
         try {
+          if (claimingStopped.get()) return claims;
           List<JobClaimDto> claimed =
               jobClaimStore.claimNextBatchOptimized(
                   jobType, claimLimit, nodeId, tagFilter, budget.executionTargetFilter());
@@ -338,8 +370,10 @@ public class Poller {
           if (metricsCollector != null && !claimed.isEmpty()) {
             metricsCollector.jobsClaimed(jobType.name(), claimed.size());
           }
-        } catch (RatchetTransientStoreException e) {
-          if (metricsCollector != null) {
+        } catch (RuntimeException | Error e) {
+          if (!stopOnOutOfMemory(e)
+              && e instanceof RatchetTransientStoreException
+              && metricsCollector != null) {
             metricsCollector.claimTransientFailure(jobType.name());
           }
           throw e;

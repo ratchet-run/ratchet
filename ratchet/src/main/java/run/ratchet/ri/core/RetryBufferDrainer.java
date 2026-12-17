@@ -18,6 +18,7 @@ package run.ratchet.ri.core;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,10 +26,10 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.RetryBufferManager.BufferedClaim;
+import run.ratchet.ri.core.internal.EngineScheduler;
 import run.ratchet.ri.core.internal.ExecutionTargetClaimPlanner;
 import run.ratchet.ri.core.internal.JobStateFlusher;
 import run.ratchet.ri.core.internal.PoolRegistry;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobExecutionType;
 
 /**
@@ -44,7 +45,6 @@ public class RetryBufferDrainer {
   private final AtomicBoolean started = new AtomicBoolean();
   private final Object lifecycleLock = new Object();
 
-  private final ExecutorProvider executorProvider;
   private final RetryBufferManager retryBufferManager;
   private final JobSubmissionService jobSubmissionService;
   private final PoolRegistry poolRegistry;
@@ -57,7 +57,6 @@ public class RetryBufferDrainer {
   private volatile ScheduledFuture<?> drainerTask;
 
   protected RetryBufferDrainer() {
-    this.executorProvider = null;
     this.retryBufferManager = null;
     this.jobSubmissionService = null;
     this.poolRegistry = null;
@@ -69,7 +68,6 @@ public class RetryBufferDrainer {
 
   @Inject
   public RetryBufferDrainer(
-      ExecutorProvider executorProvider,
       RetryBufferManager retryBufferManager,
       JobSubmissionService jobSubmissionService,
       PoolRegistry poolRegistry,
@@ -77,7 +75,6 @@ public class RetryBufferDrainer {
       RatchetOptions options,
       JobStateFlusher jobStateFlusher) {
     this.jobStateFlusher = jobStateFlusher;
-    this.executorProvider = executorProvider;
     this.retryBufferManager = retryBufferManager;
     this.jobSubmissionService = jobSubmissionService;
     this.poolRegistry = poolRegistry;
@@ -86,28 +83,28 @@ public class RetryBufferDrainer {
     this.drainIntervalMs = Math.max(50L, options.retryBuffer().drainIntervalMs());
   }
 
-  public void start() {
-    startPeriodic(null);
+  public void start(ScheduledExecutorService scheduler) {
+    startPeriodic(scheduler, null);
   }
 
-  public void startWithGuardedOutcomeRecovery(Runnable recoverGuardedOutcome) {
-    startPeriodic(recoverGuardedOutcome);
+  public void startWithGuardedOutcomeRecovery(
+      ScheduledExecutorService scheduler, Runnable recoverGuardedOutcome) {
+    startPeriodic(scheduler, recoverGuardedOutcome);
   }
 
-  private void startPeriodic(@Nullable Runnable recoverGuardedOutcome) {
+  private void startPeriodic(
+      ScheduledExecutorService scheduler, @Nullable Runnable recoverGuardedOutcome) {
     synchronized (lifecycleLock) {
       if (!started.compareAndSet(false, true)) {
         return;
       }
 
       drainerTask =
-          executorProvider
-              .getScheduledExecutor()
-              .scheduleAtFixedRate(
-                  () -> tick(recoverGuardedOutcome),
-                  drainIntervalMs,
-                  drainIntervalMs,
-                  TimeUnit.MILLISECONDS);
+          scheduler.scheduleAtFixedRate(
+              () -> tick(recoverGuardedOutcome),
+              drainIntervalMs,
+              drainIntervalMs,
+              TimeUnit.MILLISECONDS);
     }
   }
 
@@ -131,6 +128,7 @@ public class RetryBufferDrainer {
       } catch (VirtualMachineError | ThreadDeath fatal) {
         throw fatal;
       } catch (RuntimeException | Error failure) {
+        EngineScheduler.rethrowOutOfMemory(failure);
         log.warn("Guarded outcome recovery failed", failure);
       }
     }
@@ -142,6 +140,7 @@ public class RetryBufferDrainer {
     try {
       jobStateFlusher.retryRejectedSchedule();
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.warn("Job state flush retry failed", e);
     }
   }
@@ -150,6 +149,7 @@ public class RetryBufferDrainer {
     try {
       drainRetryBuffers();
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("Retry buffer drain failed", e);
     }
   }
@@ -187,7 +187,7 @@ public class RetryBufferDrainer {
       }
       try {
         jobSubmissionService.submitBuffered(buffered.toClaimDto());
-      } catch (Exception e) {
+      } catch (Exception | OutOfMemoryError e) {
         requeueRemaining(bufferedJobs, i);
         throw e;
       }

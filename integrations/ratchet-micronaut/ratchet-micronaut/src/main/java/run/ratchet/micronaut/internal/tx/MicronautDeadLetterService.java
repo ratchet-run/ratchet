@@ -25,7 +25,6 @@ import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobTerminalStore;
 
@@ -41,7 +40,6 @@ public class MicronautDeadLetterService extends DeadLetterService {
   }
 
   public MicronautDeadLetterService(
-      ExecutorProvider executorProvider,
       JobBulkStore jobBulkStore,
       JobTerminalStore jobTerminalStore,
       SingletonLeaseService singletonLeaseService,
@@ -51,7 +49,6 @@ public class MicronautDeadLetterService extends DeadLetterService {
       AfterCommitRegistrar afterCommitRegistrar,
       DurableTerminalEvents durableEvents) {
     super(
-        executorProvider,
         jobBulkStore,
         jobTerminalStore,
         singletonLeaseService,

@@ -69,7 +69,6 @@ import run.ratchet.api.event.JobSignalTimedOutEvent;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
 import run.ratchet.spi.ErrorSanitizer;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobBulkStore;
@@ -85,7 +84,6 @@ class DeadLetterServiceTest {
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
   private static final String DAILY_CRON = "0 0 2 * * ?";
 
-  @Mock private ExecutorProvider executorProvider;
   @Mock private JobBulkStore jobBulkStore;
   @Mock private JobTerminalStore jobTerminalStore;
   @Mock private SingletonLeaseService singletonLeaseService;
@@ -102,7 +100,6 @@ class DeadLetterServiceTest {
     lenient().when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_NO_TRANSACTION);
     service =
         new DeadLetterService(
-            executorProvider,
             jobBulkStore,
             jobTerminalStore,
             singletonLeaseService,
@@ -350,8 +347,7 @@ class DeadLetterServiceTest {
 
   @Test
   void purgeUsesFixedClockCutoff() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
-    service.init(7, parsedCron());
+    service.init(scheduledExecutor, 7, parsedCron());
     when(singletonLeaseService.tryAcquire(eq("dlqPurger"), any(Duration.class)))
         .thenReturn(acquiredLease());
 
@@ -368,10 +364,8 @@ class DeadLetterServiceTest {
       TimeZone.setDefault(TimeZone.getTimeZone("America/Chicago"));
       Instant now = Instant.parse("2026-11-01T06:45:00Z");
       Cron cron = CRON_PARSER.parse("0 30 1 ? * *");
-      when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
       service =
           new DeadLetterService(
-              executorProvider,
               jobBulkStore,
               jobTerminalStore,
               singletonLeaseService,
@@ -379,7 +373,7 @@ class DeadLetterServiceTest {
               errorSanitizer,
               Clock.fixed(now, ZoneOffset.UTC),
               new JakartaAfterCommitRegistrar(txRegistry));
-      service.init(7, cron);
+      service.init(scheduledExecutor, 7, cron);
 
       verify(scheduledExecutor)
           .schedule(
@@ -393,10 +387,9 @@ class DeadLetterServiceTest {
 
   @Test
   void initSchedulesNextExecutionFromFixedClock() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     Cron cron = parsedCron();
 
-    service.init(7, cron);
+    service.init(scheduledExecutor, 7, cron);
 
     Instant next =
         ExecutionTime.forCron(cron)
@@ -412,10 +405,9 @@ class DeadLetterServiceTest {
 
   @Test
   void runDoesNotPropagateWhenRescheduleIsRejectedDuringShutdown() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     when(singletonLeaseService.tryAcquire(eq("dlqPurger"), any(Duration.class)))
         .thenReturn(Optional.empty());
-    service.init(7, parsedCron());
+    service.init(scheduledExecutor, 7, parsedCron());
 
     reset(scheduledExecutor);
     when(scheduledExecutor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))

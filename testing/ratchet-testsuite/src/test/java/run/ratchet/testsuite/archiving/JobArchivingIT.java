@@ -40,6 +40,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.ri.core.JobArchivingService;
 import run.ratchet.ri.payload.JobPayloadFactory;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ArchiveStore;
@@ -56,6 +57,7 @@ class JobArchivingIT extends BaseRatchetIT {
 
   private static final CronParser CRON_PARSER =
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
+  @Inject private ExecutorProvider executorProvider;
   @Inject private TestJobService jobService;
   @Inject private JobCrudStore jobCrudStore;
   @Inject private ArchiveStore archiveStore;
@@ -98,7 +100,8 @@ class JobArchivingIT extends BaseRatchetIT {
     }
 
     // Configure and trigger archiving with 1-day retention
-    archivingService.init(true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
+    archivingService.init(
+        executorProvider.getScheduledExecutor(), true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
     archivingService.triggerArchiving().get(30, TimeUnit.SECONDS);
 
     await()
@@ -144,7 +147,8 @@ class JobArchivingIT extends BaseRatchetIT {
     dataManipulator.setArchivedAt(freshArchive.getId(), Instant.now().minus(2, ChronoUnit.DAYS));
     dataManipulator.setJobUpdatedAt(triggerJob.getId(), Instant.now().minus(2, ChronoUnit.DAYS));
 
-    archivingService.init(true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
+    archivingService.init(
+        executorProvider.getScheduledExecutor(), true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
     archivingService.triggerArchiving().get(30, TimeUnit.SECONDS);
 
     await()
@@ -173,7 +177,8 @@ class JobArchivingIT extends BaseRatchetIT {
     JobAssertions.assertJobCompleted(jobCrudStore, handle2);
 
     // Configure and trigger archiving with 1-day retention
-    archivingService.init(true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
+    archivingService.init(
+        executorProvider.getScheduledExecutor(), true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));
     archivingService.triggerArchiving().get(30, TimeUnit.SECONDS);
 
     // Wait sufficient time to confirm no archiving occurs

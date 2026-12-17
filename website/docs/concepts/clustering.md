@@ -282,6 +282,21 @@ int canceled = scheduler.cancelRecurringJobsByTag("deprecated-feature");
 int canceled = scheduler.cancelRecurringJobByBusinessKey("hourly-report");
 ```
 
+## When the engine runs out of memory
+
+If the poller or a scheduled engine task encounters an `OutOfMemoryError`, the node stops
+claiming new jobs. It keeps sending heartbeats and finishes jobs it has already claimed,
+including work waiting in its retry buffer. Other nodes pick up new work. The affected node
+can claim again only after a restart. Clearing drain mode has no effect on this stop.
+
+An `OutOfMemoryError` in a job body follows the usual job failure and retry rules. Jobs share
+the JVM heap. The JVM reports the error on whichever thread asks for memory next, so a job
+that uses too much memory can cause an engine thread to fail and stop new claims.
+
+If a supervisor restarts failed processes, consider the JVM option
+`-XX:+ExitOnOutOfMemoryError`. It exits the process even when a job runs out of memory.
+Heartbeats stop immediately and unfinished claims are subject to [orphan recovery](#orphan-recovery).
+
 ## Shutdown and rolling replacement
 
 Ratchet's CDI lifecycle performs an orderly, bounded shutdown:

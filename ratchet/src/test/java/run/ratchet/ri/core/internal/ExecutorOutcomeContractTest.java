@@ -182,9 +182,7 @@ public class ExecutorOutcomeContractTest {
             publisher,
             afterCommit);
     var sanitizer = new DefaultErrorSanitizer();
-    var dlq =
-        new DeadLetterService(
-            provider, store, store, null, publisher, sanitizer, clock, afterCommit);
+    var dlq = new DeadLetterService(store, store, null, publisher, sanitizer, clock, afterCommit);
     var poller = mock(PollerScheduler.class);
     var timing =
         new ExecutionTiming(clock, scheduler::nanoTime, scheduler::sleep, scheduler::await);
@@ -326,6 +324,33 @@ public class ExecutorOutcomeContractTest {
     assertEquals(history, entries.get(0).getStatus());
     assertEquals(error, entries.get(0).getErrorMessage());
     assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
+  }
+
+  @Test
+  void jobMemoryFailureFollowsNormalFailurePathAndLeavesClaimingEnabled() {
+    var fixture = new PollerFixture(new DefaultDrainController(), store);
+    fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
+    submit(
+        0,
+        () -> {
+          throw new OutOfMemoryError("fixture failure");
+        });
+    runWorker();
+    assertOutcome(
+        JobStatus.FAILED,
+        1,
+        JobExecutionEntity.ExecutionStatus.FAILED,
+        "java.lang.OutOfMemoryError: fixture failure",
+        JobStartedEvent.class,
+        JobFailedEvent.class,
+        JobDlqEvent.class);
+    var next = new JobEntity();
+    next.setJobType(JobExecutionType.SINGLE);
+    next.setStatus(JobStatus.PENDING);
+    next.setScheduledTime(clock.instant());
+    var nextId = store.create(next).getId();
+    fixture.poller.tick();
+    assertEquals(JobStatus.RUNNING, store.findById(nextId).orElseThrow().getStatus());
   }
 
   @Test

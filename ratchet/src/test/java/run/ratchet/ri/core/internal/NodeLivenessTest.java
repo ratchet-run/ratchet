@@ -420,6 +420,27 @@ class NodeLivenessTest {
   }
 
   @Test
+  void heartbeatRetriesAfterMemoryFailureAndStopsNewClaims() {
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(scheduledExecutor, fixture.poller);
+    fixture.poller.init(engine);
+    provider.init();
+    provider.startHeartbeat(engine);
+    clearInvocations(nodeStore);
+    doThrow(new OutOfMemoryError("fake"))
+        .doNothing()
+        .when(nodeStore)
+        .upsertHeartbeat(any(), any(Instant.class));
+
+    assertThrows(OutOfMemoryError.class, runnableCaptor.getValue()::run);
+    fixture.assertClaims(0);
+    runnableCaptor.getValue().run();
+    verify(nodeStore, times(2)).upsertHeartbeat(any(), any(Instant.class));
+    verify(scheduledExecutor, times(3))
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.SECONDS));
+  }
+
+  @Test
   void weldShutdownFailure_doesNotRetryHeartbeat() {
     provider.init();
     provider.startHeartbeat(scheduledExecutor);

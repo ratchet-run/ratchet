@@ -101,6 +101,7 @@ public class MicrometerMetricsCollector implements MetricsCollector {
   private final MicrometerMetricTagPolicy tagPolicy;
   private final Map<MeterKey, Counter> counters = new ConcurrentHashMap<>();
   private final Map<MeterKey, Timer> timers = new ConcurrentHashMap<>();
+  private final AtomicInteger claimingStopped = new AtomicInteger();
   private final Map<String, AtomicInteger> pollerBreakerStates = new ConcurrentHashMap<>();
   private final Map<CircuitBreakerMeterKey, AtomicInteger> circuitBreakerStates =
       new ConcurrentHashMap<>();
@@ -128,6 +129,7 @@ public class MicrometerMetricsCollector implements MetricsCollector {
 
   public MicrometerMetricsCollector(MeterRegistry registry, MicrometerMetricTagPolicy tagPolicy) {
     this.registry = registry;
+    if (registry != null) replaceGauge("ratchet.poller.claiming.stopped", claimingStopped);
     this.tagPolicy =
         DEFAULT_TAG_POLICY.and(Objects.requireNonNull(tagPolicy, "tagPolicy must not be null"));
   }
@@ -351,6 +353,11 @@ public class MicrometerMetricsCollector implements MetricsCollector {
             "outcome",
             tag("outcome", outcome))
         .record(Duration.ofNanos(durationNanos));
+  }
+
+  @Override
+  public void pollerClaimingStopped() {
+    claimingStopped.set(1);
   }
 
   @Override

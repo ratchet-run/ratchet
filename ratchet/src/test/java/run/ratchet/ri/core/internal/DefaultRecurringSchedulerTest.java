@@ -41,10 +41,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.SingletonLease;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -95,11 +95,9 @@ class DefaultRecurringSchedulerTest {
   @ParameterizedTest
   @CsvSource({"2, 1", "10, 4", "300, 120"})
   void run_failedLeaseRenewalReleasesLeaseButKeepsPolling(long ttlSeconds, long renewalSeconds) {
-    var executorProvider = mock(ExecutorProvider.class);
     var executor = mock(ScheduledExecutorService.class);
     var scheduledScan = mock(ScheduledFuture.class);
     var renewalTask = mock(ScheduledFuture.class);
-    when(executorProvider.getScheduledExecutor()).thenReturn(executor);
     when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
         .thenReturn(scheduledScan);
     AtomicReference<Runnable> renewal = new AtomicReference<>();
@@ -133,7 +131,6 @@ class DefaultRecurringSchedulerTest {
 
     DefaultRecurringScheduler scheduler =
         new DefaultRecurringScheduler(
-            executorProvider,
             mock(RecurringJobStore.class),
             singletonLeaseService,
             nodeIdentityProvider,
@@ -141,7 +138,7 @@ class DefaultRecurringSchedulerTest {
             pollerScheduler,
             Clock.fixed(NOW, ZoneOffset.UTC),
             ttlSeconds);
-    scheduler.init();
+    scheduler.init(executor);
     clearInvocations(executor);
 
     scheduler.run();
@@ -155,11 +152,39 @@ class DefaultRecurringSchedulerTest {
   }
 
   @Test
+  void memoryFailureStopsClaimsAndReleasesRecurringLeaseWithoutRescheduling() {
+    var executor = mock(ScheduledExecutorService.class);
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(executor, fixture.poller);
+    fixture.poller.init(engine);
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    when(leases.tryAcquire("recurringScheduler", Duration.ofSeconds(300)))
+        .thenReturn(Optional.of(new SingletonLease(locks, "recurringScheduler", "node-1")));
+    var jobs = mock(RecurringJobExecutor.class);
+    when(jobs.process(20, "node-1")).thenThrow(new OutOfMemoryError("fake"));
+    var scheduler =
+        new DefaultRecurringScheduler(
+            mock(RecurringJobStore.class),
+            leases,
+            () -> "node-1",
+            jobs,
+            mock(PollerScheduler.class),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            300);
+    scheduler.init(engine);
+    var scan = ArgumentCaptor.forClass(Runnable.class);
+    verify(executor).schedule(scan.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+    assertThrows(OutOfMemoryError.class, scan.getValue()::run);
+    verify(locks).unlock("recurringScheduler", "node-1");
+    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    fixture.assertClaims(0);
+  }
+
+  @Test
   void kick_duringInFlightScanCoalescesIntoSingleChain() {
-    var executorProvider = mock(ExecutorProvider.class);
     var executor = mock(ScheduledExecutorService.class);
     var scheduledScan = mock(ScheduledFuture.class);
-    when(executorProvider.getScheduledExecutor()).thenReturn(executor);
     when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
         .thenReturn(scheduledScan);
 
@@ -173,7 +198,6 @@ class DefaultRecurringSchedulerTest {
 
     DefaultRecurringScheduler scheduler =
         new DefaultRecurringScheduler(
-            executorProvider,
             mock(RecurringJobStore.class),
             singletonLeaseService,
             nodeIdentityProvider,
@@ -190,7 +214,7 @@ class DefaultRecurringSchedulerTest {
               return Optional.empty();
             });
 
-    scheduler.init();
+    scheduler.init(executor);
     clearInvocations(executor);
 
     scheduler.run();
@@ -203,7 +227,6 @@ class DefaultRecurringSchedulerTest {
   private static DefaultRecurringScheduler scheduler(RecurringJobStore recurringJobStore) {
     DefaultRecurringScheduler scheduler =
         new DefaultRecurringScheduler(
-            mock(ExecutorProvider.class),
             recurringJobStore,
             mock(SingletonLeaseService.class),
             mock(NodeIdentityProvider.class),

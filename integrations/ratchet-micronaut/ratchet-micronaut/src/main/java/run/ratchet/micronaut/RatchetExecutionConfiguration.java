@@ -181,14 +181,12 @@ class RatchetExecutionConfiguration {
   RecurringScheduler defaultRecurringScheduler(
       JobStore store,
       RatchetOptions options,
-      ExecutorProvider executorProvider,
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
       RecurringJobExecutor recurringJobExecutor,
       PollerScheduler pollerScheduler,
       Clock clock) {
     return new DefaultRecurringScheduler(
-        executorProvider,
         store.capability(RecurringJobStore.class).orElse(null),
         singletonLeaseService,
         nodeIdentityProvider,
@@ -229,7 +227,6 @@ class RatchetExecutionConfiguration {
   MicronautDeadLetterService deadLetterService(
       DurableTerminalEvents durableEvents,
       JobStore store,
-      ExecutorProvider executorProvider,
       SingletonLeaseService singletonLeaseService,
       InternalEventPublisher eventPublisher,
       ErrorSanitizer errorSanitizer,
@@ -237,7 +234,6 @@ class RatchetExecutionConfiguration {
       AfterCommitRegistrar afterCommitRegistrar) {
     MicronautDeadLetterService service =
         new MicronautDeadLetterService(
-            executorProvider,
             store,
             store,
             singletonLeaseService,
@@ -251,9 +247,8 @@ class RatchetExecutionConfiguration {
 
   @Singleton
   @Requires(missingBeans = PollerScheduler.class)
-  PollerScheduler defaultPollerScheduler(
-      ExecutorProvider executorProvider, PollerCycleExecutor pollerCycleExecutor) {
-    return new DefaultPollerScheduler(executorProvider, pollerCycleExecutor);
+  PollerScheduler defaultPollerScheduler(PollerCycleExecutor pollerCycleExecutor) {
+    return new DefaultPollerScheduler(pollerCycleExecutor);
   }
 
   @Singleton

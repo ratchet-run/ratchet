@@ -145,7 +145,6 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.EncryptionContext;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.ErrorSanitizer;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.JobLogger;
 import run.ratchet.spi.KeyProvider;
@@ -1454,8 +1453,6 @@ class JobTaskTest {
   @Test
   void acceptedGuardedFailureSurvivesLateSchedulerRefusal() throws Exception {
     var timer = mock(ScheduledExecutorService.class);
-    var provider = mock(ExecutorProvider.class);
-    when(provider.getScheduledExecutor()).thenReturn(timer);
     var periodic = ArgumentCaptor.forClass(Runnable.class);
     doReturn(mock(ScheduledFuture.class))
         .when(timer)
@@ -1465,7 +1462,6 @@ class JobTaskTest {
     when(pools.availableCapacitiesByPool(any(JobExecutionType.class))).thenReturn(Map.of());
     var drainer =
         new RetryBufferDrainer(
-            provider,
             mock(RetryBufferManager.class),
             mock(JobSubmissionService.class),
             pools,
@@ -1473,7 +1469,7 @@ class JobTaskTest {
             RatchetOptions.defaults(),
             null);
     writes.startGuardedRecovery(this);
-    drainer.startWithGuardedOutcomeRecovery(writes::recoverGuardedOutcome);
+    drainer.startWithGuardedOutcomeRecovery(timer, writes::recoverGuardedOutcome);
     try {
       verify(timer)
           .scheduleAtFixedRate(periodic.capture(), anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));

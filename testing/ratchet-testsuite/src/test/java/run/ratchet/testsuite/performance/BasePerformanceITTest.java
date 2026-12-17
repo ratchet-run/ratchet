@@ -27,7 +27,7 @@ class BasePerformanceITTest {
 
   @Test
   void pollerSchedulerStoppedReturnsFalseDuringPollCycle() throws Exception {
-    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null, null);
+    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null);
     setField(scheduler, "cycleRunning", true);
 
     assertFalse(BasePerformanceIT.pollerSchedulerStopped(scheduler));
@@ -35,7 +35,7 @@ class BasePerformanceITTest {
 
   @Test
   void pollerSchedulerStoppedReturnsFalseForScheduledHandle() throws Exception {
-    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null, null);
+    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null);
     setField(scheduler, "handle", new CompletableFuture<>());
 
     assertFalse(BasePerformanceIT.pollerSchedulerStopped(scheduler));
@@ -43,7 +43,7 @@ class BasePerformanceITTest {
 
   @Test
   void pollerSchedulerStoppedReturnsTrueWhenIdle() {
-    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null, null);
+    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(null);
 
     assertTrue(BasePerformanceIT.pollerSchedulerStopped(scheduler));
   }

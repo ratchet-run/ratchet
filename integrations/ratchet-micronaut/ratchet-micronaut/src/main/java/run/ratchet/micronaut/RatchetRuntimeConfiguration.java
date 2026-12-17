@@ -124,7 +124,6 @@ class RatchetRuntimeConfiguration {
   @Singleton
   @Requires(missingBeans = RetryBufferDrainer.class)
   RetryBufferDrainer retryBufferDrainer(
-      ExecutorProvider executorProvider,
       RetryBufferManager retryBufferManager,
       JobSubmissionService jobSubmissionService,
       PoolRegistry poolRegistry,
@@ -132,7 +131,6 @@ class RatchetRuntimeConfiguration {
       RatchetOptions options,
       JobStateFlusher jobStateFlusher) {
     return new RetryBufferDrainer(
-        executorProvider,
         retryBufferManager,
         jobSubmissionService,
         poolRegistry,
@@ -168,15 +166,9 @@ class RatchetRuntimeConfiguration {
   @Singleton
   @Requires(missingBeans = LogPurgeTimer.class)
   LogPurgeTimer logPurgeTimer(
-      JobStore store,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
-      Clock clock) {
+      JobStore store, SingletonLeaseService singletonLeaseService, Clock clock) {
     return new LogPurgeTimer(
-        store.capability(JobAuditStore.class).orElse(null),
-        singletonLeaseService,
-        executorProvider,
-        clock);
+        store.capability(JobAuditStore.class).orElse(null), singletonLeaseService, clock);
   }
 
   @Singleton

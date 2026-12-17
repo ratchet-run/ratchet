@@ -46,7 +46,6 @@ import org.junit.jupiter.api.parallel.Resources;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.ri.core.SingletonLease;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.LockStore;
 
@@ -61,7 +60,6 @@ class LogPurgeTimerTest {
 
   @Mock private JobAuditStore jobLogStore;
   @Mock private SingletonLeaseService singletonLeaseService;
-  @Mock private ExecutorProvider executorProvider;
   @Mock private ScheduledExecutorService scheduledExecutor;
   @Mock private LockStore lockStore;
 
@@ -69,7 +67,7 @@ class LogPurgeTimerTest {
 
   @BeforeEach
   void setUp() {
-    timer = new LogPurgeTimer(jobLogStore, singletonLeaseService, executorProvider, FIXED_CLOCK);
+    timer = new LogPurgeTimer(jobLogStore, singletonLeaseService, FIXED_CLOCK);
   }
 
   @Test
@@ -78,15 +76,13 @@ class LogPurgeTimerTest {
 
     verify(singletonLeaseService, never()).tryAcquire(any(), any());
     verify(jobLogStore, never()).purgeLogsOlderThan(any());
-    verify(executorProvider, never()).getScheduledExecutor();
     verify(scheduledExecutor, never())
         .schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
   }
 
   @Test
   void runUsesFixedClockCutoff() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
-    timer.init(7, parsedCron());
+    timer.init(scheduledExecutor, 7, parsedCron());
     when(singletonLeaseService.tryAcquire(eq("logPurger"), any(Duration.class)))
         .thenReturn(acquiredLease());
 
@@ -103,14 +99,9 @@ class LogPurgeTimerTest {
       TimeZone.setDefault(TimeZone.getTimeZone("America/Chicago"));
       Instant now = Instant.parse("2026-11-01T06:45:00Z");
       Cron cron = CRON_PARSER.parse("0 30 1 ? * *");
-      when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
       timer =
-          new LogPurgeTimer(
-              jobLogStore,
-              singletonLeaseService,
-              executorProvider,
-              Clock.fixed(now, ZoneOffset.UTC));
-      timer.init(7, cron);
+          new LogPurgeTimer(jobLogStore, singletonLeaseService, Clock.fixed(now, ZoneOffset.UTC));
+      timer.init(scheduledExecutor, 7, cron);
 
       verify(scheduledExecutor)
           .schedule(
@@ -124,10 +115,9 @@ class LogPurgeTimerTest {
 
   @Test
   void initSchedulesNextExecutionFromFixedClock() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
     Cron cron = parsedCron();
 
-    timer.init(7, cron);
+    timer.init(scheduledExecutor, 7, cron);
 
     Instant next =
         ExecutionTime.forCron(cron)

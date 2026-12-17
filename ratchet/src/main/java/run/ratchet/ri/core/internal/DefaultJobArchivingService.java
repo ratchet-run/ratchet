@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.JobArchivingService;
@@ -61,6 +62,9 @@ public class DefaultJobArchivingService implements JobArchivingService {
   private final SingletonLeaseService singletonLeaseService;
   private final ExecutorProvider executorProvider;
   private final Clock clock;
+
+  @SuppressWarnings("java:S3077")
+  private volatile ScheduledExecutorService scheduler;
 
   private volatile Duration retentionPeriod;
   private volatile int batchSize;
@@ -127,7 +131,13 @@ public class DefaultJobArchivingService implements JobArchivingService {
    * Transactional}.
    */
   @Override
-  public void init(boolean enabled, long retentionDays, int batchSize, Cron cronExpression) {
+  public void init(
+      ScheduledExecutorService scheduler,
+      boolean enabled,
+      long retentionDays,
+      int batchSize,
+      Cron cronExpression) {
+    this.scheduler = scheduler;
     if (archiveStore == null) {
       this.enabled = false;
       log.info("ArchiveStore capability not advertised by the store — job archiving is disabled");
@@ -184,6 +194,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
     try {
       performArchivingWithLease();
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("Job archiving failed", e);
     } finally {
       scheduleNext();
@@ -212,6 +223,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
         log.infof("Purged %s archived jobs older than %s", purged, archiveCutoff);
       }
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("Archive purge error", e);
     }
   }
@@ -257,6 +269,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
         }
 
       } catch (Exception e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.errorf(
             e,
             "Failed to process archiving batch %s; firstJobId=%s lastJobId=%s size=%s. "
@@ -288,10 +301,8 @@ public class DefaultJobArchivingService implements JobArchivingService {
 
     next.ifPresent(
         instant ->
-            executorProvider
-                .getScheduledExecutor()
-                .schedule(
-                    this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
+            scheduler.schedule(
+                this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
   }
 
   private Clock effective() {

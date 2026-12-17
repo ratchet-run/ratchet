@@ -135,11 +135,11 @@ public class ExecutorClassLoaderTest {
                 polled.countDown();
                 return 60_000L;
               });
-      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(fixture.provider, cycles);
+      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(cycles);
       try {
         fixture.foreign(
             () -> {
-              scheduler.start();
+              scheduler.start(fixture.provider.getScheduledExecutor());
               return null;
             });
         assertTrue(polled.await(5, TimeUnit.SECONDS));
@@ -177,10 +177,10 @@ public class ExecutorClassLoaderTest {
       CountDownLatch retried = new CountDownLatch(1);
       AtomicReference<Throwable> failure = new AtomicReference<>();
       PollerCycleExecutor cycles = mock(PollerCycleExecutor.class);
-      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(fixture.provider, cycles);
+      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(cycles);
       // The initial cycle has no ready retry; make the next cycle execute the retried job.
       when(cycles.tick()).thenReturn(60_000L);
-      scheduler.start();
+      scheduler.start(fixture.provider.getScheduledExecutor());
       fixture.provider.getScheduledExecutor().submit(() -> {}).get(5, TimeUnit.SECONDS);
       when(cycles.tick())
           .thenAnswer(
@@ -229,8 +229,8 @@ public class ExecutorClassLoaderTest {
                 initialPoll.countDown();
                 return 60_000L;
               });
-      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(fixture.provider, cycles);
-      scheduler.start();
+      DefaultPollerScheduler scheduler = new DefaultPollerScheduler(cycles);
+      scheduler.start(fixture.provider.getScheduledExecutor());
       try {
         assertTrue(initialPoll.await(5, TimeUnit.SECONDS));
         JobRunner jobs = new JobRunner(fixture.provider, scheduler::wakeup);

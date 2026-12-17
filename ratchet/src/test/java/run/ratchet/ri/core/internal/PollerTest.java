@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -105,7 +107,7 @@ class PollerTest {
         .thenReturn(claimCircuitBreaker);
 
     poller = newPoller(true);
-    poller.init();
+    poller.init(null);
     clearInvocations(metricsCollector);
   }
 
@@ -206,6 +208,76 @@ class PollerTest {
     verify(jobExecutionCoordinator).retainUnsubmittedClaim(first);
     verify(jobExecutionCoordinator).submit(second);
     verify(jobExecutionCoordinator, never()).retainUnsubmittedClaim(second);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void engineMemoryFailureStopsNewClaimsButDispatchesCommittedWork(boolean wrapped) {
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.BATCH_CHILD))
+        .thenReturn(platformCapacity(1));
+    var first = claim(91L, JobExecutionType.SINGLE, "first");
+    var oom = new OutOfMemoryError("fake");
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenReturn(List.of(first))
+        .thenThrow(
+            wrapped
+                ? new RatchetTransientStoreException("store", new IllegalStateException(oom))
+                : oom);
+
+    poller.tick();
+    poller.tick();
+    verify(jobExecutionCoordinator).submit(first);
+    verify(jobClaimStore, times(2))
+        .claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any());
+    verify(metricsCollector).pollerClaimingStopped();
+    poller.stopOnOutOfMemory(oom);
+    verify(metricsCollector).pollerClaimingStopped();
+  }
+
+  @Test
+  void concurrentEngineStopBetweenBatchesStillDispatchesFirstClaim() {
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.BATCH_CHILD))
+        .thenReturn(platformCapacity(1));
+    var first = claim(91L, JobExecutionType.SINGLE, "first");
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              poller.stopOnOutOfMemory(new OutOfMemoryError("heartbeat"));
+              return List.of(first);
+            });
+    poller.tick();
+    verify(jobClaimStore).claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any());
+    verify(jobExecutionCoordinator).submit(first);
+  }
+
+  @Test
+  void memoryFailureDuringMetricPublicationCannotReopenClaiming() {
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    Mockito.doThrow(new OutOfMemoryError("metric")).when(metricsCollector).pollerClaimingStopped();
+    poller.stopOnOutOfMemory(new OutOfMemoryError("engine"));
+    poller.tick();
+    Mockito.verifyNoInteractions(jobClaimStore);
+  }
+
+  @Test
+  void unrelatedErrorWithCyclicCauseDoesNotStopClaims() {
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    var failure = new LinkageError("fake");
+    failure.initCause(new RuntimeException(failure));
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenThrow(failure)
+        .thenReturn(List.of());
+    poller.tick();
+    poller.tick();
+    verify(jobClaimStore, times(2))
+        .claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any());
+    verify(metricsCollector, never()).pollerClaimingStopped();
   }
 
   @Test
@@ -394,7 +466,7 @@ class PollerTest {
   void tick_nullTargetsClaimAgainstDefaultPool() {
     options = testOptions(RatchetOptions.ThreadingMode.VIRTUAL);
     poller = newPoller(true);
-    poller.init();
+    poller.init(null);
     clearInvocations(metricsCollector);
 
     when(poolRegistry.hasPool(ExecutorTargets.VIRTUAL)).thenReturn(true);
@@ -445,7 +517,7 @@ class PollerTest {
             5,
             null,
             now::get);
-    poller.init();
+    poller.init(null);
 
     poller.tick();
 
@@ -459,7 +531,7 @@ class PollerTest {
     when(circuitBreakerRegistry.getBreaker("store.claim", CircuitBreakerProfile.CLAIM_PATH))
         .thenReturn(claimCircuitBreaker);
     poller = newPoller(true);
-    poller.init();
+    poller.init(null);
 
     when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
         .thenReturn(platformCapacity(1));

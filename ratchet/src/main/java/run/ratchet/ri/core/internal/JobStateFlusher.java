@@ -151,11 +151,13 @@ public class JobStateFlusher {
           executor.schedule(
               () -> runScheduled(ticket), Math.max(0, due - now), TimeUnit.NANOSECONDS);
       scheduleFailed = false;
-    } catch (RuntimeException failure) {
+    } catch (RuntimeException | OutOfMemoryError failure) {
       handle = null;
       // Warn once per outage; later reports and the retry buffer drainer's tick retry the schedule.
-      if (!scheduleFailed) log.warn("Could not schedule job state flush", failure);
+      boolean warn = !scheduleFailed;
       scheduleFailed = true;
+      EngineScheduler.rethrowOutOfMemory(failure);
+      if (warn) log.warn("Could not schedule job state flush", failure);
     }
   }
 
@@ -172,13 +174,18 @@ public class JobStateFlusher {
       synchronized (this) {
         if (generation == ticket) writeSubmissionFailed = false;
       }
-    } catch (RuntimeException failure) {
+    } catch (RuntimeException | OutOfMemoryError failure) {
       synchronized (this) {
-        if (drainingTicket != ticket) return;
+        if (drainingTicket != ticket) {
+          EngineScheduler.rethrowOutOfMemory(failure);
+          return;
+        }
         drainingTicket = 0;
-        if (!writeSubmissionFailed) log.warn("Could not submit job state flush", failure);
+        boolean warn = !writeSubmissionFailed;
         writeSubmissionFailed = true;
         scheduleFailed = true;
+        EngineScheduler.rethrowOutOfMemory(failure);
+        if (warn) log.warn("Could not submit job state flush", failure);
       }
     }
   }
