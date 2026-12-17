@@ -68,6 +68,9 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
   private static final int MAX_CACHED_CLASSES_PER_LOADER = 128;
 
+  // Keep the order of deferred values across separate simulations of a wrapper and its adapter.
+  private static final AtomicLong NEXT_ORDER = new AtomicLong();
+
   // Bodies contain bytecode metadata, not captured arguments or application Class objects.
   // Weak loader keys allow undeployed applications to be collected; each loader is bounded.
   private static final Map<ClassLoader, Map<String, Map<String, LambdaBody>>> BYTECODE_BY_LOADER =
@@ -314,7 +317,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     }
     Value receiver = popOperand(stack, "reading constructor receiver");
     if (receiver instanceof NewInstanceMarker marker && marker.desc.equals(method.owner())) {
-      marker.order = NewInstanceMarker.NEXT_ORDER.getAndIncrement();
+      marker.order = NEXT_ORDER.getAndIncrement();
       marker.constructorDescriptor = method.descriptor();
       marker.arguments = immutableListAllowingNulls(args);
     }
@@ -325,7 +328,8 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     try {
       Class<?> owner = Class.forName(field.owner().replace('/', '.'), false, analysisLoader());
       if (owner.isEnum() && owner.getDeclaredField(field.name()).isEnumConstant()) {
-        return new ConstantValue(new EnumConstant(owner, field.name()));
+        return new ConstantValue(
+            new EnumConstant(NEXT_ORDER.getAndIncrement(), owner, field.name()));
       }
     } catch (ReflectiveOperationException | LinkageError | SecurityException ignored) {
       // Missing native reflection metadata and inaccessible fields remain explicitly unresolved.
@@ -399,48 +403,55 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
   }
 
   static boolean hasDeferredArguments(List<Object> arguments) {
-    return arguments != null
-        && arguments.stream()
-            .anyMatch(value -> value instanceof NewInstanceMarker || value instanceof EnumConstant);
+    return arguments != null && arguments.stream().anyMatch(value -> value instanceof Deferred);
   }
 
-  private static void collectConstructions(List<Object> arguments, Set<NewInstanceMarker> plans) {
-    for (Object argument : arguments) {
-      if (argument instanceof NewInstanceMarker marker && plans.add(marker)) {
-        collectConstructions(marker.arguments, plans);
-      }
+  private static void collectDeferred(Object value, Set<Deferred> plans) {
+    if (value instanceof Deferred deferred
+        && plans.add(deferred)
+        && deferred instanceof NewInstanceMarker marker) {
+      marker.arguments.forEach(argument -> collectDeferred(argument, plans));
     }
+  }
+
+  // The existing JSON payload stores enum names; the exact parameter descriptor carries type.
+  private static boolean storedByName(Object value, ClassDesc parameter) {
+    return value instanceof EnumConstant constant
+        && className(parameter).equals(constant.type().getName());
   }
 
   static List<Object> evaluateArguments(List<Object> arguments, String descriptor) {
     MethodTypeDesc type = MethodTypeDesc.ofDescriptor(descriptor);
-    Map<NewInstanceMarker, Object> instances = new IdentityHashMap<>();
-    Set<NewInstanceMarker> plans = new TreeSet<>(Comparator.comparingLong(marker -> marker.order));
-    collectConstructions(arguments, plans);
-    for (NewInstanceMarker marker : plans) {
-      instances.put(marker, construct(marker, instances));
+    Set<Deferred> plans = new TreeSet<>(Comparator.comparingLong(Deferred::order));
+    for (int i = 0; i < arguments.size(); i++) {
+      if (!storedByName(arguments.get(i), type.parameterType(i))) {
+        collectDeferred(arguments.get(i), plans);
+      }
+    }
+    Map<Deferred, Object> results = new IdentityHashMap<>();
+    for (Deferred plan : plans) {
+      results.put(
+          plan,
+          plan instanceof NewInstanceMarker marker
+              ? construct(marker, results)
+              : ((EnumConstant) plan).value());
     }
     List<Object> evaluated = new ArrayList<>(arguments.size());
     for (int i = 0; i < arguments.size(); i++) {
       Object value = arguments.get(i);
-      // The existing JSON payload stores enum names; the exact parameter descriptor carries type.
-      if (value instanceof EnumConstant constant
-          && className(type.parameterType(i)).equals(constant.type().getName())) {
-        evaluated.add(constant.name());
-      } else {
-        evaluated.add(evaluate(value, instances));
-      }
+      evaluated.add(
+          storedByName(value, type.parameterType(i))
+              ? ((EnumConstant) value).name()
+              : evaluate(value, results));
     }
     return Collections.unmodifiableList(evaluated);
   }
 
-  private static Object evaluate(Object value, Map<NewInstanceMarker, Object> instances) {
-    if (value instanceof EnumConstant constant) return constant.value();
-    return value instanceof NewInstanceMarker marker ? instances.get(marker) : value;
+  private static Object evaluate(Object value, Map<Deferred, Object> results) {
+    return value instanceof Deferred deferred ? results.get(deferred) : value;
   }
 
-  private static Object construct(
-      NewInstanceMarker marker, Map<NewInstanceMarker, Object> instances) {
+  private static Object construct(NewInstanceMarker marker, Map<Deferred, Object> results) {
     String name = marker.desc.replace('/', '.');
     try {
       Class<?> type = Class.forName(name, false, marker.loader);
@@ -453,7 +464,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
       if (!constructor.canAccess(null) && !constructor.trySetAccessible()) {
         throw new IllegalAccessException("Constructor is inaccessible");
       }
-      Object[] args = marker.arguments.stream().map(arg -> evaluate(arg, instances)).toArray();
+      Object[] args = marker.arguments.stream().map(arg -> evaluate(arg, results)).toArray();
       Class<?>[] parameterTypes = constructor.getParameterTypes();
       args = ArgumentCoercion.coerce(parameterTypes, args);
       for (int i = 0; i < args.length; i++) {
@@ -480,10 +491,25 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     }
   }
 
-  private record EnumConstant(Class<?> type, String name) {
+  /** A value produced at submission, in the order in which the lambda body produces it. */
+  private interface Deferred {
+    long order();
+  }
+
+  private record EnumConstant(long order, Class<?> type, String name) implements Deferred {
     @SuppressWarnings({"rawtypes", "unchecked"})
     Object value() {
-      return Enum.valueOf((Class) type, name);
+      try {
+        return Enum.valueOf((Class) type, name);
+      } catch (RuntimeException | Error failure) {
+        if (failure instanceof Error error
+            && !(error instanceof LinkageError)
+            && !missingReflectionRegistration(error)) {
+          throw failure;
+        }
+        throw new IllegalArgumentException(
+            "Cannot read " + type.getName() + "." + name + " during job submission", failure);
+      }
     }
   }
 
@@ -612,10 +638,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
   private record CapturedValue(int index) implements Value {}
 
   // Identity is essential: NEW and its DUP aliases must refer to the same construction plan.
-  private static final class NewInstanceMarker implements Value {
-    // Keep constructor order across separate simulations of a wrapper and its nested adapter.
-    private static final AtomicLong NEXT_ORDER = new AtomicLong();
-
+  private static final class NewInstanceMarker implements Value, Deferred {
     private final String desc;
     private final ClassLoader loader;
     private long order;
@@ -625,6 +648,11 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     private NewInstanceMarker(String desc) {
       this.desc = desc;
       this.loader = analysisLoader();
+    }
+
+    @Override
+    public long order() {
+      return order;
     }
   }
 

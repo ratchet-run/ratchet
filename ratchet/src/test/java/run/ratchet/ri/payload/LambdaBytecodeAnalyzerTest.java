@@ -344,6 +344,33 @@ class LambdaBytecodeAnalyzerTest {
     assertEquals(1, ((CountedArgument) args.get(1)).sequence);
   }
 
+  public enum InitializingMode {
+    READY;
+
+    static {
+      ModeObserver.initialized = true;
+    }
+  }
+
+  public static final class ModeObserver {
+    static boolean initialized;
+
+    final boolean sawMode = initialized;
+  }
+
+  public record ModeParent(InitializingMode mode, ModeObserver observer) {}
+
+  public static void acceptModeParent(ModeParent parent) {}
+
+  @Test
+  void enumArgumentIsInitializedBeforeALaterSiblingIsConstructed() {
+    SerializableCheckedRunnable task =
+        () -> acceptModeParent(new ModeParent(InitializingMode.READY, new ModeObserver()));
+    var parent = (ModeParent) JobPayloadFactory.fromLambda(task).args().get(0);
+    assertSame(InitializingMode.READY, parent.mode());
+    assertTrue(parent.observer().sawMode);
+  }
+
   @Test
   void localAliasesOfAConstructedObjectAreEvaluatedOnlyOnce() {
     CountedArgument.constructions = 0;
