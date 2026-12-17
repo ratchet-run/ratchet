@@ -16,7 +16,8 @@ Ratchet currently expects:
 
 - Java 17+
 - Maven 3.9+
-- Node.js 20+ for the documentation site
+- Node.js 20+ for the VitePress documentation build (`npm run build`)
+- Node.js 22.12+ or 24+ for the accessibility scan (`npm run a11y`), which uses `@axe-core/playwright`
 - Docker if you want to run the managed integration-test profiles locally
 
 ## Repository Layout
@@ -29,7 +30,7 @@ Ratchet currently expects:
 - `coordinators/`: cluster coordinator implementations (PostgreSQL, JMS, Infinispan, Hazelcast)
 - `observability/`: Micrometer and OpenTelemetry adapters
 - `testing/`: the TCK, managed integration tests, JPMS consumer test, load test harness, coverage aggregation, architecture tests, and showcase
-- `website/`: Docusaurus docs site
+- `website/`: VitePress docs site
 
 ## Local Validation
 
@@ -91,7 +92,7 @@ npm run build
 If your change affects public behavior, examples, configuration, startup/logging expectations, or SPIs, update the docs in the same pull request.
 
 Doc parity is part of the public surface. Behavior changes should keep the
-root docs (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`), module READMEs, and the Docusaurus site consistent.
+root docs (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`), module READMEs, and the VitePress site consistent.
 
 ## Coding Expectations
 
