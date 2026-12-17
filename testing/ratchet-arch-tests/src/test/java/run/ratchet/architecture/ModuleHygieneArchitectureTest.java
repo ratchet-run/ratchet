@@ -42,8 +42,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
-import run.ratchet.architecture.ReactorStoreModules.ReactorModel;
-import run.ratchet.architecture.ReactorStoreModules.StoreModule;
+import run.ratchet.architecture.ReactorModules.ProductionModule;
+import run.ratchet.architecture.ReactorModules.ReactorModel;
 
 /**
  * Module-hygiene guardrails that hold against today's tree. Each rule locks in an invariant the
@@ -64,13 +64,10 @@ import run.ratchet.architecture.ReactorStoreModules.StoreModule;
 @AnalyzeClasses(packages = "run.ratchet", importOptions = ImportOption.DoNotIncludeTests.class)
 public class ModuleHygieneArchitectureTest {
 
-  private static final ReactorModel REACTOR = ReactorStoreModules.discover();
-  private static final Map<String, StoreModule> STORE_IMPLEMENTATION_PACKAGES =
-      REACTOR.implementations().stream()
-          .flatMap(
-              module ->
-                  module.implementationPackageRoots().stream().map(root -> Map.entry(root, module)))
-          .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+  private static final ReactorModel REACTOR = ReactorModules.discover();
+  private static final Implementations STORES = new Implementations("store", REACTOR.stores());
+  private static final Implementations COORDINATORS =
+      new Implementations("coordinator", REACTOR.coordinators());
 
   private static final String API = "run.ratchet.api..";
   private static final String SPI = "run.ratchet.spi..";
@@ -85,10 +82,6 @@ public class ModuleHygieneArchitectureTest {
   private static final String BLOCKS = "run.ratchet.blocks..";
 
   private static final String COORDINATOR = "run.ratchet.coordinator..";
-  private static final String COORDINATOR_JMS = "run.ratchet.coordinator.jms..";
-  private static final String COORDINATOR_POSTGRESQL = "run.ratchet.coordinator.postgresql..";
-  private static final String COORDINATOR_INFINISPAN = "run.ratchet.coordinator.infinispan..";
-  private static final String COORDINATOR_HAZELCAST = "run.ratchet.coordinator.hazelcast..";
 
   /**
    * Defends against a vacuous pass: if the importer returns no production classes (a known
@@ -106,47 +99,31 @@ public class ModuleHygieneArchitectureTest {
     assertPackageNonEmpty(imported, "run.ratchet.store");
     assertPackageNonEmpty(imported, "run.ratchet.ri");
     assertPackageNonEmpty(imported, "run.ratchet.coordinator");
-    assertPackageNonEmpty(imported, "run.ratchet.coordinator.jms");
-    assertPackageNonEmpty(imported, "run.ratchet.coordinator.postgresql");
-    assertPackageNonEmpty(imported, "run.ratchet.coordinator.infinispan");
-    assertPackageNonEmpty(imported, "run.ratchet.coordinator.hazelcast");
   }
 
-  /**
-   * Keeps Maven's static test classpath synchronized with the production store modules declared by
-   * the reactor. A newly added store fails here until it is a direct test dependency, at which
-   * point {@code mvn -pl testing/ratchet-arch-tests -am test} also builds and imports its bytecode.
-   */
+  /** Maven must put every discovered module on the ArchUnit classpath. */
   @Test
-  void archunitImporterSeesEveryStoreModule() {
-    List<String> missingDependencies =
-        REACTOR.stores().stream()
-            .map(StoreModule::artifactId)
-            .filter(artifactId -> !REACTOR.archTestDependencies().contains(artifactId))
-            .sorted()
-            .toList();
+  void archunitImporterSeesEveryStoreAndCoordinatorModule() {
     assertEquals(
         List.of(),
-        missingDependencies,
-        "every production store module must be a direct test dependency of ratchet-arch-tests; "
-            + "Maven's reactor graph is static, so this completeness check keeps the ArchUnit "
-            + "classpath synchronized with dynamically discovered stores");
+        REACTOR.missingDependencies(),
+        "every store and coordinator must be a direct test dependency of ratchet-arch-tests");
 
     JavaClasses imported =
         new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .importPackages("run.ratchet");
-    for (StoreModule store : REACTOR.stores()) {
+    for (ProductionModule module : REACTOR.modules()) {
       long importedClassCount =
           imported.stream()
-              .filter(javaClass -> store.productionPackages().contains(javaClass.getPackageName()))
+              .filter(javaClass -> module.productionPackages().contains(javaClass.getPackageName()))
               .count();
       assertTrue(
           importedClassCount > 0,
           () ->
-              store.artifactId()
+              module.artifactId()
                   + " production bytecode is absent from the ArchUnit classpath (module "
-                  + store.modulePath()
+                  + module.modulePath()
                   + ")");
     }
   }
@@ -309,9 +286,8 @@ public class ModuleHygieneArchitectureTest {
    */
   @ArchTest
   static final ArchRule storeImplementationsAreMutuallyIsolated =
-      classes()
-          .that(resideInStoreImplementation())
-          .should(notDependOnAnotherStoreImplementation())
+      STORES
+          .isolationRule()
           .because(
               "a dependency between store implementations couples two independently shipped"
                   + " stores");
@@ -336,7 +312,7 @@ public class ModuleHygieneArchitectureTest {
           .that()
           .resideInAPackage("run.ratchet.store.sql..")
           .should()
-          .dependOnClassesThat(resideInStoreImplementation());
+          .dependOnClassesThat(STORES.members());
 
   // --- 7. ratchet-api must not import jakarta.transaction ---
 
@@ -367,14 +343,8 @@ public class ModuleHygieneArchitectureTest {
    */
   @ArchTest
   static final ArchRule coordinatorsAreMutuallyIsolated =
-      classes()
-          .that()
-          .resideInAnyPackage(
-              COORDINATOR_JMS,
-              COORDINATOR_POSTGRESQL,
-              COORDINATOR_INFINISPAN,
-              COORDINATOR_HAZELCAST)
-          .should(notDependOnAnotherCoordinatorDialect())
+      COORDINATORS
+          .isolationRule()
           .because(
               "each coordinator implementation ships independently and depends only on "
                   + "coordinator-common; a sibling-coordinator dependency couples two pluggable "
@@ -487,87 +457,67 @@ public class ModuleHygieneArchitectureTest {
     };
   }
 
-  private static ArchCondition<JavaClass> notDependOnAnotherCoordinatorDialect() {
-    return new ArchCondition<>("not depend on a sibling coordinator dialect") {
-      @Override
-      public void check(JavaClass clazz, ConditionEvents events) {
-        String sourceDialect = coordinatorDialect(clazz.getPackageName());
-        clazz.getDirectDependenciesFromSelf().stream()
-            .map(dep -> coordinatorDialect(dep.getTargetClass().getPackageName()))
-            .filter(targetDialect -> targetDialect != null && !targetDialect.equals(sourceDialect))
-            .findFirst()
-            .ifPresent(
-                targetDialect ->
-                    events.add(
-                        SimpleConditionEvent.violated(
-                            clazz,
-                            clazz.getFullName()
-                                + " (coordinator-"
-                                + sourceDialect
-                                + ") depends on coordinator-"
-                                + targetDialect
-                                + "; coordinators must depend only on coordinator-common")));
-      }
-    };
-  }
+  /** Store and coordinator implementations are separate families with the same isolation rule. */
+  static final class Implementations {
+    private final String family;
+    private final Map<String, ProductionModule> packages;
 
-  private static DescribedPredicate<JavaClass> resideInStoreImplementation() {
-    return new DescribedPredicate<>("reside in a dynamically discovered store implementation") {
-      @Override
-      public boolean test(JavaClass clazz) {
-        return storeModule(clazz.getPackageName()) != null;
-      }
-    };
-  }
+    Implementations(String family, List<ProductionModule> modules) {
+      this.family = family;
+      packages =
+          modules.stream()
+              .filter(ProductionModule::isImplementation)
+              .flatMap(
+                  module ->
+                      module.implementationPackageRoots().stream()
+                          .map(root -> Map.entry(root, module)))
+              .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
 
-  private static ArchCondition<JavaClass> notDependOnAnotherStoreImplementation() {
-    return new ArchCondition<>("not depend on a sibling store implementation") {
-      @Override
-      public void check(JavaClass clazz, ConditionEvents events) {
-        StoreModule sourceStore = storeModule(clazz.getPackageName());
-        clazz.getDirectDependenciesFromSelf().stream()
-            .map(dependency -> storeModule(dependency.getTargetClass().getPackageName()))
-            .filter(targetStore -> targetStore != null && !targetStore.equals(sourceStore))
-            .map(StoreModule::artifactId)
-            .distinct()
-            .forEach(
-                targetArtifactId ->
-                    events.add(
-                        SimpleConditionEvent.violated(
-                            clazz,
-                            clazz.getFullName()
-                                + " ("
-                                + sourceStore.artifactId()
-                                + ") depends on "
-                                + targetArtifactId
-                                + "; store implementations must remain independent")));
-      }
-    };
-  }
+    private ProductionModule owner(JavaClass type) {
+      String name = type.getPackageName();
+      return packages.entrySet().stream()
+          .filter(entry -> name.equals(entry.getKey()) || name.startsWith(entry.getKey() + "."))
+          .map(Map.Entry::getValue)
+          .findFirst()
+          .orElse(null);
+    }
 
-  private static StoreModule storeModule(String packageName) {
-    return STORE_IMPLEMENTATION_PACKAGES.entrySet().stream()
-        .filter(
-            entry ->
-                packageName.equals(entry.getKey()) || packageName.startsWith(entry.getKey() + "."))
-        .map(Map.Entry::getValue)
-        .findFirst()
-        .orElse(null);
-  }
+    DescribedPredicate<JavaClass> members() {
+      return new DescribedPredicate<>("reside in a " + family + " implementation") {
+        @Override
+        public boolean test(JavaClass clazz) {
+          return owner(clazz) != null;
+        }
+      };
+    }
 
-  private static String coordinatorDialect(String packageName) {
-    if (packageName.startsWith("run.ratchet.coordinator.jms")) {
-      return "jms";
+    ArchRule isolationRule() {
+      return classes()
+          .that(members())
+          .should(
+              new ArchCondition<JavaClass>(
+                  "not depend on a sibling " + family + " implementation") {
+                @Override
+                public void check(JavaClass clazz, ConditionEvents events) {
+                  var source = owner(clazz);
+                  clazz.getDirectDependenciesFromSelf().stream()
+                      .map(dependency -> owner(dependency.getTargetClass()))
+                      .filter(target -> target != null && !target.equals(source))
+                      .map(ProductionModule::artifactId)
+                      .distinct()
+                      .forEach(
+                          target ->
+                              events.add(
+                                  SimpleConditionEvent.violated(
+                                      clazz,
+                                      clazz.getFullName()
+                                          + " ("
+                                          + source.artifactId()
+                                          + ") depends on "
+                                          + target)));
+                }
+              });
     }
-    if (packageName.startsWith("run.ratchet.coordinator.postgresql")) {
-      return "postgresql";
-    }
-    if (packageName.startsWith("run.ratchet.coordinator.infinispan")) {
-      return "infinispan";
-    }
-    if (packageName.startsWith("run.ratchet.coordinator.hazelcast")) {
-      return "hazelcast";
-    }
-    return null;
   }
 }
