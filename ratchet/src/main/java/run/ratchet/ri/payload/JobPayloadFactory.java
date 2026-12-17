@@ -142,7 +142,8 @@ public final class JobPayloadFactory {
               null);
     }
     if (step.receiver() instanceof RuntimeParameter) {
-      throw new IllegalArgumentException(receiverError(runtimeArgs, condition));
+      throw new IllegalArgumentException(
+          step.methodName() + ": " + receiverError(runtimeArgs, condition));
     }
     rejectNonPublicMethod(step);
     step =
@@ -254,7 +255,7 @@ public final class JobPayloadFactory {
           + " Pass the item straight to one public method instead, e.g. item ->"
           + " service.refresh(item), and call methods on the item inside that method.";
     }
-    return "The callback calls a method on its own parameter (ctx, error or the batch context), "
+    return "The callback calls a method on its own parameter, "
         + "which Ratchet cannot persist. "
         + CALLBACK_GUIDANCE;
   }

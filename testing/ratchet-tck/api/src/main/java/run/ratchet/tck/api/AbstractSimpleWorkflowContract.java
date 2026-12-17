@@ -68,6 +68,38 @@ public abstract class AbstractSimpleWorkflowContract {
         "Chained tasks must execute in declared order");
   }
 
+  @Test
+  void chainReceivesImmediatelyPrecedingResult() throws InterruptedException {
+    awaitResult(
+        runtime()
+            .scheduler()
+            .enqueue(TckJobs::recordStepA)
+            .then(TckJobs::workflowResult)
+            .thenWithResult(TckJobs::recordResult)
+            .submit(),
+        List.of("step-A", "report"));
+  }
+
+  @Test
+  void successBranchReceivesParentResult() throws InterruptedException {
+    awaitResult(
+        runtime()
+            .scheduler()
+            .enqueue(TckJobs::workflowResult)
+            .thenOnSuccessWithResult(TckJobs::recordResult)
+            .submit(),
+        List.of("report"));
+  }
+
+  private void awaitResult(JobHandle handle, List<String> expected) throws InterruptedException {
+    runtime().probe().track(handle);
+    long deadline = System.nanoTime() + defaultTimeout().toNanos();
+    while (TckJobs.chainEvents().size() < expected.size() && System.nanoTime() < deadline) {
+      Thread.sleep(200L);
+    }
+    assertEquals(expected, TckJobs.chainEvents());
+  }
+
   protected abstract RatchetTckRuntime runtime();
 
   /**

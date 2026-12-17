@@ -17,6 +17,7 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -325,6 +326,19 @@ class WorkflowSchedulerTest {
       assertEquals("42", bound.args().get(0).toString());
       assertEquals(null, bound.runtimeArgIndexes());
       assertEquals(null, scheduler.planCompletion(parent, false).dependencies().get(0).payload());
+      String withNull =
+          scheduler.planCompletion(parent, false, null).dependencies().get(0).payload();
+      JobPayload nullResult =
+          serializer.deserialize(
+              PayloadEncryptor.decryptArgs(
+                  withNull,
+                  EncryptionTarget.rowBound(ProtectedSurface.PAYLOAD_ARGS, child.getId())),
+              JobPayload.class);
+      assertEquals(Collections.singletonList(null), nullResult.args());
+      assertEquals(null, nullResult.runtimeArgIndexes());
+
+      String large = "x".repeat(RatchetOptions.defaults().payload().maxPayloadKb() * 1024 + 1);
+      assertNotNull(scheduler.planCompletion(parent, false, large).dependencies().get(0).payload());
     } finally {
       PayloadSerializerHolder.set(null);
       EncryptionHolder.disable();

@@ -391,6 +391,26 @@ scheduler.enqueue(() -> validateData())
     .submit();
 ```
 
+### thenWithResult and thenOnSuccessWithResult
+
+```java
+<T> JobBuilder thenWithResult(SerializableCheckedConsumer<T> next)
+<T> JobBuilder thenOnSuccessWithResult(SerializableCheckedConsumer<T> next)
+```
+
+`thenWithResult` receives the preceding chain step's return value. The first step receives the root's result. `thenOnSuccessWithResult` receives the root's result if that branch wins.
+
+```java
+scheduler.enqueue(service::generate).thenWithResult(service::use).submit();
+scheduler.enqueue(service::generate)
+    .thenOnSuccessWithResult((Report report) -> service.use(report))
+    .submit();
+```
+
+An untyped lambda infers `Object`. Use an explicit parameter type or a method reference. Pass the result once as an argument. You can also capture values, as in `(Report r) -> service.use(r, orderId)`. Submission rejects a void producer, incompatible declared types and calls on the result itself such as `Report::archive`.
+
+Completion copies the whole value into the follow-up job. Retries keep that copy even if the earlier job is deleted. If the result is truncated (`ratchet.jobs.max-result-bytes`, default 65,536 bytes), permanently unreadable, or the complete payload exceeds `ratchet.payload.max-payload-kb` (default 100 KiB), the follow-up goes to the dead letter queue without running and later chain steps are canceled. Store large data yourself and pass only its ID.
+
 ### thenOnSuccess
 
 ```java

@@ -32,7 +32,8 @@ import org.objectweb.asm.Type;
  * @param isStatic whether the target method is static
  * @param args stored invocation arguments
  * @param runtimeArgIndexes indexes of functional-interface parameters, aligned with args; null
- *     entries identify stored values. Runtime slots contain null in args. Runtime values are never
+ *     entries identify stored values. Runtime slots contain null in args. A follow-up's result slot
+ *     is filled and persisted when its predecessor completes; other runtime values are never
  *     persisted. This field is omitted from JSON when null.
  */
 public record JobPayload(

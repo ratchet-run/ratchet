@@ -5877,8 +5877,7 @@ class JobTaskTest {
     ArgumentCaptor<Throwable> failure = ArgumentCaptor.forClass(Throwable.class);
     verify(lifecycleFacade)
         .moveToDlqAndHandlePermanentFailure(eq(job), failure.capture(), nullable(Integer.class));
-    Assertions.assertEquals(
-        "Batch success callback was never given the batch result", failure.getValue().getMessage());
+    Assertions.assertTrue(failure.getValue().getMessage().contains("earlier job's result"));
     ArgumentCaptor<JobExecutionEntity> execution =
         ArgumentCaptor.forClass(JobExecutionEntity.class);
     verify(observabilityFacade).saveExecution(execution.capture());

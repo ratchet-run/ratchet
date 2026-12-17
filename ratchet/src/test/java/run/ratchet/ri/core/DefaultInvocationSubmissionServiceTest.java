@@ -47,9 +47,11 @@ import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.JobBuilder;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.event.BatchChunkFailureEvent;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
@@ -145,6 +147,220 @@ class DefaultInvocationSubmissionServiceTest {
   private DefaultInvocationSubmissionService service;
 
   public static void sendInvoice(String invoiceId) {}
+
+  public static class Report {
+    public void archive() {}
+  }
+
+  public static Report report() {
+    return new Report();
+  }
+
+  public static void use(Report report) {}
+
+  public static void deliver(Report report, String orderId) {}
+
+  public static int count() {
+    return 1;
+  }
+
+  public static Integer boxed(Integer value) {
+    return value;
+  }
+
+  public static void primitive(int value) {}
+
+  public static List<Report> reports() {
+    return List.of();
+  }
+
+  public static void consume(List<Report> values) {}
+
+  public static void strings(List<String> values) {}
+
+  public static void anyList(List<?> values) {}
+
+  public static void number(Number value) {}
+
+  public static Object unknown() {
+    return null;
+  }
+
+  public static <T> List<T> generic() {
+    return List.of();
+  }
+
+  private JobBuilder builder(SerializableCheckedRunnable root) {
+    return new DefaultJobBuilder(newCreationService(name -> true), root, Duration.ZERO);
+  }
+
+  @Test
+  void checksEveryEdgeAndBranchesFromRoot() {
+    String orderId = UUID.randomUUID().toString();
+    builder(DefaultInvocationSubmissionServiceTest::report)
+        .thenWithResult((Report report) -> deliver(report, orderId))
+        .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::use)
+        .submit();
+    var jobs = ArgumentCaptor.forClass(JobEntity.class);
+    verify(jobCrudStore, Mockito.times(3)).create(jobs.capture());
+    var rows = jobs.getAllValues();
+    assertEquals(Arrays.asList(0, null), rows.get(1).getPayload().runtimeArgIndexes());
+    assertEquals(Arrays.asList(null, orderId), rows.get(1).getPayload().args());
+    assertEquals(List.of(0), rows.get(2).getPayload().runtimeArgIndexes());
+    assertEquals(rows.get(0).getId(), rows.get(2).getDependsOn());
+  }
+
+  @Test
+  void acceptsBoxingConcreteListsAndUnknownResults() {
+    builder(DefaultInvocationSubmissionServiceTest::count)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::boxed)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::primitive)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::reports)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::consume)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::reports)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::anyList)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::count)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::number)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::unknown)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::use)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::generic)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+  }
+
+  @Test
+  void rejectsInvalidEdgesBeforeCreatingRoot() {
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::count)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "count",
+        "use");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .then(DefaultInvocationSubmissionServiceTest::count)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "count",
+        "use");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "use",
+        "void");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::reports)
+            .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::consume)
+            .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::strings),
+        "reports",
+        "strings");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::invoice)
+            .thenWithResult((String value) -> pair(value, value)),
+        "invoice",
+        "pair");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report).thenWithResult(Report::archive),
+        "report",
+        "archive");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .thenWithResult((Report ignored) -> count()),
+        "report",
+        "count");
+    verify(jobCrudStore, Mockito.never()).create(any());
+  }
+
+  private void reject(JobBuilder builder, String previous, String next) {
+    var error = assertThrows(IllegalArgumentException.class, builder::submit);
+    assertTrue(error.getMessage().contains(previous), error::getMessage);
+    assertTrue(error.getMessage().contains(next), error::getMessage);
+  }
+
+  @Test
+  void checksArgumentPolicyIncludingGenericElements() {
+    var restricted = newCreationService(name -> !name.equals(Report.class.getName()));
+    var builder =
+        new DefaultJobBuilder(
+            restricted, DefaultInvocationSubmissionServiceTest::reports, Duration.ZERO);
+    assertThrows(
+        SecurityException.class,
+        () -> builder.thenWithResult(DefaultInvocationSubmissionServiceTest::consume).submit());
+    var direct =
+        new DefaultJobBuilder(
+            restricted, DefaultInvocationSubmissionServiceTest::report, Duration.ZERO);
+    assertThrows(
+        SecurityException.class,
+        () -> direct.thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::use).submit());
+    verify(jobCrudStore, Mockito.never()).create(any());
+  }
+
+  public static String invoice() {
+    return "invoice";
+  }
+
+  public static void pair(String first, String second) {}
+
+  @Test
+  void invocationSlotsOnlyAllowedOnChainAndSuccessBranch() {
+    var root = new JobInvocation(TARGET, "invoice", "()Ljava/lang/String;", true, List.of(), null);
+    var next =
+        new JobInvocation(
+            TARGET,
+            "sendInvoice",
+            "(Ljava/lang/String;)V",
+            true,
+            Arrays.asList((Object) null),
+            List.of(0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> service.enqueueInvocation(root).thenOnFailure(next).submit());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> service.enqueueInvocation(root).when(WorkflowCondition.success(), next).submit());
+    var predicate =
+        new JobInvocation(
+            TARGET,
+            "wasPaid",
+            "(Ljava/lang/Object;)Z",
+            true,
+            Arrays.asList((Object) null),
+            List.of(0));
+    for (var slots : List.of(List.of(0, 0), List.of(0, 1), Arrays.asList(null, 1))) {
+      var invalid =
+          new JobInvocation(
+              TARGET,
+              "pair",
+              "(Ljava/lang/String;Ljava/lang/String;)V",
+              true,
+              Arrays.asList(null, null),
+              slots);
+      var failure =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> service.enqueueInvocation(root).then(invalid).submit());
+      assertTrue(failure.getMessage().contains("invoice"));
+      assertTrue(failure.getMessage().contains("pair"));
+    }
+    verify(jobCrudStore, Mockito.never()).create(any());
+    var captured =
+        new JobInvocation(
+            TARGET,
+            "pair",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            true,
+            Arrays.asList("order", null),
+            Arrays.asList(null, 0));
+    service.enqueueInvocation(root).then(captured).thenOnSuccess(next).submit();
+    verify(jobCrudStore, Mockito.times(3)).create(any());
+
+    service.enqueueInvocation(root).when(service.invocationCondition(predicate), root).submit();
+    verify(jobCrudStore, Mockito.times(5)).create(any());
+  }
 
   public static boolean wasPaid(Object result) {
     return true;

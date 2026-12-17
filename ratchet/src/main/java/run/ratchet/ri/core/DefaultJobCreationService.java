@@ -53,6 +53,7 @@ import run.ratchet.api.event.BatchChunkFailureEvent;
 import run.ratchet.api.event.JobSignalWaitingEvent;
 import run.ratchet.api.exception.DuplicateBusinessKeyException;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
+import run.ratchet.api.exception.PayloadTooLargeException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.api.internal.JobBuilderState;
@@ -63,6 +64,7 @@ import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.core.internal.RecurringFireTime;
 import run.ratchet.ri.payload.JobPayloadFactory;
+import run.ratchet.ri.payload.ResultArgument;
 import run.ratchet.ri.security.CallerPrincipalProvider;
 import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.ri.security.JobPayloadInputValidator;
@@ -399,8 +401,14 @@ public class DefaultJobCreationService
     requireResourceLimit(resourceName);
 
     JobPayload payload = payload(builder.task());
-    List<JobPayload> chainPayloads = state.chainTasks().stream().map(this::payload).toList();
-    List<BranchPayloads> branches = prepareWorkflowBranches(builder.workflowBranches(), null);
+    List<JobPayload> chainPayloads = new ArrayList<>();
+    JobPayload previous = payload;
+    for (var task : state.chainTasks()) {
+      previous = followUpPayload(task, previous);
+      chainPayloads.add(previous);
+    }
+    List<BranchPayloads> branches =
+        prepareWorkflowBranches(builder.workflowBranches(), null, payload);
 
     String signalKey = state.awaitSignalKey();
     boolean isSignalWaiting = signalKey != null;
@@ -1533,14 +1541,21 @@ public class DefaultJobCreationService
 
   private List<BranchPayloads> prepareWorkflowBranches(
       List<WorkflowBranch> branches, WorkflowBranch resultSlotBranch) {
+    return prepareWorkflowBranches(branches, resultSlotBranch, null);
+  }
+
+  private List<BranchPayloads> prepareWorkflowBranches(
+      List<WorkflowBranch> branches, WorkflowBranch resultSlotBranch, JobPayload root) {
     requireWorkflowConditionCapability(branches);
     List<BranchPayloads> prepared = new ArrayList<>(branches.size());
     for (WorkflowBranch branch : branches) {
       JobPayload task =
-          payload(
-              branch.task(),
-              branch == resultSlotBranch
-                  && branch.condition().type() == ConditionType.BATCH_SUCCESS);
+          root != null && branch.condition().type() == ConditionType.SUCCESS
+              ? followUpPayload(branch.task(), root)
+              : payload(
+                  branch.task(),
+                  branch == resultSlotBranch
+                      && branch.condition().type() == ConditionType.BATCH_SUCCESS);
       Serializable expression = branch.condition().expression();
       JobPayload condition =
           expression instanceof JobInvocation invocation
@@ -1641,6 +1656,24 @@ public class DefaultJobCreationService
       throw new UnsupportedOperationException(
           "Workflow branch scheduling requires a store advertising the WorkflowConditionStore"
               + " capability");
+    }
+  }
+
+  private JobPayload followUpPayload(Serializable task, JobPayload previous) {
+    if (!(task instanceof DefaultJobBuilder.ResultTask result)) return payload(task);
+    JobPayload next = null;
+    try {
+      next = resolvePayload(result.callback());
+      next = validateRunnable(next);
+      ResultArgument.validate(previous, next, classPolicy);
+      return next;
+    } catch (IllegalArgumentException | SecurityException failure) {
+      if (failure instanceof PayloadTooLargeException tooLarge) throw tooLarge;
+      if (next != null) discardPreparedPayload(next);
+      String edge = previous.method() + " -> " + (next == null ? "follow-up" : next.method());
+      String message = edge + ": " + failure.getMessage();
+      if (failure instanceof SecurityException) throw new SecurityException(message, failure);
+      throw new IllegalArgumentException(message, failure);
     }
   }
 

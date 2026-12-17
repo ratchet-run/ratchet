@@ -62,6 +62,24 @@ If any step fails permanently (exhausts retries or hits `@DoNotRetry`), all down
 
 This prevents executing steps that depend on data from a step that never completed.
 
+## Passing a result
+
+```java
+scheduler.enqueue(service::generate)
+    .thenWithResult((Report report) -> service.use(report))
+    .submit();
+
+scheduler.enqueue(service::generate)
+    .thenOnSuccessWithResult(service::use)
+    .submit();
+```
+
+A chain step receives the immediately preceding result. A success branch receives the root's result. Use a typed lambda or a method reference because an untyped lambda infers `Object`. A null result works for reference parameters. A primitive parameter fails before invocation without retry.
+
+The same commit that finishes the earlier job copies its whole result into the follow-up's arguments. Retries, archiving and cleanup of the earlier job cannot change that copy. For large data, use your own storage and return only an ID.
+
+The default result limit is 65,536 bytes (`ratchet.jobs.max-result-bytes`). The whole follow-up payload including captured arguments must fit in 100 KiB by default (`ratchet.payload.max-payload-kb`). Truncation, permanent decryption failure or an oversized payload sends the follow-up to the dead letter queue without running it and cancels later steps. Retrying cannot recover the missing value.
+
 ## Conditional branching
 
 Workflows extend chains with conditions. Instead of always executing the next step, the engine evaluates predicates against the job's result:
@@ -314,17 +332,16 @@ You can mix linear chains with conditional branches:
 ```java
 scheduler.enqueue(() -> step1())
     .then(() -> step2())                          // Linear chain
-    .thenOnSuccess(() -> step3OnSuccess())          // Branch on step2 success
-    .thenOnFailure(() -> step3OnFailure())          // Branch on step2 failure
+    .thenOnSuccess(() -> step3OnSuccess())        // Branch on step1 success
+    .thenOnFailure(() -> step3OnFailure())        // Branch on step1 failure
     .submit();
 ```
 
 In this case:
 - `step1` executes first
 - `step2` executes when `step1` succeeds (linear chain)
-- `step3OnSuccess` executes if `step2` succeeds (workflow branch)
-- `step3OnFailure` executes if `step2` fails permanently (workflow branch)
-- If `step1` fails, both `step2` and all branches are canceled
+- `step3OnSuccess` also runs when `step1` succeeds and can run alongside `step2`
+- If `step1` fails permanently, `step3OnFailure` runs and `step2` is canceled
 
 ## Workflow patterns
 

@@ -39,7 +39,7 @@ public interface SerializableCheckedRunnable extends Serializable {
 }
 ```
 
-**Used in:** `JobSchedulerService.enqueue()`, `schedule()`, `enqueueNow()`, `JobBuilder.then()`, all workflow branch tasks.
+**Used in:** `JobSchedulerService.enqueue()`, `schedule()`, `enqueueNow()`, `JobBuilder.then()`, workflow branches that take no arguments.
 
 ### Correct usage
 
@@ -304,6 +304,12 @@ public interface SerializableCheckedConsumer<T> extends Serializable {
 
 **Used in:** `StreamingBatchBuilder.process()` for streaming batch item processing where the action may throw checked exceptions (e.g., `SQLException`, `IOException`).
 
+### Workflow results
+
+`JobBuilder.thenWithResult` takes the preceding step's result. `thenOnSuccessWithResult` takes the root's result. Use `(Report report) -> service.use(report)` or `service::use` because an untyped lambda infers `Object`.
+
+The whole value is copied when the earlier job finishes and stays fixed across retries. Store large values yourself and pass only an ID. If the result is truncated (`ratchet.jobs.max-result-bytes`, default 65,536 bytes) or the bound payload exceeds `ratchet.payload.max-payload-kb` (default 100 KiB), the follow-up goes to the dead letter queue without running and later chain steps are canceled.
+
 ### Examples
 
 ```java
@@ -329,7 +335,7 @@ scheduler.<Long>streamingBatch("Migrate Users")
 |---|---|---|
 | Extends | `Consumer<T>` + `Serializable` | `Serializable` only |
 | Checked exceptions | No | Yes |
-| Primary use | Callbacks, progress hooks | Streaming batch processing |
+| Primary use | Callbacks, progress hooks | Streaming batch processing and workflow results |
 
 ## See also
 
