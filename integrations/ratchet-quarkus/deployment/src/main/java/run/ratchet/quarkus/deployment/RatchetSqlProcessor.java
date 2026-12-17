@@ -28,8 +28,9 @@ import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
 import jakarta.persistence.EntityManager;
 import java.util.Arrays;
+import java.util.function.Predicate;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
-import run.ratchet.store.sql.api.SqlDialectMetadata;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Hibernate-backed SQL flavor wiring for the existing {@code ratchet-quarkus} artifact. */
 class RatchetSqlProcessor {
@@ -59,15 +60,7 @@ class RatchetSqlProcessor {
       BuildProducer<AdditionalBeanBuildItem> beans,
       BuildProducer<ExcludedTypeBuildItem> excludedTypes,
       BuildProducer<ServiceProviderBuildItem> providers) {
-    var installed =
-        Arrays.stream(SqlDialectMetadata.values())
-            .filter(store -> hasDependency(curateOutcome, store.artifactId()))
-            .toList();
-    if (installed.size() != 1)
-      throw new IllegalStateException(
-          "Ratchet requires exactly one SQL dialect; found "
-              + installed.stream().map(SqlDialectMetadata::providerClassName).sorted().toList());
-    var store = installed.get(0);
+    var store = selectDialect(artifact -> hasDependency(curateOutcome, artifact));
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, "ratchet-store-sql"));
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, store.artifactId()));
     excludedTypes.produce(
@@ -110,6 +103,18 @@ class RatchetSqlProcessor {
             EntityManager.class.getMethod("createNativeQuery", String.class, Class.class)));
     reflective.produce(
         new ReflectiveMethodBuildItem(EntityManager.class.getMethod("createQuery", String.class)));
+  }
+
+  static SqlDialectMetadata selectDialect(Predicate<String> hasArtifact) {
+    var supported = Arrays.asList(SqlDialectMetadata.values());
+    var installed =
+        supported.stream().filter(store -> hasArtifact.test(store.artifactId())).toList();
+    if (installed.size() == 1) return installed.get(0);
+    var choices = installed.isEmpty() ? supported : installed;
+    throw new IllegalStateException(
+        "Ratchet requires exactly one SQL dialect; "
+            + (installed.isEmpty() ? "none found. Add one of " : "found ")
+            + choices.stream().map(SqlDialectMetadata::artifactId).sorted().toList());
   }
 
   private static boolean hasDependency(CurateOutcomeBuildItem curateOutcome, String artifactId) {

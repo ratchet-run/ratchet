@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.sql.api;
+package run.ratchet.store.schema;
 
 import java.util.Locale;
 

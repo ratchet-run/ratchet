@@ -24,7 +24,7 @@ import java.net.URLClassLoader;
 import java.util.Locale;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import run.ratchet.store.sql.api.SqlDialectMetadata;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 class SqlStoreVendorLoadingTest {
   @ParameterizedTest

@@ -24,7 +24,7 @@ import org.graalvm.nativeimage.hosted.RuntimeProxyCreation;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import run.ratchet.micronaut.graal.NativeImageSupport;
 import run.ratchet.store.schema.RatchetJpaModel;
-import run.ratchet.store.sql.api.SqlDialectMetadata;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Presence-guarded SQL store, persistence model and Hibernate XML mapping metadata. */
 public final class RatchetJpaNativeFeature implements Feature {

@@ -23,7 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import run.ratchet.store.sql.api.SqlDialectMetadata;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Supplies build-time Hibernate ORM defaults for Ratchet's SQL persistence unit. */
 public final class RatchetHibernateOrmDefaults implements SmallRyeConfigBuilderCustomizer {

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.schema.RatchetJpaModel;
-import run.ratchet.store.sql.api.SqlDialectMetadata;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 class RatchetJpaNativeFeatureTest {
   @Test
