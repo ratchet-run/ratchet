@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.schema.RatchetJpaModel;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 class RatchetJpaNativeFeatureTest {
   @Test
@@ -28,13 +29,13 @@ class RatchetJpaNativeFeatureTest {
     var names = new ArrayList<>(RatchetJpaModel.ENTITY_CLASS_NAMES);
     names.addAll(RatchetJpaModel.CONVERTER_CLASS_NAMES);
     names.addAll(RatchetJpaNativeFeature.EXTRA_MODEL_TYPES);
-    for (var store : RatchetJpaNativeFeature.STORES) {
-      names.add(store.providerName());
+    for (var store : SqlDialectMetadata.values()) {
+      names.add(store.providerClassName());
       names.add("run.ratchet.store.sql.api.SqlJobStoreImpl");
-      names.add(store.adapterName());
+      names.add(RatchetJpaNativeFeature.adapterName(store));
       assertTrue(load("run.ratchet.store.sql.api.SqlJobStore").isInterface());
-      assertNotNull(load(store.providerName()).getConstructor());
-      assertNotNull(load(store.adapterName()).getDeclaredConstructor());
+      assertNotNull(load(store.providerClassName()).getConstructor());
+      assertNotNull(load(RatchetJpaNativeFeature.adapterName(store)).getDeclaredConstructor());
     }
     for (String name : names) assertNotNull(load(name), name);
   }
