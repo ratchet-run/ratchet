@@ -18,6 +18,8 @@ package run.ratchet.ri.core.internal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,7 +32,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
@@ -103,31 +104,33 @@ class JobExecutorServiceTest {
   void setUp() {
     service =
         new DefaultJobExecutorService(
-            poolRegistry,
-            timeoutHandler,
-            executorProvider,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            new JobTransaction(),
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            mock(AfterCommitRegistrar.class),
-            mock(JobStateFlusher.class),
-            FIXED_CLOCK,
-            null,
-            RatchetOptions.builder().build());
+            new AttemptRunner(
+                null,
+                null,
+                poolRegistry,
+                timeoutHandler,
+                executorProvider,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new JobTransaction(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                mock(AfterCommitRegistrar.class),
+                mock(JobStateFlusher.class),
+                FIXED_CLOCK,
+                RatchetOptions.builder().build()),
+            null);
   }
 
   @Test
@@ -138,9 +141,8 @@ class JobExecutorServiceTest {
     ScheduledExecutorService releases = mock(ScheduledExecutorService.class);
     when(executorProvider.getReleaseExecutor()).thenReturn(releases);
     // Exercise the service's helpers with their production wiring.
-    HeldKeyReleases holds = serviceField(wiredService, "holdReleases", HeldKeyReleases.class);
-    PermitReleases permitReleases =
-        serviceField(wiredService, "permitReleases", PermitReleases.class);
+    HeldKeyReleases holds = wiredService.attempts.holdReleases;
+    PermitReleases permitReleases = wiredService.attempts.permitReleases;
     AttemptWrites writes = wiredService.attemptWrites();
     try {
       Thread.currentThread().interrupt();
@@ -174,8 +176,7 @@ class JobExecutorServiceTest {
     Mockito.doThrow(new RejectedExecutionException("busy"))
         .when(releases)
         .schedule(any(Runnable.class), Mockito.anyLong(), any(TimeUnit.class));
-    PermitReleases permitReleases =
-        serviceField(wiredService, "permitReleases", PermitReleases.class);
+    PermitReleases permitReleases = wiredService.attempts.permitReleases;
     AttemptWrites writes = wiredService.attemptWrites();
     try {
       Thread.currentThread().interrupt();
@@ -210,8 +211,8 @@ class JobExecutorServiceTest {
     AtomicBoolean claimRejected = new AtomicBoolean();
     try {
       Thread.currentThread().interrupt();
-      serviceField(service, "holdReleases", HeldKeyReleases.class).release(JOB_ID, 1);
-      serviceField(service, "permitReleases", PermitReleases.class).release("gpu", JOB_ID, 1);
+      service.attempts.holdReleases.release(JOB_ID, 1);
+      service.attempts.permitReleases.release("gpu", JOB_ID, 1);
       service.attemptWrites().retryOutcome("outcome", () -> outcomeWritten.set(true));
       service
           .attemptWrites()
@@ -339,38 +340,33 @@ class JobExecutorServiceTest {
       JobTimeoutHandler watchdog,
       PollerScheduler poller) {
     return new DefaultJobExecutorService(
-        timing,
-        null,
-        poolRegistry,
-        watchdog,
-        executorProvider,
-        store,
-        permits,
-        null,
-        null,
-        null,
-        null,
-        null,
-        new JobTransaction(),
-        null,
-        null,
-        null,
-        null,
-        poller,
-        null,
-        null,
-        null,
-        null,
-        mock(AfterCommitRegistrar.class),
-        mock(JobStateFlusher.class),
-        RatchetOptions.builder().build());
-  }
-
-  private <T> T serviceField(DefaultJobExecutorService instance, String name, Class<T> type)
-      throws Exception {
-    Field field = DefaultJobExecutorService.class.getDeclaredField(name);
-    field.setAccessible(true);
-    return type.cast(field.get(instance));
+        new AttemptRunner(
+            timing,
+            null,
+            null,
+            poolRegistry,
+            watchdog,
+            executorProvider,
+            store,
+            permits,
+            null,
+            null,
+            null,
+            null,
+            null,
+            new JobTransaction(),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            mock(AfterCommitRegistrar.class),
+            mock(JobStateFlusher.class),
+            RatchetOptions.builder().build()),
+        poller);
   }
 
   @Test
@@ -466,6 +462,37 @@ class JobExecutorServiceTest {
   }
 
   @Test
+  void preparesSeparateWorkersWithTheSameNodeWrites() {
+    when(timeoutHandler.newAttempt(JOB_ID, 30, FIXED_NOW, 0, 7L, "node-1"))
+        .thenReturn(new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
+    when(timeoutHandler.newAttempt(JOB_ID, 30, FIXED_NOW, 0, 8L, "node-1"))
+        .thenReturn(new Attempt(JOB_ID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 8L, "node-1"));
+    var job = new JobEntity();
+    job.setTimeoutSec(30);
+    job.setPickedBy("node-1");
+    job.setId(JOB_ID);
+    job.setClaimSeq(7L);
+    var admission = new FinalizationAdmission();
+    var first = service.attempts.prepare(job, FIXED_NOW, admission);
+    var reclaimed = new JobEntity();
+    reclaimed.setId(JOB_ID);
+    reclaimed.setTimeoutSec(30);
+    reclaimed.setPickedBy("node-1");
+    reclaimed.setClaimSeq(8L);
+    var second = service.attempts.prepare(reclaimed, FIXED_NOW, admission);
+    assertNotNull(first.attempt());
+    assertNotNull(second.attempt());
+    assertNotSame(first.attempt(), second.attempt());
+    assertEquals(7L, first.attempt().claimSeq());
+    assertEquals(8L, second.attempt().claimSeq());
+    assertNotSame(first.worker(), second.worker());
+    assertEquals(7L, first.worker().expectedClaimSeq());
+    assertEquals(8L, second.worker().expectedClaimSeq());
+    assertSame(service.attemptWrites(), first.worker().writes);
+    assertSame(service.attemptWrites(), second.worker().writes);
+  }
+
+  @Test
   void acceptedQueuedCancellationReleasesPermitExactlyOnce() throws Exception {
     when(poolRegistry.pool(any())).thenReturn(pool);
     when(pool.getExecutor()).thenReturn(jobExecutor);
@@ -486,14 +513,8 @@ class JobExecutorServiceTest {
             any(Future.class),
             eq(scheduledExecutor),
             eq(FIXED_NOW),
-            eq(serviceField(service, "writes", AttemptWrites.class)));
+            eq(service.attemptWrites()));
     assertFalse(result.isRejected());
-    Method createTask = DefaultJobExecutorService.class.getDeclaredMethod("createTask");
-    createTask.setAccessible(true);
-    JobTask task = (JobTask) createTask.invoke(service);
-    Field retries = JobTask.class.getDeclaredField("writes");
-    retries.setAccessible(true);
-    assertSame(serviceField(service, "writes", AttemptWrites.class), retries.get(task));
     ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
     verify(jobExecutor).execute(queued.capture());
     attempt.cancelExecution(result.future());

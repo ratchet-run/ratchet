@@ -231,33 +231,35 @@ public class ExecutorOutcomeContractTest {
         .thenAnswer(i -> ((Callable<?>) i.getArgument(2)).call());
     service =
         new DefaultJobExecutorService(
-            timing,
-            null,
-            registry,
-            watchdog,
-            provider,
-            store,
-            permits,
-            lifecycle,
-            () -> "node-a",
-            observer,
-            mock(PreExecutionValidator.class),
-            new JobPayloadInvoker(
-                mock(BeanResolver.class),
-                name -> name.equals(ExecutorOutcomeContractTest.class.getName())),
-            new JobTransaction(),
-            finalizer,
-            retries,
-            resilience,
-            sanitizer,
-            poller,
-            new DefaultJobLoggerFactory(publisher, clock),
-            new DefaultResultPersistenceStrategy(options, serializer, store),
-            null,
-            serializer,
-            afterCommit,
-            mockStateFlusher(),
-            options);
+            new AttemptRunner(
+                timing,
+                null,
+                null,
+                registry,
+                watchdog,
+                provider,
+                store,
+                permits,
+                lifecycle,
+                () -> "node-a",
+                observer,
+                mock(PreExecutionValidator.class),
+                new JobPayloadInvoker(
+                    mock(BeanResolver.class),
+                    name -> name.equals(ExecutorOutcomeContractTest.class.getName())),
+                new JobTransaction(),
+                finalizer,
+                retries,
+                resilience,
+                sanitizer,
+                new DefaultJobLoggerFactory(publisher, clock),
+                new DefaultResultPersistenceStrategy(options, serializer, store),
+                null,
+                serializer,
+                afterCommit,
+                mockStateFlusher(),
+                options),
+            poller);
   }
 
   private ExecutionResult submit(int maxRetries, Runnable body) {

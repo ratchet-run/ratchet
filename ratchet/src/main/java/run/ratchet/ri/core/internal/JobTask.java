@@ -138,7 +138,7 @@ public class JobTask implements Callable<Void> {
   private final JobTimeoutHandler timeoutHandler;
   private final HeldKeyReleases holdReleases;
   private final PermitReleases permitReleases;
-  private final AttemptWrites writes;
+  final AttemptWrites writes;
   private final Clock clock;
   private final LifecycleCallbackInvoker callbackInvoker;
   private @Nullable Attempt attempt;
@@ -163,7 +163,7 @@ public class JobTask implements Callable<Void> {
   private TracingCollector.ExecutionScope currentScope =
       TracingCollector.NoOpExecutionScope.INSTANCE;
   // volatile: this instance is single-use today (allocated fresh per submission
-  // in DefaultJobExecutorService.createTask()), but the field outlives no thread
+  // in AttemptRunner.createTask()), but the field outlives no thread
   // hop only by that invariant. Marking it volatile makes the flag correct under
   // any future task reuse and clears SpotBugs AT_STALE_THREAD_WRITE_OF_PRIMITIVE
   // at zero behavioral cost.
