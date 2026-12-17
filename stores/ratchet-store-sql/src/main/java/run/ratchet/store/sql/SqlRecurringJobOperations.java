@@ -43,7 +43,6 @@ import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
 import run.ratchet.store.util.RowValues;
-import run.ratchet.store.util.SqlRecurringTags;
 
 /**
  * Reads and updates recurring masters and commits their occurrences in the caller's transaction.

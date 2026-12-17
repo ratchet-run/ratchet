@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import java.util.Collections;
@@ -25,10 +25,10 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.TagStore;
 
 /** Copies tags from live recurring masters before the transaction advances or exhausts them. */
-public final class SqlRecurringTags {
+final class SqlRecurringTags {
   private SqlRecurringTags() {}
 
-  public static void insertForChildren(
+  static void insertForChildren(
       EntityManager em, List<JobEntity> children, TagStore tags, Function<UUID, Object> encodeId) {
     for (var child : children) {
       if (child.getTags() != null && !child.getTags().isEmpty()) {
