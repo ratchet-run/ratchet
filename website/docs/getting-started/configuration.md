@@ -243,7 +243,7 @@ DDL, not a datasource.
 | `maxConcurrency("WORKFLOW_BRANCH", int)` | `10` | Workflow branch concurrency |
 | `maxConcurrency("WORKFLOW_JOIN", int)` | `10` | Workflow join concurrency |
 | `virtualThreadLimit(String, int)` | unset | Backpressure limit for virtual-thread execution |
-| `rateLimitPerMinute(String, int)` | unset | Per-execution-type rate limit |
+| `rateLimitPerMinute(String, int)` | unset | Most jobs of this execution type that one node starts in any 60 seconds |
 
 ### CDI shutdown
 
