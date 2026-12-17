@@ -24,12 +24,12 @@ import org.junit.jupiter.api.Test;
 class JpaMappingArchitectureTest {
   @Test
   void sharedStoresShipOnlyStandardJpaMappingElements() throws Exception {
-    var root = ReactorStoreModules.findReactorRoot();
+    var root = ReactorModules.findReactorRoot();
     var parser = DocumentBuilderFactory.newInstance();
     parser.setNamespaceAware(true);
     parser.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
     int mappings = 0;
-    for (var module : ReactorStoreModules.discover().stores()) {
+    for (var module : ReactorModules.discover().stores()) {
       var resources = root.resolve(module.modulePath()).resolve("src/main/resources");
       if (!Files.isDirectory(resources)) continue;
       try (var paths = Files.walk(resources)) {
