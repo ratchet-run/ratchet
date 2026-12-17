@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.util;
+package run.ratchet.store.sql;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -22,11 +22,11 @@ import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.entity.JobPayload;
 
 /** Maps SQL batch progress rows with columns completed, failed, total, progress hook. */
-public final class BatchProgressRows {
+final class BatchProgressRows {
 
   private BatchProgressRows() {}
 
-  public static BatchProgress fromCurrentRow(
+  static BatchProgress fromCurrentRow(
       UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser) {
     requireProgressRow(row);
     return progress(
@@ -38,7 +38,7 @@ public final class BatchProgressRows {
         progressHookParser);
   }
 
-  public static BatchProgress afterCompletedIncrement(
+  static BatchProgress afterCompletedIncrement(
       UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser) {
     requireProgressRow(row);
     return progress(
@@ -50,7 +50,7 @@ public final class BatchProgressRows {
         progressHookParser);
   }
 
-  public static BatchProgress afterFailedIncrement(
+  static BatchProgress afterFailedIncrement(
       UUID batchId, Object[] row, Function<Object, JobPayload> progressHookParser) {
     requireProgressRow(row);
     return progress(
@@ -62,12 +62,12 @@ public final class BatchProgressRows {
         progressHookParser);
   }
 
-  public static int completedItems(Object[] row) {
+  static int completedItems(Object[] row) {
     requireProgressRow(row);
     return intValue(row[0]);
   }
 
-  public static int failedItems(Object[] row) {
+  static int failedItems(Object[] row) {
     requireProgressRow(row);
     return intValue(row[1]);
   }

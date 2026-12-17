@@ -32,7 +32,6 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.util.BatchProgressRows;
 import run.ratchet.store.util.RowValues;
 
 /** Shared SQL batch operations in the caller's transaction. */
