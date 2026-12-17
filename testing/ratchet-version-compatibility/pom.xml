@@ -35,6 +35,12 @@
       <artifactId>ratchet-store-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The published baseline store reads method descriptors with ASM. -->
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- The JPMS consumer supplies the CDI API normally provided by its container. -->
     <dependency>
       <groupId>jakarta.enterprise</groupId>

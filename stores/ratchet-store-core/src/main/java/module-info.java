@@ -24,7 +24,6 @@ module run.ratchet.store.core {
   requires jakarta.json.bind;
   requires java.sql;
   requires org.jboss.logging;
-  requires org.objectweb.asm;
 
   exports run.ratchet.store;
   exports run.ratchet.store.converter;

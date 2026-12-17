@@ -50,7 +50,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
-import org.objectweb.asm.Type;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
@@ -59,6 +58,7 @@ import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
+import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationSubmissionService;
 import run.ratchet.spi.JobInvocation;
@@ -85,7 +85,7 @@ public class RecurringJobProcessor {
   private static final int MAX_REGISTRATION_ATTEMPTS = 10;
   private static final Method RECURRING_INVOKE_METHOD = RecurringMethodInvoker.invocationMethod();
   private static final String RECURRING_INVOKE_DESCRIPTOR =
-      Type.getMethodDescriptor(RECURRING_INVOKE_METHOD);
+      MethodDescriptors.of(RECURRING_INVOKE_METHOD);
 
   private static final CronParser CRON_PARSER =
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
