@@ -25,7 +25,9 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -60,6 +62,42 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
   @Override
   protected void cleanupRecurringStore() {
     fixture.cleanupStore();
+  }
+
+  @Test
+  void recurringTagsCrossTheFiveHundredChildInsertLimit() {
+    UUID master = UUID.randomUUID();
+    recurringStore()
+        .createRecurring(definition(master, "0 * * * * ?", Instant.now().minusSeconds(60)));
+    tagStore().insertTags(master, List.of("master", "shared"));
+    var claim =
+        recurringStore().claimRecurringExecutions(1, "scheduler", NodeTagFilter.NONE).get(0);
+    var children =
+        IntStream.range(0, 501)
+            .mapToObj(
+                index -> {
+                  var child =
+                      index == 500
+                          ? jobFixture().newPendingJob("child", "shared")
+                          : jobFixture().newPendingJob();
+                  child.setRecurringMasterId(master);
+                  return child;
+                })
+            .toList();
+    recurringStore()
+        .commitRecurringExecutions(List.of(new RecurringExecutionPlan(claim, children, null)));
+
+    var store = jobFixture().store();
+    assertEquals(
+        List.of("master", "shared"),
+        store.findById(children.get(499).getId()).orElseThrow().getTags().stream()
+            .sorted()
+            .toList());
+    assertEquals(
+        List.of("child", "master", "shared"),
+        store.findById(children.get(500).getId()).orElseThrow().getTags().stream()
+            .sorted()
+            .toList());
   }
 
   @Test

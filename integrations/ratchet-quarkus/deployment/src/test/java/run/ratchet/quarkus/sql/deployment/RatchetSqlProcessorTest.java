@@ -16,14 +16,45 @@
 package run.ratchet.quarkus.sql.deployment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveMethodBuildItem;
 import jakarta.persistence.EntityManager;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 class RatchetSqlProcessorTest {
+
+  @Test
+  void missingDialectListsSupportedArtifacts() {
+    var failure =
+        assertThrows(
+            IllegalStateException.class, () -> RatchetSqlProcessor.selectDialect(id -> false));
+    assertEquals(
+        "Ratchet requires exactly one SQL dialect; none found. Add one of [ratchet-store-mysql, ratchet-store-oracle, ratchet-store-postgresql, ratchet-store-sqlserver]",
+        failure.getMessage());
+  }
+
+  @Test
+  void conflictingDialectsListOnlyInstalledArtifacts() {
+    var artifacts = List.of("ratchet-store-sqlserver", "ratchet-store-mysql");
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> RatchetSqlProcessor.selectDialect(artifacts::contains));
+    assertEquals(
+        "Ratchet requires exactly one SQL dialect; found [ratchet-store-mysql, ratchet-store-sqlserver]",
+        failure.getMessage());
+  }
+
+  @Test
+  void oneInstalledDialectIsSelected() {
+    assertEquals(
+        SqlDialectMetadata.ORACLE,
+        RatchetSqlProcessor.selectDialect("ratchet-store-oracle"::equals));
+  }
 
   @Test
   void registersTheActivePersistenceApiQueryFactoryMethodsForNative() throws Exception {

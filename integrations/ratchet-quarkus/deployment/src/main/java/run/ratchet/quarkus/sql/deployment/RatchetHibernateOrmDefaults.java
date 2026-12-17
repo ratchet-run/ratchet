@@ -17,11 +17,13 @@ package run.ratchet.quarkus.sql.deployment;
 
 import io.smallrye.config.SmallRyeConfigBuilder;
 import io.smallrye.config.SmallRyeConfigBuilderCustomizer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Supplies build-time Hibernate ORM defaults for Ratchet's SQL persistence unit. */
 public final class RatchetHibernateOrmDefaults implements SmallRyeConfigBuilderCustomizer {
@@ -32,8 +34,8 @@ public final class RatchetHibernateOrmDefaults implements SmallRyeConfigBuilderC
   private static final String RATCHET_PACKAGES =
       Stream.concat(
               BASE_PACKAGES.stream(),
-              RatchetSqlProcessor.SQL_STORE_ARTIFACTS.stream()
-                  .map(RatchetSqlProcessor.SqlStoreArtifact::converterPackage)
+              Arrays.stream(SqlDialectMetadata.values())
+                  .map(SqlDialectMetadata::converterPackage)
                   .filter(Objects::nonNull))
           .collect(Collectors.joining(","));
 
