@@ -24,25 +24,14 @@ import org.graalvm.nativeimage.hosted.RuntimeProxyCreation;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import run.ratchet.micronaut.graal.NativeImageSupport;
 import run.ratchet.store.schema.RatchetJpaModel;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Presence-guarded SQL store, persistence model and Hibernate XML mapping metadata. */
 public final class RatchetJpaNativeFeature implements Feature {
-  record Store(String vendor, String title) {
-    String providerName() {
-      return "run.ratchet.store." + vendor + "." + title + "SqlDialectProvider";
-    }
-
-    String adapterName() {
-      return "run.ratchet.micronaut.jpa.SqlStoreVendor$" + title + "Vendor";
-    }
+  static String adapterName(SqlDialectMetadata store) {
+    return "run.ratchet.micronaut.jpa.SqlStoreVendor$" + store.classPrefix() + "Vendor";
   }
 
-  static final List<Store> STORES =
-      List.of(
-          new Store("postgresql", "Postgresql"),
-          new Store("mysql", "Mysql"),
-          new Store("oracle", "Oracle"),
-          new Store("sqlserver", "Sqlserver"));
   static final List<String> EXTRA_MODEL_TYPES =
       List.of(
           "run.ratchet.store.id.UuidV7EntityListener",
@@ -65,11 +54,11 @@ public final class RatchetJpaNativeFeature implements Feature {
     NativeImageSupport.registerResources(
         access, getClass().getModule(), name -> name.equals("META-INF/orm.xml"));
     int stores = 0;
-    for (Store store : STORES) {
-      if (NativeImageSupport.registerType(access, store.providerName()) == null) continue;
+    for (var store : SqlDialectMetadata.values()) {
+      if (NativeImageSupport.registerType(access, store.providerClassName()) == null) continue;
       Class<?> composite = access.findClassByName("run.ratchet.store.sql.api.SqlJobStore");
       stores++;
-      NativeImageSupport.registerType(access, store.adapterName());
+      NativeImageSupport.registerType(access, adapterName(store));
       Class<?> implementation =
           NativeImageSupport.registerType(access, "run.ratchet.store.sql.api.SqlJobStoreImpl");
       if (implementation != null) registerInterfaces(implementation);
@@ -80,10 +69,10 @@ public final class RatchetJpaNativeFeature implements Feature {
           access,
           getClass().getModule(),
           name ->
-              name.equals("META-INF/orm-" + store.vendor() + ".xml")
-                  || (name.startsWith("META-INF/ratchet/hibernate/orm-" + store.vendor())
+              name.equals(store.jpaMappingFile())
+                  || (name.startsWith("META-INF/ratchet/hibernate/orm-" + store.id())
                       && name.endsWith(".xml")));
-      if (store.vendor().equals("oracle")) registerOracleLobs(access);
+      if (store == SqlDialectMetadata.ORACLE) registerOracleLobs(access);
     }
     if (stores > 0) {
       NativeImageSupport.registerResources(

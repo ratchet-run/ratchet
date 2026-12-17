@@ -27,8 +27,10 @@ import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
 import jakarta.persistence.EntityManager;
-import java.util.List;
+import java.util.Arrays;
+import java.util.function.Predicate;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
+import run.ratchet.store.schema.SqlDialectMetadata;
 
 /** Hibernate-backed SQL flavor wiring for the existing {@code ratchet-quarkus} artifact. */
 class RatchetSqlProcessor {
@@ -36,29 +38,6 @@ class RatchetSqlProcessor {
   private static final String RATCHET_GROUP_ID = "run.ratchet";
   private static final String SCHEMA_MIGRATION_LIFECYCLE_HOOK =
       "run.ratchet.store.migration.SchemaMigrationLifecycleHook";
-
-  static final List<SqlStoreArtifact> SQL_STORE_ARTIFACTS =
-      List.of(
-          new SqlStoreArtifact(
-              "ratchet-store-postgresql",
-              "run.ratchet.store.postgresql.PostgresqlSchemaMigrationDialect",
-              "run.ratchet.store.postgresql.PostgresqlSqlDialectProvider",
-              null),
-          new SqlStoreArtifact(
-              "ratchet-store-mysql",
-              "run.ratchet.store.mysql.MysqlSchemaMigrationDialect",
-              "run.ratchet.store.mysql.MysqlSqlDialectProvider",
-              "run.ratchet.store.mysql.converter"),
-          new SqlStoreArtifact(
-              "ratchet-store-oracle",
-              "run.ratchet.store.oracle.OracleSchemaMigrationDialect",
-              "run.ratchet.store.oracle.OracleSqlDialectProvider",
-              "run.ratchet.store.oracle.converter"),
-          new SqlStoreArtifact(
-              "ratchet-store-sqlserver",
-              "run.ratchet.store.sqlserver.SqlserverSchemaMigrationDialect",
-              "run.ratchet.store.sqlserver.SqlserverSqlDialectProvider",
-              "run.ratchet.store.sqlserver.converter"));
 
   /** Registers SQL-flavor beans only for the Hibernate-backed extension. */
   @BuildStep
@@ -81,25 +60,17 @@ class RatchetSqlProcessor {
       BuildProducer<AdditionalBeanBuildItem> beans,
       BuildProducer<ExcludedTypeBuildItem> excludedTypes,
       BuildProducer<ServiceProviderBuildItem> providers) {
-    var installed =
-        SQL_STORE_ARTIFACTS.stream()
-            .filter(store -> hasDependency(curateOutcome, store.artifactId()))
-            .toList();
-    if (installed.size() != 1)
-      throw new IllegalStateException(
-          "Ratchet requires exactly one SQL dialect; found "
-              + installed.stream().map(SqlStoreArtifact::providerClass).sorted().toList());
-    var store = installed.get(0);
+    var store = selectDialect(artifact -> hasDependency(curateOutcome, artifact));
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, "ratchet-store-sql"));
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, store.artifactId()));
     excludedTypes.produce(
         new ExcludedTypeBuildItem("run.ratchet.store.sql.api.SqlEntityManagerProvider"));
     providers.produce(
         new ServiceProviderBuildItem(
-            "run.ratchet.store.sql.SqlStoreBootstrap", store.providerClass()));
+            "run.ratchet.store.sql.SqlStoreBootstrap", store.providerClassName()));
     beans.produce(
         AdditionalBeanBuildItem.builder()
-            .addBeanClass(store.dialectClass())
+            .addBeanClass(store.migrationDialectClassName())
             .setUnremovable()
             .build());
   }
@@ -134,6 +105,18 @@ class RatchetSqlProcessor {
         new ReflectiveMethodBuildItem(EntityManager.class.getMethod("createQuery", String.class)));
   }
 
+  static SqlDialectMetadata selectDialect(Predicate<String> hasArtifact) {
+    var supported = Arrays.asList(SqlDialectMetadata.values());
+    var installed =
+        supported.stream().filter(store -> hasArtifact.test(store.artifactId())).toList();
+    if (installed.size() == 1) return installed.get(0);
+    var choices = installed.isEmpty() ? supported : installed;
+    throw new IllegalStateException(
+        "Ratchet requires exactly one SQL dialect; "
+            + (installed.isEmpty() ? "none found. Add one of " : "found ")
+            + choices.stream().map(SqlDialectMetadata::artifactId).sorted().toList());
+  }
+
   private static boolean hasDependency(CurateOutcomeBuildItem curateOutcome, String artifactId) {
     for (ResolvedDependency dependency :
         curateOutcome.getApplicationModel().getRuntimeDependencies()) {
@@ -144,7 +127,4 @@ class RatchetSqlProcessor {
     }
     return false;
   }
-
-  record SqlStoreArtifact(
-      String artifactId, String dialectClass, String providerClass, String converterPackage) {}
 }
