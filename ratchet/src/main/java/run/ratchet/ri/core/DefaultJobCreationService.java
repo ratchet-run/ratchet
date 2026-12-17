@@ -513,8 +513,10 @@ public class DefaultJobCreationService
       metricsCollector.signalWaiting(jobId, saved.getPublicJobType(), signalKey);
     }
 
+    // A negative delay is already due, so it must not wait for the next idle poll.
+    boolean alreadyDue = state.delay().compareTo(Duration.ZERO) <= 0;
     boolean shouldWakeup =
-        builder.isImmediate() || opts.priority() == JobPriority.CRITICAL || state.delay().isZero();
+        builder.isImmediate() || opts.priority() == JobPriority.CRITICAL || alreadyDue;
     if (shouldWakeup) {
       wakeupService.notify(opts.priority(), true, state.executionTarget());
     }
