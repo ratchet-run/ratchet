@@ -24,8 +24,20 @@ import java.net.URLClassLoader;
 import java.util.Locale;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import run.ratchet.store.sql.api.SqlDialectMetadata;
 
 class SqlStoreVendorLoadingTest {
+  @ParameterizedTest
+  @EnumSource(SqlDialectMetadata.class)
+  void catalogMatchesInstalledDialectArtifacts(SqlDialectMetadata dialect) throws Exception {
+    var vendor = SqlStoreVendor.valueOf(dialect.name());
+    var loader = getClass().getClassLoader();
+    assertThat(loader.getResource(dialect.jpaMappingFile())).isNotNull();
+    assertThat(loader.loadClass(dialect.providerClassName()).getConstructor()).isNotNull();
+    assertThat(vendor.migrationDialect().getClass().getName())
+        .isEqualTo(dialect.migrationDialectClassName());
+  }
+
   @ParameterizedTest
   @EnumSource(SqlStoreVendor.class)
   void otherVendorPackagesAreOptional(SqlStoreVendor vendor) throws Exception {

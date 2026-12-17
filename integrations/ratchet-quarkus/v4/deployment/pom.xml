@@ -21,7 +21,7 @@
   <dependencies>
     <dependency>
       <groupId>run.ratchet</groupId>
-      <artifactId>ratchet-store-core</artifactId>
+      <artifactId>ratchet-store-sql</artifactId>
       <version>${project.version}</version>
     </dependency>
     <dependency>

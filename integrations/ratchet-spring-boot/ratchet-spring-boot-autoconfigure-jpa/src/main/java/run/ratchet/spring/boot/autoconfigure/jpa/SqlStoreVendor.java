@@ -17,7 +17,6 @@ package run.ratchet.spring.boot.autoconfigure.jpa;
 
 import jakarta.persistence.EntityManager;
 import java.sql.SQLException;
-import java.util.Locale;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.util.ClassUtils;
@@ -32,35 +31,25 @@ import run.ratchet.store.oracle.OracleSchemaMigrationDialect;
 import run.ratchet.store.postgresql.PostgresqlJobStoreFactory;
 import run.ratchet.store.postgresql.PostgresqlSchemaMigrationDialect;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sql.api.SqlDialectMetadata;
 import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.store.sqlserver.SqlserverJobStoreFactory;
 import run.ratchet.store.sqlserver.SqlserverSchemaMigrationDialect;
 
 /** Supported SQL stores selected from the application's JDBC metadata. */
 enum SqlStoreVendor {
-  POSTGRESQL("META-INF/orm-postgresql.xml", "run.ratchet:ratchet-store-postgresql"),
-  MYSQL("META-INF/orm-mysql.xml", "run.ratchet:ratchet-store-mysql"),
-  ORACLE("META-INF/orm-oracle.xml", "run.ratchet:ratchet-store-oracle"),
-  SQLSERVER("META-INF/orm-sqlserver.xml", "run.ratchet:ratchet-store-sqlserver");
+  POSTGRESQL,
+  MYSQL,
+  ORACLE,
+  SQLSERVER;
 
-  private final String jpaMappingFile;
-  private final String artifactId;
-
-  SqlStoreVendor(String jpaMappingFile, String artifactId) {
-    this.jpaMappingFile = jpaMappingFile;
-    this.artifactId = artifactId;
-  }
+  private final SqlDialectMetadata dialect = SqlDialectMetadata.valueOf(name());
 
   static SqlStoreVendor detect(DataSource dataSource) {
     try (var connection = dataSource.getConnection()) {
-      String product = connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
-      if (product.contains("postgres")) return validateAotVendor(POSTGRESQL);
-      if (product.contains("mysql") || product.contains("mariadb")) return validateAotVendor(MYSQL);
-      if (product.contains("oracle")) return validateAotVendor(ORACLE);
-      if (product.contains("sql server") || product.contains("microsoft"))
-        return validateAotVendor(SQLSERVER);
-      throw new IllegalStateException(
-          "Ratchet does not support database product '" + product + "'");
+      var dialect =
+          SqlDialectMetadata.forProduct(connection.getMetaData().getDatabaseProductName());
+      return validateAotVendor(valueOf(dialect.name()));
     } catch (SQLException e) {
       throw new IllegalStateException("Ratchet could not inspect the configured DataSource", e);
     }
@@ -79,29 +68,11 @@ enum SqlStoreVendor {
   }
 
   String providerClassName() {
-    String title =
-        switch (this) {
-          case POSTGRESQL -> "Postgresql";
-          case MYSQL -> "Mysql";
-          case ORACLE -> "Oracle";
-          case SQLSERVER -> "Sqlserver";
-        };
-    return "run.ratchet.store."
-        + name().toLowerCase(Locale.ROOT)
-        + "."
-        + title
-        + "SqlDialectProvider";
+    return dialect.providerClassName();
   }
 
   String adapterClassName() {
-    return SqlStoreVendor.class.getName()
-        + "$"
-        + switch (this) {
-          case POSTGRESQL -> "PostgresqlVendor";
-          case MYSQL -> "MysqlVendor";
-          case ORACLE -> "OracleVendor";
-          case SQLSERVER -> "SqlserverVendor";
-        };
+    return SqlStoreVendor.class.getName() + "$" + dialect.classPrefix() + "Vendor";
   }
 
   private Vendor adapter() {
@@ -113,7 +84,8 @@ enum SqlStoreVendor {
               .getDeclaredConstructor()
               .newInstance();
     } catch (ReflectiveOperationException | LinkageError failure) {
-      throw new IllegalStateException("Ratchet requires " + artifactId, failure);
+      throw new IllegalStateException(
+          "Ratchet requires run.ratchet:" + dialect.artifactId(), failure);
     }
   }
 
@@ -145,7 +117,7 @@ enum SqlStoreVendor {
   }
 
   String jpaMappingFile() {
-    return jpaMappingFile;
+    return dialect.jpaMappingFile();
   }
 
   private <T> T requireVendor(String capability, Supplier<T> supplier) {
@@ -162,8 +134,8 @@ enum SqlStoreVendor {
             + name()
             + " but its "
             + capability
-            + " is unavailable. Add "
-            + artifactId
+            + " is unavailable. Add run.ratchet:"
+            + dialect.artifactId()
             + " to the application dependencies.",
         cause);
   }

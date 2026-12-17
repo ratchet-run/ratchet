@@ -27,8 +27,9 @@ import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.maven.dependency.ResolvedDependency;
 import jakarta.persistence.EntityManager;
-import java.util.List;
+import java.util.Arrays;
 import run.ratchet.quarkus.runtime.QuarkusRatchetEntityManagerProvider;
+import run.ratchet.store.sql.api.SqlDialectMetadata;
 
 /** Hibernate-backed SQL flavor wiring for the existing {@code ratchet-quarkus} artifact. */
 class RatchetSqlProcessor {
@@ -36,29 +37,6 @@ class RatchetSqlProcessor {
   private static final String RATCHET_GROUP_ID = "run.ratchet";
   private static final String SCHEMA_MIGRATION_LIFECYCLE_HOOK =
       "run.ratchet.store.migration.SchemaMigrationLifecycleHook";
-
-  static final List<SqlStoreArtifact> SQL_STORE_ARTIFACTS =
-      List.of(
-          new SqlStoreArtifact(
-              "ratchet-store-postgresql",
-              "run.ratchet.store.postgresql.PostgresqlSchemaMigrationDialect",
-              "run.ratchet.store.postgresql.PostgresqlSqlDialectProvider",
-              null),
-          new SqlStoreArtifact(
-              "ratchet-store-mysql",
-              "run.ratchet.store.mysql.MysqlSchemaMigrationDialect",
-              "run.ratchet.store.mysql.MysqlSqlDialectProvider",
-              "run.ratchet.store.mysql.converter"),
-          new SqlStoreArtifact(
-              "ratchet-store-oracle",
-              "run.ratchet.store.oracle.OracleSchemaMigrationDialect",
-              "run.ratchet.store.oracle.OracleSqlDialectProvider",
-              "run.ratchet.store.oracle.converter"),
-          new SqlStoreArtifact(
-              "ratchet-store-sqlserver",
-              "run.ratchet.store.sqlserver.SqlserverSchemaMigrationDialect",
-              "run.ratchet.store.sqlserver.SqlserverSqlDialectProvider",
-              "run.ratchet.store.sqlserver.converter"));
 
   /** Registers SQL-flavor beans only for the Hibernate-backed extension. */
   @BuildStep
@@ -82,13 +60,13 @@ class RatchetSqlProcessor {
       BuildProducer<ExcludedTypeBuildItem> excludedTypes,
       BuildProducer<ServiceProviderBuildItem> providers) {
     var installed =
-        SQL_STORE_ARTIFACTS.stream()
+        Arrays.stream(SqlDialectMetadata.values())
             .filter(store -> hasDependency(curateOutcome, store.artifactId()))
             .toList();
     if (installed.size() != 1)
       throw new IllegalStateException(
           "Ratchet requires exactly one SQL dialect; found "
-              + installed.stream().map(SqlStoreArtifact::providerClass).sorted().toList());
+              + installed.stream().map(SqlDialectMetadata::providerClassName).sorted().toList());
     var store = installed.get(0);
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, "ratchet-store-sql"));
     indexes.produce(new IndexDependencyBuildItem(RATCHET_GROUP_ID, store.artifactId()));
@@ -96,10 +74,10 @@ class RatchetSqlProcessor {
         new ExcludedTypeBuildItem("run.ratchet.store.sql.api.SqlEntityManagerProvider"));
     providers.produce(
         new ServiceProviderBuildItem(
-            "run.ratchet.store.sql.SqlStoreBootstrap", store.providerClass()));
+            "run.ratchet.store.sql.SqlStoreBootstrap", store.providerClassName()));
     beans.produce(
         AdditionalBeanBuildItem.builder()
-            .addBeanClass(store.dialectClass())
+            .addBeanClass(store.migrationDialectClassName())
             .setUnremovable()
             .build());
   }
@@ -144,7 +122,4 @@ class RatchetSqlProcessor {
     }
     return false;
   }
-
-  record SqlStoreArtifact(
-      String artifactId, String dialectClass, String providerClass, String converterPackage) {}
 }
