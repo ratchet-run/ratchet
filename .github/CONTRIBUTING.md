@@ -16,7 +16,7 @@ Ratchet currently expects:
 
 - Java 17+
 - Maven 3.9+
-- Node.js 20+ for the documentation site
+- Node.js 22.12+ or 24+ for the VitePress documentation site (VitePress 1.6 requires Node.js 18+, but its locked Vite 6, Rollup 4, and esbuild 0.25 dependencies require Node.js ^18.0.0, ^20.0.0, or >=22.0.0, and Vue's server renderer requires ^22.12.0 || ^24.0.0; Node 20 therefore does not satisfy the locked website runtime)
 - Docker if you want to run the managed integration-test profiles locally
 
 ## Repository Layout
@@ -29,7 +29,7 @@ Ratchet currently expects:
 - `coordinators/`: cluster coordinator implementations (PostgreSQL, JMS, Infinispan, Hazelcast)
 - `observability/`: Micrometer and OpenTelemetry adapters
 - `testing/`: the TCK, managed integration tests, JPMS consumer test, load test harness, coverage aggregation, architecture tests, and showcase
-- `website/`: Docusaurus docs site
+- `website/`: VitePress docs site
 
 ## Local Validation
 
