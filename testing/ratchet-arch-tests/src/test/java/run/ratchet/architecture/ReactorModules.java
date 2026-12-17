@@ -31,50 +31,52 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
-/**
- * Discovers production store modules from the root reactor instead of maintaining a vendor list.
- */
-final class ReactorStoreModules {
+/** Discovers store and coordinator modules from the root reactor. */
+final class ReactorModules {
 
   private static final String ARCH_TEST_MODULE = "testing/ratchet-arch-tests";
   private static final String STORE_MODULE_PREFIX = "stores/ratchet-store-";
-  private static final String STORE_PACKAGE_PREFIX = "run.ratchet.store.";
+  private static final String COORDINATOR_MODULE_PREFIX = "coordinators/";
 
-  private ReactorStoreModules() {}
+  private ReactorModules() {}
 
   static ReactorModel discover() {
     try {
-      Path reactorRoot = findReactorRoot();
-      Document rootPom = parsePom(reactorRoot.resolve("pom.xml"));
-      List<StoreModule> stores = new ArrayList<>();
-      for (String modulePath :
-          childTexts(child(rootPom.getDocumentElement(), "modules"), "module")) {
-        if (!modulePath.startsWith(STORE_MODULE_PREFIX)) {
-          continue;
-        }
-        Path moduleDirectory = reactorRoot.resolve(modulePath);
-        Document modulePom = parsePom(moduleDirectory.resolve("pom.xml"));
-        String artifactId = childText(modulePom.getDocumentElement(), "artifactId");
-        stores.add(
-            new StoreModule(
-                artifactId,
-                modulePath,
-                productionPackages(moduleDirectory.resolve("src/main/java"))));
-      }
-
-      Document archTestPom = parsePom(reactorRoot.resolve(ARCH_TEST_MODULE).resolve("pom.xml"));
-      Set<String> archTestDependencies = new LinkedHashSet<>();
-      Element dependencies = child(archTestPom.getDocumentElement(), "dependencies");
-      for (Element dependency : children(dependencies, "dependency")) {
-        if ("run.ratchet".equals(childText(dependency, "groupId"))
-            && "test".equals(childText(dependency, "scope"))) {
-          archTestDependencies.add(childText(dependency, "artifactId"));
-        }
-      }
-      return new ReactorModel(List.copyOf(stores), Set.copyOf(archTestDependencies));
+      return discover(findReactorRoot());
     } catch (IOException | ParserConfigurationException | SAXException e) {
-      throw new IllegalStateException("Cannot discover Ratchet store modules from the reactor", e);
+      throw new IllegalStateException("Cannot discover Ratchet modules from the reactor", e);
     }
+  }
+
+  static ReactorModel discover(Path reactorRoot)
+      throws IOException, ParserConfigurationException, SAXException {
+    Document rootPom = parsePom(reactorRoot.resolve("pom.xml"));
+    List<ProductionModule> modules = new ArrayList<>();
+    for (String modulePath : childTexts(child(rootPom.getDocumentElement(), "modules"), "module")) {
+      if (!modulePath.startsWith(STORE_MODULE_PREFIX)
+          && !modulePath.startsWith(COORDINATOR_MODULE_PREFIX)) {
+        continue;
+      }
+      Path moduleDirectory = reactorRoot.resolve(modulePath);
+      Document modulePom = parsePom(moduleDirectory.resolve("pom.xml"));
+      String artifactId = childText(modulePom.getDocumentElement(), "artifactId");
+      modules.add(
+          new ProductionModule(
+              artifactId,
+              modulePath,
+              productionPackages(moduleDirectory.resolve("src/main/java"))));
+    }
+
+    Document archTestPom = parsePom(reactorRoot.resolve(ARCH_TEST_MODULE).resolve("pom.xml"));
+    Set<String> archTestDependencies = new LinkedHashSet<>();
+    Element dependencies = child(archTestPom.getDocumentElement(), "dependencies");
+    for (Element dependency : children(dependencies, "dependency")) {
+      if ("run.ratchet".equals(childText(dependency, "groupId"))
+          && "test".equals(childText(dependency, "scope"))) {
+        archTestDependencies.add(childText(dependency, "artifactId"));
+      }
+    }
+    return new ReactorModel(List.copyOf(modules), Set.copyOf(archTestDependencies));
   }
 
   static Path findReactorRoot() throws IOException, ParserConfigurationException, SAXException {
@@ -164,31 +166,48 @@ final class ReactorStoreModules {
     return children(parent, name).stream().map(Element::getTextContent).map(String::trim).toList();
   }
 
-  record ReactorModel(List<StoreModule> stores, Set<String> archTestDependencies) {
+  record ReactorModel(List<ProductionModule> modules, Set<String> archTestDependencies) {
+    List<ProductionModule> stores() {
+      return modules.stream().filter(m -> m.modulePath().startsWith(STORE_MODULE_PREFIX)).toList();
+    }
 
-    List<StoreModule> implementations() {
-      return stores.stream().filter(StoreModule::isImplementation).toList();
+    List<ProductionModule> coordinators() {
+      return modules.stream()
+          .filter(m -> m.modulePath().startsWith(COORDINATOR_MODULE_PREFIX))
+          .toList();
+    }
+
+    List<String> missingDependencies() {
+      return modules.stream()
+          .map(ProductionModule::artifactId)
+          .filter(id -> !archTestDependencies.contains(id))
+          .sorted()
+          .toList();
     }
   }
 
-  record StoreModule(String artifactId, String modulePath, Set<String> productionPackages) {
+  record ProductionModule(String artifactId, String modulePath, Set<String> productionPackages) {
 
     boolean isImplementation() {
-      return !artifactId.equals("ratchet-store-core") && !artifactId.equals("ratchet-store-sql");
+      return !Set.of("ratchet-store-core", "ratchet-store-sql", "ratchet-coordinator-common")
+          .contains(artifactId);
     }
 
     Set<String> implementationPackageRoots() {
+      String prefix =
+          modulePath.startsWith(COORDINATOR_MODULE_PREFIX)
+              ? "run.ratchet.coordinator."
+              : "run.ratchet.store.";
       LinkedHashSet<String> roots = new LinkedHashSet<>();
       productionPackages.stream()
-          .filter(packageName -> packageName.startsWith(STORE_PACKAGE_PREFIX))
-          .map(packageName -> packageName.substring(STORE_PACKAGE_PREFIX.length()))
+          .filter(packageName -> packageName.startsWith(prefix))
+          .map(packageName -> packageName.substring(prefix.length()))
           .filter(suffix -> !suffix.isBlank())
           .map(suffix -> suffix.split("\\.", 2)[0])
-          .map(segment -> STORE_PACKAGE_PREFIX + segment)
+          .map(segment -> prefix + segment)
           .forEach(roots::add);
       if (isImplementation() && roots.isEmpty()) {
-        throw new IllegalStateException(
-            artifactId + " has no production package below " + STORE_PACKAGE_PREFIX);
+        throw new IllegalStateException(artifactId + " has no production package below " + prefix);
       }
       return Set.copyOf(roots);
     }
