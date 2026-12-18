@@ -38,6 +38,7 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.ri.core.JobArchivingService;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.testsuite.app.SimpleJob;
@@ -53,6 +54,7 @@ class IdempotencyKeyHolderIT extends BaseRatchetIT {
   @Inject private IdempotencyKeyLookup lookup;
   @Inject private JobStore store;
   @Inject private JobArchivingService archivingService;
+  @Inject private ExecutorProvider executorProvider;
   @Inject private TestDataManipulator dataManipulator;
 
   @Deployment
@@ -105,7 +107,8 @@ class IdempotencyKeyHolderIT extends BaseRatchetIT {
           lookup.findIdempotencyKeyHolder(key).orElseThrow());
       dataManipulator.setJobUpdatedAt(handle.id(), Instant.now().minus(3, ChronoUnit.DAYS));
       var parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
-      archivingService.init(true, 1, 100, parser.parse("0 0 2 * * ?"));
+      archivingService.init(
+          executorProvider.getScheduledExecutor(), true, 1, 100, parser.parse("0 0 2 * * ?"));
       archivingService.triggerArchiving().get(30, TimeUnit.SECONDS);
       assertTrue(store.findById(handle.id()).isEmpty());
       assertEquals(

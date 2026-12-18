@@ -38,6 +38,7 @@ import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.ri.core.PollerScheduler;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobClaimStore;
 import run.ratchet.store.spi.JobStore;
@@ -72,6 +73,7 @@ public abstract class BasePerformanceIT extends BaseRatchetIT {
   private static final ConcurrentMap<Class<?>, PerformanceReportWriter> REPORT_WRITERS =
       new ConcurrentHashMap<>();
 
+  @Inject private ExecutorProvider executorProvider;
   @Inject protected TestJobService jobService;
   @Inject protected JobStore jobCrudStore;
   @Inject protected JobAnalyticsStore jobAnalyticsStore;
@@ -188,7 +190,7 @@ public abstract class BasePerformanceIT extends BaseRatchetIT {
   protected void truncateAll() throws Exception {
     PollerControl.stopAndAwait(pollerScheduler);
     super.truncateAll();
-    pollerScheduler.start();
+    pollerScheduler.start(executorProvider.getScheduledExecutor());
     pollerScheduler.wakeup();
   }
 

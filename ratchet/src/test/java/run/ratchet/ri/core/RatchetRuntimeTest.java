@@ -24,8 +24,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -44,6 +48,54 @@ import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
 
 class RatchetRuntimeTest {
+  @Test
+  void customSchedulerKeepsPeriodicWorkAliveAndReplacementRuntimeClaimsAgain() throws Exception {
+    var scheduled = new ScheduledThreadPoolExecutor(1);
+    var executors = mock(ExecutorProvider.class);
+    when(executors.getScheduledExecutor()).thenReturn(scheduled);
+    try {
+      for (boolean replacement : List.of(false, true)) {
+        var fixture = new PollerFixture(new DefaultDrainController());
+        var liveness = mock(NodeLiveness.class);
+        try (var runtime =
+            runtimeWithNode(
+                () -> "node",
+                liveness,
+                mock(OrphanRecoveryTimer.class),
+                fixture.poller,
+                mock(JobExecutionCoordinator.class),
+                executors)) {
+          runtime.start();
+          if (!replacement) {
+            var engine = ArgumentCaptor.forClass(ScheduledExecutorService.class);
+            verify(liveness).startHeartbeat(engine.capture());
+            var runs = new AtomicInteger();
+            var resumed = new CountDownLatch(1);
+            var task =
+                engine
+                    .getValue()
+                    .scheduleAtFixedRate(
+                        () -> {
+                          if (runs.incrementAndGet() == 1) throw new OutOfMemoryError("fake");
+                          resumed.countDown();
+                        },
+                        0,
+                        10,
+                        TimeUnit.MILLISECONDS);
+            try {
+              assertTrue(resumed.await(5, TimeUnit.SECONDS));
+            } finally {
+              task.cancel(false);
+            }
+          }
+          fixture.assertClaims(replacement ? 1 : 0);
+        }
+      }
+    } finally {
+      scheduled.shutdownNow();
+    }
+  }
+
   @Test
   void rejectsOversizedCustomNodeIdBeforeStartingRuntimeServices() {
     assertInvalidNodeBeforeStartup("🐈".repeat(32) + "x", "64");
@@ -184,8 +236,8 @@ class RatchetRuntimeTest {
     try {
       assertDoesNotThrow(runtime::start);
       assertDoesNotThrow(runtime::start);
-      verify(liveness).startHeartbeat(scheduled);
-      verify(poller).init();
+      verify(liveness).startHeartbeat(any());
+      verify(poller).init(any());
       verify(executors).getReleaseExecutor();
       assertEquals(1, records.size());
       assertEquals(Level.SEVERE, records.get(0).getLevel());
@@ -232,7 +284,7 @@ class RatchetRuntimeTest {
     verify(claims, never()).shutdown(any());
     verify(liveness, never()).init();
     verify(recovery, never()).cleanupOwnPermitsAtStartup(any());
-    verify(poller, never()).init();
+    verify(poller, never()).init(any());
   }
 
   @Test
@@ -249,7 +301,7 @@ class RatchetRuntimeTest {
       var order = inOrder(liveness, recovery, poller);
       order.verify(liveness).init();
       order.verify(recovery).cleanupOwnPermitsAtStartup("node-1");
-      order.verify(poller).init();
+      order.verify(poller).init(any());
     } finally {
       runtime.onShutdown();
     }
@@ -287,7 +339,7 @@ class RatchetRuntimeTest {
       order.verify(jobs).resetOrphanJobsForNode(eq("custom-1"), eq(3), anyInt());
       order.verify(recovery).cleanupOwnPermitsAtStartup("custom-1");
       order.verify(liveness).startHeartbeat(any(ScheduledExecutorService.class));
-      order.verify(poller).init();
+      order.verify(poller).init(any());
     } finally {
       runtime.onShutdown();
     }
@@ -330,7 +382,7 @@ class RatchetRuntimeTest {
       verify(nodes).upsertHeartbeat(eq("custom-1"), any());
       verify(jobs).resetOrphanJobsForNode(eq("custom-1"), eq(3), anyInt());
       verify(recovery).cleanupOwnPermitsAtStartup("custom-1");
-      verify(poller, never()).init();
+      verify(poller, never()).init(any());
     } finally {
       runtime.onShutdown();
     }
@@ -347,7 +399,7 @@ class RatchetRuntimeTest {
         runtimeWithNode(() -> "custom-1", mock(NodeLiveness.class), recovery, poller);
 
     assertSame(failure, assertThrows(RatchetTransientStoreException.class, runtime::start));
-    verify(poller, never()).init();
+    verify(poller, never()).init(any());
     verify(poller).stop();
   }
 
@@ -409,7 +461,7 @@ class RatchetRuntimeTest {
     SchedulerLifecycleHook hook = mock(SchedulerLifecycleHook.class);
     ExecutorProvider executors = mock(ExecutorProvider.class);
     when(executors.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
-    doThrow(new IllegalStateException("start failed")).when(recurring).init();
+    doThrow(new IllegalStateException("start failed")).when(recurring).init(any());
     AtomicInteger release = new AtomicInteger();
     RatchetRuntime runtime =
         new RatchetRuntime(
@@ -436,7 +488,7 @@ class RatchetRuntimeTest {
             () -> {});
     assertThrows(IllegalStateException.class, runtime::start);
     runtime.onShutdown();
-    verify(poller).init();
+    verify(poller).init(any());
     verify(poller).stop();
     verify(drain).setDraining(true);
     verify(hook).beforeStart();
@@ -499,6 +551,32 @@ class RatchetRuntimeTest {
   }
 
   @Test
+  void shutdownFinishesCleanupBeforeRethrowingFirstError() {
+    var hook = mock(SchedulerLifecycleHook.class);
+    var durable = mock(DurableTerminalEvents.class);
+    var liveness = mock(NodeLiveness.class);
+    var released = new ArrayList<SchedulerLifecycleHook>();
+    var failure = new OutOfMemoryError("final drain");
+    doThrow(failure).when(durable).stop();
+    doThrow(new AssertionError("heartbeat")).when(liveness).shutdown();
+    var runtime =
+        runtimeWithHooks(
+            List.of(hook),
+            mock(Poller.class),
+            mock(DrainController.class),
+            mock(JobExecutionCoordinator.class),
+            durable,
+            liveness,
+            released::add);
+
+    runtime.start();
+    assertSame(failure, assertThrows(OutOfMemoryError.class, runtime::onShutdown));
+    verify(liveness).shutdown();
+    verify(hook).afterStop();
+    assertEquals(List.of(hook), released);
+  }
+
+  @Test
   void shutdownWaitsForPollBeforeDrainingJobsWithinTheSameBudget() {
     Poller poller = mock(Poller.class);
     DrainController drain = mock(DrainController.class);
@@ -537,6 +615,18 @@ class RatchetRuntimeTest {
       Poller poller,
       DrainController drain,
       JobExecutionCoordinator coordinator) {
+    return runtimeWithHooks(
+        hooks, poller, drain, coordinator, null, mock(NodeLiveness.class), hook -> {});
+  }
+
+  private static RatchetRuntime runtimeWithHooks(
+      List<SchedulerLifecycleHook> hooks,
+      Poller poller,
+      DrainController drain,
+      JobExecutionCoordinator coordinator,
+      DurableTerminalEvents durable,
+      NodeLiveness liveness,
+      Consumer<SchedulerLifecycleHook> releaseHook) {
     ExecutorProvider executors = mock(ExecutorProvider.class);
     when(executors.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
     return new RatchetRuntime(
@@ -547,19 +637,19 @@ class RatchetRuntimeTest {
         mock(CancelRequestRelay.class),
         mock(JobStateFlusher.class),
         mock(DeadLetterService.class),
-        null,
+        durable,
         mock(JobArchivingService.class),
         mock(LogPurgeTimer.class),
         mock(PollerWakeupListener.class),
         executors,
         () -> "node",
-        mock(NodeLiveness.class),
+        liveness,
         drain,
         RatchetOptions.defaults(),
         coordinator,
         mock(ClusterCoordinator.class),
         () -> hooks,
-        hook -> {},
+        releaseHook,
         () -> {});
   }
 
@@ -620,10 +710,11 @@ class RatchetRuntimeTest {
             () -> {});
     try {
       runtime.start();
-      verify(relay).start(scheduled);
+      var engine = ArgumentCaptor.forClass(ScheduledExecutorService.class);
+      verify(relay).start(engine.capture());
       ArgumentCaptor<Supplier<ScheduledExecutorService>> writes =
           ArgumentCaptor.forClass(Supplier.class);
-      verify(flusher).start(eq(scheduled), writes.capture());
+      verify(flusher).start(eq(engine.getValue()), writes.capture());
       assertSame(releases, writes.getValue().get());
     } finally {
       runtime.onShutdown();
@@ -680,7 +771,7 @@ class RatchetRuntimeTest {
       var order = inOrder(recovery, poller);
       order.verify(recovery).cleanupOwnPermitsAtStartup("node-1");
       order.verify(recovery).releaseOwnBusinessKeyHoldsAtStartup("node-1");
-      order.verify(poller).init();
+      order.verify(poller).init(any());
     } finally {
       runtime.onShutdown();
     }

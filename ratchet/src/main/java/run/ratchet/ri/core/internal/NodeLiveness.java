@@ -416,7 +416,12 @@ public class NodeLiveness {
         if (initialized.get()) {
           scheduleNextHeartbeat();
         }
-      } catch (Exception e) {
+      } catch (Exception | Error e) {
+        if (EngineScheduler.outOfMemory(e) != null) {
+          scheduleHeartbeatWithDelay(retryDelaySeconds(failureDelaySeconds));
+          throw e;
+        }
+        if (e instanceof Error error) throw error;
         if (!initialized.get()) {
           return;
         }

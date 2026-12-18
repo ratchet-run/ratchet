@@ -120,6 +120,7 @@ public class BatchRecoveryTimer {
 
       recoverBatchesWithLease();
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("Batch recovery scan failed", e);
     }
   }

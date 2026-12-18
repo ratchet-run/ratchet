@@ -49,6 +49,10 @@ public class PollerCycleExecutor {
     return poller.tick();
   }
 
+  public void stopOnOutOfMemory(OutOfMemoryError failure) {
+    poller.stopOnOutOfMemory(failure);
+  }
+
   public void onWakeup() {
     poller.onWakeup();
   }

@@ -28,6 +28,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
@@ -37,7 +38,6 @@ import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobTerminalStore;
@@ -58,7 +58,7 @@ public class DeadLetterService {
   private static final String LEASE_NAME = "dlqPurger";
   private static final Duration LEASE_TTL = Duration.ofMinutes(10);
 
-  private final ExecutorProvider executorProvider;
+  private ScheduledExecutorService scheduler;
   private final JobBulkStore jobBulkStore;
   private final JobTerminalStore jobTerminalStore;
   private final SingletonLeaseService singletonLeaseService;
@@ -117,7 +117,6 @@ public class DeadLetterService {
 
   protected DeadLetterService() {
     this.durableEvents = null;
-    this.executorProvider = null;
     this.jobBulkStore = null;
     this.jobTerminalStore = null;
     this.singletonLeaseService = null;
@@ -128,7 +127,6 @@ public class DeadLetterService {
   }
 
   public DeadLetterService(
-      ExecutorProvider executorProvider,
       JobBulkStore jobBulkStore,
       JobTerminalStore jobTerminalStore,
       SingletonLeaseService singletonLeaseService,
@@ -137,7 +135,6 @@ public class DeadLetterService {
       Clock clock,
       AfterCommitRegistrar afterCommitRegistrar) {
     this(
-        executorProvider,
         jobBulkStore,
         jobTerminalStore,
         singletonLeaseService,
@@ -150,7 +147,6 @@ public class DeadLetterService {
 
   @Inject
   public DeadLetterService(
-      ExecutorProvider executorProvider,
       JobBulkStore jobBulkStore,
       JobTerminalStore jobTerminalStore,
       SingletonLeaseService singletonLeaseService,
@@ -159,7 +155,6 @@ public class DeadLetterService {
       Clock clock,
       AfterCommitRegistrar afterCommitRegistrar,
       DurableTerminalEvents durableEvents) {
-    this.executorProvider = executorProvider;
     this.jobBulkStore = jobBulkStore;
     this.jobTerminalStore = jobTerminalStore;
     this.singletonLeaseService = singletonLeaseService;
@@ -288,7 +283,8 @@ public class DeadLetterService {
    * <p><b>Transaction attribute:</b> {@code REQUIRED}, inherited from the class-level {@link
    * Transactional}.
    */
-  public void init(long purgeDays, Cron cronExpression) {
+  public void init(ScheduledExecutorService scheduler, long purgeDays, Cron cronExpression) {
+    this.scheduler = scheduler;
     this.purgeAfter = Duration.ofDays(purgeDays);
     this.cron = cronExpression;
     this.zone = ZoneId.systemDefault();
@@ -335,6 +331,7 @@ public class DeadLetterService {
         }
       }
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("DLQ purge failed", e);
     }
   }
@@ -343,6 +340,7 @@ public class DeadLetterService {
     try {
       scheduleNext();
     } catch (RuntimeException e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.warnf(e, "DLQ purge reschedule failed");
     }
   }
@@ -357,10 +355,8 @@ public class DeadLetterService {
 
     next.ifPresent(
         instant ->
-            executorProvider
-                .getScheduledExecutor()
-                .schedule(
-                    this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
+            scheduler.schedule(
+                this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
   }
 
   private Clock effective() {

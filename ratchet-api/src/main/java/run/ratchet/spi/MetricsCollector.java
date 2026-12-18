@@ -171,6 +171,11 @@ public interface MetricsCollector {
     // default no-op
   }
 
+  /** Called once when an engine memory failure stops new claims until restart. */
+  default void pollerClaimingStopped() {
+    // default no-op
+  }
+
   /**
    * Called with a built-in resilience circuit breaker's initial state and after each state change.
    *

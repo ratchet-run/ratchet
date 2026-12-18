@@ -26,10 +26,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.SingletonLease;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.JobAuditStore;
 
 /**
@@ -43,9 +43,9 @@ public class LogPurgeTimer {
   private static final String LEASE_NAME = "logPurger";
   private static final Duration LEASE_TTL = Duration.ofMinutes(10);
 
+  private ScheduledExecutorService scheduler;
   private final JobAuditStore jobLogStore;
   private final SingletonLeaseService singletonLeaseService;
-  private final ExecutorProvider executorProvider;
   private final Clock clock;
 
   private Duration retentionPeriod;
@@ -57,48 +57,36 @@ public class LogPurgeTimer {
   protected LogPurgeTimer() {
     this.jobLogStore = null;
     this.singletonLeaseService = null;
-    this.executorProvider = null;
     this.clock = null;
   }
 
-  public LogPurgeTimer(
-      JobAuditStore jobLogStore,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider) {
-    this(jobLogStore, singletonLeaseService, executorProvider, Clock.systemUTC());
+  public LogPurgeTimer(JobAuditStore jobLogStore, SingletonLeaseService singletonLeaseService) {
+    this(jobLogStore, singletonLeaseService, Clock.systemUTC());
   }
 
   @Inject
   public LogPurgeTimer(
       Instance<JobAuditStore> jobLogStore,
       SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
       Clock clock) {
-    this(
-        jobLogStore.isResolvable() ? jobLogStore.get() : null,
-        singletonLeaseService,
-        executorProvider,
-        clock);
+    this(jobLogStore.isResolvable() ? jobLogStore.get() : null, singletonLeaseService, clock);
   }
 
   public LogPurgeTimer(
-      JobAuditStore jobLogStore,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
-      Clock clock) {
+      JobAuditStore jobLogStore, SingletonLeaseService singletonLeaseService, Clock clock) {
     this.jobLogStore = jobLogStore;
     this.singletonLeaseService = singletonLeaseService;
-    this.executorProvider = executorProvider;
     this.clock = clock;
   }
 
-  public void init(long retentionDays, Cron cronExpression) {
+  public void init(ScheduledExecutorService scheduler, long retentionDays, Cron cronExpression) {
+    this.scheduler = scheduler;
     if (jobLogStore == null) {
       log.info(
           "JobAuditStore capability not advertised by the store — log purge timer is disabled");
       return;
     }
-    if (singletonLeaseService == null || executorProvider == null) {
+    if (singletonLeaseService == null || scheduler == null) {
       throw new IllegalStateException("LogPurgeTimer dependencies are not initialized");
     }
 
@@ -145,6 +133,7 @@ public class LogPurgeTimer {
         }
       }
     } catch (Exception e) {
+      EngineScheduler.rethrowOutOfMemory(e);
       log.error("Log purge failed", e);
     }
   }
@@ -164,9 +153,7 @@ public class LogPurgeTimer {
     }
 
     Instant instant = next.get();
-    executorProvider
-        .getScheduledExecutor()
-        .schedule(this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS);
+    scheduler.schedule(this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

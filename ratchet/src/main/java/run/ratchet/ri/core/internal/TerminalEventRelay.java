@@ -181,6 +181,7 @@ public class TerminalEventRelay {
             try {
               event = TerminalEventMapper.toEvent(row, duration);
             } catch (RuntimeException invalid) {
+              EngineScheduler.rethrowOutOfMemory(invalid);
               // Rows are read oldest first, so a row that can never become an event would block
               // every later row. Drop it with the reason instead.
               log.errorf(
@@ -197,6 +198,7 @@ public class TerminalEventRelay {
         }
       }
     } catch (RuntimeException failure) {
+      EngineScheduler.rethrowOutOfMemory(failure);
       log.warn("Terminal event relay failed", failure);
     } finally {
       if (delivered > 0) log.infof("Redelivered %s terminal event(s)", delivered);

@@ -73,15 +73,7 @@ class DurableCompletionTest {
           mock(SingletonLeaseService.class));
   final DeadLetterService dlq =
       new DeadLetterService(
-          null,
-          store,
-          store,
-          null,
-          publisher,
-          mock(ErrorSanitizer.class),
-          clock,
-          registrar,
-          durable);
+          store, store, null, publisher, mock(ErrorSanitizer.class), clock, registrar, durable);
   final WorkflowScheduler workflow = mock(WorkflowScheduler.class);
   final PostExecutionHandler handler =
       new PostExecutionHandler(
@@ -160,7 +152,7 @@ class DurableCompletionTest {
             registrar,
             null);
     DeadLetterService noPublisherDlq =
-        new DeadLetterService(null, store, store, null, null, null, clock, registrar, noPublisher);
+        new DeadLetterService(store, store, null, null, null, clock, registrar, noPublisher);
     PostExecutionHandler noPublisherHandler =
         new PostExecutionHandler(
             mock(BatchService.class),

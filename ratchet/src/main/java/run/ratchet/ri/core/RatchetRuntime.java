@@ -33,6 +33,7 @@ import run.ratchet.ri.core.internal.BatchRecoveryTimer;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DurableTerminalEvents;
+import run.ratchet.ri.core.internal.EngineScheduler;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobStateFlusher;
 import run.ratchet.ri.core.internal.LogPurgeTimer;
@@ -74,6 +75,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
   private volatile List<SchedulerLifecycleHook> resolvedHooks;
   private volatile List<SchedulerLifecycleHook> startedHooks = List.of();
   private volatile boolean shutdownComplete;
+  private Error firstStopError;
   private volatile boolean started;
   private boolean startupAttempted;
   private volatile Duration shutdownTimeout = Duration.ZERO;
@@ -187,6 +189,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
           options.events().durable() ? durableExecutor : resolveScheduledExecutorForStartup();
       if (scheduledExecutor != null) {
         checkReleaseExecutorForStartup(scheduledExecutor);
+        scheduledExecutor = new EngineScheduler(scheduledExecutor, poller);
         nodeLiveness.startHeartbeat(scheduledExecutor);
         recurringScheduler.configure(
             options.recurring().pollMs(),
@@ -194,8 +197,8 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
             options.recurring().batchLimit());
         if (options.events().durable()) durable.start(scheduledExecutor);
         jobExecutionCoordinator.prepareGuardedOutcomeRecovery();
-        poller.init();
-        recurringScheduler.init();
+        poller.init(scheduledExecutor);
+        recurringScheduler.init(scheduledExecutor);
 
         orphanRecoveryTimer.start(scheduledExecutor, options.node().orphanScanIntervalSeconds());
         batchRecoveryTimer.start(scheduledExecutor);
@@ -204,13 +207,14 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
 
         if (options.maintenance().dlqPurgeEnabled()) {
           Cron dlqCron = RecurringScheduler.PARSER.parse(options.maintenance().dlqPurgeCron());
-          deadLetterService.init(options.maintenance().dlqPurgeDays(), dlqCron);
+          deadLetterService.init(scheduledExecutor, options.maintenance().dlqPurgeDays(), dlqCron);
         }
 
         if (options.maintenance().jobArchiveEnabled()) {
           Cron archiveCron =
               RecurringScheduler.PARSER.parse(options.maintenance().jobArchiveCron());
           jobArchivingService.init(
+              scheduledExecutor,
               true,
               options.maintenance().jobRetentionDays(),
               options.maintenance().jobArchiveBatchSize(),
@@ -219,10 +223,10 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
 
         if (options.maintenance().logPurgeEnabled()) {
           Cron logCron = RecurringScheduler.PARSER.parse(options.maintenance().logPurgeCron());
-          logPurgeTimer.init(options.maintenance().logRetentionDays(), logCron);
+          logPurgeTimer.init(scheduledExecutor, options.maintenance().logRetentionDays(), logCron);
         }
 
-        jobExecutionCoordinator.initRetryBufferDrainer();
+        jobExecutionCoordinator.initRetryBufferDrainer(scheduledExecutor);
       }
 
       pollerWakeupListener.init();
@@ -346,6 +350,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     notifyHooks(
         "afterStop", beforeStopSucceeded, SchedulerLifecycleHook::afterStop, false, ignored -> {});
     destroyHooks();
+    if (firstStopError != null) throw firstStopError;
   }
 
   private Duration awaitPollCycle(Duration timeout) {
@@ -451,6 +456,13 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
       stopAction.run();
     } catch (Exception e) {
       log.warnf(e, "Failed to stop %s: %s", name, e.getMessage());
+    } catch (Error failure) {
+      if (firstStopError == null) firstStopError = failure;
+      try {
+        log.errorf(failure, "Failed to stop %s", name);
+      } catch (RuntimeException | Error ignored) {
+        // Logging must not prevent the remaining services from stopping.
+      }
     }
   }
 

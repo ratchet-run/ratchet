@@ -237,6 +237,16 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void claimingStoppedGaugeResetsForReplacementCollector() {
+    var registry = new SimpleMeterRegistry();
+    var collector = new MicrometerMetricsCollector(registry);
+    collector.pollerClaimingStopped();
+    assertEquals(1.0, registry.get("ratchet.poller.claiming.stopped").gauge().value());
+    new MicrometerMetricsCollector(registry);
+    assertEquals(0.0, registry.get("ratchet.poller.claiming.stopped").gauge().value());
+  }
+
+  @Test
   void pollerBreakerStatePublishesGauge() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

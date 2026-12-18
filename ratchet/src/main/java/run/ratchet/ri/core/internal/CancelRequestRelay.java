@@ -75,6 +75,7 @@ public class CancelRequestRelay {
                 try {
                   tick();
                 } catch (RuntimeException e) {
+                  EngineScheduler.rethrowOutOfMemory(e);
                   log.debug("Cancel relay tick failed", e);
                 }
               },
@@ -124,6 +125,7 @@ public class CancelRequestRelay {
           if (statuses.get(id) == JobStatus.CANCELED) timeoutHandler.requestUserCancel(id);
         }
       } catch (RuntimeException e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.debug("Cancel status read failed", e);
       }
     }

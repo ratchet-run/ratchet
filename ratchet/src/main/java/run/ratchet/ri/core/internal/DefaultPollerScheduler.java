@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.SchedulerUtils;
-import run.ratchet.spi.ExecutorProvider;
 
 /**
  * Owns the scheduling infrastructure for the job poller: executor lifecycle, dynamic poll delays,
@@ -40,14 +39,14 @@ public class DefaultPollerScheduler implements PollerScheduler {
 
   private final AtomicBoolean started = new AtomicBoolean();
   private final Object scheduleLock = new Object();
-  private final ExecutorProvider executorProvider;
   private final PollerCycleExecutor pollerCycleExecutor;
 
   @SuppressWarnings("java:S3077")
   private volatile Future<?> handle;
 
   /**
-   * Cached executor reference resolved once during {@link #start()}, avoiding CDI proxy lookups.
+   * Cached executor reference resolved once during {@link #start(ScheduledExecutorService)},
+   * avoiding CDI proxy lookups.
    */
   @SuppressWarnings("java:S3077")
   private volatile ScheduledExecutorService executor;
@@ -57,31 +56,31 @@ public class DefaultPollerScheduler implements PollerScheduler {
   private boolean wakeupPending;
 
   protected DefaultPollerScheduler() {
-    this.executorProvider = null;
     this.pollerCycleExecutor = null;
   }
 
   @Inject
-  public DefaultPollerScheduler(
-      ExecutorProvider executorProvider, PollerCycleExecutor pollerCycleExecutor) {
-    this.executorProvider = executorProvider;
+  public DefaultPollerScheduler(PollerCycleExecutor pollerCycleExecutor) {
     this.pollerCycleExecutor = pollerCycleExecutor;
   }
 
   @Override
-  public void start() {
-    ScheduledExecutorService resolvedExecutor = executorProvider.getScheduledExecutor();
+  public void start(ScheduledExecutorService scheduler) {
     if (!started.compareAndSet(false, true)) {
       log.warn("DefaultPollerScheduler already started; skipping re-start");
       return;
     }
 
-    executor = resolvedExecutor;
+    executor = scheduler;
     log.info("DefaultPollerScheduler starting");
     synchronized (scheduleLock) {
       scheduleNextLocked(0);
     }
     log.info("DefaultPollerScheduler started");
+  }
+
+  public void stopOnOutOfMemory(OutOfMemoryError failure) {
+    pollerCycleExecutor.stopOnOutOfMemory(failure);
   }
 
   @Override
@@ -190,6 +189,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
     try {
       nextDelayMs = pollerCycleExecutor.tick();
     } catch (Throwable t) {
+      EngineScheduler.rethrowOutOfMemory(t);
       if (!started.get()) {
         reschedule = false;
         return;
@@ -225,6 +225,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
       try {
         scheduleNextLocked(delayMs);
       } catch (Exception e) {
+        EngineScheduler.rethrowOutOfMemory(e);
         log.warn("Cannot reschedule poll cycle; scheduler will restart on next deploy", e);
       }
     }

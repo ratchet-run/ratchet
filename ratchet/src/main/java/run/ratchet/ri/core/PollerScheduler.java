@@ -16,6 +16,7 @@
 package run.ratchet.ri.core;
 
 import java.time.Duration;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
  * SPI for the job-poller scheduler — controls poll-cycle lifecycle and wakeup signals. Default
@@ -27,7 +28,7 @@ import java.time.Duration;
  */
 public interface PollerScheduler {
 
-  void start();
+  void start(ScheduledExecutorService scheduler);
 
   void stop();
 

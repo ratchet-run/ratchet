@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.cdi.internal;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -82,7 +83,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
 
     lifecycle.onStartup(new Object());
 
-    verify(poller).init();
+    verify(poller).init(any());
   }
 
   @Test
@@ -96,7 +97,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
 
     lifecycle.onRuntimeStart(new RatchetRuntimeStart());
 
-    verify(poller).init();
+    verify(poller).init(any());
   }
 
   @Test
@@ -115,7 +116,7 @@ class DefaultRatchetLifecycleDeferredStartTest {
       lifecycle.start();
       var order = inOrder(executors, poller);
       order.verify(executors).initializeApplicationClassLoader(application);
-      order.verify(poller).init();
+      order.verify(poller).init(any());
       verify(options).shutdownTimeout();
       verify(executors, times(1)).initializeApplicationClassLoader(application);
     } finally {

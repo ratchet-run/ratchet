@@ -41,33 +41,23 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.ri.core.internal.DefaultPollerScheduler;
 import run.ratchet.ri.core.internal.PollerCycleExecutor;
-import run.ratchet.spi.ExecutorProvider;
 
 @ExtendWith(MockitoExtension.class)
 class PollerSchedulerTest {
 
-  @Mock private ExecutorProvider executorProvider;
   @Mock private PollerCycleExecutor pollerCycleExecutor;
   @Mock private ScheduledExecutorService executor;
   @Mock private ScheduledFuture<Object> handle;
 
   @Test
-  void start_doesNotPublishStartedBeforeExecutorIsReady() {
-    AtomicReference<DefaultPollerScheduler> schedulerRef = new AtomicReference<>();
-    when(executorProvider.getScheduledExecutor())
-        .thenAnswer(
-            invocation -> {
-              schedulerRef.get().wakeup();
-              return executor;
-            });
+  void wakeupBeforeStartDoesNotScheduleAnExtraCycle() {
     doReturn(handle)
         .when(executor)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
-    DefaultPollerScheduler scheduler =
-        new DefaultPollerScheduler(executorProvider, pollerCycleExecutor);
-    schedulerRef.set(scheduler);
+    DefaultPollerScheduler scheduler = new DefaultPollerScheduler(pollerCycleExecutor);
+    scheduler.wakeup();
 
-    assertDoesNotThrow(scheduler::start);
+    assertDoesNotThrow(() -> scheduler.start(executor));
 
     verify(executor).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
   }
@@ -85,7 +75,7 @@ class PollerSchedulerTest {
               return 5000L;
             });
 
-    scheduler.start();
+    scheduler.start(executor);
     ArgumentCaptor<Runnable> cycle = ArgumentCaptor.forClass(Runnable.class);
     verify(executor).schedule(cycle.capture(), eq(0L), eq(TimeUnit.MILLISECONDS));
     FutureTask<Void> activeCycle = new FutureTask<>(cycle.getValue(), null);
@@ -118,7 +108,7 @@ class PollerSchedulerTest {
       activeCycle.get(5, TimeUnit.SECONDS);
       verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
 
-      scheduler.start();
+      scheduler.start(executor);
       verify(executor, times(2)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
       scheduler.stop();
     } finally {
@@ -138,7 +128,7 @@ class PollerSchedulerTest {
               return 5000L;
             });
 
-    scheduler.start();
+    scheduler.start(executor);
     ArgumentCaptor<Runnable> cycle = ArgumentCaptor.forClass(Runnable.class);
     verify(executor).schedule(cycle.capture(), eq(0L), eq(TimeUnit.MILLISECONDS));
     FutureTask<Void> activeCycle = new FutureTask<>(cycle.getValue(), null);
@@ -154,10 +144,9 @@ class PollerSchedulerTest {
   }
 
   private DefaultPollerScheduler createScheduler() {
-    when(executorProvider.getScheduledExecutor()).thenReturn(executor);
     doReturn(handle)
         .when(executor)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
-    return new DefaultPollerScheduler(executorProvider, pollerCycleExecutor);
+    return new DefaultPollerScheduler(pollerCycleExecutor);
   }
 }

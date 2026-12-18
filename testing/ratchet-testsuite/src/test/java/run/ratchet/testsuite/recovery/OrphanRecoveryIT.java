@@ -29,6 +29,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.internal.OrphanRecoveryTimer;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -48,6 +49,7 @@ class OrphanRecoveryIT extends BaseRatchetIT {
   private static final String DEAD_NODE = "orphan-recovery-dead-node";
   private static final String RESOURCE = "orphan-recovery-resource";
 
+  @Inject private ExecutorProvider executorProvider;
   @Inject private TestJobService jobService;
   @Inject private JobCrudStore jobCrudStore;
   @Inject private JobBatchStatusStore jobBatchStatusStore;
@@ -112,7 +114,7 @@ class OrphanRecoveryIT extends BaseRatchetIT {
         resourcePermitService.tryAcquire(RESOURCE, liveOwned.id(), liveClaim, liveNode));
     resourcePermitService.release(RESOURCE, liveOwned.id(), liveClaim);
 
-    pollerScheduler.start();
+    pollerScheduler.start(executorProvider.getScheduledExecutor());
     try {
       pollerScheduler.wakeup();
       JobAssertions.assertJobCompleted(jobCrudStore, orphan);

@@ -28,6 +28,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import run.ratchet.store.spi.EventOutboxStore;
 
@@ -132,6 +134,34 @@ class OutboxDeleterTest {
     verify(executor, times(2)).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
     deleter.stop();
     verify(store, times(2)).deleteEvents(ids);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void memoryFailureDeletingStopsClaimsAndRetriesWithBackoff(boolean wrapped) {
+    var executor = mock(ScheduledExecutorService.class);
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(executor, fixture.poller);
+    fixture.poller.init(engine);
+    var store = mock(EventOutboxStore.class);
+    var ids = List.of(UUID.randomUUID());
+    var oom = new OutOfMemoryError("fake");
+    when(store.deleteEvents(ids))
+        .thenThrow(wrapped ? new IllegalStateException(oom) : oom)
+        .thenReturn(1);
+    var deleter = new OutboxDeleter(store);
+    deleter.start(engine);
+    deleter.enqueue(ids);
+
+    var callback = ArgumentCaptor.forClass(Runnable.class);
+    verify(executor)
+        .schedule(callback.capture(), eq(OutboxDeleter.COALESCE_MS), eq(TimeUnit.MILLISECONDS));
+    assertThrows(OutOfMemoryError.class, callback.getValue()::run);
+    verify(executor).schedule(callback.capture(), eq(2000L), eq(TimeUnit.MILLISECONDS));
+    callback.getValue().run();
+    verify(store, times(2)).deleteEvents(ids);
+    verifyNoMoreInteractions(executor);
+    fixture.assertClaims(0);
   }
 
   @Test

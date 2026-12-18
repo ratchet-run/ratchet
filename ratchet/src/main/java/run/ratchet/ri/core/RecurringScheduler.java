@@ -18,6 +18,7 @@ package run.ratchet.ri.core;
 import com.cronutils.model.CronType;
 import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.parser.CronParser;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
  * SPI for the recurring-job scheduler. Default implementation: {@link
@@ -36,7 +37,7 @@ public interface RecurringScheduler {
 
   void configure(long minPollMs, long maxPollMs, int batchLimit);
 
-  void init();
+  void init(ScheduledExecutorService scheduler);
 
   /** Forces an immediate poll cycle. */
   void kick();
