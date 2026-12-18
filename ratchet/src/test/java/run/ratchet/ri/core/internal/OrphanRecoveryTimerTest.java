@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -205,6 +206,42 @@ class OrphanRecoveryTimerTest {
 
     verify(cancelJob).test(first.getId());
     verify(jobCrudStore, never()).findByIdLatest(second.getId());
+  }
+
+  @Test
+  void slowFailingSubmissionsCannotBlockTheOthers() {
+    MutableClock clock = new MutableClock();
+    timer = timerWithClock(clock);
+    JobQueryStore queries = mock(JobQueryStore.class);
+    timer.configureSubmitRecovery(queries, cancelChain, cancelJob);
+    JobEntity failing = submission(ChainScheduler.RECOVERY_LOCK_TIME);
+    JobEntity alsoFailing = submission(ChainScheduler.RECOVERY_LOCK_TIME);
+    JobEntity healthy = submission(ChainScheduler.RECOVERY_LOCK_TIME);
+    List<JobEntity> all = List.of(failing, alsoFailing, healthy);
+    when(queries.searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0)))
+        .thenReturn(all, all, all, List.of(failing, alsoFailing));
+    all.forEach(job -> when(jobCrudStore.findByIdLatest(job.getId())).thenReturn(Optional.of(job)));
+    List<JobEntity> attempts = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              JobEntity job = invocation.getArgument(0);
+              attempts.add(job);
+              if (job != healthy) {
+                clock.advance(Duration.ofSeconds(6));
+                throw new IllegalStateException("child");
+              }
+              return null;
+            })
+        .when(cancelChain)
+        .accept(any());
+
+    for (int scan = 0; scan < 4; scan++) {
+      timer.recoverNow();
+    }
+
+    assertEquals(List.of(failing, alsoFailing, healthy, failing, alsoFailing), attempts);
+    verify(cancelJob).test(healthy.getId());
+    verify(cancelJob, never()).test(failing.getId());
   }
 
   private JobEntity recoveryCandidate(Instant time) {

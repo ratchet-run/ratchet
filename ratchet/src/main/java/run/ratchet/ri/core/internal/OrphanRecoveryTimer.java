@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -94,6 +95,9 @@ public class OrphanRecoveryTimer {
   private Consumer<JobEntity> cancelChain;
   private Predicate<UUID> cancelJob;
   private final Object scanMonitor = new Object();
+
+  /** Submissions that could not be cancelled, oldest failure first. Guarded by scanMonitor. */
+  private final List<UUID> failedSubmissions = new ArrayList<>();
 
   private volatile ScheduledFuture<?> handle;
   private volatile String localNodeId;
@@ -370,8 +374,13 @@ public class OrphanRecoveryTimer {
             .scheduledAfter(ChainScheduler.RECOVERY_LOCK_TIME.minusMillis(1))
             .createdBefore(cutoff)
             .build();
+    List<JobEntity> candidates =
+        new ArrayList<>(queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0));
+    failedSubmissions.retainAll(candidates.stream().map(JobEntity::getId).toList());
+    // New candidates go first, then the oldest failure, so a slow failure cannot block the rest.
+    candidates.sort(Comparator.comparingInt(job -> failedSubmissions.indexOf(job.getId())));
     boolean attempted = false;
-    for (JobEntity job : queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0)) {
+    for (JobEntity job : candidates) {
       if (attempted && !effective().instant().isBefore(deadline)) {
         break;
       }
@@ -405,6 +414,8 @@ public class OrphanRecoveryTimer {
         }
       } catch (RuntimeException failure) {
         EngineScheduler.rethrowOutOfMemory(failure);
+        failedSubmissions.remove(job.getId());
+        failedSubmissions.add(job.getId());
         log.warnf(failure, "Could not cancel interrupted submission %s", job.getId());
       }
     }
