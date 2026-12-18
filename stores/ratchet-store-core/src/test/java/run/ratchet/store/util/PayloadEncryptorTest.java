@@ -22,12 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.JobPayloadConverter;
@@ -58,6 +61,83 @@ class PayloadEncryptorTest {
   @AfterEach
   void reset() {
     EncryptionHolder.disable();
+  }
+
+  @Test
+  void reservedPrefixesRoundTripWithoutInterpretingRestoredText() {
+    for (String text :
+        List.of("rcph:e:", "rcph:e:_w==", "rcph:p:", "rcph:p:rcph:p:x", "rcph:p:rcph:e:x")) {
+      String json = "\"" + text + "\"";
+      String map = "{\"key\":" + json + "}";
+      for (boolean active : List.of(false, true)) {
+        String bare = PayloadEncryptor.encryptValue(text, active, params);
+        String column = PayloadEncryptor.encryptJsonColumn(json, active, result);
+        String values = PayloadEncryptor.encryptParamMap(map, active, params);
+        if (active) {
+          assertTrue(EncryptionEnvelope.isFramed(bare));
+          assertTrue(column.startsWith("\"rcph:e:"));
+          assertTrue(values.startsWith("{\"key\":\"rcph:e:"));
+        } else {
+          assertEquals("rcph:p:" + text, bare);
+          assertEquals("\"rcph:p:" + text + "\"", column);
+          assertEquals("{\"key\":\"rcph:p:" + text + "\"}", values);
+        }
+        assertEquals(text, PayloadEncryptor.decryptValue(bare, params));
+        String read = PayloadEncryptor.decryptJsonColumn(column, result);
+        assertEquals(json, read);
+        assertEquals(
+            read,
+            PayloadEncryptor.decryptJsonColumn(
+                PayloadEncryptor.encryptJsonColumn(read, active, result), result));
+        assertEquals(map, PayloadEncryptor.decryptParamMap(values, params));
+      }
+    }
+  }
+
+  @Test
+  void inactiveWritesRecognizeJsonEscapesAndPreserveUnrelatedBytes() {
+    String stored = PayloadEncryptor.encryptJsonColumn("  \"\\u0072cph:\\u0065:x\"", false, result);
+    assertEquals("\"rcph:p:rcph:e:x\"", stored);
+    assertEquals("\"rcph:e:x\"", PayloadEncryptor.decryptJsonColumn(stored, result));
+    String map = " { \"rcph:e:key\" : \"ordinary\", \"other\" : null } ";
+    assertEquals(map, PayloadEncryptor.encryptParamMap(map, false, params));
+    assertEquals(map, PayloadEncryptor.decryptParamMap(map, params));
+    for (String json :
+        List.of(" \"ordinary\" ", " [\"rcph:e:x\"] ", "{ \"a\":\"rcph:p:x\" }", "42")) {
+      assertEquals(json, PayloadEncryptor.encryptJsonColumn(json, false, result));
+      assertEquals(json, PayloadEncryptor.decryptJsonColumn(json, result));
+    }
+    assertEquals(" rcph:e:x", PayloadEncryptor.encryptValue(" rcph:e:x", false, params));
+  }
+
+  @Test
+  void groupedCountsMergeAliasesAndKeepNullAndCiphertextKeys() {
+    var stored = new HashMap<String, Long>();
+    stored.put(null, 1L);
+    stored.put("x", 2L);
+    stored.put("rcph:p:x", 3L);
+    stored.put("rcph:e:_w==", 4L);
+
+    var counts = PayloadEncryptor.unescapeParamCounts(stored);
+    assertEquals(3, counts.size());
+    assertEquals(1L, counts.get(null));
+    assertEquals(5L, counts.get("x"));
+    assertEquals(4L, counts.get("rcph:e:_w=="));
+  }
+
+  @Test
+  void storedCiphertextStillFailsClosed() {
+    String stored = PayloadEncryptor.encryptValue("secret", true, params);
+    byte[] frame =
+        Base64.getUrlDecoder().decode(stored.substring(EncryptionEnvelope.MARKER.length()));
+    frame[0] = (byte) 0xff;
+    String future = EncryptionEnvelope.MARKER + Base64.getUrlEncoder().encodeToString(frame);
+    assertThrows(
+        UnsupportedEnvelopeVersionException.class,
+        () -> PayloadEncryptor.decryptValue(future, params));
+    assertThrows(
+        PayloadDecryptionException.class,
+        () -> PayloadEncryptor.decryptJsonColumn("\"rcph:e:!\"", result));
   }
 
   @Test

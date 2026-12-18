@@ -127,11 +127,10 @@ touching key handling.
 
 ### 5. Versioned, self-describing envelope
 
-The framework wraps each ciphertext in a versioned envelope behind a collision-safe
-marker. A stored value is treated as ciphertext only when the complete framing is
-present, so plaintext that merely shares a prefix is never mistaken for an encrypted
-value, and legacy plaintext rows coexist with encrypted rows during rollout. The
-envelope carries:
+A stored value starting with `rcph:e:` is always ciphertext. Invalid frames fail closed.
+For plain text starting with `rcph:e:` or `rcph:p:`, the writer prepends `rcph:p:`.
+Readers remove one escape from plain text and never unescape decrypted text.
+The envelope carries the following fields.
 
 - a version and the marker,
 - the **algorithm id** (drives read-time engine dispatch),
@@ -189,12 +188,12 @@ which bounds how long any later-written surface under the old key can survive.
 
 ### 8. Opt-in, per job and globally
 
-Encryption is off by default and produces byte-identical storage to a deployment with
-no encryption configured. A job opts in with `JobBuilder.withEncryptedPayload()`, which
-covers all of that job's surfaces. A deployment opts everything in with a global
-`RatchetOptions` switch. The decision is persisted as a per-row flag so read paths know
-whether to expect ciphertext, and so rotation and integrity tooling can find encrypted
-rows.
+Encryption is off by default. Inactive writes preserve the original bytes except when
+escaping reserved prefixes as described in section 5. A job opts in with
+`JobBuilder.withEncryptedPayload()`, which covers all of that job's surfaces. A deployment
+opts everything in with a global `RatchetOptions` switch. The decision is persisted as a
+per-row flag so read paths know whether to expect ciphertext, and so rotation and
+integrity tooling can find encrypted rows.
 
 The global switch is a single on/off covering every protected surface of an opted-in job
 (Q-E). There is no per-surface global selection in the first version — no current use
@@ -311,8 +310,7 @@ of whether the SPI was drawn correctly.
   visible in the API as an enum rather than buried in implementation.
 - AEAD gives integrity as well as confidentiality: corruption and tampering of protected
   values are detected instead of silently propagated.
-- The default-off, byte-identical-when-disabled posture means adopting the feature is a
-  deliberate opt-in with no migration for deployments that do not want it.
+- Encryption requires explicit opt-in. Plain text escapes apply even when encryption is off.
 - The three-owner split lets KMS and Vault arrive as adapters, not as breaking changes.
 
 **Negative / accepted costs**
@@ -440,9 +438,7 @@ A second adversarial review surfaced and closed the following:
   stores compare the `encrypted_payload` flag against the stored value's frame marker; a row flagged
   encrypted but read back as unframed plaintext increments a metric and a throttled log via
   `EncryptionIntegrity`, without failing the read.
-- **`rcph:3:` is documented as a reserved marker prefix.** Frame detection is a prefix check, so a
-  stored value beginning with the marker is treated as a v3 frame — fail-closed to poison, never
-  silently as plaintext. The framework's encode path is the only writer of the prefix.
+- **Reserved prefixes.** Section 5 describes the current ciphertext and plain text markers.
 - **AAD-binding Javadoc corrected.** `SIGNAL_PAYLOAD` binds the surface and the signal key; the
   workflow predicate binds the surface and the parent job id — not "the surface only" as previously
   documented.
@@ -504,8 +500,11 @@ surfaced.
   `PayloadDecryptionException`, so it is not poison). The runtime treats it as upgrade-pending:
   it releases the claim back to the pending pool with backoff (preserving the attempt count) so an
   already-upgraded peer drains it, emits a `MetricsCollector.encryptionEnvelopeVersionSkew` metric,
-  and — for workflow predicates — defers branch scheduling exactly as a transient key outage does,
-  preserving all branches. A version-skewed value is never dead-lettered and never left stuck.
+  and defers workflow branch scheduling as it would for a transient key outage, preserving
+  all branches. A version-skewed value is never dead-lettered and never left stuck.
+  During a rolling upgrade, an older node returns escaped text with the extra `rcph:p:`
+  prefix. Text stored by an older version that really starts with `rcph:p:` loses that
+  prefix when a newer node reads it.
 - **Defense-in-depth bounds.** The envelope decoder caps the length-prefixed id and wrapped-key
   fields before allocating, so a corrupt or hostile length prefix cannot drive a large
   pre-authentication allocation.
