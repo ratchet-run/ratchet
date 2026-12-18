@@ -37,11 +37,13 @@ import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.ChainCompletedEvent;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.api.event.ChainStartedEvent;
 import run.ratchet.api.event.WorkflowBranchTriggeredEvent;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.CompletionReads;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
@@ -214,6 +216,21 @@ public class WorkflowScheduler extends ChainScheduler {
         .collect(Collectors.toMap(JobEntity::getId, Function.identity(), (left, right) -> left));
   }
 
+  boolean requiresResult(UUID jobId) {
+    return successConditions(CompletionReads.plain(jobCrudStore, conditionStore), jobId).stream()
+        .map(WorkflowConditionEntity::getConditionType)
+        .anyMatch(type -> type == ConditionType.RESULT_VALUE || type == ConditionType.CUSTOM);
+  }
+
+  private static List<WorkflowConditionEntity> successConditions(CompletionReads reads, UUID id) {
+    try {
+      return reads.findConditionsByParentJobId(id);
+    } catch (RuntimeException failure) {
+      throw new RatchetTransientStoreException(
+          "Cannot read workflow conditions for " + id, failure);
+    }
+  }
+
   /** Computes durable effects without changing any job or publishing pre-commit events. */
   public WorkflowCompletionPlan planCompletion(JobEntity parent, boolean cancelAll) {
     return planCompletion(parent, cancelAll, null);
@@ -233,7 +250,10 @@ public class WorkflowScheduler extends ChainScheduler {
       planCanceledChain(parent, Set.of(), mutations, events, reads);
       return new WorkflowCompletionPlan(new ArrayList<>(mutations.values()), events, false);
     }
-    List<WorkflowConditionEntity> conditions = reads.findConditionsByParentJobId(parent.getId());
+    List<WorkflowConditionEntity> conditions =
+        parent.getStatus() == JobStatus.SUCCEEDED
+            ? successConditions(reads, parent.getId())
+            : reads.findConditionsByParentJobId(parent.getId());
     Map<UUID, JobEntity> children = loadChildJobs(conditions, reads);
     Set<UUID> conditionalIds =
         conditions.stream().map(WorkflowConditionEntity::getChildJobId).collect(Collectors.toSet());
@@ -242,7 +262,9 @@ public class WorkflowScheduler extends ChainScheduler {
       boolean matched;
       try {
         matched = conditionEvaluator.evaluate(condition, parent);
-      } catch (KeyProviderUnavailableException | UnsupportedEnvelopeVersionException deferrable) {
+      } catch (KeyProviderUnavailableException
+          | UnsupportedEnvelopeVersionException
+          | RatchetTransientStoreException deferrable) {
         throw deferrable;
       } catch (RuntimeException permanentFailure) {
         log.warnf(permanentFailure, "Condition %s cannot be evaluated", condition.getId());

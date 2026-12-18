@@ -16,6 +16,7 @@
 package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +53,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -132,6 +134,39 @@ class WorkflowSchedulerTest {
               }
               return jobs;
             });
+  }
+
+  @Test
+  void transientStoreFailureInAConditionStopsPlanningInsteadOfSkippingTheBranch() {
+    JobEntity parent = job(UUID.randomUUID(), JobStatus.SUCCEEDED);
+    parent.setJobType(JobExecutionType.BATCH_PARENT);
+    JobEntity callback = job(UUID.randomUUID(), JobStatus.PENDING);
+    callback.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    when(conditionStore.findConditionsByParentJobId(parent.getId()))
+        .thenReturn(List.of(condition(parent.getId(), callback.getId(), 1)));
+    lenient().when(jobCrudStore.findById(callback.getId())).thenReturn(Optional.of(callback));
+    when(conditionEvaluator.evaluate(any(), any()))
+        .thenThrow(new RatchetTransientStoreException("read failed"));
+
+    assertThrows(
+        RatchetTransientStoreException.class, () -> scheduler.planCompletion(parent, false));
+  }
+
+  @Test
+  void aStoreWithoutConditionsNeverNeedsTheResult() {
+    var withoutConditions =
+        new WorkflowScheduler(
+            jobCrudStore,
+            jobTerminalStore,
+            jobBatchStatusStore,
+            RatchetOptions.defaults(),
+            (WorkflowConditionStore) null,
+            null,
+            FIXED_CLOCK,
+            null,
+            new JakartaAfterCommitRegistrar(txRegistry));
+
+    assertFalse(withoutConditions.requiresResult(UUID.randomUUID()));
   }
 
   @Test

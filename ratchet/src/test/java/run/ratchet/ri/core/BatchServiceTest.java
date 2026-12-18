@@ -71,6 +71,7 @@ import run.ratchet.api.event.BatchCompletingEvent;
 import run.ratchet.api.event.JobCompletedEvent;
 import run.ratchet.api.event.JobDlqEvent;
 import run.ratchet.api.event.JobFailedEvent;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
@@ -988,6 +989,28 @@ class BatchServiceTest {
     verify(jobCrudStore, never()).findById(firstId);
     verify(jobCrudStore, never()).findById(secondId);
     verify(batchCompletionTransaction, times(2)).complete(any());
+  }
+
+  @Test
+  void recoveryDecidesAgainAfterAConditionCouldNotBeRead() {
+    UUID batchId = new UUID(0L, 203L);
+    BatchEntity batch = batch(batchId, 1, 1, 0);
+    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(batchId));
+    when(batchStore.findBatchesByIds(List.of(batchId))).thenReturn(List.of(batch));
+    when(jobCrudStore.findByIds(List.of(batchId))).thenAnswer(call -> List.of(parent(batchId)));
+    var planned = workflowScheduler.planCompletion(parent(batchId), false);
+    when(workflowScheduler.planCompletion(any(), ArgumentMatchers.eq(false)))
+        .thenThrow(new RatchetTransientStoreException("read failed"))
+        .thenReturn(planned);
+    lenient()
+        .when(jobTerminalStore.commitCompletion(any()))
+        .thenReturn(JobCompletionResult.joined(null));
+
+    assertEquals(0, batchService.recoverStuckBatches());
+    verify(jobTerminalStore, never()).commitCompletion(any());
+
+    assertEquals(1, batchService.recoverStuckBatches());
+    verify(jobTerminalStore).commitCompletion(any());
   }
 
   @Test

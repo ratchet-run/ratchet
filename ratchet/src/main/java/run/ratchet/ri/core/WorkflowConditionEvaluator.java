@@ -34,6 +34,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.payload.ArgumentCoercion;
@@ -114,11 +115,12 @@ public class WorkflowConditionEvaluator {
       };
     } catch (WorkflowConditionConfigurationException e) {
       throw e;
-    } catch (KeyProviderUnavailableException | UnsupportedEnvelopeVersionException e) {
-      // Deferrable: a transient key-provider outage, or a predicate written by a newer Ratchet that
-      // this node cannot read yet. Either could decrypt later (once the provider recovers or this
-      // node is upgraded), so propagate it and let the scheduler preserve the branches and defer,
-      // not collapse it into a false branch decision.
+    } catch (KeyProviderUnavailableException
+        | UnsupportedEnvelopeVersionException
+        | RatchetTransientStoreException e) {
+      // Deferrable: a key-provider or store outage, or a predicate written by a newer Ratchet that
+      // this node cannot read yet. Each could succeed later, once the outage ends or this node is
+      // upgraded. Propagate it so the scheduler keeps the branches and defers the decision.
       throw e;
     } catch (Exception e) {
       log.errorf(
@@ -135,7 +137,15 @@ public class WorkflowConditionEvaluator {
     if (batchStore == null || parentJob.getJobType() != JobExecutionType.BATCH_PARENT) {
       return Optional.empty();
     }
-    return batchStore.findBatchById(parentJob.getId());
+    try {
+      return batchStore.findBatchById(parentJob.getId());
+    } catch (RatchetTransientStoreException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      // A batch that cannot be read says nothing about how the batch ended. Defer, as the
+      // scheduler does for unreadable conditions, so a store outage cannot cancel a branch.
+      throw new RatchetTransientStoreException("Cannot read batch " + parentJob.getId(), e);
+    }
   }
 
   private JobResult<?> createJobResult(JobEntity job) {

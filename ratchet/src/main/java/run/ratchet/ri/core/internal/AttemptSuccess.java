@@ -118,8 +118,7 @@ final class AttemptSuccess {
     }
     if (finalizationState == AttemptCompletions.Outcome.STUCK && attempt != null) {
       log.warnf(
-          "Job %s success finalization remains stuck; continuing minimal writes; body will not"
-              + " rerun",
+          "Job %s success finalization remains stuck. Retrying without rerunning the body",
           job.getId());
       boolean interrupted = Thread.interrupted();
       worker.recordInterrupt(interrupted);

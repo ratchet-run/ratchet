@@ -311,6 +311,10 @@ public class PostExecutionHandler {
     return store.retryClaim(retry);
   }
 
+  boolean workflowRequiresResult(UUID jobId) {
+    return workflowScheduler.requiresResult(jobId);
+  }
+
   @Transactional(value = TxType.NOT_SUPPORTED)
   public boolean completeSuccess(
       JobEntity source,

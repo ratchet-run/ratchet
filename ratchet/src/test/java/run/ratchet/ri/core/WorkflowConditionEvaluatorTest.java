@@ -17,9 +17,9 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 import java.io.Serializable;
@@ -45,6 +45,7 @@ import run.ratchet.api.SerializablePredicate;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -491,6 +492,33 @@ class WorkflowConditionEvaluatorTest {
             evaluator.evaluate(
                 conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, expression),
                 parent));
+  }
+
+  @Test
+  void batchCondition_transientStoreFailure_propagatesInsteadOfReadingAsFalse() {
+    JobEntity parent = batchParent(JobStatus.SUCCEEDED);
+    when(batchStore.findBatchById(parent.getId()))
+        .thenThrow(new RatchetTransientStoreException("read failed"));
+
+    assertThrows(
+        RatchetTransientStoreException.class,
+        () -> evaluator.evaluate(condition(WorkflowCondition.ConditionType.BATCH_SUCCESS), parent));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"BATCH_SUCCESS", "BATCH_FAILURE", "BATCH_CUSTOM"})
+  void batchCondition_unreadableBatch_defersInsteadOfReadingAsFalse(String type) {
+    JobEntity parent = batchParent(JobStatus.SUCCEEDED);
+    IllegalStateException outage = new IllegalStateException("connection closed");
+    when(batchStore.findBatchById(parent.getId())).thenThrow(outage);
+
+    RatchetTransientStoreException deferred =
+        assertThrows(
+            RatchetTransientStoreException.class,
+            () ->
+                evaluator.evaluate(
+                    condition(WorkflowCondition.ConditionType.valueOf(type)), parent));
+    assertSame(outage, deferred.getCause());
   }
 
   @Test
@@ -946,14 +974,5 @@ class WorkflowConditionEvaluatorTest {
         evaluator.evaluate(
             conditionWithExpression(WorkflowCondition.ConditionType.BATCH_SUCCESS_RATE, threshold),
             parent));
-  }
-
-  @Test
-  void evaluate_exceptionThrown_returnsFalse() {
-    JobEntity parent = batchParent(JobStatus.SUCCEEDED);
-    when(batchStore.findBatchById(any(UUID.class))).thenThrow(new RuntimeException("DB error"));
-
-    assertFalse(
-        evaluator.evaluate(condition(WorkflowCondition.ConditionType.BATCH_SUCCESS), parent));
   }
 }

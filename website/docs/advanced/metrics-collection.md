@@ -83,9 +83,9 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
-| `ratchet.store.finalization.retries` | Counter | `type` | Transient conflicts while persisting a successful result |
+| `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal terminal-success write |
-| `ratchet.store.finalization.stuck` | Counter | `type` | Both full and minimal finalization were exhausted; the job remains `RUNNING` for recovery |
+| `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed, incremented by the claimed batch size |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
@@ -298,7 +298,7 @@ Use the metrics to set up alerts for common operational issues:
 | P95 execution time > 2x baseline | Warning: job execution slowdown |
 | No jobs started in 15 minutes (when expected) | Critical: scheduler may be stalled |
 | `ratchet.jobs.failed` with a specific `family` tag spikes | Investigate the failing exception family |
-| `ratchet.store.finalization.stuck` is non-zero | Page an operator; successful work is waiting for recovery |
+| `ratchet.store.finalization.stuck` is non-zero | Check the logged cause, including store health, key availability and envelope versions |
 | `ratchet.poller.breaker.state` remains `2` | Investigate store availability and claim latency |
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
 | `ratchet.encryption.envelope.version_skew` persists after a rollout | Find and upgrade the lagging node |
@@ -315,7 +315,7 @@ The Micrometer adapter classifies failures into the `ExceptionFamily` enum (`TRA
 
 ### Monitor finalization fallbacks
 
-Alert on `ratchet.store.finalization.stuck`. Track `ratchet.store.finalization.retries` and `ratchet.store.finalization.minimal_success` as earlier warnings that terminal writes are contending or failing.
+Alert on `ratchet.store.finalization.stuck`. Track `ratchet.store.finalization.retries` and `ratchet.store.finalization.minimal_success` for signs of store or workflow failures.
 
 ### Set baselines before alerting
 

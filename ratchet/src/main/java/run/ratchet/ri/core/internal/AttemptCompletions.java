@@ -88,9 +88,9 @@ public class AttemptCompletions {
   }
 
   /**
-   * Persists full success, falling back to minimal success after transient conflicts are exhausted.
-   * An interrupted retry returns INTERRUPTED before further store work; the caller must record the
-   * interrupt and perform the minimal write with a clear thread flag.
+   * Persists full success, dropping the result on fallback only when it is safe to do so. An
+   * interrupted retry returns INTERRUPTED before further store work; the caller must record the
+   * interrupt and perform the fallback write with a clear thread flag.
    */
   public Outcome finalizeSuccess(
       JobEntity job,
@@ -108,7 +108,7 @@ public class AttemptCompletions {
             job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts));
   }
 
-  /** Makes one reducer-preserving minimal success write after full retries are exhausted. */
+  /** Makes one fallback write, retaining results needed by reducers or workflow conditions. */
   public Outcome finalizeMinimalSuccess(
       JobEntity job,
       String resultJson,
@@ -172,25 +172,26 @@ public class AttemptCompletions {
         success.expectedAttempts());
   }
 
+  boolean requiresResult(JobEntity job) {
+    if (job.getJobType() != JobExecutionType.BATCH_CHILD) {
+      return lifecycle.workflowRequiresResult(job.getId());
+    }
+    return batchStore != null
+        && job.getDependsOn() != null
+        && batchStore
+            .findBatchById(job.getDependsOn())
+            .map(batch -> batch.getReducer() != null)
+            .orElse(false);
+  }
+
   boolean writeMinimal(Success success) {
-    JobEntity job = success.job();
-    boolean preserveResult =
-        batchStore != null
-            && job.getJobType() == JobExecutionType.BATCH_CHILD
-            && job.getDependsOn() != null
-            && batchStore
-                .findBatchById(job.getDependsOn())
-                .map(batch -> batch.getReducer() != null)
-                .orElse(false);
-    return preserveResult
-        ? writeFull(success)
-        : lifecycle.completeSuccessMinimal(
-            job,
-            success.start(),
-            success.end(),
-            success.durationMs(),
-            success.queueWaitMs(),
-            success.expectedAttempts());
+    return lifecycle.completeSuccessMinimal(
+        success.job(),
+        success.start(),
+        success.end(),
+        success.durationMs(),
+        success.queueWaitMs(),
+        success.expectedAttempts());
   }
 
   /** Transaction interceptors can fail before the store translates a JDBC exception. */
@@ -224,7 +225,7 @@ public class AttemptCompletions {
   }
 
   public enum Outcome {
-    /** The caller owns interrupt restoration and the minimal-success fallback. */
+    /** The caller owns interrupt restoration and the fallback write. */
     INTERRUPTED,
     COMPLETED_FULL,
     COMPLETED_MINIMAL,
