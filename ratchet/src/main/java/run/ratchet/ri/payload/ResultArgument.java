@@ -93,22 +93,51 @@ public final class ResultArgument {
       Type result, Class<?> source, Class<?> target, ParameterizedType parameter) {
     Map<TypeVariable<?>, Type> bindings = new HashMap<>();
     // Follow one assignable path. Java forbids inheriting different arguments for the same type.
-    while (true) {
+    for (boolean first = true; ; first = false) {
       if (result instanceof ParameterizedType from) {
-        TypeVariable<?>[] variables = source.getTypeParameters();
-        Type[] arguments = from.getActualTypeArguments();
-        for (int i = 0; i < variables.length; i++) bindings.put(variables[i], arguments[i]);
+        // One set of bindings cannot hold a variable that differs between levels. Accept those.
+        if (!bind(from, bindings, first)) return false;
       } else if (source.getTypeParameters().length != 0) {
         return false; // Raw type
       }
       if (source == target) {
         return result instanceof ParameterizedType from
             && concrete(from, bindings)
-            && !matchesArguments(from, parameter, bindings);
+            && !matches(from, parameter, bindings);
       }
       result = parentType(source, target);
       source = (Class<?>) (result instanceof ParameterizedType p ? p.getRawType() : result);
     }
+  }
+
+  /**
+   * Binds the variables of a type, and for the producer's own type those of its enclosing types.
+   * Returns false when one set of bindings cannot describe the walk: a variable is already bound to
+   * a different type, or a supertype's enclosing instance is not the subtype's.
+   */
+  private static boolean bind(
+      ParameterizedType type, Map<TypeVariable<?>, Type> bindings, boolean owners) {
+    TypeVariable<?>[] variables = ((Class<?>) type.getRawType()).getTypeParameters();
+    Type[] arguments = type.getActualTypeArguments();
+    for (int i = 0; i < variables.length; i++) {
+      // An inner type can extend its enclosing type as G<T>. Never bind T to T.
+      if (variables[i].equals(arguments[i])) continue;
+      Type bound = bindings.putIfAbsent(variables[i], arguments[i]);
+      if (bound != null && !bound.equals(arguments[i])) return false;
+    }
+    if (owners) {
+      return !(type.getOwnerType() instanceof ParameterizedType owner)
+          || bind(owner, bindings, true);
+    }
+    // A supertype that shares the subtype's enclosing instance names it with the enclosing types'
+    // own variables, such as Outer<T>. Any other owner belongs to another instance.
+    for (Type next = type.getOwnerType();
+        next instanceof ParameterizedType owner;
+        next = owner.getOwnerType()) {
+      TypeVariable<?>[] own = ((Class<?>) owner.getRawType()).getTypeParameters();
+      if (!Arrays.equals(owner.getActualTypeArguments(), own)) return false;
+    }
+    return true;
   }
 
   private static Type parentType(Class<?> source, Class<?> target) {

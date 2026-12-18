@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -210,6 +211,119 @@ class DefaultInvocationSubmissionServiceTest {
 
   public static void longItems(List<Outer<Long>.Item> values) {}
 
+  public static class Holder<T> {
+    public class Entry<U> {}
+
+    public abstract class Entries extends ArrayList<Entry<String>> {}
+
+    public abstract class Nested extends Entry<String> {}
+
+    public class Bag extends ArrayList<T> {}
+
+    public abstract class Cross extends Holder<String>.Bag {
+      protected Cross(Holder<String> other) {
+        other.super();
+      }
+    }
+  }
+
+  public static class Shell<T> {
+    public class Other<Y> {}
+
+    public class Base<X> extends Shell<String>.Other<X> {
+      public Base(Shell<String> other) {
+        other.super();
+      }
+    }
+
+    public class Inner extends Base<T> {
+      public Inner(Shell<String> other) {
+        super(other);
+      }
+    }
+  }
+
+  public static class Loop<T> {
+    public class Other<Y> {}
+
+    public class Base<X> extends Loop<List<X>>.Other<X> {
+      public Base(Loop<List<X>> other) {
+        other.super();
+      }
+    }
+
+    public class Inner extends Base<T> {
+      public Inner(Loop<List<T>> other) {
+        super(other);
+      }
+    }
+  }
+
+  public static class Graph<T> extends ArrayList<T> {
+    public class Node extends Graph<T> {}
+  }
+
+  public static Graph<Integer>.Node graphNode() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Graph.Node rawGraphNode() {
+    return null;
+  }
+
+  public static void integers(List<Integer> values) {}
+
+  @SuppressWarnings("rawtypes")
+  public static Shell.Inner rawShellInner() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Loop.Inner rawLoopInner() {
+    return null;
+  }
+
+  public static void acceptIntegerShellOther(Shell<String>.Other<Integer> value) {}
+
+  public static void acceptLoopOther(Loop<List<String>>.Other<String> value) {}
+
+  public static Holder<Integer>.Cross crossBag() {
+    return null;
+  }
+
+  public static Outer<String>.Item stringOuterItem() {
+    return null;
+  }
+
+  public static void acceptStringOuterItem(Outer<String>.Item value) {}
+
+  public static void acceptLongOuterItem(Outer<Long>.Item value) {}
+
+  public static void acceptLongHolderEntry(Holder<Long>.Entry<String> value) {}
+
+  public static Map.Entry<String, Long> mapEntry() {
+    return null;
+  }
+
+  public static void acceptMapEntry(Map.Entry<String, Long> value) {}
+
+  public static Holder<Integer>.Entries heldEntries() {
+    return null;
+  }
+
+  public static Holder<Integer>.Nested nestedEntry() {
+    return null;
+  }
+
+  public static void stringEntries(List<Holder<Integer>.Entry<String>> values) {}
+
+  public static void longEntries(List<Holder<Integer>.Entry<Long>> values) {}
+
+  public static void stringEntry(Holder<Integer>.Entry<String> value) {}
+
+  public static void longEntry(Holder<Integer>.Entry<Long> value) {}
+
   public static void consume(List<Report> values) {}
 
   public static void strings(List<String> values) {}
@@ -315,6 +429,82 @@ class DefaultInvocationSubmissionServiceTest {
             .thenWithResult(DefaultInvocationSubmissionServiceTest::longItems),
         "outerItems",
         "longItems");
+  }
+
+  @Test
+  void enclosingTypeArgumentsBindInheritedElementTypes() {
+    builder(DefaultInvocationSubmissionServiceTest::heldEntries)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringEntries)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::heldEntries)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longEntries),
+        "heldEntries",
+        "longEntries");
+  }
+
+  @Test
+  void innerSupertypeNamingItsEnclosingVariableStillChecks() {
+    builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringEntry)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longEntry),
+        "nestedEntry",
+        "longEntry");
+  }
+
+  @Test
+  void directOwnerTypeIsCompared() {
+    builder(DefaultInvocationSubmissionServiceTest::stringOuterItem)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptStringOuterItem)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::mapEntry)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptMapEntry)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::stringOuterItem)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLongOuterItem),
+        "stringOuterItem",
+        "acceptLongOuterItem");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLongHolderEntry),
+        "nestedEntry",
+        "acceptLongHolderEntry");
+  }
+
+  @Test
+  void supertypeOwnerFromAnotherInstanceIsNotBound() {
+    builder(DefaultInvocationSubmissionServiceTest::rawShellInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptIntegerShellOther)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawLoopInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLoopOther)
+        .submit();
+  }
+
+  @Test
+  void innerTypeExtendingItsEnclosingTypeKeepsItsArguments() {
+    builder(DefaultInvocationSubmissionServiceTest::graphNode)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::integers)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawGraphNode)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::graphNode)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longs),
+        "graphNode",
+        "longs");
+  }
+
+  @Test
+  void enclosingVariableBoundTwiceIsNotRejected() {
+    builder(DefaultInvocationSubmissionServiceTest::crossBag)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
   }
 
   @Test
