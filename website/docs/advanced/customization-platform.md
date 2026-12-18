@@ -32,7 +32,7 @@ No string-based implementation class names are loaded by Ratchet. This keeps the
 | `RatchetConfigSource` | Source-chain fallback behind `RatchetOptions` | Where raw fallback config comes from, such as database-backed config or a platform config service |
 | `ExecutionTuningProvider` | `RatchetOptions`-backed thread pool and virtual-thread settings | Per-execution-type concurrency and virtual-thread backpressure limits |
 | `PollingStrategyProvider` | Adaptive RI polling strategy | Poll cadence, backoff, burst behavior, or an externally coordinated polling policy |
-| `JobInvocationResolver` | ASM-based lambda/method-reference analysis | How submitted callbacks become persisted target-method invocations |
+| `JobInvocationResolver` | Bytecode analysis of lambdas and method references | How submitted callbacks become persisted target-method invocations |
 | `ResultPersistenceStrategy` | JSON result metadata with a size cap | Return-value serialization, truncation, redaction, or disabling result persistence |
 | `JobLoggerFactory` | JBoss Logging-backed per-job logger | Job-scoped structured logging and log event publishing |
 | `CircuitBreakerConfigProvider` | `RatchetOptions`-backed built-in breaker settings | Circuit breaker enablement and per-profile thresholds |

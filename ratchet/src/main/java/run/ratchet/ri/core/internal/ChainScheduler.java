@@ -60,7 +60,7 @@ public class ChainScheduler {
   protected final InternalEventPublisher eventPublisher;
   private final Clock clock;
   private final JobBatchStatusStore jobBatchStatusStore;
-  private final RatchetOptions options;
+  protected final RatchetOptions options;
   protected final AfterCommitRegistrar afterCommitRegistrar;
 
   protected ChainScheduler() {

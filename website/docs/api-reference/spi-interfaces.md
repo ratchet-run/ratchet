@@ -328,7 +328,7 @@ The framework-computed context passed to every `encrypt` and `decrypt` call. It 
 
 ## JobInvocationResolver
 
-Custom callback-to-job invocation resolution. The default RI uses ASM to derive a persisted target class, method, method descriptor, static flag, and argument list from serializable callbacks.
+Custom callback-to-job invocation resolution. The default RI reads the bytecode to derive a persisted target class, method, method descriptor, static flag, and argument list from serializable callbacks.
 
 ```java
 @Incubating

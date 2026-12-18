@@ -48,6 +48,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -60,6 +61,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,13 +74,16 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.SerializableConsumer;
+import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.JobCompletedEvent;
 import run.ratchet.api.event.JobDlqEvent;
 import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.BatchService;
 import run.ratchet.ri.core.DefaultJobLoggerFactory;
 import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
@@ -87,26 +92,35 @@ import run.ratchet.ri.core.JobStateManager;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
+import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.BeanResolver;
 import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.ResilienceStrategy;
 import run.ratchet.spi.RetryPolicy;
+import run.ratchet.spi.SerializedJobResult;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.tck.api.ManualScheduler;
 import run.ratchet.tck.store.clocked.InMemoryJobStore;
 
@@ -119,6 +133,8 @@ public class ExecutorOutcomeContractTest {
   private static final int PERMIT_RETRY_MS = 700;
   private static final ThreadLocal<Runnable> CALLBACK = new ThreadLocal<>();
   private final AtomicInteger callbacks = new AtomicInteger();
+  private static final ThreadLocal<Consumer<String>> RECEIVER = new ThreadLocal<>();
+  private DefaultResultPersistenceStrategy results;
   private static final ThreadLocal<Runnable> BODY = new ThreadLocal<>();
   private final ManualScheduler scheduler =
       new ManualScheduler(Instant.parse("2026-11-01T00:00:00Z"));
@@ -134,6 +150,8 @@ public class ExecutorOutcomeContractTest {
   private final PoolRegistry registry = mock(PoolRegistry.class);
   private final ExecutorService workers = mock(ExecutorService.class);
   private final PollerFixture fixture = new PollerFixture(new DefaultDrainController(), store);
+  private final WorkflowConditionStore conditions = mock(WorkflowConditionStore.class);
+  private final WorkflowConditionEvaluator evaluator = mock(WorkflowConditionEvaluator.class);
   private DefaultJobExecutorService service;
   private JobTimeoutHandler watchdog;
 
@@ -175,15 +193,7 @@ public class ExecutorOutcomeContractTest {
         (AfterCommitRegistrar) action -> AfterCommitRegistrar.Result.NO_ACTIVE_TRANSACTION;
     var workflow =
         new WorkflowScheduler(
-            store,
-            store,
-            store,
-            options,
-            (WorkflowConditionStore) null,
-            null,
-            clock,
-            publisher,
-            afterCommit);
+            store, store, store, options, conditions, evaluator, clock, publisher, afterCommit);
     var sanitizer = new DefaultErrorSanitizer();
     var dlq = new DeadLetterService(store, store, null, publisher, sanitizer, clock, afterCommit);
     var poller = new DefaultPollerScheduler(new PollerCycleExecutor(fixture.poller));
@@ -224,6 +234,7 @@ public class ExecutorOutcomeContractTest {
                 retries,
                 failure -> false));
     var serializer = new JsonbTestPayloadSerializer();
+    results = spy(new DefaultResultPersistenceStrategy(options, serializer, store));
     var finalizer = new AttemptCompletions(lifecycle, observer, scheduler::sleep, () -> 0L);
     when(retries.shouldRetry(anyInt(), any())).thenReturn(true);
     when(retries.getDelay(anyInt())).thenReturn(Duration.ofSeconds(1));
@@ -247,14 +258,14 @@ public class ExecutorOutcomeContractTest {
                 mock(PreExecutionValidator.class),
                 new JobPayloadInvoker(
                     mock(BeanResolver.class),
-                    name -> name.equals(ExecutorOutcomeContractTest.class.getName())),
+                    name -> name.startsWith(ExecutorOutcomeContractTest.class.getName())),
                 new JobTransaction(),
                 finalizer,
                 retries,
                 resilience,
                 sanitizer,
                 new DefaultJobLoggerFactory(publisher, clock),
-                new DefaultResultPersistenceStrategy(options, serializer, store),
+                results,
                 null,
                 serializer,
                 afterCommit,
@@ -309,6 +320,7 @@ public class ExecutorOutcomeContractTest {
   void cleanUp() {
     CALLBACK.remove();
     BODY.remove();
+    RECEIVER.remove();
     Thread.interrupted();
   }
 
@@ -402,6 +414,401 @@ public class ExecutorOutcomeContractTest {
     var nextId = store.create(next).getId();
     fixture.poller.tick();
     assertEquals(JobStatus.RUNNING, store.findById(nextId).orElseThrow().getStatus());
+  }
+
+  public static void receive(String value) {
+    RECEIVER.get().accept(value);
+  }
+
+  public static void receiveList(List<Long> values, String suffix) {
+    receive(values.get(0).longValue() + suffix);
+  }
+
+  @Test
+  void selectedBranchRestoresGenericListAlongsideCapturedArgument() {
+    submit(2, () -> {});
+    doReturn(new SerializedJobResult("[42]", List.class.getName()))
+        .when(results)
+        .serialize(id, "done");
+    var branch = new JobEntity();
+    branch.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    branch.setDependsOn(id);
+    branch.setStatus(JobStatus.PENDING);
+    branch.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+    branch.setTimeoutSec(30);
+    branch.setPayload(
+        new JobPayload(
+            ExecutorOutcomeContractTest.class.getName(),
+            "receiveList",
+            "(Ljava/util/List;Ljava/lang/String;)V",
+            true,
+            Arrays.asList(null, " items"),
+            Arrays.asList(0, null)));
+    UUID child = store.create(branch).getId();
+    registerBranch(child, ConditionType.SUCCESS);
+    when(evaluator.evaluate(any(), any())).thenReturn(true);
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(received::add);
+    runWorker();
+    var next = store.claimNextBatchOptimized(JobExecutionType.WORKFLOW_BRANCH, 1, "node-a").get(0);
+    assertFalse(service.execute(next, "platform").isRejected());
+    runWorker();
+    assertEquals(List.of("42 items"), received);
+    assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(child));
+  }
+
+  public static void receiveInt(int value) {
+    receive(Integer.toString(value));
+  }
+
+  private UUID addStep(UUID parent, String method, String descriptor) {
+    var step = new JobEntity();
+    step.setJobType(JobExecutionType.CHAIN_STEP);
+    step.setDependsOn(parent);
+    step.setStatus(JobStatus.PENDING);
+    step.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+    step.setTimeoutSec(30);
+    step.setMaxRetries(3);
+    step.setPayload(
+        new JobPayload(
+            ExecutorOutcomeContractTest.class.getName(),
+            method,
+            descriptor,
+            true,
+            Collections.singletonList(null),
+            List.of(0)));
+    return store.create(step).getId();
+  }
+
+  private UUID addStep(UUID parent) {
+    return addStep(parent, "receive", "(Ljava/lang/String;)V");
+  }
+
+  private void runStep() {
+    var next = store.claimNextBatchOptimized(JobExecutionType.CHAIN_STEP, 1, "node-a").get(0);
+    assertFalse(service.execute(next, "platform").isRejected());
+    runWorker();
+  }
+
+  @Test
+  void retryReadsTheSameArgumentAfterParentDeletion() {
+    submit(2, () -> {});
+    UUID step = addStep(id);
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(
+        value -> {
+          received.add(value);
+          if (received.size() == 1) throw new IllegalStateException("try again");
+        });
+    runWorker();
+    runStep();
+    assertEquals(JobStatus.PENDING, store.getJobStatus(step));
+    store.delete(id);
+    assertTrue(store.findById(id).isEmpty());
+    scheduler.advance(Duration.ofSeconds(2));
+    runStep();
+    assertEquals(List.of("done", "done"), received);
+    assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(step));
+  }
+
+  @Test
+  void minimalFallbackRetainsResultForChain() {
+    submit(2, () -> {});
+    UUID step = addStep(id);
+    var commits = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (commits.incrementAndGet() <= 5) throw new RatchetTransientStoreException("busy");
+              return call.callRealMethod();
+            })
+        .when(store)
+        .commitCompletion(any());
+    runWorker();
+    assertEquals(6, commits.get());
+    assertEquals("\"done\"", store.findById(id).orElseThrow().getJobResult());
+    assertEquals(List.of("done"), store.findById(step).orElseThrow().getPayload().args());
+  }
+
+  public static class Report {
+    public String title;
+    public long total;
+    public List<String> lines;
+  }
+
+  public static void receiveReport(Report report) {
+    receive(report.title + " " + report.total + " " + report.lines);
+  }
+
+  @Test
+  void objectResultIsRestoredAsTheDeclaredType() {
+    submit(2, () -> {});
+    UUID step =
+        addStep(id, "receiveReport", "(L" + Report.class.getName().replace('.', '/') + ";)V");
+    doReturn(
+            new SerializedJobResult(
+                "{\"title\":\"Sales\",\"total\":9007199254740993,\"lines\":[\"a\",\"b\"]}",
+                Report.class.getName()))
+        .when(results)
+        .serialize(id, "done");
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(received::add);
+    runWorker();
+    runStep();
+    assertEquals(List.of("Sales 9007199254740993 [a, b]"), received);
+    assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(step));
+  }
+
+  @Test
+  void plainResultThatLooksEncryptedIsPassedAsText() {
+    submit(2, () -> {});
+    UUID step = addStep(id);
+    String stored =
+        PayloadEncryptor.encryptJsonColumn(
+            "\"rcph:e:_w==\"", false, EncryptionTarget.rowBound(ProtectedSurface.RESULT, id));
+    doReturn(new SerializedJobResult(stored, String.class.getName()))
+        .when(results)
+        .serialize(id, "done");
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(received::add);
+    runWorker();
+    runStep();
+    assertEquals(List.of("rcph:e:_w=="), received);
+    assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(step));
+  }
+
+  @Test
+  void nullResultBindsAndRuns() {
+    submit(2, () -> {});
+    UUID step = addStep(id);
+    doReturn(SerializedJobResult.empty()).when(results).serialize(id, "done");
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(received::add);
+    runWorker();
+    runStep();
+    assertEquals(Collections.singletonList(null), received);
+    assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(step));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"truncated", "oversized", "undecryptable", "primitive"})
+  void unavailableArgumentDeadLettersWithoutRetryAndCancelsRemainingChain(String reason) {
+    submit(2, () -> {});
+    boolean primitive = reason.equals("primitive");
+    UUID step = primitive ? addStep(id, "receiveInt", "(I)V") : addStep(id);
+    UUID last = addStep(step);
+    var calls = new AtomicInteger();
+    RECEIVER.set(value -> calls.incrementAndGet());
+    EncryptionTestKit.install(reason.equals("undecryptable"));
+    try {
+      SerializedJobResult result =
+          switch (reason) {
+            case "primitive" -> SerializedJobResult.empty();
+            case "truncated" -> SerializedJobResult.truncated("{}");
+            case "oversized" ->
+                new SerializedJobResult("\"" + "x".repeat(110_000) + "\"", String.class.getName());
+            case "undecryptable" ->
+                new SerializedJobResult(
+                    PayloadEncryptor.encryptJsonColumn(
+                        "\"done\"", true, EncryptionTarget.rowBound(ProtectedSurface.RESULT, step)),
+                    String.class.getName());
+            default -> throw new AssertionError(reason);
+          };
+      doReturn(result).when(results).serialize(id, "done");
+      runWorker();
+      assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(id));
+      var payload = store.findById(step).orElseThrow().getPayload();
+      assertEquals(primitive ? null : List.of(0), payload.runtimeArgIndexes());
+      runStep();
+      assertEquals(0, calls.get());
+      assertEquals(JobStatus.FAILED, store.getJobStatus(step));
+      assertEquals(JobStatus.CANCELED, store.getJobStatus(last));
+      assertTrue(events.stream().anyMatch(JobDlqEvent.class::isInstance));
+      verify(store, never()).retryClaim(any());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void keyOutageDuringResultBindingRetriesCompletionOnly() {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID step = addStep(id);
+    var provider = mock(KeyProvider.class);
+    var key = new EncryptionTestKit.Provider().currentKey();
+    when(provider.currentKey()).thenReturn(key);
+    when(provider.keyById(key.keyId()))
+        .thenThrow(new KeyProviderUnavailableException("provider down"))
+        .thenReturn(key);
+    EncryptionHolder.install(
+        List.of(new EncryptionTestKit.AesGcmEngine()),
+        EncryptionTestKit.ALGORITHM_ID,
+        provider,
+        true);
+    try {
+      runWorker();
+      assertEquals(1, bodies.get());
+      assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(id));
+      verify(provider, atLeast(2)).keyById(key.keyId());
+      var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+      verify(store).commitCompletion(plan.capture());
+      String stored = plan.getValue().dependencies().get(0).payload();
+      assertFalse(stored.contains("done"));
+      assertEquals(List.of("done"), store.findById(step).orElseThrow().getPayload().args());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  private UUID addBranch(ConditionType type) {
+    var child = new JobEntity();
+    child.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    child.setStatus(JobStatus.PENDING);
+    child.setScheduledTime(Instant.parse("9999-12-31T00:00:00Z"));
+    child.setPayload(store.findById(id).orElseThrow().getPayload());
+    var childId = store.create(child).getId();
+    registerBranch(childId, type);
+    return childId;
+  }
+
+  private void registerBranch(UUID childId, ConditionType type) {
+    var condition = new WorkflowConditionEntity();
+    condition.setId(UUID.randomUUID());
+    condition.setChildJobId(childId);
+    condition.setConditionType(type);
+    when(conditions.findConditionsByParentJobId(id)).thenReturn(List.of(condition));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 7})
+  void keyOutageRetriesOnlyBranchSelection(int failures) {
+    assertBranchRecovery(new KeyProviderUnavailableException("provider down"), failures);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void keyOutageLoadingABranchKeepsTheResultEvenIfNoConditionReadsIt(boolean wrapped) {
+    var outage = new KeyProviderUnavailableException("provider down");
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.SUCCESS);
+    when(evaluator.evaluate(any(), any())).thenReturn(true);
+    var reads = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (reads.incrementAndGet() <= 7) {
+                throw wrapped ? new IllegalStateException(outage) : outage;
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .findByIds(any());
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(8, reads.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.SUCCEEDED, row.getStatus());
+    assertEquals("\"done\"", row.getJobResult());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
+    verify(metrics, never()).successFinalizationMinimal(id, row.getPublicJobType());
+  }
+
+  @Test
+  void unsupportedEnvelopeRetriesOnlyBranchSelection() {
+    assertBranchRecovery(new UnsupportedEnvelopeVersionException(2, 1), 1);
+  }
+
+  private void assertBranchRecovery(RuntimeException failure, int failures) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.CUSTOM);
+    var evaluations = new AtomicInteger();
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(
+            call -> {
+              if (evaluations.incrementAndGet() <= failures) throw failure;
+              return call.getArgument(1, JobEntity.class).getJobResult() != null;
+            });
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(failures + 1, evaluations.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.SUCCEEDED, row.getStatus());
+    assertEquals(0, row.getAttempts());
+    assertNotNull(row.getJobResult());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
+    assertFalse(events.stream().anyMatch(JobRetryingEvent.class::isInstance));
+    if (failures > 5) verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 7})
+  void revocationStopsBranchRetriesDuringKeyOutage(int revokeAt) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.CUSTOM);
+    var attempt = activeAttempt();
+    var evaluations = new AtomicInteger();
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(
+            call -> {
+              int count = evaluations.incrementAndGet();
+              assertTrue(count <= revokeAt);
+              if (count == revokeAt) attempt.revoke();
+              throw new KeyProviderUnavailableException("provider down");
+            });
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(revokeAt, evaluations.get());
+    assertEquals(JobStatus.RUNNING, store.findById(id).orElseThrow().getStatus());
+    assertEquals(JobStatus.PENDING, store.findById(child).orElseThrow().getStatus());
+    verify(store, never()).commitCompletion(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void resultBranchKeepsTheReturnedValueAfterFullWriteRetries(boolean failFallbackLookup) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID child = addBranch(ConditionType.RESULT_VALUE);
+    when(evaluator.evaluate(any(), any()))
+        .thenAnswer(call -> call.getArgument(1, JobEntity.class).getJobResult() != null);
+    if (failFallbackLookup) {
+      var branches = conditions.findConditionsByParentJobId(id);
+      var reads = new AtomicInteger();
+      when(conditions.findConditionsByParentJobId(id))
+          .thenAnswer(
+              call -> {
+                if (reads.incrementAndGet() == 6) throw new IllegalStateException("read failed");
+                return branches;
+              });
+    }
+    var commits = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (commits.incrementAndGet() <= 5) {
+                throw new RatchetTransientStoreException("commit unavailable");
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertEquals(1, bodies.get());
+    assertEquals(6, commits.get());
+    var row = store.findById(id).orElseThrow();
+    assertEquals("\"done\"", row.getJobResult());
+    verify(metrics, never()).successFinalizationMinimal(id, row.getPublicJobType());
+    if (failFallbackLookup) verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+    assertEquals(clock.instant(), store.findById(child).orElseThrow().getScheduledTime());
   }
 
   @Test
@@ -541,7 +948,8 @@ public class ExecutorOutcomeContractTest {
 
   @Test
   void lateConfirmationOfMinimalSuccessKeepsTheMinimalOutcome() {
-    submit(2, () -> {});
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
     var minimalToken = new AtomicReference<UUID>();
     doAnswer(
             call -> {
@@ -569,6 +977,7 @@ public class ExecutorOutcomeContractTest {
 
     runWorker();
 
+    assertEquals(1, bodies.get());
     assertNotNull(minimalToken.get());
     verify(store, times(4))
         .wasCompletionCommitted(id, JobStatus.SUCCEEDED, claim.claimSeq(), minimalToken.get());

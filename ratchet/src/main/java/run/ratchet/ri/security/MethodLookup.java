@@ -16,7 +16,7 @@
 package run.ratchet.ri.security;
 
 import java.lang.reflect.Method;
-import org.objectweb.asm.Type;
+import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.store.entity.JobPayload;
 
 /** Shared helpers for locating methods by name and descriptor on a class. */
@@ -28,7 +28,7 @@ public class MethodLookup {
   public static Method findMethod(Class<?> clazz, JobPayload payload) {
     for (Method m : clazz.getMethods()) {
       if (m.getName().equals(payload.method())
-          && Type.getMethodDescriptor(m).equals(payload.methodDescriptor())) {
+          && MethodDescriptors.of(m).equals(payload.methodDescriptor())) {
         return m;
       }
     }
@@ -42,7 +42,7 @@ public class MethodLookup {
   public static Method findDeclaredMethod(Class<?> clazz, JobPayload payload) {
     for (Method m : clazz.getDeclaredMethods()) {
       if (m.getName().equals(payload.method())
-          && Type.getMethodDescriptor(m).equals(payload.methodDescriptor())) {
+          && MethodDescriptors.of(m).equals(payload.methodDescriptor())) {
         return m;
       }
     }

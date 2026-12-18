@@ -34,6 +34,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.converter.JobPriorityConverter;
 import run.ratchet.store.id.UuidV7EntityListener;
+import run.ratchet.store.util.PayloadEncryptor;
 
 /**
  * Archived job for audit trails and analytics after reaching a terminal state.
@@ -365,6 +366,10 @@ public class ArchivedJobEntity implements UuidV7EntityListener.UuidV7Assignable 
     this.archiveReason = archiveReason;
   }
 
+  /**
+   * Returns the result as stored, including ciphertext or plain text escapes. Readers must pass it
+   * through {@link PayloadEncryptor#decryptJsonColumn} before deserializing.
+   */
   public String getJobResult() {
     return jobResult;
   }

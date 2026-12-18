@@ -16,6 +16,7 @@
 package run.ratchet.ri.payload;
 
 import java.io.Serializable;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -26,10 +27,9 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.jboss.logging.Logger;
-import org.objectweb.asm.Type;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.InspectionResult;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.InvocationStep;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.RuntimeParameter;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.InspectionResult;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.InvocationStep;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.RuntimeParameter;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.store.entity.JobPayload;
 
@@ -43,7 +43,7 @@ import run.ratchet.store.entity.JobPayload;
  * the configured class policy before jobs are persisted or executed.
  *
  * @see JobPayload
- * @see AsmLambdaAnalyzer
+ * @see LambdaBytecodeAnalyzer
  */
 public final class JobPayloadFactory {
 
@@ -118,13 +118,14 @@ public final class JobPayloadFactory {
   private static JobInvocation toInvocationInternal(
       Serializable lambda, List<Object> runtimeArgs, boolean condition, boolean evaluate) {
     SerializedLambda sl = toSerializedLambda(lambda);
-    InspectionResult inspection = AsmLambdaAnalyzer.inspect(sl);
+    InspectionResult inspection = LambdaBytecodeAnalyzer.inspect(sl);
 
     if (inspection.steps().size() != 1) {
       throw new IllegalArgumentException(
           singleInvocationError(lambda, inspection.steps().size(), sl, runtimeArgs, condition));
     }
 
+    inspection.requireInvocationResult();
     InvocationStep step = resolveNestedFunctionalInvocation(inspection.last());
     if (condition
         && step.receiver() instanceof RuntimeParameter receiver
@@ -142,7 +143,8 @@ public final class JobPayloadFactory {
               null);
     }
     if (step.receiver() instanceof RuntimeParameter) {
-      throw new IllegalArgumentException(receiverError(runtimeArgs, condition));
+      throw new IllegalArgumentException(
+          step.methodName() + ": " + receiverError(runtimeArgs, condition));
     }
     rejectNonPublicMethod(step);
     step =
@@ -153,11 +155,12 @@ public final class JobPayloadFactory {
             step.isStatic(),
             mergeInvocationArguments(step, runtimeArgs),
             step.receiver());
-    AsmLambdaAnalyzer.requireResolved(step);
+    LambdaBytecodeAnalyzer.requireResolved(step);
     List<Object> args =
         new ArrayList<>(
             evaluate
-                ? AsmLambdaAnalyzer.evaluateArguments(step.arguments(), step.methodDescriptor())
+                ? LambdaBytecodeAnalyzer.evaluateArguments(
+                    step.arguments(), step.methodDescriptor())
                 : step.arguments());
     List<Integer> indexes = new ArrayList<>(args.size());
     for (int i = 0; i < args.size(); i++) {
@@ -192,9 +195,10 @@ public final class JobPayloadFactory {
 
   /** Resolves construction plans after target policy validation, before argument validation. */
   public static JobPayload evaluateArguments(JobPayload payload) {
-    if (payload == null || !AsmLambdaAnalyzer.hasDeferredArguments(payload.args())) return payload;
+    if (payload == null || !LambdaBytecodeAnalyzer.hasDeferredArguments(payload.args()))
+      return payload;
     List<Object> args =
-        AsmLambdaAnalyzer.evaluateArguments(payload.args(), payload.methodDescriptor());
+        LambdaBytecodeAnalyzer.evaluateArguments(payload.args(), payload.methodDescriptor());
     return new JobPayload(
         payload.target(),
         payload.method(),
@@ -254,7 +258,7 @@ public final class JobPayloadFactory {
           + " Pass the item straight to one public method instead, e.g. item ->"
           + " service.refresh(item), and call methods on the item inside that method.";
     }
-    return "The callback calls a method on its own parameter (ctx, error or the batch context), "
+    return "The callback calls a method on its own parameter, "
         + "which Ratchet cannot persist. "
         + CALLBACK_GUIDANCE;
   }
@@ -291,7 +295,7 @@ public final class JobPayloadFactory {
         See SerializableCheckedRunnable JavaDoc for examples and workarounds.\
         """
             .formatted(stepCount, lambda);
-    return Type.getArgumentTypes(sl.getInstantiatedMethodType()).length > 0
+    return MethodTypeDesc.ofDescriptor(sl.getInstantiatedMethodType()).parameterCount() > 0
         ? message + "\n\n" + receiverError(runtimeArgs, condition)
         : message;
   }
@@ -339,7 +343,7 @@ public final class JobPayloadFactory {
             .filter(
                 method ->
                     method.getName().equals(key.methodName())
-                        && Type.getMethodDescriptor(method).equals(key.methodDescriptor()))
+                        && MethodDescriptors.of(method).equals(key.methodDescriptor()))
             .findFirst()
             .orElse(null);
 
@@ -381,7 +385,7 @@ public final class JobPayloadFactory {
       return null;
     }
 
-    InspectionResult nestedInvocation = AsmLambdaAnalyzer.inspect(nestedSerializedLambda);
+    InspectionResult nestedInvocation = LambdaBytecodeAnalyzer.inspect(nestedSerializedLambda);
     if (nestedInvocation.steps().size() != 1) {
       throw new IllegalArgumentException(
           singleInvocationError(
@@ -392,6 +396,7 @@ public final class JobPayloadFactory {
               false));
     }
 
+    nestedInvocation.requireInvocationResult();
     InvocationStep nestedStep = nestedInvocation.last();
     List<Object> mergedArguments = mergeInvocationArguments(nestedStep, step.arguments());
 
@@ -410,7 +415,8 @@ public final class JobPayloadFactory {
      * Runtime parameter markers bind by functional parameter index first, including markers passed
      * through another adapter. Literal nulls and unresolved values are never substitution slots.
      */
-    int nestedParamCount = Type.getArgumentTypes(nestedStep.methodDescriptor()).length;
+    int nestedParamCount =
+        MethodTypeDesc.ofDescriptor(nestedStep.methodDescriptor()).parameterCount();
 
     // Target method takes no arguments — wrapperArgs are loop variables or other
     // values the lambda never forwards, so drop them rather than leak into the payload.
@@ -468,7 +474,7 @@ public final class JobPayloadFactory {
         continue;
       }
       if (method.getName().equals(key.methodName())
-          && Type.getMethodDescriptor(method).equals(key.methodDescriptor())) {
+          && MethodDescriptors.of(method).equals(key.methodDescriptor())) {
         matchingAbstractMethods++;
       }
     }

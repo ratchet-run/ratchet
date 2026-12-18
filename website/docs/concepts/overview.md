@@ -290,7 +290,7 @@ Unlike message-broker-based schedulers, Ratchet uses your selected store backend
 
 ### Lambda-Based API
 
-Jobs are defined as serializable lambda expressions. Ratchet uses ASM bytecode analysis to extract the target class, method, and arguments from the lambda, then persists this information as a portable payload. At execution time, the method is invoked reflectively on a CDI-managed bean:
+Jobs are defined as serializable lambda expressions. Ratchet uses bytecode analysis to extract the target class, method, and arguments from the lambda, then persists this information as a portable payload. At execution time, the method is invoked reflectively on a CDI-managed bean:
 
 ```java
 // This lambda is analyzed at enqueue time, not executed
@@ -308,7 +308,7 @@ Ratchet separates API contracts from implementation through Service Provider Int
 | SPI | Purpose | Default |
 |-----|---------|---------|
 | `JobStore` | Persistence backend | MySQL / PostgreSQL / Oracle / SQL Server / MongoDB modules |
-| `JobInvocationResolver` | Callback-to-method invocation resolution | ASM bytecode analysis |
+| `JobInvocationResolver` | Callback-to-method invocation resolution | Bytecode analysis |
 | `ResultPersistenceStrategy` | Job return-value persistence | JSON metadata with size cap |
 | `RatchetOptions` | Typed runtime options | Required CDI producer; see [Configuration](/getting-started/configuration) |
 | `RetryPolicy` | Custom retry decisions | Passthrough (uses job config) |

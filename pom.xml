@@ -200,7 +200,7 @@
     <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
     <maven-enforcer-plugin.version>3.5.0</maven-enforcer-plugin.version>
     <spotbugs-maven-plugin.version>4.9.3.0</spotbugs-maven-plugin.version>
-    <asm.version>9.8</asm.version>
+    <asm.version>9.11.1</asm.version>
     <pitest-maven-plugin.version>1.19.1</pitest-maven-plugin.version>
     <pitest-junit5-plugin.version>1.2.2</pitest-junit5-plugin.version>
     <argLine></argLine>
@@ -1253,8 +1253,8 @@
             </java>
             <!--
               The java step above only targets src/main/java and src/test/java,
-              so it never sees the profile-only test roots (java-wildfly /
-              java-ee11). This generic format stamps and gates the license header
+              so it never sees the profile-only roots (java-wildfly / java-ee11 /
+              java25). This generic format stamps and gates the license header
               on those roots. module-info.java is handled separately by the
               maven-antrun header check below, because spotless's LicenseHeaderStep
               special-cases (skips) module descriptors entirely.
@@ -1264,6 +1264,7 @@
                 <includes>
                   <include>src/test/java-wildfly/**/*.java</include>
                   <include>src/test/java-ee11/**/*.java</include>
+                  <include>src/main/java25/**/*.java</include>
                 </includes>
                 <licenseHeader>
                   <delimiter>(package|module|open|import|/\*\*)</delimiter>
@@ -1297,6 +1298,12 @@
           <groupId>org.jacoco</groupId>
           <artifactId>jacoco-maven-plugin</artifactId>
           <version>${jacoco-maven-plugin.version}</version>
+          <configuration>
+            <excludes>
+              <!-- A versioned class has the same name as its base class, which JaCoCo rejects. -->
+              <exclude>META-INF/versions/**</exclude>
+            </excludes>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.cyclonedx</groupId>

@@ -19,6 +19,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serial;
 import java.io.Serializable;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
+import java.lang.invoke.MethodHandleInfo;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
@@ -26,6 +30,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -33,49 +38,49 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntBinaryOperator;
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.Type;
-import org.objectweb.asm.tree.AbstractInsnNode;
-import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.FieldInsnNode;
-import org.objectweb.asm.tree.IntInsnNode;
-import org.objectweb.asm.tree.LdcInsnNode;
-import org.objectweb.asm.tree.MethodInsnNode;
-import org.objectweb.asm.tree.MethodNode;
-import org.objectweb.asm.tree.TypeInsnNode;
-import org.objectweb.asm.tree.VarInsnNode;
+import run.ratchet.ri.payload.LambdaBody.ClassLiteral;
+import run.ratchet.ri.payload.LambdaBody.Constant;
+import run.ratchet.ri.payload.LambdaBody.Instruction;
+import run.ratchet.ri.payload.LambdaBody.Invoke;
+import run.ratchet.ri.payload.LambdaBody.InvokeKind;
+import run.ratchet.ri.payload.LambdaBody.Load;
+import run.ratchet.ri.payload.LambdaBody.NewObject;
+import run.ratchet.ri.payload.LambdaBody.Op;
+import run.ratchet.ri.payload.LambdaBody.ReadField;
+import run.ratchet.ri.payload.LambdaBody.Store;
+import run.ratchet.ri.payload.LambdaBody.Unsupported;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.LambdaAnalyzer;
 import run.ratchet.spi.LambdaDescriptor;
 
 /**
- * Bytecode analyzer that inspects Java lambda expressions to extract method invocation details. For
- * simple method references it reads the {@link SerializedLambda} metadata directly; for inline
- * lambdas it walks the synthetic {@code lambda$...} method using ASM's tree API with a lightweight
- * operand-stack simulation, recording every invocation (owner, method name, descriptor, and
- * resolved arguments).
- *
- * <p>The simulated stack uses a sealed {@link Value} interface ({@link ConstantValue}, {@link
- * CapturedValue}, {@link RuntimeParamValue}, {@link NewInstanceMarker}, {@link UnknownValue}) so
- * unsupported instructions degrade gracefully without corrupting the analysis.
+ * Extracts method invocations from Java lambdas. Method references use {@link SerializedLambda}
+ * metadata directly. For inline lambdas, {@link LambdaBodyReader} decodes the synthetic methods
+ * once per cached class. Each inspection simulates the selected {@link LambdaBody} with its own
+ * captured values, local slots and operand stack.
  */
-public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
+public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
 
   private static final int MAX_CACHED_CLASSES_PER_LOADER = 128;
 
-  // Trees contain bytecode metadata, not captured arguments or application Class objects.
+  // Keep the order of deferred values across separate simulations of a wrapper and its adapter.
+  private static final AtomicLong NEXT_ORDER = new AtomicLong();
+
+  // Bodies contain bytecode metadata, not captured arguments or application Class objects.
   // Weak loader keys allow undeployed applications to be collected; each loader is bounded.
-  private static final Map<ClassLoader, Map<String, ClassNode>> BYTECODE_BY_LOADER =
+  private static final Map<ClassLoader, Map<String, Map<String, LambdaBody>>> BYTECODE_BY_LOADER =
       new WeakHashMap<>();
 
-  public AsmLambdaAnalyzer() {}
+  public LambdaBytecodeAnalyzer() {}
 
   /**
    * Analyzes a {@link SerializedLambda} and returns the method invocations it contains. Simple
-   * method references are read directly from metadata; inline lambdas are walked via ASM.
+   * method references are read directly from metadata; inline lambdas use the cached instructions.
    *
    * @throws IllegalStateException if no method invocations are found or the synthetic method is
    *     missing from bytecode
@@ -85,7 +90,7 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
 
     // Method reference
     if (!serializedLambda.getImplMethodName().startsWith("lambda$")) {
-      return new InspectionResult(List.of(handleMethodReference(serializedLambda)));
+      return new InspectionResult(List.of(handleMethodReference(serializedLambda)), false);
     }
 
     // Inline lambda
@@ -108,59 +113,44 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     }
   }
 
-  private static MethodNode findMethodNode(
-      ClassNode classNode, String methodName, String methodDesc) {
-    for (MethodNode methodNode : classNode.methods) {
-      if (methodNode.name.equals(methodName) && methodNode.desc.equals(methodDesc)) {
-        return methodNode;
-      }
-    }
-    return null;
-  }
-
   private static void handleGenericInvoke(
       Deque<Value> operandStack,
       List<InvocationStep> invocationList,
-      MethodInsnNode methodNode,
-      int opcodeValue,
+      Invoke method,
       Object[] capturedValues) {
-    Type[] argumentTypes = Type.getArgumentTypes(methodNode.desc);
-    Object[] resolvedArguments = new Object[argumentTypes.length];
+    MethodTypeDesc type = MethodTypeDesc.ofDescriptor(method.descriptor());
+    Object[] resolvedArguments = new Object[type.parameterCount()];
 
-    for (int i = argumentTypes.length - 1; i >= 0; i--) {
+    for (int i = resolvedArguments.length - 1; i >= 0; i--) {
       resolvedArguments[i] =
           resolveValue(popOperand(operandStack, "reading invocation argument"), capturedValues);
     }
 
     Object resolvedReceiver = null;
-    if (opcodeValue != Opcodes.INVOKESTATIC) {
+    if (method.kind() != InvokeKind.STATIC) {
       resolvedReceiver =
           resolveValue(popOperand(operandStack, "reading invocation receiver"), capturedValues);
     }
 
     invocationList.add(
         new InvocationStep(
-            methodNode.owner,
-            methodNode.name,
-            methodNode.desc,
-            opcodeValue == Opcodes.INVOKESTATIC,
+            method.owner(),
+            method.name(),
+            method.descriptor(),
+            method.kind() == InvokeKind.STATIC,
             immutableListAllowingNulls(resolvedArguments),
             resolvedReceiver));
 
-    if (Type.getReturnType(methodNode.desc) != Type.VOID_TYPE) {
-      operandStack.push(UnknownValue.INSTANCE);
+    if (!type.returnType().equals(ConstantDescs.CD_void)) {
+      operandStack.push(InvocationResult.INSTANCE);
     }
   }
 
-  @SuppressWarnings({"java:S3776", "java:S6541"})
   private static InspectionResult handleInlineLambda(SerializedLambda serializedLambda) {
-    ClassNode lambdaClass = readClassNode(serializedLambda.getImplClass());
-
-    MethodNode lambdaMethod =
-        findMethodNode(
-            lambdaClass,
-            serializedLambda.getImplMethodName(),
-            serializedLambda.getImplMethodSignature());
+    String descriptor = serializedLambda.getImplMethodSignature();
+    LambdaBody lambdaMethod =
+        readBodies(serializedLambda.getImplClass())
+            .get(serializedLambda.getImplMethodName() + descriptor);
 
     if (lambdaMethod == null) {
       throw new IllegalStateException(
@@ -171,143 +161,89 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     for (int i = 0; i < capturedValues.length; i++) {
       capturedValues[i] = serializedLambda.getCapturedArg(i);
     }
-    Map<Integer, Integer> capturesBySlot = new HashMap<>();
-    Map<Integer, Integer> runtimeParamsBySlot = new HashMap<>();
+    return simulate(lambdaMethod, descriptor, capturedValues);
+  }
+
+  @SuppressWarnings({"java:S3776", "java:S6541"})
+  static InspectionResult simulate(LambdaBody body, String descriptor, Object[] capturedValues) {
+    Map<Integer, Value> locals = new HashMap<>();
     int functionalIndex = 0;
     int captureIndex = 0;
     int localSlot = 0;
-    if ((lambdaMethod.access & Opcodes.ACC_STATIC) == 0) {
-      if (captureIndex < capturedValues.length) {
-        capturesBySlot.put(localSlot, captureIndex++);
+    if (!body.isStatic()) {
+      if (capturedValues.length > 0) {
+        locals.put(0, new CapturedValue(captureIndex++));
       }
       localSlot++;
     }
-    for (Type argumentType : Type.getArgumentTypes(lambdaMethod.desc)) {
-      if (captureIndex < capturedValues.length) {
-        capturesBySlot.put(localSlot, captureIndex++);
-      } else {
-        runtimeParamsBySlot.put(localSlot, functionalIndex++);
-      }
-      localSlot += argumentType.getSize();
+    for (ClassDesc type : MethodTypeDesc.ofDescriptor(descriptor).parameterList()) {
+      locals.put(
+          localSlot,
+          captureIndex < capturedValues.length
+              ? new CapturedValue(captureIndex++)
+              : new RuntimeParamValue(functionalIndex++));
+      localSlot +=
+          type.equals(ConstantDescs.CD_long) || type.equals(ConstantDescs.CD_double) ? 2 : 1;
     }
 
     Deque<Value> operandStack = new ArrayDeque<>();
-    Map<Integer, Value> storedLocals = new HashMap<>();
     List<InvocationStep> invocationList = new ArrayList<>();
-
-    for (AbstractInsnNode node : lambdaMethod.instructions) {
-      int opcodeValue = node.getOpcode();
-      if (opcodeValue < 0) {
-        continue;
-      }
-
-      switch (opcodeValue) {
-        case Opcodes.ACONST_NULL -> operandStack.push(new ConstantValue(null));
-        case Opcodes.ICONST_M1,
-            Opcodes.ICONST_0,
-            Opcodes.ICONST_1,
-            Opcodes.ICONST_2,
-            Opcodes.ICONST_3,
-            Opcodes.ICONST_4,
-            Opcodes.ICONST_5 ->
-            operandStack.push(new ConstantValue(opcodeValue - Opcodes.ICONST_0));
-        case Opcodes.LCONST_0, Opcodes.LCONST_1 ->
-            operandStack.push(new ConstantValue((long) (opcodeValue - Opcodes.LCONST_0)));
-        case Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 ->
-            operandStack.push(new ConstantValue((float) (opcodeValue - Opcodes.FCONST_0)));
-        case Opcodes.DCONST_0, Opcodes.DCONST_1 ->
-            operandStack.push(new ConstantValue((double) (opcodeValue - Opcodes.DCONST_0)));
-        case Opcodes.BIPUSH, Opcodes.SIPUSH ->
-            operandStack.push(new ConstantValue(((IntInsnNode) node).operand));
-        case Opcodes.LDC -> operandStack.push(new ConstantValue(((LdcInsnNode) node).cst));
-
-        case Opcodes.ALOAD, Opcodes.ILOAD, Opcodes.LLOAD, Opcodes.FLOAD, Opcodes.DLOAD -> {
-          int varIndex = ((VarInsnNode) node).var;
-          Integer capturedIndex = capturesBySlot.get(varIndex);
-          if (storedLocals.containsKey(varIndex)) {
-            operandStack.push(storedLocals.get(varIndex));
-          } else if (capturedIndex != null) {
-            operandStack.push(new CapturedValue(capturedIndex));
-          } else if (runtimeParamsBySlot.containsKey(varIndex)) {
-            operandStack.push(new RuntimeParamValue(runtimeParamsBySlot.get(varIndex)));
-          } else {
-            operandStack.push(UnknownValue.INSTANCE);
-          }
-        }
-
-        case Opcodes.ASTORE, Opcodes.ISTORE, Opcodes.LSTORE, Opcodes.FSTORE, Opcodes.DSTORE ->
-            storedLocals.put(
-                ((VarInsnNode) node).var, popOperand(operandStack, "storing local value"));
-
-        case Opcodes.IADD -> binaryOpInt(operandStack, Integer::sum);
-        case Opcodes.ISUB -> binaryOpInt(operandStack, (a, b) -> a - b);
-        case Opcodes.IMUL -> binaryOpInt(operandStack, (a, b) -> a * b);
-        case Opcodes.IDIV -> binaryOpInt(operandStack, (a, b) -> a / b);
-        case Opcodes.IREM -> binaryOpInt(operandStack, (a, b) -> a % b);
-
-        case Opcodes.POP -> popOperand(operandStack, "executing POP");
-        case Opcodes.DUP -> operandStack.push(peekOperand(operandStack, "executing DUP"));
-
-        // Field access: we can't resolve the field value at analysis time, but we can maintain
-        // correct stack discipline so the enclosing INVOKE* still pops its arguments and receiver
-        // from the right slots. Typical case: a lambda captures `this` and reads an instance
-        // field to obtain the invocation receiver (e.g. `this.service.doWork(captured)`).
-        case Opcodes.GETFIELD -> {
+    boolean returnsOtherValue = false;
+    for (Instruction instruction : body.instructions()) {
+      if (instruction instanceof Constant constant) {
+        operandStack.push(new ConstantValue(constant.value()));
+      } else if (instruction instanceof ClassLiteral literal) {
+        operandStack.push(classLiteral(literal.descriptor()));
+      } else if (instruction instanceof Load load) {
+        operandStack.push(locals.getOrDefault(load.slot(), UnknownValue.INSTANCE));
+      } else if (instruction instanceof Store store) {
+        locals.put(store.slot(), popOperand(operandStack, "storing local value"));
+      } else if (instruction instanceof ReadField field) {
+        if (field.isStatic()) {
+          operandStack.push(enumConstant(field));
+        } else {
+          // The field value is unknown, but the stack must stay aligned for the enclosing call,
+          // such as `this.service.doWork(captured)`.
           popOperand(operandStack, "reading field receiver");
           operandStack.push(UnknownValue.INSTANCE);
         }
-        case Opcodes.GETSTATIC -> operandStack.push(enumConstant((FieldInsnNode) node));
-
-        case Opcodes.NEW -> {
-          TypeInsnNode typeNode = (TypeInsnNode) node;
-          operandStack.push(new NewInstanceMarker(typeNode.desc));
+      } else if (instruction instanceof NewObject allocation) {
+        operandStack.push(new NewInstanceMarker(allocation.owner()));
+      } else if (instruction instanceof Invoke method) {
+        if (method.kind() == InvokeKind.CONSTRUCTOR) {
+          recordConstruction(operandStack, method, capturedValues);
+        } else {
+          handleGenericInvoke(operandStack, invocationList, method, capturedValues);
         }
-        case Opcodes.INVOKESPECIAL -> {
-          MethodInsnNode methodInsn = (MethodInsnNode) node;
-          if ("<init>".equals(methodInsn.name)) {
-            recordConstruction(operandStack, methodInsn, capturedValues);
-          } else {
-            handleGenericInvoke(
-                operandStack, invocationList, methodInsn, opcodeValue, capturedValues);
+      } else if (instruction instanceof Op op) {
+        switch (op) {
+          case UNKNOWN -> operandStack.push(UnknownValue.INSTANCE);
+          case ADD -> binaryOpInt(operandStack, Integer::sum);
+          case SUBTRACT -> binaryOpInt(operandStack, (a, b) -> a - b);
+          case MULTIPLY -> binaryOpInt(operandStack, (a, b) -> a * b);
+          case DIVIDE -> binaryOpInt(operandStack, (a, b) -> a / b);
+          case REMAINDER -> binaryOpInt(operandStack, (a, b) -> a % b);
+          case POP -> popOperand(operandStack, "executing POP");
+          case DUP -> operandStack.push(peekOperand(operandStack, "executing DUP"));
+          case RETURN -> {
+            /* no stack effect */
+          }
+          case RETURN_VALUE -> {
+            returnsOtherValue |= operandStack.poll() != InvocationResult.INSTANCE;
           }
         }
-
-        case Opcodes.INVOKESTATIC, Opcodes.INVOKEVIRTUAL, Opcodes.INVOKEINTERFACE -> {
-          MethodInsnNode methodInsn = (MethodInsnNode) node;
-          handleGenericInvoke(
-              operandStack, invocationList, methodInsn, opcodeValue, capturedValues);
-        }
-
-        // Method return opcodes: RETURN (void) pops nothing; *RETURN pops one value from the
-        // stack but the method terminates on the next iteration regardless, so the stack state
-        // is irrelevant from here on. Treat them as end-of-analysis no-ops.
-        case Opcodes.RETURN -> {
-          /* no stack effect visible to subsequent instructions */
-        }
-        case Opcodes.IRETURN,
-            Opcodes.LRETURN,
-            Opcodes.FRETURN,
-            Opcodes.DRETURN,
-            Opcodes.ARETURN -> {
-          if (!operandStack.isEmpty()) {
-            popOperand(operandStack, "returning value");
-          }
-        }
-
-        default ->
-            // Pushing UnknownValue without popping the operands this instruction consumes would
-            // misalign the stack for every subsequent instruction and produce silent wrong
-            // answers. Fail fast instead so the caller can fall back to treating the lambda as
-            // opaque (serializing it with JDK serialization) rather than trusting a corrupted
-            // analysis.
-            throw new UnsupportedLambdaBytecodeException(
-                "AsmLambdaAnalyzer does not support opcode "
-                    + opcodeValue
-                    + " (0x"
-                    + Integer.toHexString(opcodeValue)
-                    + "). Lambda body uses a Java feature the analyzer has not been taught about;"
-                    + " either simplify the lambda to a method reference, or extend the analyzer's"
-                    + " opcode switch.");
+      } else {
+        // Guessing the stack effect would misalign every later instruction and give silent wrong
+        // answers, so fail here.
+        int opcode = ((Unsupported) instruction).opcode();
+        throw new UnsupportedLambdaBytecodeException(
+            "Lambda analysis does not support opcode "
+                + opcode
+                + " (0x"
+                + Integer.toHexString(opcode)
+                + "). Lambda body uses a Java feature the analyzer has not been taught about;"
+                + " either simplify the lambda to a method reference, or extend the analyzer's"
+                + " opcode switch.");
       }
     }
 
@@ -316,7 +252,7 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
           "Lambda body contained no method calls that could be inspected");
     }
 
-    return new InspectionResult(List.copyOf(invocationList));
+    return new InspectionResult(List.copyOf(invocationList), returnsOtherValue);
   }
 
   private static InvocationStep handleMethodReference(SerializedLambda serializedLambda) {
@@ -325,7 +261,7 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
       capturedArguments.add(serializedLambda.getCapturedArg(i));
     }
 
-    boolean isStatic = serializedLambda.getImplMethodKind() == Opcodes.H_INVOKESTATIC;
+    boolean isStatic = serializedLambda.getImplMethodKind() == MethodHandleInfo.REF_invokeStatic;
     Object receiver = null;
     List<Object> invocationArguments = capturedArguments;
     if (!isStatic && !capturedArguments.isEmpty()) {
@@ -334,12 +270,14 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     }
 
     int kind = serializedLambda.getImplMethodKind();
-    if (kind == Opcodes.H_INVOKESTATIC
-        || kind == Opcodes.H_INVOKEVIRTUAL
-        || kind == Opcodes.H_INVOKEINTERFACE) {
-      int targetCount = Type.getArgumentTypes(serializedLambda.getImplMethodSignature()).length;
+    if (kind == MethodHandleInfo.REF_invokeStatic
+        || kind == MethodHandleInfo.REF_invokeVirtual
+        || kind == MethodHandleInfo.REF_invokeInterface) {
+      int targetCount =
+          MethodTypeDesc.ofDescriptor(serializedLambda.getImplMethodSignature()).parameterCount();
       int functionalCount =
-          Type.getArgumentTypes(serializedLambda.getInstantiatedMethodType()).length;
+          MethodTypeDesc.ofDescriptor(serializedLambda.getInstantiatedMethodType())
+              .parameterCount();
       int capturedCount = invocationArguments.size();
       // An unbound instance reference reserves functional parameter 0 for its receiver.
       // Static and bound references have no receiver parameter in the functional signature.
@@ -372,26 +310,26 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     return Collections.unmodifiableList(copy);
   }
 
-  private static void recordConstruction(
-      Deque<Value> stack, MethodInsnNode method, Object[] captures) {
-    Type[] types = Type.getArgumentTypes(method.desc);
-    Object[] args = new Object[types.length];
-    for (int i = types.length - 1; i >= 0; i--) {
+  private static void recordConstruction(Deque<Value> stack, Invoke method, Object[] captures) {
+    Object[] args = new Object[MethodTypeDesc.ofDescriptor(method.descriptor()).parameterCount()];
+    for (int i = args.length - 1; i >= 0; i--) {
       args[i] = resolveValue(popOperand(stack, "reading constructor argument"), captures);
     }
     Value receiver = popOperand(stack, "reading constructor receiver");
-    if (receiver instanceof NewInstanceMarker marker && marker.desc.equals(method.owner)) {
-      marker.constructorDescriptor = method.desc;
+    if (receiver instanceof NewInstanceMarker marker && marker.desc.equals(method.owner())) {
+      marker.order = NEXT_ORDER.getAndIncrement();
+      marker.constructorDescriptor = method.descriptor();
       marker.arguments = immutableListAllowingNulls(args);
     }
   }
 
   // Inspect metadata only. In particular, never read arbitrary static fields or initialize owners.
-  private static Value enumConstant(FieldInsnNode field) {
+  private static Value enumConstant(ReadField field) {
     try {
-      Class<?> owner = Class.forName(field.owner.replace('/', '.'), false, analysisLoader());
-      if (owner.isEnum() && owner.getDeclaredField(field.name).isEnumConstant()) {
-        return new ConstantValue(new EnumConstant(owner, field.name));
+      Class<?> owner = Class.forName(field.owner().replace('/', '.'), false, analysisLoader());
+      if (owner.isEnum() && owner.getDeclaredField(field.name()).isEnumConstant()) {
+        return new ConstantValue(
+            new EnumConstant(NEXT_ORDER.getAndIncrement(), owner, field.name()));
       }
     } catch (ReflectiveOperationException | LinkageError | SecurityException ignored) {
       // Missing native reflection metadata and inaccessible fields remain explicitly unresolved.
@@ -411,18 +349,38 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
 
   private static ClassLoader analysisLoader() {
     ClassLoader loader = Thread.currentThread().getContextClassLoader();
-    return loader != null ? loader : AsmLambdaAnalyzer.class.getClassLoader();
+    return loader != null ? loader : LambdaBytecodeAnalyzer.class.getClassLoader();
+  }
+
+  private static Value classLiteral(String descriptor) {
+    ClassDesc type = ClassDesc.ofDescriptor(descriptor);
+    String name = type.isArray() ? descriptor.replace('/', '.') : className(type);
+    try {
+      return new ConstantValue(Class.forName(name, false, analysisLoader()));
+    } catch (ClassNotFoundException | LinkageError | SecurityException ignored) {
+      return UnknownValue.INSTANCE;
+    } catch (Error failure) {
+      if (!missingReflectionRegistration(failure)) throw failure;
+      return UnknownValue.INSTANCE;
+    }
+  }
+
+  private static String className(ClassDesc type) {
+    if (type.isArray()) return className(type.componentType()) + "[]";
+    if (type.isPrimitive()) return type.displayName();
+    String descriptor = type.descriptorString();
+    return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
   }
 
   static void requireResolved(InvocationStep step) {
-    Type[] types = Type.getArgumentTypes(step.methodDescriptor());
+    MethodTypeDesc type = MethodTypeDesc.ofDescriptor(step.methodDescriptor());
     for (int i = 0; i < step.arguments().size(); i++) {
       if (unresolved(step.arguments().get(i))) {
         throw new IllegalArgumentException(
             "The value of argument "
                 + (i + 1)
                 + " ("
-                + types[i].getClassName()
+                + className(type.parameterType(i))
                 + ") of "
                 + step.ownerInternalName().replace('/', '.')
                 + "."
@@ -445,46 +403,68 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
   }
 
   static boolean hasDeferredArguments(List<Object> arguments) {
-    return arguments != null
-        && arguments.stream()
-            .anyMatch(value -> value instanceof NewInstanceMarker || value instanceof EnumConstant);
+    return arguments != null && arguments.stream().anyMatch(value -> value instanceof Deferred);
+  }
+
+  private static void collectDeferred(Object value, Set<Deferred> plans) {
+    if (value instanceof Deferred deferred
+        && plans.add(deferred)
+        && deferred instanceof NewInstanceMarker marker) {
+      marker.arguments.forEach(argument -> collectDeferred(argument, plans));
+    }
+  }
+
+  // The existing JSON payload stores enum names; the exact parameter descriptor carries type.
+  private static boolean storedByName(Object value, ClassDesc parameter) {
+    return value instanceof EnumConstant constant
+        && className(parameter).equals(constant.type().getName());
   }
 
   static List<Object> evaluateArguments(List<Object> arguments, String descriptor) {
-    Type[] types = Type.getArgumentTypes(descriptor);
-    Map<NewInstanceMarker, Object> instances = new IdentityHashMap<>();
+    MethodTypeDesc type = MethodTypeDesc.ofDescriptor(descriptor);
+    Set<Deferred> plans = new TreeSet<>(Comparator.comparingLong(Deferred::order));
+    for (int i = 0; i < arguments.size(); i++) {
+      if (!storedByName(arguments.get(i), type.parameterType(i))) {
+        collectDeferred(arguments.get(i), plans);
+      }
+    }
+    Map<Deferred, Object> results = new IdentityHashMap<>();
+    for (Deferred plan : plans) {
+      results.put(
+          plan,
+          plan instanceof NewInstanceMarker marker
+              ? construct(marker, results)
+              : ((EnumConstant) plan).value());
+    }
     List<Object> evaluated = new ArrayList<>(arguments.size());
     for (int i = 0; i < arguments.size(); i++) {
       Object value = arguments.get(i);
-      // The existing JSON payload stores enum names; the exact parameter descriptor carries type.
-      if (value instanceof EnumConstant constant
-          && types[i].getClassName().equals(constant.type().getName())) {
-        evaluated.add(constant.name());
-      } else {
-        evaluated.add(evaluate(value, instances));
-      }
+      evaluated.add(
+          storedByName(value, type.parameterType(i))
+              ? ((EnumConstant) value).name()
+              : evaluate(value, results));
     }
     return Collections.unmodifiableList(evaluated);
   }
 
-  private static Object evaluate(Object value, Map<NewInstanceMarker, Object> instances) {
-    if (value instanceof EnumConstant constant) return constant.value();
-    if (!(value instanceof NewInstanceMarker marker)) return value;
-    if (instances.containsKey(marker)) return instances.get(marker);
+  private static Object evaluate(Object value, Map<Deferred, Object> results) {
+    return value instanceof Deferred deferred ? results.get(deferred) : value;
+  }
+
+  private static Object construct(NewInstanceMarker marker, Map<Deferred, Object> results) {
     String name = marker.desc.replace('/', '.');
     try {
       Class<?> type = Class.forName(name, false, marker.loader);
       Constructor<?> constructor =
           Arrays.stream(type.getDeclaredConstructors())
               .filter(
-                  candidate ->
-                      Type.getConstructorDescriptor(candidate).equals(marker.constructorDescriptor))
+                  candidate -> MethodDescriptors.of(candidate).equals(marker.constructorDescriptor))
               .findFirst()
               .orElseThrow(() -> new NoSuchMethodException(marker.constructorDescriptor));
       if (!constructor.canAccess(null) && !constructor.trySetAccessible()) {
         throw new IllegalAccessException("Constructor is inaccessible");
       }
-      Object[] args = marker.arguments.stream().map(arg -> evaluate(arg, instances)).toArray();
+      Object[] args = marker.arguments.stream().map(arg -> evaluate(arg, results)).toArray();
       Class<?>[] parameterTypes = constructor.getParameterTypes();
       args = ArgumentCoercion.coerce(parameterTypes, args);
       for (int i = 0; i < args.length; i++) {
@@ -494,9 +474,7 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
           else if (parameterTypes[i] == char.class) args[i] = (char) number.intValue();
         }
       }
-      Object instance = constructor.newInstance(args);
-      instances.put(marker, instance);
-      return instance;
+      return constructor.newInstance(args);
     } catch (InvocationTargetException failure) {
       throw new IllegalArgumentException(
           "Constructor for " + name + " failed during job submission", failure.getCause());
@@ -513,10 +491,25 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     }
   }
 
-  private record EnumConstant(Class<?> type, String name) {
+  /** A value produced at submission, in the order in which the lambda body produces it. */
+  private interface Deferred {
+    long order();
+  }
+
+  private record EnumConstant(long order, Class<?> type, String name) implements Deferred {
     @SuppressWarnings({"rawtypes", "unchecked"})
     Object value() {
-      return Enum.valueOf((Class) type, name);
+      try {
+        return Enum.valueOf((Class) type, name);
+      } catch (RuntimeException | Error failure) {
+        if (failure instanceof Error error
+            && !(error instanceof LinkageError)
+            && !missingReflectionRegistration(error)) {
+          throw failure;
+        }
+        throw new IllegalArgumentException(
+            "Cannot read " + type.getName() + "." + name + " during job submission", failure);
+      }
     }
   }
 
@@ -541,24 +534,20 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
         "Malformed lambda bytecode: operand stack underflow while " + operation);
   }
 
-  private static ClassNode readClassNode(String classInternalName) {
-    ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
-    if (contextClassLoader == null) {
-      contextClassLoader = AsmLambdaAnalyzer.class.getClassLoader();
-    }
-
-    Map<String, ClassNode> cache;
+  private static Map<String, LambdaBody> readBodies(String classInternalName) {
+    ClassLoader contextClassLoader = analysisLoader();
+    Map<String, Map<String, LambdaBody>> cache;
     synchronized (BYTECODE_BY_LOADER) {
       cache =
           BYTECODE_BY_LOADER.computeIfAbsent(
               contextClassLoader, ignored -> new LinkedHashMap<>(16, 0.75f, true));
     }
     synchronized (cache) {
-      ClassNode cached = cache.get(classInternalName);
+      Map<String, LambdaBody> cached = cache.get(classInternalName);
       if (cached != null) {
         return cached;
       }
-      ClassNode parsed = loadClassNode(contextClassLoader, classInternalName);
+      Map<String, LambdaBody> parsed = loadBodies(contextClassLoader, classInternalName);
       cache.put(classInternalName, parsed);
       if (cache.size() > MAX_CACHED_CLASSES_PER_LOADER) {
         var oldest = cache.keySet().iterator();
@@ -569,15 +558,12 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     }
   }
 
-  private static ClassNode loadClassNode(ClassLoader loader, String classInternalName) {
+  private static Map<String, LambdaBody> loadBodies(ClassLoader loader, String classInternalName) {
     try (InputStream classFileStream = loader.getResourceAsStream(classInternalName + ".class")) {
       if (classFileStream == null) {
         throw new IllegalStateException("Bytecode not found for " + classInternalName);
       }
-      ClassReader bytecodeReader = new ClassReader(classFileStream);
-      ClassNode classStructure = new ClassNode();
-      bytecodeReader.accept(classStructure, ClassReader.SKIP_FRAMES);
-      return classStructure;
+      return LambdaBodyReader.read(classFileStream.readAllBytes());
     } catch (IOException ioException) {
       throw new IllegalStateException("Cannot read class " + classInternalName, ioException);
     }
@@ -591,7 +577,7 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     } else if (abstractValue instanceof RuntimeParamValue param) {
       return new RuntimeParameter(param.index());
     }
-    return abstractValue;
+    return abstractValue == InvocationResult.INSTANCE ? UnknownValue.INSTANCE : abstractValue;
   }
 
   @Override
@@ -611,8 +597,11 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
     INSTANCE
   }
 
-  private sealed interface Value
-      permits ConstantValue, CapturedValue, RuntimeParamValue, NewInstanceMarker, UnknownValue {}
+  private enum InvocationResult implements Value {
+    INSTANCE
+  }
+
+  private sealed interface Value {}
 
   record RuntimeParameter(int index) {}
 
@@ -626,7 +615,15 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
       List<Object> arguments,
       Object receiver) {}
 
-  record InspectionResult(List<InvocationStep> steps) {
+  record InspectionResult(List<InvocationStep> steps, boolean returnsOtherValue) {
+
+    void requireInvocationResult() {
+      if (returnsOtherValue) {
+        throw new IllegalArgumentException(
+            "The lambda returns a different value from the method call. Return the call's result"
+                + " directly, or move the logic into one public method.");
+      }
+    }
 
     public InvocationStep last() {
       if (steps.isEmpty()) {
@@ -641,15 +638,21 @@ public final class AsmLambdaAnalyzer implements LambdaAnalyzer {
   private record CapturedValue(int index) implements Value {}
 
   // Identity is essential: NEW and its DUP aliases must refer to the same construction plan.
-  private static final class NewInstanceMarker implements Value {
+  private static final class NewInstanceMarker implements Value, Deferred {
     private final String desc;
     private final ClassLoader loader;
+    private long order;
     private String constructorDescriptor;
     private List<Object> arguments;
 
     private NewInstanceMarker(String desc) {
       this.desc = desc;
       this.loader = analysisLoader();
+    }
+
+    @Override
+    public long order() {
+      return order;
     }
   }
 

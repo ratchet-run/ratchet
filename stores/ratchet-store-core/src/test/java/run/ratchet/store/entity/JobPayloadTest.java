@@ -17,6 +17,7 @@ package run.ratchet.store.entity;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -103,6 +104,48 @@ class JobPayloadTest {
   void objectArray() {
     assertArrayEquals(
         new Class<?>[] {String[].class}, payload("([Ljava/lang/String;)V").parameterTypes());
+  }
+
+  @Test
+  void resolvesMixedParametersWithoutResolvingReturnType() {
+    Class<?>[] expected = {
+      byte.class, char.class, short.class, float.class, int[][].class, String[][][].class
+    };
+    assertArrayEquals(
+        expected,
+        payload("(BCSF[[I[[[Ljava/lang/String;)Lcom/example/MissingType;").parameterTypes());
+  }
+
+  private static boolean initialized;
+
+  private static class LazyParameter {
+    static {
+      initialized = true;
+    }
+  }
+
+  @Test
+  void resolvesWithoutInitializingParameterClass() {
+    String descriptor = "(" + LazyParameter.class.descriptorString() + ")V";
+    assertArrayEquals(new Class<?>[] {LazyParameter.class}, payload(descriptor).parameterTypes());
+    assertFalse(initialized);
+  }
+
+  @Test
+  void nullContextLoaderResolvesOnlyBootstrapClasses() {
+    Thread thread = Thread.currentThread();
+    ClassLoader original = thread.getContextClassLoader();
+    JobPayload application = payload("(" + JobPayload.class.descriptorString() + ")V");
+    try {
+      thread.setContextClassLoader(null);
+      assertArrayEquals(
+          new Class<?>[] {String.class}, payload("(Ljava/lang/String;)V").parameterTypes());
+      IllegalStateException thrown =
+          assertThrows(IllegalStateException.class, application::parameterTypes);
+      assertInstanceOf(ClassNotFoundException.class, thrown.getCause());
+    } finally {
+      thread.setContextClassLoader(original);
+    }
   }
 
   @Test

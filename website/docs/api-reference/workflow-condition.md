@@ -361,7 +361,7 @@ List<WorkflowBranch> branches = builder.workflowBranches();
 
 ## Predicate Serialization Contract
 
-Custom predicates (`CUSTOM`, `BATCH_CUSTOM`, `RESULT_VALUE`) are stored in the database as `JobPayload` JSON, using the same Class/Method/Args format as job task lambdas. The predicate is analyzed at **scheduling time** using ASM bytecode inspection and must resolve to a **single public method call**.
+Custom predicates (`CUSTOM`, `BATCH_CUSTOM`, `RESULT_VALUE`) are stored in the database as `JobPayload` JSON, using the same Class/Method/Args format as job task lambdas. The predicate is analyzed at **scheduling time** using bytecode inspection and must resolve to a **single public method call**.
 
 ### Supported shapes
 
@@ -385,7 +385,7 @@ WorkflowCondition.custom(result -> myService.evaluate(result))
 
 ### Constraint: single method call
 
-Predicates must contain exactly one method invocation. Multi-step inline logic fails at scheduling time with an `IllegalArgumentException`:
+Predicates must contain exactly one method invocation. A lambda that returns a value must return the result of that call. Multi-step inline logic fails at scheduling time with an `IllegalArgumentException`:
 
 ```java
 // FAILS at scheduling — two operations (isSuccess + getValue) not reducible to one call

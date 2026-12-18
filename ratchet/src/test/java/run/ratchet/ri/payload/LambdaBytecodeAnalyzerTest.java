@@ -16,27 +16,29 @@
 package run.ratchet.ri.payload;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.Serializable;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.List;
-import java.util.function.IntBinaryOperator;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.SerializableConsumer;
-import run.ratchet.ri.payload.AsmLambdaAnalyzer.RuntimeParameter;
+import run.ratchet.ri.payload.LambdaBody.ClassLiteral;
+import run.ratchet.ri.payload.LambdaBody.Constant;
+import run.ratchet.ri.payload.LambdaBody.Invoke;
+import run.ratchet.ri.payload.LambdaBody.InvokeKind;
+import run.ratchet.ri.payload.LambdaBody.Op;
+import run.ratchet.ri.payload.LambdaBody.Unsupported;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.RuntimeParameter;
+import run.ratchet.ri.payload.LambdaBytecodeAnalyzer.UnsupportedLambdaBytecodeException;
 
-class AsmLambdaAnalyzerTest {
+class LambdaBytecodeAnalyzerTest {
   public record Order(String id, int quantity) {}
 
   public record Envelope(Order order) {}
@@ -75,7 +77,7 @@ class AsmLambdaAnalyzerTest {
     String id = "o-1";
     SerializableCheckedRunnable task = () -> order(new Order(id, 3));
     assertEquals(List.of(new Order(id, 3)), JobPayloadFactory.fromLambda(task).args());
-    assertEquals(new Order(id, 3), new AsmLambdaAnalyzer().analyze(task).capturedArgs()[0]);
+    assertEquals(new Order(id, 3), new LambdaBytecodeAnalyzer().analyze(task).capturedArgs()[0]);
   }
 
   @Test
@@ -145,7 +147,7 @@ class AsmLambdaAnalyzerTest {
     assertTrue(error.getMessage().contains("java.lang.String"));
     assertTrue(error.getMessage().contains(".text"));
     assertTrue(error.getMessage().contains("local variable"));
-    assertThrows(IllegalArgumentException.class, () -> new AsmLambdaAnalyzer().analyze(task));
+    assertThrows(IllegalArgumentException.class, () -> new LambdaBytecodeAnalyzer().analyze(task));
   }
 
   public static final class ThrowingArgument {
@@ -157,8 +159,15 @@ class AsmLambdaAnalyzerTest {
   public static final class CountedArgument {
     static int constructions;
 
+    final int sequence = ++constructions;
+    final CountedArgument child;
+
     public CountedArgument() {
-      constructions++;
+      this(null);
+    }
+
+    public CountedArgument(CountedArgument child) {
+      this.child = child;
     }
   }
 
@@ -296,6 +305,73 @@ class AsmLambdaAnalyzerTest {
   public static void twoCounted(CountedArgument first, CountedArgument second) {}
 
   @Test
+  void swappedArgumentsAreConstructedInCodeOrder() {
+    CountedArgument.constructions = 0;
+    SerializableCheckedRunnable task =
+        () -> {
+          var first = new CountedArgument();
+          var second = new CountedArgument();
+          twoCounted(second, first);
+        };
+    var args = JobPayloadFactory.fromLambda(task).args();
+    assertEquals(2, ((CountedArgument) args.get(0)).sequence);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+  }
+
+  @Test
+  void nestedConstructionFollowsTheSiblingAndPrecedesItsParent() {
+    CountedArgument.constructions = 0;
+    SerializableCheckedRunnable task =
+        () -> {
+          var sibling = new CountedArgument();
+          twoCounted(new CountedArgument(new CountedArgument()), sibling);
+        };
+    var args = JobPayloadFactory.fromLambda(task).args();
+    var parent = (CountedArgument) args.get(0);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+    assertEquals(2, parent.child.sequence);
+    assertEquals(3, parent.sequence);
+  }
+
+  @Test
+  void wrapperArgumentsAreConstructedBeforeAdapterArguments() {
+    CountedArgument.constructions = 0;
+    SerializableConsumer<CountedArgument> adapter =
+        first -> twoCounted(new CountedArgument(), first);
+    SerializableCheckedRunnable wrapper = () -> adapter.accept(new CountedArgument());
+    var args = JobPayloadFactory.fromLambda(wrapper).args();
+    assertEquals(2, ((CountedArgument) args.get(0)).sequence);
+    assertEquals(1, ((CountedArgument) args.get(1)).sequence);
+  }
+
+  public enum InitializingMode {
+    READY;
+
+    static {
+      ModeObserver.initialized = true;
+    }
+  }
+
+  public static final class ModeObserver {
+    static boolean initialized;
+
+    final boolean sawMode = initialized;
+  }
+
+  public record ModeParent(InitializingMode mode, ModeObserver observer) {}
+
+  public static void acceptModeParent(ModeParent parent) {}
+
+  @Test
+  void enumArgumentIsInitializedBeforeALaterSiblingIsConstructed() {
+    SerializableCheckedRunnable task =
+        () -> acceptModeParent(new ModeParent(InitializingMode.READY, new ModeObserver()));
+    var parent = (ModeParent) JobPayloadFactory.fromLambda(task).args().get(0);
+    assertSame(InitializingMode.READY, parent.mode());
+    assertTrue(parent.observer().sawMode);
+  }
+
+  @Test
   void localAliasesOfAConstructedObjectAreEvaluatedOnlyOnce() {
     CountedArgument.constructions = 0;
     var payload =
@@ -327,7 +403,7 @@ class AsmLambdaAnalyzerTest {
   void nonStaticSyntheticLambdaSkipsTheCapturedThisSlot() {
     SerializableConsumer<JobContext> callback = ctx -> instanceTarget.success(ctx);
     var step =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(callback, "Expected lambda"))
             .last();
     assertEquals(List.of(new RuntimeParameter(0)), step.arguments());
@@ -338,19 +414,19 @@ class AsmLambdaAnalyzerTest {
     SerializableBiConsumer<JobContext, Throwable> callback =
         (ctx, error) -> Target.record(ctx, error);
     var step =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(callback, "Expected lambda"))
             .last();
     assertEquals(List.of(new RuntimeParameter(0), new RuntimeParameter(1)), step.arguments());
     assertEquals(
         Arrays.asList(null, null),
-        Arrays.asList(new AsmLambdaAnalyzer().analyze(callback).capturedArgs()));
+        Arrays.asList(new LambdaBytecodeAnalyzer().analyze(callback).capturedArgs()));
 
-    assertEquals(List.of(0, 1), new AsmLambdaAnalyzer().analyze(callback).runtimeArgIndexes());
+    assertEquals(List.of(0, 1), new LambdaBytecodeAnalyzer().analyze(callback).runtimeArgIndexes());
 
     SerializableConsumer<JobContext> receiver = ctx -> ctx.jobId();
     var receiverStep =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(receiver, "Expected lambda"))
             .last();
     assertEquals(new RuntimeParameter(0), receiverStep.receiver());
@@ -363,7 +439,7 @@ class AsmLambdaAnalyzerTest {
     WideCallback callback =
         (number, fraction, ctx) -> Target.wide(capturedLong, capturedDouble, number, fraction, ctx);
     var step =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(callback, "Expected lambda"))
             .last();
     assertEquals(
@@ -380,14 +456,14 @@ class AsmLambdaAnalyzerTest {
   void unboundMethodReferenceKeepsItsImplicitReceiverAndShiftsTargetParameters() {
     UnboundCallback callback = Target::instance;
     var step =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(callback, "Expected lambda"))
             .last();
     assertEquals(new RuntimeParameter(0), step.receiver());
     assertEquals(List.of(new RuntimeParameter(1)), step.arguments());
     UnboundPredicate predicate = Target::isOk;
     var predicateStep =
-        AsmLambdaAnalyzer.inspect(
+        LambdaBytecodeAnalyzer.inspect(
                 LambdaSerialization.toSerializedLambda(predicate, "Expected lambda"))
             .last();
     assertEquals(new RuntimeParameter(0), predicateStep.receiver());
@@ -427,52 +503,109 @@ class AsmLambdaAnalyzerTest {
   }
 
   @Test
-  void operandStackUnderflowReportsMalformedBytecode() throws Exception {
-    Method binaryOpInt =
-        AsmLambdaAnalyzer.class.getDeclaredMethod(
-            "binaryOpInt", Deque.class, IntBinaryOperator.class);
-    binaryOpInt.setAccessible(true);
-
-    AsmLambdaAnalyzer.UnsupportedLambdaBytecodeException exception =
+  void operandStackUnderflowReportsMalformedBytecodeBeforeLaterUnsupportedOpcode() {
+    var body = new LambdaBody(true, List.of(Op.ADD, new Unsupported(97)));
+    var failure =
         assertThrows(
-            AsmLambdaAnalyzer.UnsupportedLambdaBytecodeException.class, () -> invoke(binaryOpInt));
-
-    assertTrue(exception.getMessage().contains("operand stack underflow"));
+            UnsupportedLambdaBytecodeException.class,
+            () -> LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]));
+    assertEquals(
+        "Malformed lambda bytecode: operand stack underflow while reading integer operand",
+        failure.getMessage());
   }
 
   @Test
-  void binaryOpInt_divideByZeroPushesUnknownValue() throws Throwable {
-    Method binaryOpInt =
-        AsmLambdaAnalyzer.class.getDeclaredMethod(
-            "binaryOpInt", Deque.class, IntBinaryOperator.class);
-    binaryOpInt.setAccessible(true);
-    Deque<Object> stack = new ArrayDeque<>();
-    stack.push(constantValue(4));
-    stack.push(constantValue(0));
-
-    invoke(binaryOpInt, stack, (IntBinaryOperator) (left, right) -> left / right);
-
-    assertEquals("INSTANCE", ((Enum<?>) stack.peek()).name());
+  void divideByZeroLeavesAnUnresolvedArgument() {
+    var body =
+        new LambdaBody(
+            true,
+            List.of(
+                new Constant(4),
+                new Constant(0),
+                Op.DIVIDE,
+                new Invoke("Target", "accept", "(I)V", InvokeKind.STATIC),
+                Op.RETURN));
+    var step = LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]).last();
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class, () -> LambdaBytecodeAnalyzer.requireResolved(step));
+    assertTrue(
+        failure.getMessage().contains("argument 1 (int) of Target.accept cannot be determined"));
   }
 
-  private static void invoke(Method method) throws Throwable {
-    invoke(method, new ArrayDeque<>(), (IntBinaryOperator) Integer::sum);
-  }
-
-  private static void invoke(Method method, Deque<?> stack, IntBinaryOperator operator)
-      throws Throwable {
-    try {
-      method.invoke(null, stack, operator);
-    } catch (InvocationTargetException e) {
-      throw e.getCause();
+  @Test
+  void unresolvedParameterNamesKeepPackagesArrayDimensionsAndNestedClassNames() {
+    for (Class<?> type : List.of(String[].class, Order.class)) {
+      var body =
+          new LambdaBody(
+              true,
+              List.of(
+                  Op.UNKNOWN,
+                  new Invoke(
+                      "Target", "accept", "(" + type.descriptorString() + ")V", InvokeKind.STATIC),
+                  Op.RETURN));
+      var step = LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]).last();
+      var failure =
+          assertThrows(
+              IllegalArgumentException.class, () -> LambdaBytecodeAnalyzer.requireResolved(step));
+      assertTrue(failure.getMessage().contains("argument 1 (" + type.getTypeName() + ")"));
     }
   }
 
-  private static Object constantValue(Object value) throws ReflectiveOperationException {
-    Class<?> constantValue =
-        Class.forName("run.ratchet.ri.payload.AsmLambdaAnalyzer$ConstantValue");
-    Constructor<?> constructor = constantValue.getDeclaredConstructor(Object.class);
-    constructor.setAccessible(true);
-    return constructor.newInstance(value);
+  public record Holder(Class<?> type) {}
+
+  public static void holder(Holder value) {}
+
+  public static void acceptType(Class<?> type) {}
+
+  @Test
+  void classLiteralResolvesLikeACapturedClass() {
+    Class<?> type = String.class;
+    SerializableCheckedRunnable captured = () -> acceptType(type);
+    SerializableCheckedRunnable literal = () -> acceptType(String.class);
+    assertSame(type, JobPayloadFactory.fromLambda(captured).args().get(0));
+    assertSame(type, JobPayloadFactory.fromLambda(literal).args().get(0));
+  }
+
+  @Test
+  void constructorReceivesClassLiteral() {
+    SerializableCheckedRunnable task = () -> holder(new Holder(String.class));
+    assertEquals(List.of(new Holder(String.class)), JobPayloadFactory.fromLambda(task).args());
+  }
+
+  @Test
+  void arrayAndNestedClassLiteralsResolveWithoutInitialization() {
+    SerializableCheckedRunnable array = () -> acceptType(int[].class);
+    SerializableCheckedRunnable nested = () -> acceptType(UninitializedStatics.class);
+    assertSame(int[].class, JobPayloadFactory.fromLambda(array).args().get(0));
+    assertSame(UninitializedStatics.class, JobPayloadFactory.fromLambda(nested).args().get(0));
+    assertFalse(staticOwnerInitialized);
+  }
+
+  @Test
+  void primitiveTypeFieldAndUnavailableClassLiteralRemainUnknown() {
+    SerializableCheckedRunnable primitive = () -> acceptType(int.class);
+    var fieldFailure =
+        assertThrows(IllegalArgumentException.class, () -> JobPayloadFactory.fromLambda(primitive));
+    assertTrue(
+        fieldFailure.getMessage().contains("cannot be determined when the job is submitted"));
+
+    var body =
+        new LambdaBody(
+            true,
+            List.of(
+                new ClassLiteral("Lmissing/Application;"),
+                new Invoke("Target", "accept", "(Ljava/lang/Class;)V", InvokeKind.STATIC),
+                Op.RETURN));
+    var step = LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]).last();
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class, () -> LambdaBytecodeAnalyzer.requireResolved(step));
+    assertTrue(
+        failure
+            .getMessage()
+            .contains(
+                "(java.lang.Class) of Target.accept cannot be determined when the job is"
+                    + " submitted"));
   }
 }

@@ -41,6 +41,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
@@ -80,6 +82,7 @@ class DefaultJobCreationServiceExecutionTargetTest {
   @Mock private RecurringJobStore recurringJobStore;
   @Mock private RecurringScheduler recurringScheduler;
 
+  private final NoopJobWakeupService wakeupService = new NoopJobWakeupService();
   private DefaultJobCreationService service;
 
   public static void noopTask() {}
@@ -91,8 +94,12 @@ class DefaultJobCreationServiceExecutionTargetTest {
   }
 
   private static class NoopJobWakeupService extends JobWakeupService {
+    private int immediateWakeups;
+
     @Override
-    public void notify(JobPriority priority, boolean immediate, String executionTarget) {}
+    public void notify(JobPriority priority, boolean immediate, String executionTarget) {
+      if (immediate) immediateWakeups++;
+    }
 
     @Override
     public void notifyIfNeeded(
@@ -110,7 +117,7 @@ class DefaultJobCreationServiceExecutionTargetTest {
             tagStore,
             workflowConditionStore,
             recurringJobStore,
-            new NoopJobWakeupService(),
+            wakeupService,
             recurringScheduler,
             new DefaultJobInvocationResolver(),
             new JobPayloadInputValidator(),
@@ -135,6 +142,15 @@ class DefaultJobCreationServiceExecutionTargetTest {
   @AfterEach
   void resetEncryption() {
     EncryptionHolder.disable();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"-PT5S, 1", "PT0S, 1", "PT5S, 0"})
+  void singleSubmit_wakesThePollerOnlyWhenTheJobIsAlreadyDue(Duration delay, int wakeups) {
+    DefaultJobBuilder.create(service, DefaultJobCreationServiceExecutionTargetTest::noopTask, delay)
+        .submit();
+
+    assertEquals(wakeups, wakeupService.immediateWakeups);
   }
 
   @Test

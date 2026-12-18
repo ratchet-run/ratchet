@@ -67,7 +67,7 @@ Both answers are valid. They are answers to different questions.
 
 db-scheduler is task-definition-centric. You declare your tasks at startup time as `Task<T>` instances, register them with the scheduler, and schedule executions of those tasks with payload data.
 
-Ratchet is lambda-centric. You pass a method reference at submission time. The "task definition" is implicit in the lambda; Ratchet uses ASM to extract the method reference and captured arguments.
+Ratchet is lambda-centric. You pass a method reference at submission time. The "task definition" is implicit in the lambda; Ratchet reads the bytecode to extract the method reference and captured arguments.
 
 ```java
 // db-scheduler

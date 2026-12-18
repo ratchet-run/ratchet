@@ -38,12 +38,25 @@ class JobPayloadInputValidatorTest {
   @Test
   void dispatchedTasksCannotRetainRuntimeSlots() {
     JobPayload unbound = runtimePayload(Arrays.asList((Object) null), List.of(0));
-    assertEquals(
-        "Batch success callback was never given the batch result",
+    String message =
         assertThrows(
                 IllegalStateException.class,
                 () -> JobPayloadInputValidator.requireBoundTaskArguments(unbound))
-            .getMessage());
+            .getMessage();
+    assertTrue(message.contains("ratchet.jobs.max-result-bytes"));
+    assertTrue(message.contains("ratchet.payload.max-payload-kb"));
+    assertTrue(message.contains("ratchet.encryption.keys"));
+    assertTrue(message.contains("retry cannot"));
+  }
+
+  @Test
+  void primitiveNullIsRejectedOnlyAfterResolution() {
+    JobPayload payload =
+        new JobPayload("Example", "run", "(I)V", true, Arrays.asList((Object) null), null);
+    assertDoesNotThrow(() -> JobPayloadInputValidator.requireBoundTaskArguments(payload));
+    assertThrows(
+        IllegalStateException.class,
+        () -> JobPayloadInputValidator.requireResolvedTaskArguments(payload));
   }
 
   @Test

@@ -6,7 +6,7 @@ description: Customizing callback payload resolution and job result persistence
 
 # Payload and Result Customization
 
-Ratchet persists job work as a target class, method name, JVM method descriptor, static/instance flag, and argument list. The reference implementation derives that invocation from serializable callbacks using ASM.
+Ratchet persists job work as a target class, method name, JVM method descriptor, static/instance flag, and argument list. The reference implementation derives that invocation from serializable callbacks by reading their bytecode.
 
 Use `JobInvocationResolver` when you need to customize how submitted callbacks become persisted job invocations:
 

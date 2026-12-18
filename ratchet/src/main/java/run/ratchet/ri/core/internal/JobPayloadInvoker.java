@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.lang.annotation.Annotation;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -27,13 +28,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.objectweb.asm.Type;
 import run.ratchet.api.CircuitBreakerProtected;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.TransactionalJob;
 import run.ratchet.ri.payload.ArgumentCoercion;
 import run.ratchet.ri.payload.ArgumentMaterializer;
 import run.ratchet.ri.payload.JobPayloadFactory;
+import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.spi.BeanResolver;
 import run.ratchet.spi.CircuitBreakerExceptionFilter;
 import run.ratchet.spi.ClassPolicy;
@@ -228,7 +229,7 @@ public class JobPayloadInvoker {
     List<Object> args = dispatcher.args();
     String descriptor =
         Boolean.TRUE.equals(args.get(2))
-            ? Type.getMethodDescriptor(Type.VOID_TYPE, Type.getType(JobContext.class))
+            ? MethodType.methodType(void.class, JobContext.class).toMethodDescriptorString()
             : "()V";
     return new JobPayload(
         (String) args.get(0), (String) args.get(1), descriptor, false, List.of(), null);
@@ -369,7 +370,7 @@ public class JobPayloadInvoker {
 
   private static boolean matches(Method method, MethodKey key) {
     return method.getName().equals(key.method())
-        && Type.getMethodDescriptor(method).equals(key.descriptor());
+        && MethodDescriptors.of(method).equals(key.descriptor());
   }
 
   private static String simpleClassName(String className) {

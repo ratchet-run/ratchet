@@ -30,6 +30,7 @@ import run.ratchet.api.JobContext;
 import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.SerializableConsumer;
+import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
 import run.ratchet.store.entity.JobPayload;
 
@@ -84,6 +85,66 @@ class JobPayloadFactoryTest {
   }
 
   @Test
+  void predicatesCannotReplaceTheCallResultWithAConstant() {
+    SerializablePredicate<Item> alwaysTrue =
+        item -> {
+          item.isOk();
+          return true;
+        };
+    SerializablePredicate<Item> alwaysFalse =
+        item -> {
+          item.isOk();
+          return false;
+        };
+    for (var predicate : List.of(alwaysTrue, alwaysFalse)) {
+      var error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> JobPayloadFactory.fromConditionLambda(predicate));
+      assertTrue(error.getMessage().contains("Return the call's result directly"));
+    }
+  }
+
+  @Test
+  void valueReturningLambdasCannotSubstituteAnotherValue() {
+    String captured = "captured";
+    SerializableFunction<String, String> constant =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return "5";
+        };
+    SerializableFunction<String, String> missing =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return null;
+        };
+    SerializableFunction<String, String> replacement =
+        value -> {
+          PayloadTarget.uppercase(value);
+          return captured;
+        };
+    SerializableConsumer<String> wrapper = value -> replacement.apply(value);
+    for (Serializable function : List.of(constant, missing, replacement, wrapper)) {
+      var error =
+          assertThrows(
+              IllegalArgumentException.class, () -> JobPayloadFactory.fromLambda(function));
+      assertTrue(error.getMessage().contains("Return the call's result directly"));
+    }
+  }
+
+  @Test
+  void callResultsCanBeReturnedThroughALocalOrDiscardedByAVoidLambda() {
+    SerializablePredicate<Item> predicate =
+        item -> {
+          boolean ok = item.isOk();
+          return ok;
+        };
+    assertEquals("isOk", JobPayloadFactory.fromConditionLambda(predicate).method());
+    SerializableCheckedRunnable task = () -> PayloadTarget.uppercase("hello");
+    assertEquals("uppercase", JobPayloadFactory.fromLambda(task).method());
+  }
+
+  @Test
   void callbackContextReceiverIsRejected() {
     var error =
         assertThrows(
@@ -129,10 +190,10 @@ class JobPayloadFactoryTest {
     JobPayload payload = JobPayloadFactory.fromLambda(callback);
     assertEquals(Arrays.asList(null, null), payload.args());
     assertEquals(indexes, payload.runtimeArgIndexes());
-    assertEquals(indexes, new AsmLambdaAnalyzer().analyze(callback).runtimeArgIndexes());
+    assertEquals(indexes, new LambdaBytecodeAnalyzer().analyze(callback).runtimeArgIndexes());
     assertEquals(
         Arrays.asList(null, null),
-        Arrays.asList(new AsmLambdaAnalyzer().analyze(callback).capturedArgs()));
+        Arrays.asList(new LambdaBytecodeAnalyzer().analyze(callback).capturedArgs()));
   }
 
   @Test
@@ -142,7 +203,7 @@ class JobPayloadFactoryTest {
         (ctx, err) -> PayloadTarget.withKey(orderId, err);
     JobPayload payload = JobPayloadFactory.fromLambda(callback);
     assertEquals(
-        Arrays.asList(null, 1), new AsmLambdaAnalyzer().analyze(callback).runtimeArgIndexes());
+        Arrays.asList(null, 1), new LambdaBytecodeAnalyzer().analyze(callback).runtimeArgIndexes());
     assertEquals(Arrays.asList(orderId, null), payload.args());
     assertEquals(Arrays.asList(null, 1), payload.runtimeArgIndexes());
   }

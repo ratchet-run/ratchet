@@ -140,6 +140,14 @@ public final class TckJobs {
     CHAIN_EVENTS.add("step-A");
   }
 
+  public static String workflowResult() {
+    return "report";
+  }
+
+  public static void recordResult(String result) {
+    CHAIN_EVENTS.add(result);
+  }
+
   public static void recordStepB() {
     CHAIN_EVENTS.add("step-B");
   }

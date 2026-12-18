@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobHandle;
 
@@ -66,6 +67,44 @@ public abstract class AbstractSimpleWorkflowContract {
         List.of("step-A", "step-B", "step-C"),
         TckJobs.chainEvents(),
         "Chained tasks must execute in declared order");
+  }
+
+  @Test
+  void chainReceivesImmediatelyPrecedingResult() throws InterruptedException {
+    awaitResult(
+        runtime()
+            .scheduler()
+            .enqueue(TckJobs::recordStepA)
+            .then(TckJobs::workflowResult)
+            .thenWithResult(TckJobs::recordResult)
+            .submit(),
+        List.of("step-A", "report"));
+  }
+
+  @Test
+  void successBranchReceivesParentResult() throws InterruptedException {
+    JobHandle handle;
+    try {
+      handle =
+          runtime()
+              .scheduler()
+              .enqueue(TckJobs::workflowResult)
+              .thenOnSuccessWithResult(TckJobs::recordResult)
+              .submit();
+    } catch (UnsupportedOperationException unsupported) {
+      Assumptions.abort("Workflow branches unavailable: " + unsupported.getMessage());
+      return;
+    }
+    awaitResult(handle, List.of("report"));
+  }
+
+  private void awaitResult(JobHandle handle, List<String> expected) throws InterruptedException {
+    runtime().probe().track(handle);
+    long deadline = System.nanoTime() + defaultTimeout().toNanos();
+    while (TckJobs.chainEvents().size() < expected.size() && System.nanoTime() < deadline) {
+      Thread.sleep(200L);
+    }
+    assertEquals(expected, TckJobs.chainEvents());
   }
 
   protected abstract RatchetTckRuntime runtime();

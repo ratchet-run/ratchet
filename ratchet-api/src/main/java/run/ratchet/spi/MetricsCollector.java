@@ -50,7 +50,7 @@ public interface MetricsCollector {
    */
   void jobFailed(UUID jobId, JobType type, Throwable cause, int attempt);
 
-  /** Called when a successful execution must retry a transient store finalization conflict. */
+  /** Called when a successful execution encounters a retryable store or workflow failure. */
   void successFinalizationRetried(UUID jobId, JobType type);
 
   /**
@@ -59,10 +59,7 @@ public interface MetricsCollector {
    */
   void successFinalizationMinimal(UUID jobId, JobType type);
 
-  /**
-   * Called when a successful execution cannot persist either full or minimal success due to
-   * repeated transient store conflicts and must be left RUNNING for later recovery.
-   */
+  /** Called when the fallback write also fails and the worker must keep retrying finalization. */
   void successFinalizationStuck(UUID jobId, JobType type);
 
   /**

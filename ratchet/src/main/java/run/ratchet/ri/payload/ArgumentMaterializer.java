@@ -215,6 +215,14 @@ public final class ArgumentMaterializer {
     return true;
   }
 
+  static void requireResultParameterAllowed(Class<?> raw, Type type, ClassPolicy policy) {
+    if (raw.isArray()) {
+      requireAllowed(raw, policy);
+    } else {
+      requireGenericAllowed(isRestorable(type) ? type : raw, policy);
+    }
+  }
+
   private static void requireGenericAllowed(Type type, ClassPolicy classPolicy) {
     if (type instanceof Class<?> clazz) {
       while (clazz.isArray()) {
@@ -245,7 +253,7 @@ public final class ArgumentMaterializer {
     }
   }
 
-  private static Class<?> boxed(Class<?> type) {
+  static Class<?> boxed(Class<?> type) {
     return type.isPrimitive() ? PRIMITIVE_TO_WRAPPER.get(type) : type;
   }
 

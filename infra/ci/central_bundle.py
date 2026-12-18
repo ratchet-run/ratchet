@@ -1,6 +1,8 @@
 """Check the signed Maven bundle and prepare the Central and GitHub release files."""
 
+from io import BytesIO
 from pathlib import Path
+import re
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -31,7 +33,38 @@ CLASSIFIERS = {
 # The testsuite loads SqlDialectTestSupport from these attached JARs in the reactor.
 LOCAL_TESTS = {"ratchet-store-" + db for db in ("mysql", "postgresql", "oracle", "sqlserver")}
 SBOMS = ("-cyclonedx.json", "-cyclonedx.xml")
+# Only a build on JDK 25 or later adds these. See the java25-layer profile in ratchet/pom.xml.
+JAVA25_CLASSES = {
+    f"META-INF/versions/25/run/ratchet/ri/payload/{name}.class"
+    for name in ("LambdaBodyReader", "ClassFileLambdaBodyReader")
+}
 SIDECARS = ("", ".asc", ".md5", ".sha1", ".sha256", ".sha512")
+
+
+def multi_release(manifest):
+    """Read Multi-Release as java.util.jar.JarFile does.
+
+    JarFile parses the main section only if the raw bytes contain "Multi-Release: true", ignoring
+    case. A header starts with "name: " on one line; a continuation line, which starts with a
+    space, extends only the value. The value is kept as written, so "true " is not true.
+    """
+    if b"multi-release: true" not in manifest.lower():
+        return False
+    main, name = {}, None
+    for line in re.split(r"\r\n|\r|\n", manifest.decode("utf-8")):
+        if not line:
+            break
+        if line.startswith(" "):
+            if name is None:
+                return False
+            main[name] += line[1:]
+            continue
+        name, separator, value = line.partition(": ")
+        if not separator or ":" in name:
+            return False
+        name = name.lower()
+        main[name] = value
+    return main.get("multi-release", "").lower() == "true"
 
 
 def base(artifact, version):
@@ -66,6 +99,10 @@ def prepare(version, source, output, assets):
         unexpected = names - expected - local
         if missing or unexpected:
             raise ValueError(f"Missing {sorted(missing)}\nUnexpected {sorted(unexpected)}")
+        with ZipFile(BytesIO(staged.read(base("ratchet", version) + ".jar"))) as jar:
+            if (not JAVA25_CLASSES <= set(jar.namelist())
+                    or not multi_release(jar.read("META-INF/MANIFEST.MF"))):
+                raise ValueError("The ratchet JAR has no Java 25 layer. Build on JDK 25 or later.")
 
         assets.mkdir()
         with ZipFile(output, "x", compression=ZIP_DEFLATED) as checked:

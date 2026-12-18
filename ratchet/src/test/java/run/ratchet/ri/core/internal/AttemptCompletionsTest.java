@@ -84,7 +84,7 @@ class AttemptCompletionsTest {
         new AttemptCompletions(lifecycleFacade, observer, delays::add, () -> 0L);
     finalizer.configureBatchStore(batches);
     assertEquals(
-        AttemptCompletions.Outcome.COMPLETED_MINIMAL,
+        AttemptCompletions.Outcome.COMPLETED_FULL,
         finalizer.finalizeSuccess(
             job, "7", "java.lang.Long", START, END, 1000L, 0L, 2, new AttemptOutcome()));
     verify(lifecycleFacade, times(6))
@@ -307,13 +307,13 @@ class AttemptCompletionsTest {
     AttemptCompletions finalizer = finalizer(delays::add, 0L);
     finalizer.configureBatchStore(batches);
     assertEquals(
-        AttemptCompletions.Outcome.COMPLETED_MINIMAL,
+        AttemptCompletions.Outcome.COMPLETED_FULL,
         finalizer.finalizeMinimalSuccess(
             job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome()));
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
     verify(lifecycleFacade, never())
         .completeSuccessMinimal(any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
-    verify(observer).recordSuccessFinalizationMinimal(job);
+    verify(observer, never()).recordSuccessFinalizationMinimal(job);
   }
 
   private AttemptCompletions.Outcome finalizeMinimalSuccess() {

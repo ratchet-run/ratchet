@@ -205,6 +205,19 @@ public interface JobBuilder {
   JobBuilder then(SerializableCheckedRunnable next);
 
   /**
+   * Appends a step that receives the result of the immediately preceding step.
+   *
+   * <p>Use {@code (Report report) -> service.use(report)} or {@code service::use}. The builder does
+   * not track result types, so an untyped lambda infers {@code Object}. The value is copied when
+   * the earlier job completes and stays fixed across retries.
+   *
+   * @param <T> result parameter type
+   * @param next a single public method call accepting the result as an argument
+   * @return this builder
+   */
+  <T> JobBuilder thenWithResult(SerializableCheckedConsumer<T> next);
+
+  /**
    * Schedules a separate job to run if this job fails.
    *
    * @param next the task to schedule on failure
@@ -219,6 +232,19 @@ public interface JobBuilder {
    * @return this builder
    */
   JobBuilder thenOnSuccess(SerializableCheckedRunnable next);
+
+  /**
+   * Adds a success branch that receives the root job's result.
+   *
+   * <p>Use {@code (Report report) -> service.use(report)} or {@code service::use}. The builder does
+   * not track result types, so an untyped lambda infers {@code Object}. The value is copied when
+   * the earlier job completes and stays fixed across retries.
+   *
+   * @param <T> result parameter type
+   * @param next a single public method call accepting the result as an argument
+   * @return this builder
+   */
+  <T> JobBuilder thenOnSuccessWithResult(SerializableCheckedConsumer<T> next);
 
   /**
    * Schedules a job when a predicate on {@link JobResult} is true.

@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core;
 
+import java.io.Serializable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +34,7 @@ import run.ratchet.api.JobResult;
 import run.ratchet.api.JobSubmitter;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.SerializableBiConsumer;
+import run.ratchet.api.SerializableCheckedConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.SerializableConsumer;
 import run.ratchet.api.SerializableFunction;
@@ -43,6 +45,14 @@ import run.ratchet.api.internal.JobBuilderState;
 
 /** Default {@link JobBuilder} implementation. */
 final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
+
+  /** Marks the only workflow tasks allowed to consume a result during submission. */
+  record ResultTask(Serializable callback) implements SerializableCheckedRunnable {
+    @Override
+    public void run() {
+      throw new IllegalStateException("Result tasks must be resolved before execution");
+    }
+  }
 
   private final JobSubmitter submitter;
   private final SerializableCheckedRunnable task;
@@ -110,6 +120,11 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
   }
 
   @Override
+  public <T> JobBuilder thenWithResult(SerializableCheckedConsumer<T> next) {
+    return then(new ResultTask(next));
+  }
+
+  @Override
   public JobBuilder then(SerializableCheckedRunnable next) {
     chain.add(next);
     return this;
@@ -119,6 +134,11 @@ final class DefaultJobBuilder implements JobBuilder, JobBuilderState {
   public JobBuilder thenOnFailure(SerializableCheckedRunnable next) {
     workflowBranches.add(new WorkflowBranch(WorkflowCondition.failure(), next));
     return this;
+  }
+
+  @Override
+  public <T> JobBuilder thenOnSuccessWithResult(SerializableCheckedConsumer<T> next) {
+    return thenOnSuccess(new ResultTask(next));
   }
 
   @Override

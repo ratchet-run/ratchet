@@ -34,7 +34,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
-import org.objectweb.asm.Type;
 import run.ratchet.api.BatchContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
@@ -59,6 +58,7 @@ import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.ArgumentCoercion;
 import run.ratchet.ri.payload.ArgumentMaterializer;
+import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.ri.payload.RuntimeArguments;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -424,7 +424,7 @@ public class BatchService {
 
     for (Method m : clazz.getMethods()) {
       if (m.getName().equals(payload.method())
-          && Type.getMethodDescriptor(m).equals(payload.methodDescriptor())) {
+          && MethodDescriptors.of(m).equals(payload.methodDescriptor())) {
         hookMethodCache.put(cacheKey, m);
         return m;
       }

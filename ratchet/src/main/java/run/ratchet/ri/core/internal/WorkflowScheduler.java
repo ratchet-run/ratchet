@@ -23,6 +23,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -37,17 +38,23 @@ import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.ChainCompletedEvent;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.api.event.ChainStartedEvent;
 import run.ratchet.api.event.WorkflowBranchTriggeredEvent;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.api.exception.PayloadTooLargeException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.CompletionReads;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.payload.RuntimeArguments;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
@@ -214,26 +221,62 @@ public class WorkflowScheduler extends ChainScheduler {
         .collect(Collectors.toMap(JobEntity::getId, Function.identity(), (left, right) -> left));
   }
 
+  boolean requiresResult(UUID jobId) {
+    CompletionReads reads = CompletionReads.plain(jobCrudStore, conditionStore);
+    if (successConditions(reads, jobId).stream()
+        .map(WorkflowConditionEntity::getConditionType)
+        .anyMatch(type -> type == ConditionType.RESULT_VALUE || type == ConditionType.CUSTOM)) {
+      return true;
+    }
+    try {
+      return findAllDependants(jobId, reads).stream().anyMatch(WorkflowScheduler::needsBinding);
+    } catch (KeyProviderUnavailableException | UnsupportedEnvelopeVersionException deferrable) {
+      throw deferrable;
+    } catch (RuntimeException failure) {
+      throw new RatchetTransientStoreException("Cannot read dependants for " + jobId, failure);
+    }
+  }
+
+  private static boolean needsBinding(JobEntity child) {
+    return child.getPayload() != null && child.getPayload().runtimeArgIndexes() != null;
+  }
+
+  private static List<WorkflowConditionEntity> successConditions(CompletionReads reads, UUID id) {
+    try {
+      return reads.findConditionsByParentJobId(id);
+    } catch (RuntimeException failure) {
+      throw new RatchetTransientStoreException(
+          "Cannot read workflow conditions for " + id, failure);
+    }
+  }
+
   /** Computes durable effects without changing any job or publishing pre-commit events. */
   public WorkflowCompletionPlan planCompletion(JobEntity parent, boolean cancelAll) {
-    return planCompletion(parent, cancelAll, null);
+    return planCompletion(
+        parent, cancelAll, null, CompletionReads.plain(jobCrudStore, conditionStore));
   }
 
   public WorkflowCompletionPlan planCompletion(
       JobEntity parent, boolean cancelAll, Object combinedValue) {
     return planCompletion(
-        parent, cancelAll, combinedValue, CompletionReads.plain(jobCrudStore, conditionStore));
+        parent,
+        cancelAll,
+        Collections.singletonList(combinedValue),
+        CompletionReads.plain(jobCrudStore, conditionStore));
   }
 
   public WorkflowCompletionPlan planCompletion(
-      JobEntity parent, boolean cancelAll, Object combinedValue, CompletionReads reads) {
+      JobEntity parent, boolean cancelAll, List<Object> combinedResult, CompletionReads reads) {
     Map<UUID, DependencyTransition> mutations = new LinkedHashMap<>();
     List<Object> events = new ArrayList<>();
     if (cancelAll) {
       planCanceledChain(parent, Set.of(), mutations, events, reads);
       return new WorkflowCompletionPlan(new ArrayList<>(mutations.values()), events, false);
     }
-    List<WorkflowConditionEntity> conditions = reads.findConditionsByParentJobId(parent.getId());
+    List<WorkflowConditionEntity> conditions =
+        parent.getStatus() == JobStatus.SUCCEEDED
+            ? successConditions(reads, parent.getId())
+            : reads.findConditionsByParentJobId(parent.getId());
     Map<UUID, JobEntity> children = loadChildJobs(conditions, reads);
     Set<UUID> conditionalIds =
         conditions.stream().map(WorkflowConditionEntity::getChildJobId).collect(Collectors.toSet());
@@ -242,7 +285,9 @@ public class WorkflowScheduler extends ChainScheduler {
       boolean matched;
       try {
         matched = conditionEvaluator.evaluate(condition, parent);
-      } catch (KeyProviderUnavailableException | UnsupportedEnvelopeVersionException deferrable) {
+      } catch (KeyProviderUnavailableException
+          | UnsupportedEnvelopeVersionException
+          | RatchetTransientStoreException deferrable) {
         throw deferrable;
       } catch (RuntimeException permanentFailure) {
         log.warnf(permanentFailure, "Condition %s cannot be evaluated", condition.getId());
@@ -251,40 +296,9 @@ public class WorkflowScheduler extends ChainScheduler {
       JobEntity child = children.get(condition.getChildJobId());
       if (matched && isUnstarted(child)) {
         selected = condition;
-        DependencyTransition mutation =
-            transition(
-                child, child.getStatus(), effective().instant(), JobExecutionType.WORKFLOW_BRANCH);
-        if (combinedValue != null && List.of(0).equals(child.getPayload().runtimeArgIndexes())) {
-          JobPayload bound =
-              RuntimeArguments.bind(
-                  child.getPayload(), List.of(combinedValue), "Batch success callback");
-          JobPayload resolved =
-              new JobPayload(
-                  bound.target(),
-                  bound.method(),
-                  bound.methodDescriptor(),
-                  bound.isStatic(),
-                  bound.args(),
-                  null);
-          boolean active = EncryptionHolder.encryptionActiveFor(child.isEncryptedPayload());
-          String payload =
-              PayloadEncryptor.encryptArgs(
-                  PayloadSerializerHolder.get().serialize(resolved),
-                  active,
-                  EncryptionTarget.rowBound(ProtectedSurface.PAYLOAD_ARGS, child.getId()));
-          mutation =
-              new DependencyTransition(
-                  mutation.jobId(),
-                  mutation.expectedStatus(),
-                  mutation.expectedVersion(),
-                  mutation.expectedScheduledTime(),
-                  mutation.status(),
-                  mutation.scheduledTime(),
-                  mutation.jobType(),
-                  payload,
-                  JobEncryption.keyId(active));
-        }
-        mutations.put(child.getId(), mutation);
+        mutations.put(
+            child.getId(),
+            release(parent, child, JobExecutionType.WORKFLOW_BRANCH, combinedResult));
         events.add(
             new WorkflowBranchTriggeredEvent(
                 parent.getId(),
@@ -328,9 +342,7 @@ public class WorkflowScheduler extends ChainScheduler {
       }
       for (JobEntity child : linearChildren) {
         if (isUnstarted(child) && CHAIN_LOCK_TIME.equals(child.getScheduledTime())) {
-          mutations.put(
-              child.getId(),
-              transition(child, child.getStatus(), effective().instant(), child.getJobType()));
+          mutations.put(child.getId(), release(parent, child, child.getJobType(), combinedResult));
           newWork = true;
           if (child.getJobType() == JobExecutionType.CHAIN_STEP
               && parent.getJobType() != JobExecutionType.CHAIN_STEP) {
@@ -348,6 +360,72 @@ public class WorkflowScheduler extends ChainScheduler {
       }
     }
     return new WorkflowCompletionPlan(new ArrayList<>(mutations.values()), events, newWork);
+  }
+
+  private DependencyTransition release(
+      JobEntity parent, JobEntity child, JobExecutionType type, List<Object> combinedResult) {
+    DependencyTransition change = transition(child, child.getStatus(), effective().instant(), type);
+    if (!needsBinding(child) || parent.getStatus() != JobStatus.SUCCEEDED) return change;
+    if (SerializedJobResult.isTruncatedType(parent.getResultType())) {
+      return unbound(parent, child, change, "result truncated by ratchet.jobs.max-result-bytes");
+    }
+    // A singleton can carry a null batch result. Ordinary jobs use the completion snapshot.
+    List<Object> values = combinedResult;
+    if (values == null) {
+      if (parent.getJobType() == JobExecutionType.BATCH_PARENT) return change;
+      String json;
+      try {
+        json =
+            PayloadEncryptor.decryptJsonColumn(
+                parent.getJobResult(),
+                EncryptionTarget.rowBound(ProtectedSurface.RESULT, parent.getId()));
+      } catch (KeyNotFoundException | PayloadDecryptionException failure) {
+        return unbound(parent, child, change, "result decryption failed: " + failure);
+      }
+      values =
+          Collections.singletonList(
+              json == null ? null : PayloadSerializerHolder.get().deserialize(json, Object.class));
+    }
+    JobPayload bound = RuntimeArguments.bind(child.getPayload(), values, "Workflow result");
+    JobPayload resolved =
+        new JobPayload(
+            bound.target(),
+            bound.method(),
+            bound.methodDescriptor(),
+            bound.isStatic(),
+            bound.args(),
+            null);
+    String json;
+    try {
+      // Batch results have their own limit, checked when the batch is reduced.
+      json =
+          combinedResult != null
+              ? PayloadSerializerHolder.get().serialize(resolved)
+              : PayloadSerializerHolder.get()
+                  .serialize(resolved, options.payload().maxPayloadKb() * 1024L);
+    } catch (PayloadTooLargeException failure) {
+      return unbound(parent, child, change, failure.getMessage());
+    }
+    boolean active = EncryptionHolder.encryptionActiveFor(child.isEncryptedPayload());
+    String payload =
+        PayloadEncryptor.encryptArgs(
+            json, active, EncryptionTarget.rowBound(ProtectedSurface.PAYLOAD_ARGS, child.getId()));
+    return new DependencyTransition(
+        change.jobId(),
+        change.expectedStatus(),
+        change.expectedVersion(),
+        change.expectedScheduledTime(),
+        change.status(),
+        change.scheduledTime(),
+        change.jobType(),
+        payload,
+        JobEncryption.keyId(active));
+  }
+
+  private static DependencyTransition unbound(
+      JobEntity parent, JobEntity child, DependencyTransition change, String reason) {
+    log.errorf("Cannot pass result of job %s to job %s: %s", parent.getId(), child.getId(), reason);
+    return change;
   }
 
   private void planCanceledChain(

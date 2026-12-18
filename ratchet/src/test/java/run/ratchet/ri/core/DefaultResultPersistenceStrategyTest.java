@@ -103,6 +103,16 @@ class DefaultResultPersistenceStrategyTest {
   }
 
   @Test
+  void plainStringWithCiphertextPrefixSurvivesResultRead() {
+    UUID jobId = UUID.randomUUID();
+    SerializedJobResult result = strategy(defaultOptions()).serialize(jobId, "rcph:e:_w==");
+    assertEquals(
+        "\"rcph:e:_w==\"",
+        PayloadEncryptor.decryptJsonColumn(
+            result.json(), EncryptionTarget.rowBound(ProtectedSurface.RESULT, jobId)));
+  }
+
+  @Test
   void resultIsEncryptedAtRestAndRoundTripsThroughTheRiReadPath() {
     // Global switch on, so every result is encrypted regardless of the per-job flag lookup.
     EncryptionTestKit.install(true);

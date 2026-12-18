@@ -17,10 +17,10 @@ package run.ratchet.ri.core;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
@@ -52,7 +52,7 @@ public class JobTypeRateLimiter {
     init();
   }
 
-  /** Returns the current execution count in the current one-minute window. */
+  /** Returns the number of accepted acquisitions in the last minute for a limited type. */
   public int getCurrentCount(JobExecutionType jobType) {
     RateWindow window = rateWindows.get(jobType);
     if (window == null) {
@@ -106,37 +106,32 @@ public class JobTypeRateLimiter {
 
   private static class RateWindow {
 
-    private final AtomicInteger count = new AtomicInteger(0);
+    private final ArrayDeque<Long> acquisitions = new ArrayDeque<>();
     private final LongSupplier clockMillis;
-    private volatile long windowStart;
 
     private RateWindow(LongSupplier clockMillis) {
       this.clockMillis = clockMillis;
-      this.windowStart = clockMillis.getAsLong();
     }
 
     synchronized int getCurrentCount() {
-      long now = clockMillis.getAsLong();
-      if (now - windowStart >= 60000) {
-        return 0;
-      }
-      return count.get();
+      evictExpired(clockMillis.getAsLong());
+      return acquisitions.size();
     }
 
     synchronized boolean tryAcquire(int maxPerMinute) {
       long now = clockMillis.getAsLong();
-
-      if (now - windowStart >= 60000) {
-        count.set(1);
-        windowStart = now;
-        return 1 <= maxPerMinute;
-      }
-
-      if (count.get() >= maxPerMinute) {
+      evictExpired(now);
+      if (acquisitions.size() >= maxPerMinute) {
         return false;
       }
-      count.incrementAndGet();
+      acquisitions.addLast(now);
       return true;
+    }
+
+    private void evictExpired(long now) {
+      while (!acquisitions.isEmpty() && now - acquisitions.getFirst() >= 60_000L) {
+        acquisitions.removeFirst();
+      }
     }
   }
 }

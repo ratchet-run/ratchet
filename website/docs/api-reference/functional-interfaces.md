@@ -21,7 +21,7 @@ scheduler.enqueue(() -> orderService.process(orderId)).submit();
 The lambda `() -> orderService.process(orderId)` must be serializable so Ratchet can inspect it, store a portable payload, and execute it later on another node. All functional interfaces in Ratchet extend `Serializable` to make this possible.
 
 :::warning Method Reference Constraint
-Job tasks and workflow condition predicates must contain **exactly one method invocation** (a single method reference or method call). Multi-statement lambdas and inline boolean logic fail at submission time with `IllegalArgumentException`. This constraint applies to task-defining interfaces and to condition interfaces used by `when()`, `whenResult()`, and `thenWhenBatch()`.
+Job tasks and workflow condition predicates must contain **exactly one method invocation** (a single method reference or method call). A lambda that returns a value must return the result of that call. Multi-statement lambdas and inline boolean logic fail at submission time with `IllegalArgumentException`. This constraint applies to task-defining interfaces and to condition interfaces used by `when()`, `whenResult()`, and `thenWhenBatch()`.
 
 Objects built inside a submission lambda are constructed by Ratchet on the submitting thread during `submit()`, before their values are stored as job arguments. Compute other values first and capture them in a local variable, or pass them as method reference arguments. If a constructor has side effects or depends on its caller (for example through `StackWalker`), call it before the lambda and capture the result.
 
@@ -39,7 +39,7 @@ public interface SerializableCheckedRunnable extends Serializable {
 }
 ```
 
-**Used in:** `JobSchedulerService.enqueue()`, `schedule()`, `enqueueNow()`, `JobBuilder.then()`, all workflow branch tasks.
+**Used in:** `JobSchedulerService.enqueue()`, `schedule()`, `enqueueNow()`, `JobBuilder.then()`, workflow branches that take no arguments.
 
 ### Correct usage
 
@@ -304,6 +304,12 @@ public interface SerializableCheckedConsumer<T> extends Serializable {
 
 **Used in:** `StreamingBatchBuilder.process()` for streaming batch item processing where the action may throw checked exceptions (e.g., `SQLException`, `IOException`).
 
+### Workflow results
+
+`JobBuilder.thenWithResult` takes the preceding step's result. `thenOnSuccessWithResult` takes the root's result. Use `(Report report) -> service.use(report)` or `service::use` because an untyped lambda infers `Object`.
+
+The whole value is copied when the earlier job finishes and stays fixed across retries. Store large values yourself and pass only an ID. If the result is truncated (`ratchet.jobs.max-result-bytes`, default 65,536 bytes) or the bound payload exceeds `ratchet.payload.max-payload-kb` (default 100 KiB), the follow-up goes to the dead letter queue without running and later chain steps are canceled.
+
 ### Examples
 
 ```java
@@ -329,7 +335,7 @@ scheduler.<Long>streamingBatch("Migrate Users")
 |---|---|---|
 | Extends | `Consumer<T>` + `Serializable` | `Serializable` only |
 | Checked exceptions | No | Yes |
-| Primary use | Callbacks, progress hooks | Streaming batch processing |
+| Primary use | Callbacks, progress hooks | Streaming batch processing and workflow results |
 
 ## See also
 
