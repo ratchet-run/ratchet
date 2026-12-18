@@ -274,6 +274,26 @@ class DefaultInvocationSubmissionServiceTest {
 
   public static void integers(List<Integer> values) {}
 
+  public static class Expanding<T> extends ArrayList<T> {
+    public class Inner extends Expanding<List<T>> {}
+  }
+
+  public static class Indirect<T> extends ArrayList<T> {
+    public class Mid<X> extends Indirect<X> {}
+
+    public class Inner extends Mid<List<T>> {}
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Expanding.Inner rawExpandingInner() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Indirect.Inner rawIndirectInner() {
+    return null;
+  }
+
   @SuppressWarnings("rawtypes")
   public static Shell.Inner rawShellInner() {
     return null;
@@ -498,6 +518,16 @@ class DefaultInvocationSubmissionServiceTest {
             .thenWithResult(DefaultInvocationSubmissionServiceTest::longs),
         "graphNode",
         "longs");
+  }
+
+  @Test
+  void bindingThatLeadsBackToItsVariableIsNotRejected() {
+    builder(DefaultInvocationSubmissionServiceTest::rawExpandingInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawIndirectInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
   }
 
   @Test

@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Stream;
 import run.ratchet.ri.security.MethodLookup;
 import run.ratchet.spi.ClassPolicy;
 import run.ratchet.store.entity.JobPayload;
@@ -122,6 +123,8 @@ public final class ResultArgument {
     for (int i = 0; i < variables.length; i++) {
       // An inner type can extend its enclosing type as G<T>. Never bind T to T.
       if (variables[i].equals(arguments[i])) continue;
+      // A binding that leads back to its own variable never resolves. Keep the map acyclic.
+      if (mentions(arguments[i], variables[i], bindings)) return false;
       Type bound = bindings.putIfAbsent(variables[i], arguments[i]);
       if (bound != null && !bound.equals(arguments[i])) return false;
     }
@@ -138,6 +141,26 @@ public final class ResultArgument {
       if (!Arrays.equals(owner.getActualTypeArguments(), own)) return false;
     }
     return true;
+  }
+
+  /** Whether the type mentions the variable, following the bindings it reaches. */
+  private static boolean mentions(
+      Type type, TypeVariable<?> variable, Map<TypeVariable<?>, Type> bindings) {
+    if (type instanceof TypeVariable<?> v) {
+      return v.equals(variable) || mentions(bindings.get(v), variable, bindings);
+    }
+    if (type instanceof ParameterizedType p) {
+      return mentions(p.getOwnerType(), variable, bindings)
+          || Arrays.stream(p.getActualTypeArguments())
+              .anyMatch(t -> mentions(t, variable, bindings));
+    }
+    if (type instanceof GenericArrayType array) {
+      return mentions(array.getGenericComponentType(), variable, bindings);
+    }
+    return type instanceof WildcardType wildcard
+        && Stream.of(wildcard.getUpperBounds(), wildcard.getLowerBounds())
+            .flatMap(Arrays::stream)
+            .anyMatch(t -> mentions(t, variable, bindings));
   }
 
   private static Type parentType(Class<?> source, Class<?> target) {
