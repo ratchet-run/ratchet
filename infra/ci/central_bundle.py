@@ -2,6 +2,7 @@
 
 from io import BytesIO
 from pathlib import Path
+import re
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -41,16 +42,28 @@ SIDECARS = ("", ".asc", ".md5", ".sha1", ".sha256", ".sha512")
 
 
 def multi_release(manifest):
-    """Read Multi-Release from the main section, as java.util.jar.Manifest does."""
-    lines = []
-    for line in manifest.decode("utf-8").splitlines():
+    """Read Multi-Release as java.util.jar.JarFile does.
+
+    JarFile parses the main section only if the raw bytes contain "Multi-Release: true", ignoring
+    case. A header starts with "name: " on one line; a continuation line, which starts with a
+    space, extends only the value. The value is kept as written, so "true " is not true.
+    """
+    if b"multi-release: true" not in manifest.lower():
+        return False
+    main, name = {}, None
+    for line in re.split(r"\r\n|\r|\n", manifest.decode("utf-8")):
         if not line:
             break
-        if line.startswith(" ") and lines:
-            lines[-1] += line[1:]
-        else:
-            lines.append(line)
-    main = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in lines)}
+        if line.startswith(" "):
+            if name is None:
+                return False
+            main[name] += line[1:]
+            continue
+        name, separator, value = line.partition(": ")
+        if not separator or ":" in name:
+            return False
+        name = name.lower()
+        main[name] = value
     return main.get("multi-release", "").lower() == "true"
 
 

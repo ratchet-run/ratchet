@@ -83,7 +83,10 @@ class CentralBundleTest(unittest.TestCase):
     def test_requires_the_java_25_layer(self):
         incomplete = [("Multi-Release: true\n", JAVA25_CLASSES - {name}) for name in JAVA25_CLASSES]
         manifests = ["Created-By: test\n", "X-Multi-Release: true\n", "Multi-Release: false\n",
-                     "Manifest-Version: 1.0\n\nName: a/B.class\nMulti-Release: true\n"]
+                     "Manifest-Version: 1.0\n\nName: a/B.class\nMulti-Release: true\n",
+                     "Multi-Release: true \r\n", "Multi-Release:  true\r\n",
+                     "Multi-Release:true\r\n", "Multi-Rel\r\n ease: true\r\n",
+                     "Multi-Release: tr\r\n ue\r\n"]
         for manifest, classes in [*((m, JAVA25_CLASSES) for m in manifests), *incomplete]:
             with self.subTest(manifest=manifest, classes=classes):
                 self.manifest, self.classes = manifest, classes
@@ -94,7 +97,8 @@ class CentralBundleTest(unittest.TestCase):
 
     def test_reads_multi_release_like_the_jdk(self):
         for manifest in ("Multi-Release: TRUE\n", "multi-release: true\r\n",
-                         "Manifest-Version: 1.0\r\nMulti-Rel\r\n ease: true\r\n\r\n"):
+                         "Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n",
+                         "Multi-Release: true\r\n \r\n\r\n"):
             with self.subTest(manifest=manifest):
                 self.manifest = manifest
                 self.build()
