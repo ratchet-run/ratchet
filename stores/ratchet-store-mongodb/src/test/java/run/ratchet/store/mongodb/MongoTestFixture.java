@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mongodb;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import com.github.dockerjava.api.model.Ulimit;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
@@ -28,8 +30,11 @@ import com.mongodb.event.CommandStartedEvent;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -78,25 +83,40 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
   private static final ThreadLocal<Consumer<CommandStartedEvent>> COMMAND_OBSERVER =
       new ThreadLocal<>();
 
+  // The client asks for secondaries, so a store read that keeps the client's preference says so in
+  // its command. The test server would still answer it: the driver connects to it directly.
+  private static final Queue<String> READS_OFF_PRIMARY = new ConcurrentLinkedQueue<>();
+
   private static final MongoClient CLIENT;
 
   private static final AtomicBoolean SHARED_CLOSED = new AtomicBoolean();
 
   static {
     MONGO.start();
-    CLIENT = newClient(ReadPreference.primary());
+    CLIENT = newClient();
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(MongoTestFixture::closeSharedResources, "ratchet-mongo-test-shutdown"));
   }
 
-  private static MongoClient newClient(ReadPreference readPreference) {
+  private static MongoClient newClient() {
     MongoClientSettings settings =
         MongoClientSettings.builder()
             .addCommandListener(
                 new CommandListener() {
                   @Override
                   public void commandStarted(CommandStartedEvent event) {
+                    var preference = event.getCommand().get("$readPreference");
+                    // The driver sends primaryPreferred for a primary read on a direct connection.
+                    if (preference != null
+                        && !preference
+                            .asDocument()
+                            .getString("mode")
+                            .getValue()
+                            .startsWith("primary")) {
+                      String command = event.getCommandName();
+                      READS_OFF_PRIMARY.add(command + " " + event.getCommand().get(command));
+                    }
                     var count = COMMAND_COUNT.get();
                     if (count != null) {
                       count.incrementAndGet();
@@ -107,43 +127,32 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
                 })
             .applyConnectionString(new ConnectionString(MONGO.getConnectionString()))
             .uuidRepresentation(UuidRepresentation.STANDARD)
-            .readPreference(readPreference)
+            .readPreference(ReadPreference.secondary())
             .applyToClusterSettings(b -> b.serverSelectionTimeout(15, TimeUnit.SECONDS))
             .applyToSocketSettings(b -> b.connectTimeout(10, TimeUnit.SECONDS))
             .build();
     return MongoClients.create(settings);
   }
 
-  private final MongoClient client;
-  private final boolean ownsClient;
   private final MongoDatabase database;
   private final MongoJobStore store;
   private final AtomicBoolean closed = new AtomicBoolean();
 
   public MongoTestFixture() {
-    this(CLIENT, false);
-  }
-
-  MongoTestFixture(ReadPreference readPreference) {
-    this(newClient(readPreference), true);
-  }
-
-  private MongoTestFixture(MongoClient client, boolean ownsClient) {
-    this.client = client;
-    this.ownsClient = ownsClient;
-    this.database =
-        client.getDatabase("ratchet_test_" + UUID.randomUUID().toString().substring(0, 8));
-    this.store = new MongoJobStoreImpl(client, database, RatchetOptions.defaults());
+    MongoDatabase clientDatabase =
+        CLIENT.getDatabase("ratchet_test_" + UUID.randomUUID().toString().substring(0, 8));
+    this.store = new MongoJobStoreImpl(CLIENT, clientDatabase, RatchetOptions.defaults());
+    this.database = clientDatabase.withReadPreference(ReadPreference.primary());
     // @PostConstruct is CDI-only; instantiation here bypasses it, leaving collections without
     // their unique indexes. Initialize explicitly so contract tests see the same schema as a
     // production deployment.
-    new MongoCollectionInitializer(database, client).initialize();
+    new MongoCollectionInitializer(database, CLIENT).initialize();
   }
 
   MongoArchiveOperations archiveOperations(Clock clock) {
     MongoStoreContext ctx =
         new MongoStoreContext(
-            client, database, RatchetOptions.defaults().store().priorityBoostIntervalMinutes());
+            CLIENT, database, RatchetOptions.defaults().store().priorityBoostIntervalMinutes());
     return new MongoArchiveOperations(ctx, clock);
   }
 
@@ -156,7 +165,7 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
   }
 
   ClientSession startSession() {
-    return client.startSession();
+    return CLIENT.startSession();
   }
 
   <T> T observeCommands(Consumer<String> observer, Supplier<T> work) {
@@ -213,6 +222,7 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
     for (String name : database.listCollectionNames()) {
       database.getCollection(name).deleteMany(new Document());
     }
+    assertReadsAskedForPrimary();
   }
 
   @Override
@@ -238,13 +248,15 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
     // Drop the per-class database so the shared container does not accumulate state. The
     // shared CLIENT lives for the JVM lifetime; closing it here would break every contract class
     // that runs after this one.
-    try {
-      database.drop();
-    } finally {
-      if (ownsClient) {
-        client.close();
-      }
-    }
+    database.drop();
+    assertReadsAskedForPrimary();
+  }
+
+  private static void assertReadsAskedForPrimary() {
+    List<String> reads = new ArrayList<>();
+    for (String read; (read = READS_OFF_PRIMARY.poll()) != null; ) reads.add(read);
+    assertEquals(
+        List.of(), reads, "store commands since the last check that asked for a secondary");
   }
 
   private static void closeSharedResources() {
