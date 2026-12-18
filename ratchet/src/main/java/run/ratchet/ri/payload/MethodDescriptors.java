@@ -16,6 +16,7 @@
 package run.ratchet.ri.payload;
 
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 /** Builds the JVM method descriptors that job payloads store and match against. */
@@ -24,6 +25,11 @@ public final class MethodDescriptors {
 
   public static String of(Method method) {
     return MethodType.methodType(method.getReturnType(), method.getParameterTypes())
+        .toMethodDescriptorString();
+  }
+
+  public static String of(Constructor<?> constructor) {
+    return MethodType.methodType(void.class, constructor.getParameterTypes())
         .toMethodDescriptorString();
   }
 }
