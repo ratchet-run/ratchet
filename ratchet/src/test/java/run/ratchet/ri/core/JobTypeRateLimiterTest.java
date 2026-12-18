@@ -19,6 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
@@ -78,7 +85,78 @@ class JobTypeRateLimiterTest {
   }
 
   @Test
-  void tryAcquire_limitOneRejectsSecondCallUntilWindowResets() {
+  void tryAcquire_burstAcrossMinuteBoundaryStillCountsRecentAcquisitions() {
+    AtomicLong now = new AtomicLong();
+    RatchetOptions options =
+        RatchetOptions.builder().execution(e -> e.rateLimitPerMinute("SINGLE", 3)).build();
+    JobTypeRateLimiter limiter = new JobTypeRateLimiter(options, now::get);
+
+    assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+    now.set(59_000L);
+    assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+    assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+
+    now.set(61_000L);
+    assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+    assertFalse(limiter.tryAcquire(JobExecutionType.SINGLE));
+    assertEquals(3, limiter.getCurrentCount(JobExecutionType.SINGLE));
+  }
+
+  @Test
+  void tryAcquire_recoversOneSlotAsEachAcquisitionExpires() {
+    AtomicLong now = new AtomicLong();
+    RatchetOptions options =
+        RatchetOptions.builder().execution(e -> e.rateLimitPerMinute("SINGLE", 3)).build();
+    JobTypeRateLimiter limiter = new JobTypeRateLimiter(options, now::get);
+
+    for (int i = 0; i < 3; i++) {
+      now.set(i * 10_000L);
+      assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+    }
+
+    for (int i = 0; i < 3; i++) {
+      now.set(60_000L + i * 10_000L);
+      assertEquals(2, limiter.getCurrentCount(JobExecutionType.SINGLE));
+      assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
+      assertFalse(limiter.tryAcquire(JobExecutionType.SINGLE));
+    }
+  }
+
+  @Test
+  void tryAcquire_concurrentCallersCannotExceedLimit() throws Exception {
+    int callers = 12;
+    int limit = 3;
+    RatchetOptions options =
+        RatchetOptions.builder().execution(e -> e.rateLimitPerMinute("SINGLE", limit)).build();
+    JobTypeRateLimiter limiter = new JobTypeRateLimiter(options, () -> 0L);
+    CyclicBarrier start = new CyclicBarrier(callers);
+    ExecutorService pool = Executors.newFixedThreadPool(callers);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < callers; i++) {
+        results.add(
+            pool.submit(
+                () -> {
+                  start.await(5, TimeUnit.SECONDS);
+                  return limiter.tryAcquire(JobExecutionType.SINGLE);
+                }));
+      }
+
+      int accepted = 0;
+      for (Future<Boolean> result : results) {
+        if (result.get(10, TimeUnit.SECONDS)) {
+          accepted++;
+        }
+      }
+      assertEquals(limit, accepted);
+      assertEquals(limit, limiter.getCurrentCount(JobExecutionType.SINGLE));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void tryAcquire_rejectionDoesNotDelayExpiryAtExactlyOneMinute() {
     AtomicLong now = new AtomicLong(1_000L);
     RatchetOptions options =
         RatchetOptions.builder().execution(e -> e.rateLimitPerMinute("SINGLE", 1)).build();
@@ -88,7 +166,9 @@ class JobTypeRateLimiterTest {
     assertFalse(limiter.tryAcquire(JobExecutionType.SINGLE));
     assertEquals(1, limiter.getCurrentCount(JobExecutionType.SINGLE));
 
-    now.addAndGet(60_000L);
+    now.addAndGet(59_999L);
+    assertFalse(limiter.tryAcquire(JobExecutionType.SINGLE));
+    now.incrementAndGet();
 
     assertEquals(0, limiter.getCurrentCount(JobExecutionType.SINGLE));
     assertTrue(limiter.tryAcquire(JobExecutionType.SINGLE));
