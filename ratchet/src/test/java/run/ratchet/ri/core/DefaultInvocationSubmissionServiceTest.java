@@ -196,6 +196,20 @@ class DefaultInvocationSubmissionServiceTest {
 
   public static void longs(List<Long> values) {}
 
+  public static class Outer<T> {
+    public class Item {}
+  }
+
+  public abstract static class OuterItems<T> extends ArrayList<Outer<T>.Item> {}
+
+  public static OuterItems<String> outerItems() {
+    return null;
+  }
+
+  public static void stringItems(List<Outer<String>.Item> values) {}
+
+  public static void longItems(List<Outer<Long>.Item> values) {}
+
   public static void consume(List<Report> values) {}
 
   public static void strings(List<String> values) {}
@@ -289,6 +303,18 @@ class DefaultInvocationSubmissionServiceTest {
             .thenWithResult(DefaultInvocationSubmissionServiceTest::longCollection),
         "fixedValues",
         "longCollection");
+  }
+
+  @Test
+  void inheritedOwnerTypeChecksItsArguments() {
+    builder(DefaultInvocationSubmissionServiceTest::outerItems)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringItems)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::outerItems)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longItems),
+        "outerItems",
+        "longItems");
   }
 
   @Test

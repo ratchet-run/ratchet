@@ -130,7 +130,7 @@ public final class ResultArgument {
     }
     if (from instanceof ParameterizedType p && to instanceof ParameterizedType q) {
       return p.getRawType().equals(q.getRawType())
-          && Objects.equals(p.getOwnerType(), q.getOwnerType())
+          && (p.getOwnerType() == null || matches(p.getOwnerType(), q.getOwnerType(), bindings))
           && matchesArguments(p, q, bindings);
     }
     return from.equals(to);
@@ -150,6 +150,7 @@ public final class ResultArgument {
     if (type instanceof TypeVariable<?> v) return concrete(bindings.get(v), bindings);
     return type instanceof Class<?>
         || (type instanceof ParameterizedType p
+            && (p.getOwnerType() == null || concrete(p.getOwnerType(), bindings))
             && Arrays.stream(p.getActualTypeArguments()).allMatch(t -> concrete(t, bindings)))
         || (type instanceof GenericArrayType array
             && concrete(array.getGenericComponentType(), bindings));
