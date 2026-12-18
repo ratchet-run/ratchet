@@ -166,7 +166,7 @@ Ratchet keeps its dependency footprint small:
 | Module | Key Dependencies |
 |--------|-----------------|
 | `ratchet-api` | `jakarta.enterprise.cdi-api` (for `@InterceptorBinding` on `@CircuitBreakerProtected`) |
-| `ratchet` | ASM 9.11.1 (lambda bytecode analysis), cron-utils 9.2.1 (cron expression parsing), JBoss Logging; Jakarta EE APIs are provided by the runtime |
+| `ratchet` | ASM 9.11.1 (lambda bytecode analysis; on Java 25 and later, a JAR built on JDK 25 or later, such as the released JAR, uses the JDK's class file API instead), cron-utils 9.2.1 (cron expression parsing), JBoss Logging; Jakarta EE APIs are provided by the runtime |
 | `ratchet-store-core` | Jakarta Persistence / JSON APIs, JBoss Logging |
 | `ratchet-store-sql` | `ratchet-store-core`, Jakarta Persistence, JBoss Logging |
 | `ratchet-store-mysql` / `ratchet-store-postgresql` / `ratchet-store-oracle` / `ratchet-store-sqlserver` | SQL store logic; JDBC drivers are supplied by the application server or your deployment |

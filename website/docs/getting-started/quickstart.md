@@ -140,7 +140,7 @@ That's the entire integration. Here's what happens when `placeOrder` is called.
 
 When you call `scheduler.enqueueNow(() -> processOrder(orderId))`, Ratchet:
 
-1. **Serializes the lambda** -- The method reference `processOrder(orderId)` is analyzed via ASM bytecode analysis, capturing the target class, method name, and argument values.
+1. **Serializes the lambda** -- The method reference `processOrder(orderId)` is analyzed via bytecode analysis, capturing the target class, method name, and argument values.
 2. **Persists the job** -- A new row is inserted into the `scheduler_job` table with the serialized payload and an auto-generated idempotency key, alongside a matching `scheduler_job_queue` row that holds the live status `PENDING`. (Live queue state lives on `scheduler_job_queue`; `scheduler_job` keeps the cold metadata and terminal fields.)
 3. **Returns immediately** -- `enqueueNow` returns a `JobHandle` with the job's UUIDv7 database ID. Your calling code doesn't block.
 4. **Poller picks it up** -- The Ratchet poller (started automatically at application startup by `RatchetLifecycle`) claims the job and submits it to a worker thread.

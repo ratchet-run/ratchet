@@ -81,7 +81,8 @@ jobs:
 
       - uses: actions/setup-java@v6
         with:
-          java-version: '21'
+          # The ratchet JAR gets its Java 25 classes only from a build on JDK 25 or later.
+          java-version: '25'
           distribution: temurin
           cache: maven
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}

@@ -56,7 +56,7 @@ import run.ratchet.spi.LambdaDescriptor;
 
 /**
  * Extracts method invocations from Java lambdas. Method references use {@link SerializedLambda}
- * metadata directly. For inline lambdas, {@link AsmLambdaBodyReader} decodes the synthetic methods
+ * metadata directly. For inline lambdas, {@link LambdaBodyReader} decodes the synthetic methods
  * once per cached class. Each inspection simulates the selected {@link LambdaBody} with its own
  * captured values, local slots and operand stack.
  */
@@ -517,7 +517,7 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
       if (classFileStream == null) {
         throw new IllegalStateException("Bytecode not found for " + classInternalName);
       }
-      return AsmLambdaBodyReader.read(classFileStream.readAllBytes());
+      return LambdaBodyReader.read(classFileStream.readAllBytes());
     } catch (IOException ioException) {
       throw new IllegalStateException("Cannot read class " + classInternalName, ioException);
     }

@@ -1,13 +1,15 @@
 """Exercise the release gate with local ZIPs and a simulated Portal."""
 
+from io import BytesIO
 import os
+import shutil
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from central_bundle import SIDECARS, base, inventory, prepare
+from central_bundle import JAVA25_CLASSES, SIDECARS, base, inventory, prepare
 
 
 class CentralBundleTest(unittest.TestCase):
@@ -20,11 +22,22 @@ class CentralBundleTest(unittest.TestCase):
         self.assets = self.root / "release-assets"
         self.version = "1.2.3"
         self.files = {name + s for name in inventory(self.version) for s in SIDECARS}
+        self.manifest = "Multi-Release: true\n"
+        self.classes = JAVA25_CLASSES
+
+    def ratchet_jar(self):
+        data = BytesIO()
+        with ZipFile(data, "w") as jar:
+            jar.writestr("META-INF/MANIFEST.MF", self.manifest)
+            for name in self.classes:
+                jar.writestr(name, b"class")
+        return data.getvalue()
 
     def build(self):
+        ratchet = base("ratchet", self.version) + ".jar"
         with ZipFile(self.source, "w") as staged:
             for name in self.files:
-                staged.writestr(name, name.encode())
+                staged.writestr(name, self.ratchet_jar() if name == ratchet else name.encode())
         prepare(self.version, self.source, self.output, self.assets)
 
     def test_keeps_public_files_and_strips_only_local_sql_tests_and_sidecars(self):
@@ -66,6 +79,32 @@ class CentralBundleTest(unittest.TestCase):
                     self.build()
                 self.assertFalse(self.output.exists())
                 self.files.add(name)
+
+    def test_requires_the_java_25_layer(self):
+        incomplete = [("Multi-Release: true\n", JAVA25_CLASSES - {name}) for name in JAVA25_CLASSES]
+        manifests = ["Created-By: test\n", "X-Multi-Release: true\n", "Multi-Release: false\n",
+                     "Manifest-Version: 1.0\n\nName: a/B.class\nMulti-Release: true\n",
+                     "Multi-Release: true \r\n", "Multi-Release:  true\r\n",
+                     "Multi-Release:true\r\n", "Multi-Rel\r\n ease: true\r\n",
+                     "Multi-Release: tr\r\n ue\r\n"]
+        for manifest, classes in [*((m, JAVA25_CLASSES) for m in manifests), *incomplete]:
+            with self.subTest(manifest=manifest, classes=classes):
+                self.manifest, self.classes = manifest, classes
+                with self.assertRaisesRegex(ValueError, "no Java 25 layer"):
+                    self.build()
+                self.assertFalse(self.output.exists())
+
+
+    def test_reads_multi_release_like_the_jdk(self):
+        for manifest in ("Multi-Release: TRUE\n", "multi-release: true\r\n",
+                         "Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n",
+                         "Multi-Release: true\r\n \r\n\r\n"):
+            with self.subTest(manifest=manifest):
+                self.manifest = manifest
+                self.build()
+                self.assertTrue(self.output.exists())
+                self.output.unlink()
+                shutil.rmtree(self.assets)
 
 
 class PortalTest(unittest.TestCase):
