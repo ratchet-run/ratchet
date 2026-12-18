@@ -250,13 +250,13 @@ class RetryBufferDrainerTest {
           submitFails ? List.of(first, third) : List.of(third),
           List.copyOf(retryBufferManager.getBuffer(type)));
       if (submitFails) {
+        String message = "Could not submit buffered claim %s".formatted(first.jobId());
         verify(handler)
             .publish(
                 argThat(
                     record ->
-                        "Retry buffer drain failed".equals(record.getMessage())
-                            && record.getThrown() == earlier));
-        Assertions.assertArrayEquals(new Throwable[] {restore}, earlier.getSuppressed());
+                        message.equals(record.getMessage()) && record.getThrown() == earlier));
+        Assertions.assertEquals(0, earlier.getSuppressed().length);
       } else {
         for (var claim : List.of(first, second)) {
           String message = "Could not retain claim %s; restart required".formatted(claim.jobId());

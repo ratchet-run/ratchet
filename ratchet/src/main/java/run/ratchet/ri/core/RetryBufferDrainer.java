@@ -161,10 +161,6 @@ public class RetryBufferDrainer {
     } catch (Exception e) {
       EngineScheduler.rethrowOutOfMemory(e);
       log.error("Retry buffer drain failed", e);
-      // A submit failure can carry a restore OOM outside its cause chain.
-      for (Throwable suppressed : e.getSuppressed()) {
-        EngineScheduler.rethrowOutOfMemory(suppressed);
-      }
     }
   }
 
@@ -204,13 +200,18 @@ public class RetryBufferDrainer {
       try {
         jobSubmissionService.submitBuffered(buffered.toClaimDto());
       } catch (Exception | OutOfMemoryError e) {
-        Throwable failure = requeueRemaining(bufferedJobs, i);
-        if (failure != null && failure != e && !(e instanceof OutOfMemoryError)) {
+        // requeueRemaining logs each claim it cannot keep, with its failure.
+        OutOfMemoryError restoreOom =
+            EngineScheduler.outOfMemory(requeueRemaining(bufferedJobs, i));
+        if (restoreOom != null && EngineScheduler.outOfMemory(e) == null) {
+          // The guard must see the memory error. It cannot carry the submit failure, because the
+          // JVM can reuse OutOfMemoryError instances, so report the submit failure on its own.
           try {
-            e.addSuppressed(failure);
-          } catch (OutOfMemoryError ignored) {
-            // Preserve the submit failure even when the heap is full.
+            log.errorf(e, "Could not submit buffered claim %s", buffered.jobId());
+          } catch (RuntimeException | OutOfMemoryError ignored) {
+            // Reporting is best effort while memory is scarce.
           }
+          throw restoreOom;
         }
         throw e;
       }
