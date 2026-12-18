@@ -50,6 +50,16 @@ class JobPayloadInputValidatorTest {
   }
 
   @Test
+  void primitiveNullIsRejectedOnlyAfterResolution() {
+    JobPayload payload =
+        new JobPayload("Example", "run", "(I)V", true, Arrays.asList((Object) null), null);
+    assertDoesNotThrow(() -> JobPayloadInputValidator.requireBoundTaskArguments(payload));
+    assertThrows(
+        IllegalStateException.class,
+        () -> JobPayloadInputValidator.requireResolvedTaskArguments(payload));
+  }
+
+  @Test
   void runtimeSlotsMustBeAlignedNonNegativeAndEmptyInStorage() {
     JobPayload valid = runtimePayload(Arrays.asList((Object) null), List.of(0));
     assertDoesNotThrow(() -> validator.validateAtCreation(valid));

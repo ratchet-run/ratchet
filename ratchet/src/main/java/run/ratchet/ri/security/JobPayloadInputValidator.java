@@ -83,6 +83,10 @@ public class JobPayloadInputValidator {
               + " (ratchet.jobs.max-result-bytes), payload size (ratchet.payload.max-payload-kb)"
               + " and keys (ratchet.encryption.keys). A retry cannot recover the result.");
     }
+  }
+
+  /** Check primitive arguments after the resolver has had a chance to supply missing values. */
+  public static void requireResolvedTaskArguments(JobPayload payload) {
     if (payload.args() != null && payload.args().contains(null)) {
       MethodTypeDesc method = MethodTypeDesc.ofDescriptor(payload.methodDescriptor());
       for (int i = 0; i < method.parameterCount() && i < payload.args().size(); i++) {

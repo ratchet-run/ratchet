@@ -31,7 +31,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -174,6 +176,26 @@ class DefaultInvocationSubmissionServiceTest {
     return List.of();
   }
 
+  public abstract static class StringList implements List<String> {}
+
+  public static List<String> stringValues() {
+    return List.of();
+  }
+
+  public static ArrayList<String> arrayValues() {
+    return new ArrayList<>();
+  }
+
+  public static StringList fixedValues() {
+    return null;
+  }
+
+  public static void stringCollection(Collection<String> values) {}
+
+  public static void longCollection(Collection<Long> values) {}
+
+  public static void longs(List<Long> values) {}
+
   public static void consume(List<Report> values) {}
 
   public static void strings(List<String> values) {}
@@ -231,6 +253,42 @@ class DefaultInvocationSubmissionServiceTest {
     builder(DefaultInvocationSubmissionServiceTest::generic)
         .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
         .submit();
+  }
+
+  @Test
+  void listToCollectionChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::stringValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringCollection)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::stringValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longCollection),
+        "stringValues",
+        "longCollection");
+  }
+
+  @Test
+  void arrayListToListChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::arrayValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::arrayValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longs),
+        "arrayValues",
+        "longs");
+  }
+
+  @Test
+  void fixedListToCollectionChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::fixedValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringCollection)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::fixedValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longCollection),
+        "fixedValues",
+        "longCollection");
   }
 
   @Test

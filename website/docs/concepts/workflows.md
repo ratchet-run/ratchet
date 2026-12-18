@@ -78,7 +78,7 @@ A chain step receives the immediately preceding result. A success branch receive
 
 The same commit that finishes the earlier job copies its whole result into the follow-up's arguments. Retries, archiving and cleanup of the earlier job cannot change that copy. For large data, use your own storage and return only an ID.
 
-The default result limit is 65,536 bytes (`ratchet.jobs.max-result-bytes`). The whole follow-up payload including captured arguments must fit in 100 KiB by default (`ratchet.payload.max-payload-kb`). Truncation, permanent decryption failure or an oversized payload sends the follow-up to the dead letter queue without running it and cancels later steps. Retrying cannot recover the missing value.
+The default result limit is 65,536 bytes (`ratchet.jobs.max-result-bytes`). The whole follow-up payload including captured arguments must fit in 100 KiB by default (`ratchet.payload.max-payload-kb`). Batch success callbacks have separate limits for the combined result (`ratchet.jobs.max-result-bytes` at batch reduction) and captured arguments (the payload limit at callback submission). Truncation, permanent decryption failure or an oversized payload sends the follow-up to the dead letter queue without running it and cancels later steps. Retrying cannot recover the missing value.
 
 ## Conditional branching
 

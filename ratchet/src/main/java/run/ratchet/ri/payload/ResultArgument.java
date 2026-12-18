@@ -22,7 +22,9 @@ import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import run.ratchet.ri.security.MethodLookup;
 import run.ratchet.spi.ClassPolicy;
@@ -52,12 +54,9 @@ public final class ResultArgument {
     Class<?> source = ArgumentMaterializer.boxed(producer.getReturnType());
     Class<?> target = ArgumentMaterializer.boxed(consumer.getParameterTypes()[index]);
     if (!target.isAssignableFrom(source)
-        || (result instanceof ParameterizedType from
-            && parameter instanceof ParameterizedType to
-            && from.getRawType().equals(to.getRawType())
-            && concrete(from)
-            && concrete(to)
-            && !Arrays.equals(from.getActualTypeArguments(), to.getActualTypeArguments()))) {
+        || (parameter instanceof ParameterizedType to
+            && concrete(to, Map.of())
+            && incompatibleArguments(result, source, target, to))) {
       throw new IllegalArgumentException(
           result.getTypeName() + " cannot be passed to " + parameter.getTypeName());
     }
@@ -90,10 +89,69 @@ public final class ResultArgument {
                 .anyMatch(ResultArgument::containsVariable));
   }
 
-  private static boolean concrete(Type type) {
+  private static boolean incompatibleArguments(
+      Type result, Class<?> source, Class<?> target, ParameterizedType parameter) {
+    Map<TypeVariable<?>, Type> bindings = new HashMap<>();
+    // Follow one assignable path. Java forbids inheriting different arguments for the same type.
+    while (true) {
+      if (result instanceof ParameterizedType from) {
+        TypeVariable<?>[] variables = source.getTypeParameters();
+        Type[] arguments = from.getActualTypeArguments();
+        for (int i = 0; i < variables.length; i++) bindings.put(variables[i], arguments[i]);
+      } else if (source.getTypeParameters().length != 0) {
+        return false; // Raw type
+      }
+      if (source == target) {
+        return result instanceof ParameterizedType from
+            && concrete(from, bindings)
+            && !matchesArguments(from, parameter, bindings);
+      }
+      result = parentType(source, target);
+      source = (Class<?>) (result instanceof ParameterizedType p ? p.getRawType() : result);
+    }
+  }
+
+  private static Type parentType(Class<?> source, Class<?> target) {
+    Class<?>[] interfaces = source.getInterfaces();
+    for (int i = 0; i < interfaces.length; i++) {
+      if (target.isAssignableFrom(interfaces[i])) return source.getGenericInterfaces()[i];
+    }
+    return source.getGenericSuperclass();
+  }
+
+  private static boolean matches(Type from, Type to, Map<TypeVariable<?>, Type> bindings) {
+    if (from instanceof TypeVariable<?> v) return matches(bindings.get(v), to, bindings);
+    if (from instanceof GenericArrayType array) {
+      Type component =
+          to instanceof GenericArrayType other
+              ? other.getGenericComponentType()
+              : to instanceof Class<?> c ? c.getComponentType() : null;
+      return matches(array.getGenericComponentType(), component, bindings);
+    }
+    if (from instanceof ParameterizedType p && to instanceof ParameterizedType q) {
+      return p.getRawType().equals(q.getRawType())
+          && Objects.equals(p.getOwnerType(), q.getOwnerType())
+          && matchesArguments(p, q, bindings);
+    }
+    return from.equals(to);
+  }
+
+  private static boolean matchesArguments(
+      ParameterizedType from, ParameterizedType to, Map<TypeVariable<?>, Type> bindings) {
+    Type[] actual = from.getActualTypeArguments();
+    Type[] expected = to.getActualTypeArguments();
+    for (int i = 0; i < actual.length; i++) {
+      if (!matches(actual[i], expected[i], bindings)) return false;
+    }
+    return true;
+  }
+
+  private static boolean concrete(Type type, Map<TypeVariable<?>, Type> bindings) {
+    if (type instanceof TypeVariable<?> v) return concrete(bindings.get(v), bindings);
     return type instanceof Class<?>
         || (type instanceof ParameterizedType p
-            && Arrays.stream(p.getActualTypeArguments()).allMatch(ResultArgument::concrete))
-        || (type instanceof GenericArrayType array && concrete(array.getGenericComponentType()));
+            && Arrays.stream(p.getActualTypeArguments()).allMatch(t -> concrete(t, bindings)))
+        || (type instanceof GenericArrayType array
+            && concrete(array.getGenericComponentType(), bindings));
   }
 }
