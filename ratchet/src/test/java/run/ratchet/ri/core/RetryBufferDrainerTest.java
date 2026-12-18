@@ -51,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -199,7 +200,7 @@ class RetryBufferDrainerTest {
       if (restoreThrows) {
         var failure = Assertions.assertThrows(OutOfMemoryError.class, task::run);
         Assertions.assertSame(submitFails ? submit : restore, failure);
-        if (submitFails) Assertions.assertSame(restore, failure.getSuppressed()[0]);
+        if (submitFails) Assertions.assertEquals(0, failure.getSuppressed().length);
       } else {
         task.run();
       }
@@ -207,6 +208,61 @@ class RetryBufferDrainerTest {
           List.of(first, third), List.copyOf(retryBufferManager.getBuffer(type)));
       String message = "Could not retain claim %s; restart required".formatted(second.jobId());
       verify(handler).publish(argThat(record -> message.equals(record.getMessage())));
+    } finally {
+      logger.removeHandler(handler);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void drainPropagatesRestoreOomAfterEarlierFailure(boolean submitFails) {
+    var type = JobExecutionType.SINGLE;
+    var first = bufferedClaim(1);
+    var second = bufferedClaim(2);
+    var third = bufferedClaim(3);
+    retryBufferManager = spy(new RetryBufferManager(null, null, null, null));
+    for (var claim : List.of(first, second, third)) {
+      assertTrue(retryBufferManager.forceOffer(claim.toClaimDto()));
+    }
+    Runnable task = startAndCaptureTask();
+    when(poolRegistry.availableCapacitiesByPool(type)).thenReturn(platformCapacity(3));
+    when(poolRegistry.availableCapacity(type, ExecutorTargets.PLATFORM)).thenReturn(3);
+    when(poolRegistry.canAcceptWork(type, ExecutorTargets.PLATFORM)).thenReturn(submitFails);
+    var earlier = new IllegalStateException("first");
+    var restore = new OutOfMemoryError("second");
+    if (submitFails) doThrow(earlier).when(jobSubmissionService).submitBuffered(first.toClaimDto());
+    doAnswer(
+            invocation -> {
+              JobClaimDto claim = invocation.getArgument(0);
+              if (claim.id().equals(second.jobId())) throw restore;
+              if (!submitFails && claim.id().equals(first.jobId())) throw earlier;
+              return invocation.callRealMethod();
+            })
+        .when(retryBufferManager)
+        .forceOffer(any(JobClaimDto.class));
+
+    var logger = Logger.getLogger(RetryBufferDrainer.class.getName());
+    var handler = mock(Handler.class);
+    logger.addHandler(handler);
+    try {
+      Assertions.assertSame(restore, Assertions.assertThrows(OutOfMemoryError.class, task::run));
+      Assertions.assertEquals(
+          submitFails ? List.of(first, third) : List.of(third),
+          List.copyOf(retryBufferManager.getBuffer(type)));
+      if (submitFails) {
+        verify(handler)
+            .publish(
+                argThat(
+                    record ->
+                        "Retry buffer drain failed".equals(record.getMessage())
+                            && record.getThrown() == earlier));
+        Assertions.assertArrayEquals(new Throwable[] {restore}, earlier.getSuppressed());
+      } else {
+        for (var claim : List.of(first, second)) {
+          String message = "Could not retain claim %s; restart required".formatted(claim.jobId());
+          verify(handler).publish(argThat(record -> message.equals(record.getMessage())));
+        }
+      }
     } finally {
       logger.removeHandler(handler);
     }

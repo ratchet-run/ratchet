@@ -34,7 +34,7 @@ public final class EngineScheduler extends AbstractExecutorService
   }
 
   // Walk even cyclic cause chains without allocating while the heap may be exhausted.
-  static OutOfMemoryError outOfMemory(Throwable failure) {
+  public static OutOfMemoryError outOfMemory(Throwable failure) {
     Throwable slow = failure;
     boolean advance = false;
     for (Throwable current = failure; current != null; ) {

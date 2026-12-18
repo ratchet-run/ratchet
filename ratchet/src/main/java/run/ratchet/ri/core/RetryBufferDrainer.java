@@ -161,6 +161,10 @@ public class RetryBufferDrainer {
     } catch (Exception e) {
       EngineScheduler.rethrowOutOfMemory(e);
       log.error("Retry buffer drain failed", e);
+      // A submit failure can carry a restore OOM outside its cause chain.
+      for (Throwable suppressed : e.getSuppressed()) {
+        EngineScheduler.rethrowOutOfMemory(suppressed);
+      }
     }
   }
 
@@ -201,7 +205,7 @@ public class RetryBufferDrainer {
         jobSubmissionService.submitBuffered(buffered.toClaimDto());
       } catch (Exception | OutOfMemoryError e) {
         Throwable failure = requeueRemaining(bufferedJobs, i);
-        if (failure != null && failure != e) {
+        if (failure != null && failure != e && !(e instanceof OutOfMemoryError)) {
           try {
             e.addSuppressed(failure);
           } catch (OutOfMemoryError ignored) {
@@ -222,14 +226,20 @@ public class RetryBufferDrainer {
         if (retryBufferManager.forceOffer(claim.toClaimDto())) continue;
       } catch (RuntimeException | Error ex) {
         failure = ex;
-        if (firstFailure == null) firstFailure = ex;
+        firstFailure = preferredFailure(firstFailure, ex);
       }
       try {
         log.errorf(failure, "Could not retain claim %s; restart required", claim.jobId());
       } catch (RuntimeException | OutOfMemoryError loggingFailure) {
-        if (firstFailure == null) firstFailure = loggingFailure;
+        firstFailure = preferredFailure(firstFailure, loggingFailure);
       }
     }
     return firstFailure;
+  }
+
+  private static Throwable preferredFailure(@Nullable Throwable kept, Throwable next) {
+    if (kept == null) return next;
+    if (EngineScheduler.outOfMemory(kept) != null) return kept;
+    return EngineScheduler.outOfMemory(next) != null ? next : kept;
   }
 }
