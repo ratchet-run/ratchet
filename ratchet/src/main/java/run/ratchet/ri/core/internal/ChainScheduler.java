@@ -52,6 +52,13 @@ public class ChainScheduler {
    */
   public static final Instant CHAIN_LOCK_TIME = Instant.parse("9999-12-31T23:59:59Z");
 
+  /** Marks a locked parent claimed by recovery for cancellation. */
+  public static final Instant RECOVERY_LOCK_TIME = CHAIN_LOCK_TIME.minusSeconds(1);
+
+  static boolean isLocked(Instant scheduledTime) {
+    return CHAIN_LOCK_TIME.equals(scheduledTime) || RECOVERY_LOCK_TIME.equals(scheduledTime);
+  }
+
   private static final Logger log = Logger.getLogger(ChainScheduler.class);
   private static final int DEPENDANT_PAGE_SIZE = JobCrudStore.DEFAULT_PAGE_LIMIT;
 

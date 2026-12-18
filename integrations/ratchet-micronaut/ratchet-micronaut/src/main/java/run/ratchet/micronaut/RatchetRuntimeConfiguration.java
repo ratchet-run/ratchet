@@ -18,6 +18,7 @@ package run.ratchet.micronaut;
 import static run.ratchet.micronaut.RatchetAutoConfiguration.virtualThreadsEnabled;
 
 import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
@@ -33,6 +34,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.micronaut.internal.tx.MicronautCancelStatusReader;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultJobArchivingService;
+import run.ratchet.micronaut.internal.tx.MicronautDefaultJobSchedulerService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultRecurringAnnotationMaintenanceService;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.cdi.StandaloneExecutorProvider;
@@ -75,6 +77,7 @@ import run.ratchet.ri.core.internal.PreExecutionValidator;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
+import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutionTuningProvider;
@@ -88,6 +91,7 @@ import run.ratchet.store.converter.RuntimeContextInstallation;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
 
@@ -289,27 +293,35 @@ class RatchetRuntimeConfiguration {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       ErrorSanitizer errorSanitizer,
+      BeanProvider<MicronautDefaultJobSchedulerService> scheduler,
+      WorkflowScheduler workflows,
       Clock clock) {
-    return new OrphanRecoveryTimer(
-        store,
-        store,
-        store,
-        permits,
-        leases,
-        postExecutionHandler,
-        new LifecycleCallbackInvoker(
-                validationFacade,
-                payloadInvoker,
-                payloadSerializer,
-                observabilityFacade,
-                clock,
-                errorSanitizer)
-            ::invokeOnFailureInJobContext,
-        errorSanitizer,
-        options.node().maxCrashRedeliveries(),
-        options.node().orphanGraceSeconds(),
-        options.node().orphanRecoveryLeaseTtlSeconds(),
-        clock);
+    OrphanRecoveryTimer timer =
+        new OrphanRecoveryTimer(
+            store,
+            store,
+            store,
+            permits,
+            leases,
+            postExecutionHandler,
+            new LifecycleCallbackInvoker(
+                    validationFacade,
+                    payloadInvoker,
+                    payloadSerializer,
+                    observabilityFacade,
+                    clock,
+                    errorSanitizer)
+                ::invokeOnFailureInJobContext,
+            errorSanitizer,
+            options.node().maxCrashRedeliveries(),
+            options.node().orphanGraceSeconds(),
+            options.node().orphanRecoveryLeaseTtlSeconds(),
+            clock);
+    timer.configureSubmitRecovery(
+        store.capability(JobQueryStore.class).orElse(null),
+        workflows::cancelChain,
+        id -> scheduler.get().cancelJobAsSystem(id));
+    return timer;
   }
 
   @Singleton

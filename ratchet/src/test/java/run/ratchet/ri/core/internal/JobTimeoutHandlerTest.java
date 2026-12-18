@@ -2658,6 +2658,35 @@ class JobTimeoutHandlerTest {
     verify(errorSanitizer, never()).sanitize(any());
   }
 
+  @ParameterizedTest
+  @CsvSource({"0, 0", "0, 1", "1, 0", "1, 1"})
+  void signalTimeoutWaitsForParentRelease(int lockOffsetSeconds, int maxRetries) {
+    JobEntity scanned = waitingJobWithMaxRetries(maxRetries);
+    JobEntity parent = waitingJobWithMaxRetries(maxRetries);
+    parent.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(lockOffsetSeconds));
+    Instant now = Instant.now();
+
+    handler.processSignalTimeout(scanned, now);
+
+    Mockito.verifyNoInteractions(jobRetryStore);
+    verify(lifecycleFacade, never())
+        .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
+    assertEquals(Instant.EPOCH, parent.getSignalTimeout());
+    assertEquals(JobStatus.WAITING, parent.getStatus());
+
+    parent.setScheduledTime(now);
+    handler.processSignalTimeout(scanned, now);
+
+    if (maxRetries == 0) {
+      verify(lifecycleFacade)
+          .completeTimeoutFailure(
+              any(JobEntity.class), eq(JobStatus.WAITING), eq(true), any(), any());
+    } else {
+      verify(jobRetryStore)
+          .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4));
+    }
+  }
+
   @Test
   void signalTimeoutRetriesRemainingReschedulesInsteadOfDlq() {
     JobEntity job = waitingJobWithMaxRetries(3);

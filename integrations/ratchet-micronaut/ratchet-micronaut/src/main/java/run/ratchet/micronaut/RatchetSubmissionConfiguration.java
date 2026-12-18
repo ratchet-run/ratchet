@@ -209,6 +209,8 @@ class RatchetSubmissionConfiguration {
   @Secondary
   @RatchetTransactionBoundary
   MicronautDefaultJobCreationService defaultJobCreationService(
+      BeanProvider<MicronautDefaultJobSchedulerService> scheduler,
+      WorkflowScheduler workflows,
       BatchService batchService,
       JobStore store,
       JobWakeupService wakeup,
@@ -253,6 +255,7 @@ class RatchetSubmissionConfiguration {
             registrar,
             errorSanitizer,
             conflictResolutionTransaction);
+    service.configureCancellation(workflows, id -> scheduler.get().cancelJobAsSystem(id));
     service.configurePartitions(partitions);
     return service;
   }

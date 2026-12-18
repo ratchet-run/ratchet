@@ -19,6 +19,7 @@ import static run.ratchet.spring.boot.autoconfigure.RatchetAutoConfiguration.vir
 
 import java.time.Clock;
 import java.util.Objects;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.ApplicationEventPublisher;
@@ -41,6 +42,7 @@ import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.RetryBufferManager;
 import run.ratchet.ri.core.StoreBackedStartupCoordinator;
+import run.ratchet.ri.core.SystemJobCancellation;
 import run.ratchet.ri.core.internal.BatchRecoveryTimer;
 import run.ratchet.ri.core.internal.CancelRequestRelay;
 import run.ratchet.ri.core.internal.CancelStatusReader;
@@ -69,6 +71,7 @@ import run.ratchet.ri.core.internal.PreExecutionValidator;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
+import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutionTuningProvider;
@@ -82,6 +85,7 @@ import run.ratchet.store.converter.RuntimeContextInstallation;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobAuditStore;
+import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
 
@@ -278,27 +282,35 @@ class RatchetRuntimeConfiguration {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       ErrorSanitizer errorSanitizer,
+      ObjectProvider<SystemJobCancellation> cancellation,
+      WorkflowScheduler workflows,
       Clock clock) {
-    return new OrphanRecoveryTimer(
-        store,
-        store,
-        store,
-        permits,
-        leases,
-        postExecutionHandler,
-        new LifecycleCallbackInvoker(
-                validationFacade,
-                payloadInvoker,
-                payloadSerializer,
-                observabilityFacade,
-                clock,
-                errorSanitizer)
-            ::invokeOnFailureInJobContext,
-        errorSanitizer,
-        options.node().maxCrashRedeliveries(),
-        options.node().orphanGraceSeconds(),
-        options.node().orphanRecoveryLeaseTtlSeconds(),
-        clock);
+    OrphanRecoveryTimer timer =
+        new OrphanRecoveryTimer(
+            store,
+            store,
+            store,
+            permits,
+            leases,
+            postExecutionHandler,
+            new LifecycleCallbackInvoker(
+                    validationFacade,
+                    payloadInvoker,
+                    payloadSerializer,
+                    observabilityFacade,
+                    clock,
+                    errorSanitizer)
+                ::invokeOnFailureInJobContext,
+            errorSanitizer,
+            options.node().maxCrashRedeliveries(),
+            options.node().orphanGraceSeconds(),
+            options.node().orphanRecoveryLeaseTtlSeconds(),
+            clock);
+    timer.configureSubmitRecovery(
+        store.capability(JobQueryStore.class).orElse(null),
+        workflows::cancelChain,
+        id -> cancellation.getObject().cancel(id));
+    return timer;
   }
 
   @Bean(destroyMethod = "")

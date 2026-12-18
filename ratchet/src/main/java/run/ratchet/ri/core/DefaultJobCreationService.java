@@ -32,6 +32,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BusinessKeyHolder;
@@ -54,15 +55,18 @@ import run.ratchet.api.event.JobSignalWaitingEvent;
 import run.ratchet.api.exception.DuplicateBusinessKeyException;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.PayloadTooLargeException;
+import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.api.internal.JobBuilderState;
 import run.ratchet.ri.core.internal.AfterCommitActions;
 import run.ratchet.ri.core.internal.ChainScheduler;
+import run.ratchet.ri.core.internal.EngineScheduler;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.core.internal.RecurringFireTime;
+import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.payload.ResultArgument;
 import run.ratchet.ri.security.CallerPrincipalProvider;
@@ -113,6 +117,14 @@ public class DefaultJobCreationService
     implements JobSubmitter, BatchSubmitter, StreamingBatchSubmitter, RecurringJobSubmitter {
 
   private PartitionService partitionService;
+  private WorkflowScheduler workflowScheduler;
+  private Predicate<UUID> cancelJob;
+
+  /** Connects the same system cancellation path used by recovery. */
+  public void configureCancellation(WorkflowScheduler workflows, Predicate<UUID> cancelJob) {
+    this.workflowScheduler = workflows;
+    this.cancelJob = cancelJob;
+  }
 
   /** Connects partition generation support. */
   @Inject
@@ -191,6 +203,8 @@ public class DefaultJobCreationService
       Instance<SignalStore> signalStore,
       Instance<ResourcePermitStore> resourcePermitStore,
       Instance<TransactionalCompletionStore> transactionalCompletionStore,
+      WorkflowScheduler workflows,
+      Instance<DefaultJobSchedulerService> scheduler,
       JobWakeupService wakeupService,
       RecurringScheduler recurringScheduler,
       JobInvocationResolver jobInvocationResolver,
@@ -232,6 +246,7 @@ public class DefaultJobCreationService
         errorSanitizer,
         conflictResolutionTransaction);
     this.transactionalCompletionAvailable = transactionalCompletionStore.isResolvable();
+    configureCancellation(workflows, id -> scheduler.get().cancelJobAsSystem(id));
   }
 
   public DefaultJobCreationService(
@@ -427,7 +442,10 @@ public class DefaultJobCreationService
     job.setJobType(JobExecutionType.SINGLE);
     job.setStatus(isSignalWaiting ? JobStatus.WAITING : JobStatus.PENDING);
     job.setPriority(opts.priority());
-    job.setScheduledTime(now.plus(state.delay()));
+    // Nontransactional stores expose the parent before its dependants and conditions exist.
+    boolean hasChildren = !chainPayloads.isEmpty() || !branches.isEmpty();
+    Instant scheduledTime = now.plus(state.delay());
+    job.setScheduledTime(hasChildren ? ChainScheduler.CHAIN_LOCK_TIME : scheduledTime);
     job.setPayload(payload);
     if (isSignalWaiting) {
       job.setSignalKey(signalKey);
@@ -487,29 +505,48 @@ public class DefaultJobCreationService
     }
     UUID jobId = saved.getId();
 
-    List<String> tags = builder.tags();
-    if (!tags.isEmpty()) {
-      tagStore.insertTags(jobId, tags);
-    }
+    try {
+      List<String> tags = builder.tags();
+      if (!tags.isEmpty()) {
+        tagStore.insertTags(jobId, tags);
+      }
 
-    if (!chainPayloads.isEmpty()) {
-      createChainSteps(
-          jobId,
-          chainPayloads,
-          opts,
-          state.executionTarget(),
-          state.encryptedPayload(),
-          callerPrincipal);
-    }
+      if (!chainPayloads.isEmpty()) {
+        createChainSteps(
+            jobId,
+            chainPayloads,
+            opts,
+            state.executionTarget(),
+            state.encryptedPayload(),
+            callerPrincipal);
+      }
 
-    if (!branches.isEmpty()) {
-      createWorkflowBranches(
-          jobId,
-          branches,
-          opts,
-          state.executionTarget(),
-          saved.isEncryptedPayload(),
-          callerPrincipal);
+      if (!branches.isEmpty()) {
+        createWorkflowBranches(
+            jobId,
+            branches,
+            opts,
+            state.executionTarget(),
+            saved.isEncryptedPayload(),
+            callerPrincipal);
+      }
+      if (hasChildren) {
+        releaseParent(saved, scheduledTime);
+      }
+    } catch (RuntimeException | Error failure) {
+      EngineScheduler.rethrowOutOfMemory(failure);
+      try {
+        if (hasChildren) {
+          workflowScheduler.cancelChain(saved);
+        }
+        cancelJob.test(jobId);
+      } catch (RuntimeException | Error cleanup) {
+        EngineScheduler.rethrowOutOfMemory(cleanup);
+        if (cleanup != failure) {
+          failure.addSuppressed(cleanup);
+        }
+      }
+      throw failure;
     }
 
     // Publish after the last write: a failed registration throws, and a store whose writes do not
@@ -1399,6 +1436,35 @@ public class DefaultJobCreationService
         idempotencyKey != null ? idempotencyKey : UUID.randomUUID().toString());
     stampCallerPrincipal(parent, callerPrincipal);
     return parent;
+  }
+
+  private void releaseParent(JobEntity saved, Instant scheduledTime) {
+    for (int attempt = 1; ; attempt++) {
+      // Tag writes and concurrent pause or signal delivery can advance the version.
+      JobEntity parent = jobCrudStore.findByIdLatest(saved.getId()).orElse(null);
+      if (parent != null && ChainScheduler.RECOVERY_LOCK_TIME.equals(parent.getScheduledTime())) {
+        throw new IllegalStateException(
+            "Submission took longer than the recovery grace period and was cancelled");
+      }
+      if (parent == null || parent.getStatus().isTerminal()) {
+        // cancelChain walks findDependants by id, even after the root has been archived.
+        workflowScheduler.cancelChain(parent == null ? saved : parent);
+        return;
+      }
+      if (!ChainScheduler.CHAIN_LOCK_TIME.equals(parent.getScheduledTime())) {
+        return;
+      }
+      parent.setScheduledTime(scheduledTime);
+      try {
+        jobCrudStore.save(parent);
+        return;
+      } catch (RatchetOptimisticLockException conflict) {
+        EngineScheduler.rethrowOutOfMemory(conflict);
+        if (attempt == 3) {
+          throw conflict;
+        }
+      }
+    }
   }
 
   private void createChainSteps(

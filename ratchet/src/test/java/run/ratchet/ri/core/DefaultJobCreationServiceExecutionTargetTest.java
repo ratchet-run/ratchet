@@ -50,6 +50,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobResult;
+import run.ratchet.ri.core.internal.ChainScheduler;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
@@ -108,6 +109,15 @@ class DefaultJobCreationServiceExecutionTargetTest {
 
   @BeforeEach
   void setUp() {
+    lenient()
+        .when(jobCrudStore.findByIdLatest(any()))
+        .thenAnswer(
+            invocation -> {
+              JobEntity parent = new JobEntity();
+              parent.setId(invocation.getArgument(0));
+              parent.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+              return Optional.of(parent);
+            });
     service =
         new DefaultJobCreationService(
             mock(BatchService.class),
