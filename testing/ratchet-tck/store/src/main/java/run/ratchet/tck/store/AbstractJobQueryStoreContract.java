@@ -332,6 +332,40 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
         "createdBefore(yesterday) should return empty for jobs created just now");
   }
 
+  @Test
+  void searchByFarFutureScheduledTime_returnsOnlyJobsAtOrAfterTheBound() {
+    // Orphan recovery finds interrupted submissions by these two times, one second apart.
+    Instant locked = Instant.parse("9999-12-31T23:59:59Z");
+    Instant marked = locked.minusSeconds(1);
+    persist(newPendingJob());
+    JobEntity first = newPendingJob();
+    first.setScheduledTime(locked);
+    UUID lockedId = persist(first).getId();
+    JobEntity second = newPendingJob();
+    second.setScheduledTime(marked);
+    UUID markedId = persist(second).getId();
+    Instant tomorrow = Instant.now().plus(1, ChronoUnit.DAYS);
+
+    assertEquals(
+        Map.of(lockedId, locked, markedId, marked),
+        scheduledTimes(marked.minusMillis(1), tomorrow));
+    assertEquals(Map.of(lockedId, locked), scheduledTimes(locked.minusMillis(1), tomorrow));
+    assertEquals(
+        Map.of(), scheduledTimes(marked.minusMillis(1), tomorrow.minus(2, ChronoUnit.DAYS)));
+  }
+
+  private Map<UUID, Instant> scheduledTimes(Instant scheduledAfter, Instant createdBefore) {
+    JobFilter filter =
+        JobFilter.builder()
+            .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
+            .types(JobType.SINGLE)
+            .scheduledAfter(scheduledAfter)
+            .createdBefore(createdBefore)
+            .build();
+    return queryStore().searchJobs(filter, 100, 0).stream()
+        .collect(Collectors.toMap(JobEntity::getId, JobEntity::getScheduledTime));
+  }
+
   // ── Pagination ─────────────────────────────────────────────────────────
 
   @Test

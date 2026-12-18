@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -223,8 +224,7 @@ class DefaultJobCreationServiceChildLockTest {
         "Submission took longer than the recovery grace period and was cancelled",
         failure.getMessage());
     verify(jobCrudStore, never()).save(any());
-    verify(cancellation).cancel(id);
-    verify(workflows).cancelChain(argThat(job -> id.equals(job.getId())));
+    verifyChildrenCanceledBeforeParent();
   }
 
   @Test
@@ -255,6 +255,26 @@ class DefaultJobCreationServiceChildLockTest {
     builder.then(DefaultJobCreationServiceChildLockTest::noop);
   }
 
+  private void verifyChildrenCanceledBeforeParent() {
+    InOrder order = inOrder(workflows, cancellation);
+    order.verify(workflows).cancelChain(argThat(job -> id.equals(job.getId())));
+    order.verify(cancellation).cancel(id);
+    order.verifyNoMoreInteractions();
+  }
+
+  @Test
+  void failedStepLeavesParentLockedWhenChildCancellationFails() {
+    IllegalStateException failure = new IllegalStateException("step");
+    failStep(failure);
+    RuntimeException cleanup = new RuntimeException("child");
+    doThrow(cleanup).when(workflows).cancelChain(any());
+
+    assertSame(failure, assertThrows(IllegalStateException.class, () -> service.submit(builder)));
+    verifyNoInteractions(cancellation);
+    verify(jobCrudStore, never()).save(any());
+    assertEquals(List.of(cleanup), List.of(failure.getSuppressed()));
+  }
+
   @Test
   void failedStepPreservesOriginalAndSuppressesCancelFailure() {
     IllegalStateException failure = new IllegalStateException("step");
@@ -263,7 +283,7 @@ class DefaultJobCreationServiceChildLockTest {
     when(cancellation.cancel(id)).thenThrow(cleanup);
 
     assertSame(failure, assertThrows(IllegalStateException.class, () -> service.submit(builder)));
-    verify(cancellation).cancel(id);
+    verifyChildrenCanceledBeforeParent();
     assertEquals(List.of(cleanup), List.of(failure.getSuppressed()));
   }
 
@@ -275,8 +295,7 @@ class DefaultJobCreationServiceChildLockTest {
     builder.thenOnSuccess(DefaultJobCreationServiceChildLockTest::noop);
 
     assertSame(failure, assertThrows(IllegalStateException.class, () -> service.submit(builder)));
-    verify(cancellation).cancel(id);
-    verify(workflows).cancelChain(argThat(job -> id.equals(job.getId())));
+    verifyChildrenCanceledBeforeParent();
     verify(jobCrudStore, never()).save(any());
   }
 

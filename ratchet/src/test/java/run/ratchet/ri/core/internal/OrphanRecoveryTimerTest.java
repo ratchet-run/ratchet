@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -100,6 +101,7 @@ class OrphanRecoveryTimerTest {
 
   @Mock private JobBulkStore jobBulkStore;
   @Mock private JobCrudStore jobCrudStore;
+  @Mock private Consumer<JobEntity> cancelChain;
   @Mock private Predicate<UUID> cancelJob;
   @Mock private PostExecutionHandler lifecycleFacade;
   @Mock private BiConsumer<JobEntity, Throwable> callbackInvoker;
@@ -140,7 +142,7 @@ class OrphanRecoveryTimerTest {
   void cancelsOnlySubmissionsStillLockedAfterGrace() {
     JobQueryStore queries = mock(JobQueryStore.class);
     List<UUID> canceled = new ArrayList<>();
-    timer.configureSubmitRecovery(queries, canceled::add);
+    timer.configureSubmitRecovery(queries, cancelChain, canceled::add);
     JobFilter filter =
         JobFilter.builder()
             .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
@@ -176,16 +178,38 @@ class OrphanRecoveryTimerTest {
               return new OrphanRecovery(500, 500, 0, List.of());
             });
     JobQueryStore queries = mock(JobQueryStore.class);
-    timer.configureSubmitRecovery(queries, cancelJob);
+    timer.configureSubmitRecovery(queries, cancelChain, cancelJob);
 
     timer.recoverNow();
 
     verify(queries).searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0));
   }
 
+  @Test
+  void slowSearchStillAllowsOneLockedCandidate() {
+    MutableClock clock = new MutableClock();
+    timer = timerWithClock(clock);
+    JobQueryStore queries = mock(JobQueryStore.class);
+    timer.configureSubmitRecovery(queries, cancelChain, cancelJob);
+    JobEntity first = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    JobEntity second = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    when(queries.searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0)))
+        .thenAnswer(
+            invocation -> {
+              clock.advance(Duration.ofMinutes(1));
+              return List.of(first, second);
+            });
+    when(jobCrudStore.findByIdLatest(first.getId())).thenReturn(Optional.of(first));
+
+    timer.recoverNow();
+
+    verify(cancelJob).test(first.getId());
+    verify(jobCrudStore, never()).findByIdLatest(second.getId());
+  }
+
   private JobEntity recoveryCandidate(Instant time) {
     JobQueryStore queries = mock(JobQueryStore.class);
-    timer.configureSubmitRecovery(queries, cancelJob);
+    timer.configureSubmitRecovery(queries, cancelChain, cancelJob);
     JobEntity parent = submission(time);
     when(queries.searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0)))
         .thenReturn(List.of(parent));
@@ -201,6 +225,7 @@ class OrphanRecoveryTimerTest {
     timer.recoverNow();
 
     verify(jobCrudStore).save(parent);
+    verify(cancelChain, never()).accept(any());
     verify(cancelJob, never()).test(any());
   }
 
@@ -227,8 +252,28 @@ class OrphanRecoveryTimerTest {
 
     timer.recoverNow();
 
-    InOrder order = inOrder(jobCrudStore, cancelJob);
+    InOrder order = inOrder(jobCrudStore, cancelChain, cancelJob);
     order.verify(jobCrudStore).save(parent);
+    order.verify(cancelChain).accept(parent);
+    order.verify(cancelJob).test(parent.getId());
+  }
+
+  @Test
+  void retriesChildrenBeforeCancelingMarkedParentAfterPartialFailure() {
+    JobEntity parent = recoveryCandidate(ChainScheduler.CHAIN_LOCK_TIME);
+    doThrow(new IllegalStateException("child")).doNothing().when(cancelChain).accept(parent);
+
+    timer.recoverNow();
+
+    assertEquals(ChainScheduler.RECOVERY_LOCK_TIME, parent.getScheduledTime());
+    verify(cancelChain).accept(parent);
+    verify(cancelJob, never()).test(any());
+
+    timer.recoverNow();
+
+    verify(jobCrudStore).save(parent);
+    InOrder order = inOrder(cancelChain, cancelJob);
+    order.verify(cancelChain, times(2)).accept(parent);
     order.verify(cancelJob).test(parent.getId());
   }
 
@@ -251,6 +296,7 @@ class OrphanRecoveryTimerTest {
     OutOfMemoryError failure = new OutOfMemoryError();
     timer.configureSubmitRecovery(
         queries,
+        cancelChain,
         id -> {
           throw new IllegalStateException(failure);
         });
@@ -261,7 +307,7 @@ class OrphanRecoveryTimerTest {
   @Test
   void skipsSubmitRecoveryWithoutQueryCapability() {
     List<UUID> canceled = new ArrayList<>();
-    timer.configureSubmitRecovery(null, canceled::add);
+    timer.configureSubmitRecovery(null, cancelChain, canceled::add);
 
     timer.recoverNow();
 

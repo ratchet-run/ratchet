@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobFilter;
@@ -90,6 +91,7 @@ public class OrphanRecoveryTimer {
   private final Clock clock;
   private final Random random;
   private JobQueryStore queryStore;
+  private Consumer<JobEntity> cancelChain;
   private Predicate<UUID> cancelJob;
   private final Object scanMonitor = new Object();
 
@@ -175,8 +177,10 @@ public class OrphanRecoveryTimer {
   }
 
   /** Enables interrupted submission cleanup when the store supports job searches. */
-  public void configureSubmitRecovery(JobQueryStore queryStore, Predicate<UUID> cancelJob) {
+  public void configureSubmitRecovery(
+      JobQueryStore queryStore, Consumer<JobEntity> cancelChain, Predicate<UUID> cancelJob) {
     this.queryStore = queryStore;
+    this.cancelChain = cancelChain;
     this.cancelJob = cancelJob;
   }
 
@@ -366,13 +370,15 @@ public class OrphanRecoveryTimer {
             .scheduledAfter(ChainScheduler.RECOVERY_LOCK_TIME.minusMillis(1))
             .createdBefore(cutoff)
             .build();
+    boolean attempted = false;
     for (JobEntity job : queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0)) {
-      if (!effective().instant().isBefore(deadline)) {
+      if (attempted && !effective().instant().isBefore(deadline)) {
         break;
       }
       if (!ChainScheduler.isLocked(job.getScheduledTime())) {
         continue;
       }
+      attempted = true;
       try {
         JobEntity parent = jobCrudStore.findByIdLatest(job.getId()).orElse(null);
         if (parent == null
@@ -391,6 +397,9 @@ public class OrphanRecoveryTimer {
             continue;
           }
         }
+        // A locked parent cannot finish and release or keep a child. Cancel children first
+        // so the marked parent remains retryable if a child cancellation fails.
+        cancelChain.accept(parent);
         if (cancelJob.test(job.getId())) {
           log.warnf("Canceled interrupted submission %s and its dependants", job.getId());
         }

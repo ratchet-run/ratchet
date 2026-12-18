@@ -48,6 +48,7 @@ import run.ratchet.ri.core.internal.PoolRegistry;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.PreExecutionValidator;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
+import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.resilience.CircuitBreakerRegistry;
 import run.ratchet.ri.resilience.DefaultResilienceStrategy;
 import run.ratchet.ri.security.CallerPrincipalProvider;
@@ -308,6 +309,7 @@ public class RatchetProducer {
       ErrorSanitizer errorSanitizer,
       Instance<JobQueryStore> queries,
       Instance<DefaultJobSchedulerService> scheduler,
+      WorkflowScheduler workflows,
       Clock clock) {
     OrphanRecoveryTimer timer =
         new OrphanRecoveryTimer(
@@ -331,7 +333,9 @@ public class RatchetProducer {
             options.node().orphanRecoveryLeaseTtlSeconds(),
             clock);
     timer.configureSubmitRecovery(
-        queries.isResolvable() ? queries.get() : null, id -> scheduler.get().cancelJobAsSystem(id));
+        queries.isResolvable() ? queries.get() : null,
+        workflows::cancelChain,
+        id -> scheduler.get().cancelJobAsSystem(id));
     return timer;
   }
 

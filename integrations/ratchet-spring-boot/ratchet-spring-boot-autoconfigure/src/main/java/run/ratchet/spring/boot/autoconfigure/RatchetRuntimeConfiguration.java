@@ -71,6 +71,7 @@ import run.ratchet.ri.core.internal.PreExecutionValidator;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
+import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutionTuningProvider;
@@ -282,6 +283,7 @@ class RatchetRuntimeConfiguration {
       ExecutionObserver observabilityFacade,
       ErrorSanitizer errorSanitizer,
       ObjectProvider<SystemJobCancellation> cancellation,
+      WorkflowScheduler workflows,
       Clock clock) {
     OrphanRecoveryTimer timer =
         new OrphanRecoveryTimer(
@@ -306,6 +308,7 @@ class RatchetRuntimeConfiguration {
             clock);
     timer.configureSubmitRecovery(
         store.capability(JobQueryStore.class).orElse(null),
+        workflows::cancelChain,
         id -> cancellation.getObject().cancel(id));
     return timer;
   }

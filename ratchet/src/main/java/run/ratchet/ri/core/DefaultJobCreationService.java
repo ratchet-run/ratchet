@@ -536,10 +536,10 @@ public class DefaultJobCreationService
     } catch (RuntimeException | Error failure) {
       EngineScheduler.rethrowOutOfMemory(failure);
       try {
-        if (!cancelJob.test(jobId) && hasChildren) {
-          // A concurrent cancel may have missed the last child.
+        if (hasChildren) {
           workflowScheduler.cancelChain(saved);
         }
+        cancelJob.test(jobId);
       } catch (RuntimeException | Error cleanup) {
         EngineScheduler.rethrowOutOfMemory(cleanup);
         if (cleanup != failure) {
