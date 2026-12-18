@@ -108,7 +108,7 @@ public class AttemptCompletions {
             job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts));
   }
 
-  /** Makes one fallback write, retaining results needed by reducers or workflow conditions. */
+  /** Makes one fallback write, retaining results needed by reducers, conditions or follow-ups. */
   public Outcome finalizeMinimalSuccess(
       JobEntity job,
       String resultJson,

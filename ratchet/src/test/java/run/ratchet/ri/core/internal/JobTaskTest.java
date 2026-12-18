@@ -5877,8 +5877,7 @@ class JobTaskTest {
     ArgumentCaptor<Throwable> failure = ArgumentCaptor.forClass(Throwable.class);
     verify(lifecycleFacade)
         .moveToDlqAndHandlePermanentFailure(eq(job), failure.capture(), nullable(Integer.class));
-    Assertions.assertEquals(
-        "Batch success callback was never given the batch result", failure.getValue().getMessage());
+    Assertions.assertTrue(failure.getValue().getMessage().contains("earlier job's result"));
     ArgumentCaptor<JobExecutionEntity> execution =
         ArgumentCaptor.forClass(JobExecutionEntity.class);
     verify(observabilityFacade).saveExecution(execution.capture());
@@ -8652,10 +8651,8 @@ class JobTaskTest {
   }
 
   @Test
-  @SuppressWarnings("unchecked")
   void call_consultsArgResolverAndDispatchesPatchedArguments() throws Exception {
     OBSERVED_ARG.set(null);
-    JsonbTestPayloadSerializer serializer = new JsonbTestPayloadSerializer();
     // The resolver patches the argument AND tries to redirect the target; only the arguments are
     // honored — the dispatch target stays pinned to the payload the security gate validated.
     PreExecutionArgResolver resolver =
@@ -8667,6 +8664,81 @@ class JobTaskTest {
                 true,
                 List.of("patched"),
                 null);
+    JobEntity job = createTestJob();
+    job.setPayload(
+        new JobPayload(
+            JobTaskTest.class.getName(),
+            "captureArg",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            true,
+            List.of("original"),
+            null));
+    runWithResolver(job, resolver);
+
+    Assertions.assertEquals(
+        "patched", OBSERVED_ARG.get(), "the resolver-patched argument must be dispatched");
+  }
+
+  public static void captureInt(int value) {
+    OBSERVED_ARG.set(Integer.toString(value));
+  }
+
+  private JobEntity primitiveJob() {
+    JobEntity job = createTestJob();
+    job.setPayload(
+        new JobPayload(
+            JobTaskTest.class.getName(),
+            "captureInt",
+            "(I)V",
+            true,
+            Collections.singletonList(null),
+            null));
+    return job;
+  }
+
+  @Test
+  void resolverCanFillStoredNullForPrimitive() throws Exception {
+    OBSERVED_ARG.set(null);
+    runWithResolver(
+        primitiveJob(),
+        (id, invocation) ->
+            new JobInvocation(
+                invocation.targetClass(),
+                invocation.methodName(),
+                invocation.methodDescriptor(),
+                true,
+                List.of(42),
+                null));
+
+    Assertions.assertEquals("42", OBSERVED_ARG.get());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void primitiveNullRemainingAfterResolutionFailsWithoutInvocationOrRetry() throws Exception {
+    JobEntity job = primitiveJob();
+    AtomicBoolean consulted = new AtomicBoolean();
+    JobTask resolving =
+        taskWithResolver(
+            job,
+            (id, invocation) -> {
+              consulted.set(true);
+              return invocation;
+            });
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(eq(job), any(), eq(0)))
+        .thenReturn(true);
+
+    resolving.call();
+
+    Assertions.assertTrue(consulted.get());
+    verify(lifecycleFacade)
+        .moveToDlqAndHandlePermanentFailure(eq(job), any(IllegalStateException.class), eq(0));
+    verify(resilienceStrategy, never()).execute(anyString(), any(), any(Callable.class));
+    verify(retryPolicy, never()).shouldRetry(anyInt(), any());
+  }
+
+  private JobTask taskWithResolver(JobEntity job, PreExecutionArgResolver resolver) {
+    JsonbTestPayloadSerializer serializer = new JsonbTestPayloadSerializer();
     JobTask resolving =
         new JobTask(
             jobStore,
@@ -8695,19 +8767,15 @@ class JobTaskTest {
             Clock.systemUTC(),
             resolver,
             RatchetOptions.defaults());
-
-    JobEntity job = createTestJob();
-    job.setPayload(
-        new JobPayload(
-            JobTaskTest.class.getName(),
-            "captureArg",
-            "(Ljava/lang/String;)Ljava/lang/String;",
-            true,
-            List.of("original"),
-            null));
     initJobTaskWithDefaultStubs(resolving, job);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    return resolving;
+  }
+
+  @SuppressWarnings("unchecked")
+  private void runWithResolver(JobEntity job, PreExecutionArgResolver resolver) throws Exception {
+    JobTask resolving = taskWithResolver(job, resolver);
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
         .thenAnswer(inv -> ((Callable<?>) inv.getArgument(2)).call());
     when(lifecycleFacade.completeSuccess(
@@ -8722,9 +8790,6 @@ class JobTaskTest {
         .thenReturn(true);
 
     resolving.call();
-
-    Assertions.assertEquals(
-        "patched", OBSERVED_ARG.get(), "the resolver-patched argument must be dispatched");
   }
 
   private JobEntity createTestJob() {

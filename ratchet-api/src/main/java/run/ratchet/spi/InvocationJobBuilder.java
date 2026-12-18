@@ -42,10 +42,10 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 @Incubating
 public interface InvocationJobBuilder {
 
-  /** Chains a next step executed after this job completes. */
+  /** Appends a step. One runtime slot with index 0 receives the preceding step's result. */
   InvocationJobBuilder then(JobInvocation next);
 
-  /** Chains a next step executed only when this job succeeds. */
+  /** Adds a success branch. One runtime slot with index 0 receives the root job's result. */
   InvocationJobBuilder thenOnSuccess(JobInvocation next);
 
   /** Chains a next step executed only when this job fails. */

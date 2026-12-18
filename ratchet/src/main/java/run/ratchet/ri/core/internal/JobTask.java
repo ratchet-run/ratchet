@@ -575,6 +575,12 @@ public class JobTask implements Callable<Void> {
         // dispatch target and before the resilience scope so resolver failures don't trip the
         // breaker. The target identity stays pinned; only arguments can change.
         JobPayload dispatchPayload = resolveArguments(jobEntity.getPayload(), jobEntity.getId());
+        try {
+          JobPayloadInputValidator.requireResolvedTaskArguments(dispatchPayload);
+        } catch (IllegalStateException unbound) {
+          runFreshFinalization(() -> admission().unboundPayload(jobEntity, unbound));
+          return null;
+        }
         dispatchPayload = payloadInvoker.materializeArguments(dispatchPayload, payloadSerializer);
 
         JobPayload invocationPayload = dispatchPayload;

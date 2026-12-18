@@ -31,8 +31,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -47,9 +50,11 @@ import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.JobBuilder;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.event.BatchChunkFailureEvent;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
@@ -145,6 +150,521 @@ class DefaultInvocationSubmissionServiceTest {
   private DefaultInvocationSubmissionService service;
 
   public static void sendInvoice(String invoiceId) {}
+
+  public static class Report {
+    public void archive() {}
+  }
+
+  public static Report report() {
+    return new Report();
+  }
+
+  public static void use(Report report) {}
+
+  public static void deliver(Report report, String orderId) {}
+
+  public static int count() {
+    return 1;
+  }
+
+  public static Integer boxed(Integer value) {
+    return value;
+  }
+
+  public static void primitive(int value) {}
+
+  public static List<Report> reports() {
+    return List.of();
+  }
+
+  public abstract static class StringList implements List<String> {}
+
+  public static List<String> stringValues() {
+    return List.of();
+  }
+
+  public static ArrayList<String> arrayValues() {
+    return new ArrayList<>();
+  }
+
+  public static StringList fixedValues() {
+    return null;
+  }
+
+  public static void stringCollection(Collection<String> values) {}
+
+  public static void longCollection(Collection<Long> values) {}
+
+  public static void longs(List<Long> values) {}
+
+  public static class Outer<T> {
+    public class Item {}
+  }
+
+  public abstract static class OuterItems<T> extends ArrayList<Outer<T>.Item> {}
+
+  public static OuterItems<String> outerItems() {
+    return null;
+  }
+
+  public static void stringItems(List<Outer<String>.Item> values) {}
+
+  public static void longItems(List<Outer<Long>.Item> values) {}
+
+  public static class Holder<T> {
+    public class Entry<U> {}
+
+    public abstract class Entries extends ArrayList<Entry<String>> {}
+
+    public abstract class Nested extends Entry<String> {}
+
+    public class Bag extends ArrayList<T> {}
+
+    public abstract class Cross extends Holder<String>.Bag {
+      protected Cross(Holder<String> other) {
+        other.super();
+      }
+    }
+  }
+
+  public static class Shell<T> {
+    public class Other<Y> {}
+
+    public class Base<X> extends Shell<String>.Other<X> {
+      public Base(Shell<String> other) {
+        other.super();
+      }
+    }
+
+    public class Inner extends Base<T> {
+      public Inner(Shell<String> other) {
+        super(other);
+      }
+    }
+  }
+
+  public static class Loop<T> {
+    public class Other<Y> {}
+
+    public class Base<X> extends Loop<List<X>>.Other<X> {
+      public Base(Loop<List<X>> other) {
+        other.super();
+      }
+    }
+
+    public class Inner extends Base<T> {
+      public Inner(Loop<List<T>> other) {
+        super(other);
+      }
+    }
+  }
+
+  public static class Graph<T> extends ArrayList<T> {
+    public class Node extends Graph<T> {}
+  }
+
+  public static Graph<Integer>.Node graphNode() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Graph.Node rawGraphNode() {
+    return null;
+  }
+
+  public static void integers(List<Integer> values) {}
+
+  public static class Expanding<T> extends ArrayList<T> {
+    public class Inner extends Expanding<List<T>> {}
+  }
+
+  public static class Indirect<T> extends ArrayList<T> {
+    public class Mid<X> extends Indirect<X> {}
+
+    public class Inner extends Mid<List<T>> {}
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Expanding.Inner rawExpandingInner() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Indirect.Inner rawIndirectInner() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Shell.Inner rawShellInner() {
+    return null;
+  }
+
+  @SuppressWarnings("rawtypes")
+  public static Loop.Inner rawLoopInner() {
+    return null;
+  }
+
+  public static void acceptIntegerShellOther(Shell<String>.Other<Integer> value) {}
+
+  public static void acceptLoopOther(Loop<List<String>>.Other<String> value) {}
+
+  public static Holder<Integer>.Cross crossBag() {
+    return null;
+  }
+
+  public static Outer<String>.Item stringOuterItem() {
+    return null;
+  }
+
+  public static void acceptStringOuterItem(Outer<String>.Item value) {}
+
+  public static void acceptLongOuterItem(Outer<Long>.Item value) {}
+
+  public static void acceptLongHolderEntry(Holder<Long>.Entry<String> value) {}
+
+  public static Map.Entry<String, Long> mapEntry() {
+    return null;
+  }
+
+  public static void acceptMapEntry(Map.Entry<String, Long> value) {}
+
+  public static Holder<Integer>.Entries heldEntries() {
+    return null;
+  }
+
+  public static Holder<Integer>.Nested nestedEntry() {
+    return null;
+  }
+
+  public static void stringEntries(List<Holder<Integer>.Entry<String>> values) {}
+
+  public static void longEntries(List<Holder<Integer>.Entry<Long>> values) {}
+
+  public static void stringEntry(Holder<Integer>.Entry<String> value) {}
+
+  public static void longEntry(Holder<Integer>.Entry<Long> value) {}
+
+  public static void consume(List<Report> values) {}
+
+  public static void strings(List<String> values) {}
+
+  public static void anyList(List<?> values) {}
+
+  public static void number(Number value) {}
+
+  public static Object unknown() {
+    return null;
+  }
+
+  public static <T> List<T> generic() {
+    return List.of();
+  }
+
+  private JobBuilder builder(SerializableCheckedRunnable root) {
+    return new DefaultJobBuilder(newCreationService(name -> true), root, Duration.ZERO);
+  }
+
+  @Test
+  void checksEveryEdgeAndBranchesFromRoot() {
+    String orderId = UUID.randomUUID().toString();
+    builder(DefaultInvocationSubmissionServiceTest::report)
+        .thenWithResult((Report report) -> deliver(report, orderId))
+        .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::use)
+        .submit();
+    var jobs = ArgumentCaptor.forClass(JobEntity.class);
+    verify(jobCrudStore, Mockito.times(3)).create(jobs.capture());
+    var rows = jobs.getAllValues();
+    assertEquals(Arrays.asList(0, null), rows.get(1).getPayload().runtimeArgIndexes());
+    assertEquals(Arrays.asList(null, orderId), rows.get(1).getPayload().args());
+    assertEquals(List.of(0), rows.get(2).getPayload().runtimeArgIndexes());
+    assertEquals(rows.get(0).getId(), rows.get(2).getDependsOn());
+  }
+
+  @Test
+  void acceptsBoxingConcreteListsAndUnknownResults() {
+    builder(DefaultInvocationSubmissionServiceTest::count)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::boxed)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::primitive)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::reports)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::consume)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::reports)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::anyList)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::count)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::number)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::unknown)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::use)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::generic)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+  }
+
+  @Test
+  void listToCollectionChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::stringValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringCollection)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::stringValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longCollection),
+        "stringValues",
+        "longCollection");
+  }
+
+  @Test
+  void arrayListToListChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::arrayValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::arrayValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longs),
+        "arrayValues",
+        "longs");
+  }
+
+  @Test
+  void fixedListToCollectionChecksElementType() {
+    builder(DefaultInvocationSubmissionServiceTest::fixedValues)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringCollection)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::fixedValues)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longCollection),
+        "fixedValues",
+        "longCollection");
+  }
+
+  @Test
+  void inheritedOwnerTypeChecksItsArguments() {
+    builder(DefaultInvocationSubmissionServiceTest::outerItems)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringItems)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::outerItems)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longItems),
+        "outerItems",
+        "longItems");
+  }
+
+  @Test
+  void enclosingTypeArgumentsBindInheritedElementTypes() {
+    builder(DefaultInvocationSubmissionServiceTest::heldEntries)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringEntries)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::heldEntries)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longEntries),
+        "heldEntries",
+        "longEntries");
+  }
+
+  @Test
+  void innerSupertypeNamingItsEnclosingVariableStillChecks() {
+    builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::stringEntry)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longEntry),
+        "nestedEntry",
+        "longEntry");
+  }
+
+  @Test
+  void directOwnerTypeIsCompared() {
+    builder(DefaultInvocationSubmissionServiceTest::stringOuterItem)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptStringOuterItem)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::mapEntry)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptMapEntry)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::stringOuterItem)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLongOuterItem),
+        "stringOuterItem",
+        "acceptLongOuterItem");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::nestedEntry)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLongHolderEntry),
+        "nestedEntry",
+        "acceptLongHolderEntry");
+  }
+
+  @Test
+  void supertypeOwnerFromAnotherInstanceIsNotBound() {
+    builder(DefaultInvocationSubmissionServiceTest::rawShellInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptIntegerShellOther)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawLoopInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::acceptLoopOther)
+        .submit();
+  }
+
+  @Test
+  void innerTypeExtendingItsEnclosingTypeKeepsItsArguments() {
+    builder(DefaultInvocationSubmissionServiceTest::graphNode)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::integers)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawGraphNode)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::graphNode)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::longs),
+        "graphNode",
+        "longs");
+  }
+
+  @Test
+  void bindingThatLeadsBackToItsVariableIsNotRejected() {
+    builder(DefaultInvocationSubmissionServiceTest::rawExpandingInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+    builder(DefaultInvocationSubmissionServiceTest::rawIndirectInner)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+  }
+
+  @Test
+  void enclosingVariableBoundTwiceIsNotRejected() {
+    builder(DefaultInvocationSubmissionServiceTest::crossBag)
+        .thenWithResult(DefaultInvocationSubmissionServiceTest::strings)
+        .submit();
+  }
+
+  @Test
+  void rejectsInvalidEdgesBeforeCreatingRoot() {
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::count)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "count",
+        "use");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .then(DefaultInvocationSubmissionServiceTest::count)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "count",
+        "use");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use)
+            .thenWithResult(DefaultInvocationSubmissionServiceTest::use),
+        "use",
+        "void");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::reports)
+            .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::consume)
+            .thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::strings),
+        "reports",
+        "strings");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::invoice)
+            .thenWithResult((String value) -> pair(value, value)),
+        "invoice",
+        "pair");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report).thenWithResult(Report::archive),
+        "report",
+        "archive");
+    reject(
+        builder(DefaultInvocationSubmissionServiceTest::report)
+            .thenWithResult((Report ignored) -> count()),
+        "report",
+        "count");
+    verify(jobCrudStore, Mockito.never()).create(any());
+  }
+
+  private void reject(JobBuilder builder, String previous, String next) {
+    var error = assertThrows(IllegalArgumentException.class, builder::submit);
+    assertTrue(error.getMessage().contains(previous), error::getMessage);
+    assertTrue(error.getMessage().contains(next), error::getMessage);
+  }
+
+  @Test
+  void checksArgumentPolicyIncludingGenericElements() {
+    var restricted = newCreationService(name -> !name.equals(Report.class.getName()));
+    var builder =
+        new DefaultJobBuilder(
+            restricted, DefaultInvocationSubmissionServiceTest::reports, Duration.ZERO);
+    assertThrows(
+        SecurityException.class,
+        () -> builder.thenWithResult(DefaultInvocationSubmissionServiceTest::consume).submit());
+    var direct =
+        new DefaultJobBuilder(
+            restricted, DefaultInvocationSubmissionServiceTest::report, Duration.ZERO);
+    assertThrows(
+        SecurityException.class,
+        () -> direct.thenOnSuccessWithResult(DefaultInvocationSubmissionServiceTest::use).submit());
+    verify(jobCrudStore, Mockito.never()).create(any());
+  }
+
+  public static String invoice() {
+    return "invoice";
+  }
+
+  public static void pair(String first, String second) {}
+
+  @Test
+  void invocationSlotsOnlyAllowedOnChainAndSuccessBranch() {
+    var root = new JobInvocation(TARGET, "invoice", "()Ljava/lang/String;", true, List.of(), null);
+    var next =
+        new JobInvocation(
+            TARGET,
+            "sendInvoice",
+            "(Ljava/lang/String;)V",
+            true,
+            Arrays.asList((Object) null),
+            List.of(0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> service.enqueueInvocation(root).thenOnFailure(next).submit());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> service.enqueueInvocation(root).when(WorkflowCondition.success(), next).submit());
+    var predicate =
+        new JobInvocation(
+            TARGET,
+            "wasPaid",
+            "(Ljava/lang/Object;)Z",
+            true,
+            Arrays.asList((Object) null),
+            List.of(0));
+    for (var slots : List.of(List.of(0, 0), List.of(0, 1), Arrays.asList(null, 1))) {
+      var invalid =
+          new JobInvocation(
+              TARGET,
+              "pair",
+              "(Ljava/lang/String;Ljava/lang/String;)V",
+              true,
+              Arrays.asList(null, null),
+              slots);
+      var failure =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> service.enqueueInvocation(root).then(invalid).submit());
+      assertTrue(failure.getMessage().contains("invoice"));
+      assertTrue(failure.getMessage().contains("pair"));
+    }
+    verify(jobCrudStore, Mockito.never()).create(any());
+    var captured =
+        new JobInvocation(
+            TARGET,
+            "pair",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            true,
+            Arrays.asList("order", null),
+            Arrays.asList(null, 0));
+    service.enqueueInvocation(root).then(captured).thenOnSuccess(next).submit();
+    verify(jobCrudStore, Mockito.times(3)).create(any());
+
+    service.enqueueInvocation(root).when(service.invocationCondition(predicate), root).submit();
+    verify(jobCrudStore, Mockito.times(5)).create(any());
+  }
 
   public static boolean wasPaid(Object result) {
     return true;

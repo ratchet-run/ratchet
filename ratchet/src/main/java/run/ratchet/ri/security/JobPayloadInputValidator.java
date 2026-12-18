@@ -17,6 +17,7 @@ package run.ratchet.ri.security;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -77,7 +78,22 @@ public class JobPayloadInputValidator {
   /** Ordinary dispatched tasks must have every runtime argument permanently filled. */
   public static void requireBoundTaskArguments(JobPayload payload) {
     if (payload.runtimeArgIndexes() != null) {
-      throw new IllegalStateException("Batch success callback was never given the batch result");
+      throw new IllegalStateException(
+          "The earlier job's result was unavailable. Check result truncation"
+              + " (ratchet.jobs.max-result-bytes), payload size (ratchet.payload.max-payload-kb)"
+              + " and keys (ratchet.encryption.keys). A retry cannot recover the result.");
+    }
+  }
+
+  /** Check primitive arguments after the resolver has had a chance to supply missing values. */
+  public static void requireResolvedTaskArguments(JobPayload payload) {
+    if (payload.args() != null && payload.args().contains(null)) {
+      MethodTypeDesc method = MethodTypeDesc.ofDescriptor(payload.methodDescriptor());
+      for (int i = 0; i < method.parameterCount() && i < payload.args().size(); i++) {
+        if (payload.args().get(i) == null && method.parameterType(i).isPrimitive()) {
+          throw new IllegalStateException("Cannot pass null to primitive parameter " + i);
+        }
+      }
     }
   }
 

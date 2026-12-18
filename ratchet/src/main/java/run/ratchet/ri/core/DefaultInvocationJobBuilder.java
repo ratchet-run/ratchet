@@ -20,6 +20,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobBuilder;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobPriority;
+import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.spi.InvocationJobBuilder;
 import run.ratchet.spi.JobInvocation;
@@ -37,15 +38,20 @@ final class DefaultInvocationJobBuilder implements InvocationJobBuilder {
     this.delegate = delegate;
   }
 
+  private static SerializableCheckedRunnable followUp(JobInvocation next) {
+    InvocationAdapter task = new InvocationAdapter(next);
+    return next.runtimeArgIndexes() == null ? task : new DefaultJobBuilder.ResultTask(task);
+  }
+
   @Override
   public InvocationJobBuilder then(JobInvocation next) {
-    delegate.then(new InvocationAdapter(next));
+    delegate.then(followUp(next));
     return this;
   }
 
   @Override
   public InvocationJobBuilder thenOnSuccess(JobInvocation next) {
-    delegate.thenOnSuccess(new InvocationAdapter(next));
+    delegate.thenOnSuccess(followUp(next));
     return this;
   }
 

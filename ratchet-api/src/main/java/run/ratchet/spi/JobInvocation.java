@@ -36,8 +36,9 @@ import run.ratchet.api.Incubating;
  * @param staticMethod whether the invocation targets a static method
  * @param arguments persisted invocation arguments; {@code null} is normalized to an empty list
  * @param runtimeArgIndexes indexes of functional-interface parameters, aligned with arguments; null
- *     entries identify stored values. Runtime slots contain null in arguments. Runtime values are
- *     supplied at invocation time and are never persisted.
+ *     entries identify stored values. Runtime slots contain null in arguments. Workflow result
+ *     slots are filled and persisted at predecessor completion. Other runtime values are supplied
+ *     at invocation.
  */
 @Incubating
 public record JobInvocation(

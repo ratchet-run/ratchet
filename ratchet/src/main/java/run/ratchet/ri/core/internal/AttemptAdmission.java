@@ -132,8 +132,7 @@ final class AttemptAdmission {
     } catch (Throwable finalizationFailure) {
       log.errorf(
           finalizationFailure,
-          "Job %s unbound batch callback finalization rolled back; stale-RUNNING recovery"
-              + " will retry it",
+          "Job %s unbound task finalization rolled back; stale-RUNNING recovery" + " will retry it",
           jobEntity.getId());
     }
   }
