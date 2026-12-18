@@ -55,8 +55,10 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.TransactionBody;
+import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.UpdateManyModel;
 import com.mongodb.client.model.UpdateOneModel;
 import com.mongodb.client.result.UpdateResult;
 import java.lang.reflect.InvocationHandler;
@@ -619,7 +621,10 @@ class MongoExceptionTranslationTest {
                 case "withWriteConcern" -> proxy;
                 case "getWriteConcern" -> WriteConcern.ACKNOWLEDGED;
                 case "bulkWrite" -> BulkWriteResult.acknowledged(0, 1, 0, 1, List.of(), List.of());
-                case "find" -> findIterable(readBackCursor);
+                case "find" ->
+                    args[0].toString().contains("claim_token")
+                        ? findIterable(readBackCursor)
+                        : retryDocuments(List.of(new Document(ID, id).append("version", 7)));
                 default -> defaultValue(method);
               };
             });
@@ -673,7 +678,7 @@ class MongoExceptionTranslationTest {
                     new Document("_id", new Document("$in", List.of(fixture.id))),
                     new Document("picked_by", "node-1"),
                     new Document(
-                        "picked_at", claimUpdate.getDocument("$set").getDateTime("picked_at")),
+                        "claim_token", claimUpdate.getDocument("$set").getBinary("claim_token")),
                     new Document("status", "RUNNING"))));
     assertEquals(expectedFilter, fixture.releaseFilter);
     BsonDocument releasedFields = fixture.releaseUpdate.getDocument("$set");
@@ -688,7 +693,7 @@ class MongoExceptionTranslationTest {
   }
 
   @Test
-  void batchReleaseFailureIsSuppressedOnOriginalWriteConcernError() {
+  void batchReleaseFailureIsSuppressedOnTranslatedWriteConcernError() {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
     fixture.bulkFailure = bulkClaimFailure(true);
     fixture.releaseFailure = new MongoException("release failed");
@@ -696,7 +701,7 @@ class MongoExceptionTranslationTest {
     IllegalStateException thrown = assertThrows(IllegalStateException.class, fixture::claim);
 
     assertSame(fixture.bulkFailure, thrown.getCause());
-    assertEquals(List.of(fixture.releaseFailure), List.of(fixture.bulkFailure.getSuppressed()));
+    assertEquals(List.of(fixture.releaseFailure), List.of(thrown.getSuppressed()));
     assertEquals(1, fixture.releases);
     assertEquals(0, fixture.readBacks);
   }
@@ -725,7 +730,7 @@ class MongoExceptionTranslationTest {
                     new Document("_id", new Document("$in", List.of(fixture.id))),
                     new Document("picked_by", "node-1"),
                     new Document(
-                        "picked_at", claimUpdate.getDocument("$set").getDateTime("picked_at")),
+                        "claim_token", claimUpdate.getDocument("$set").getBinary("claim_token")),
                     new Document("status", "RUNNING"))));
     assertEquals(expectedFilter, fixture.releaseFilter);
     BsonDocument releasedFields = fixture.releaseUpdate.getDocument("$set");
@@ -740,7 +745,7 @@ class MongoExceptionTranslationTest {
   }
 
   @Test
-  void tryPickUpJobReleaseFailureIsSuppressedOnOriginalWriteConcernError() {
+  void tryPickUpJobReleaseFailureIsSuppressedOnTranslatedWriteConcernError() {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
     fixture.pickupFailure = pickupFailure();
     fixture.releaseFailure = new MongoException("release failed");
@@ -748,7 +753,7 @@ class MongoExceptionTranslationTest {
     IllegalStateException thrown = assertThrows(IllegalStateException.class, fixture::pickUp);
 
     assertSame(fixture.pickupFailure, thrown.getCause());
-    assertEquals(List.of(fixture.releaseFailure), List.of(fixture.pickupFailure.getSuppressed()));
+    assertEquals(List.of(fixture.releaseFailure), List.of(thrown.getSuppressed()));
     assertEquals(1, fixture.releases);
     assertEquals(0, fixture.readBacks);
   }
@@ -825,7 +830,32 @@ class MongoExceptionTranslationTest {
                     aggregateIterable(cursor(List.of(new Document(ID, id)), new AtomicBoolean()));
                 case "bulkWrite" -> {
                   assertEquals(configured.withW("majority"), activeConcern);
-                  claimOp = (UpdateOneModel<?>) ((List<?>) args[0]).get(0);
+                  List<?> writes = (List<?>) args[0];
+                  if (((BulkWriteOptions) args[1]).isOrdered()) {
+                    assertEquals(2, writes.size());
+                    UpdateOneModel<?> fence = (UpdateOneModel<?>) writes.get(0);
+                    assertEquals(
+                        bson(
+                            new Document(
+                                "$and",
+                                List.of(
+                                    new Document(ID, id),
+                                    new Document("status", "PENDING"),
+                                    new Document("version", new Document("$eq", 7))))),
+                        bson(fence.getFilter()));
+                    assertEquals(
+                        bson(new Document("$set", new Document("version", 8))),
+                        bson(fence.getUpdate()));
+                    UpdateManyModel<?> release = (UpdateManyModel<?>) writes.get(1);
+                    releases++;
+                    releaseConcern = activeConcern;
+                    releaseFilter = bson(release.getFilter());
+                    releaseUpdate = bson(release.getUpdate());
+                    if (releaseFailure != null) throw releaseFailure;
+                    yield BulkWriteResult.acknowledged(0, 1, 0, 1, List.of(), List.of());
+                  }
+                  assertEquals(1, writes.size());
+                  claimOp = (UpdateOneModel<?>) writes.get(0);
                   if (bulkFailure != null) {
                     throw bulkFailure;
                   }
@@ -839,17 +869,18 @@ class MongoExceptionTranslationTest {
                   }
                   yield UpdateResult.acknowledged(1, 1L, null);
                 }
-                case "updateMany" -> {
-                  releases++;
-                  releaseConcern = activeConcern;
-                  releaseFilter = bson((Bson) args[0]);
-                  releaseUpdate = bson((Bson) args[1]);
-                  if (releaseFailure != null) {
-                    throw releaseFailure;
-                  }
-                  yield UpdateResult.acknowledged(1, 1L, null);
-                }
                 case "find" -> {
+                  if (claimOp == null) {
+                    BsonDocument batchFilter =
+                        bson(new Document(ID, new Document("$in", List.of(id))));
+                    BsonDocument pickupFilter =
+                        bson(
+                            new Document(
+                                "$and",
+                                List.of(new Document(ID, id), new Document("status", "PENDING"))));
+                    assertTrue(List.of(batchFilter, pickupFilter).contains(bson((Bson) args[0])));
+                    yield retryDocuments(List.of(new Document(ID, id).append("version", 7)));
+                  }
                   readBacks++;
                   yield findIterable(cursor(List.of(), new AtomicBoolean()));
                 }

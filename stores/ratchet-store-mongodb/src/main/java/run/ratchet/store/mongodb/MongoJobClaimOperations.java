@@ -17,10 +17,12 @@ package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_START_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_TARGET;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
@@ -47,6 +49,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import org.bson.Document;
@@ -54,16 +57,17 @@ import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.mongodb.MongoClaimRecovery.Candidate;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.util.StatusClassifier;
 
 /**
- * Claim pipeline: candidate planning via {@code $match → $project → $sort → $limit} with index
- * hints, followed by a single atomic {@code bulkWrite(ordered=false)} that claims all candidates
- * server-side, plus a single {@code find} read-back. Total round-trips per claim cycle: 2.
+ * Selects due jobs by effective priority and rechecks eligibility and version at write time. Each
+ * batch has a unique token for read-back and recovery of uncertain writes.
  */
 final class MongoJobClaimOperations {
 
@@ -85,6 +89,7 @@ final class MongoJobClaimOperations {
   }
 
   List<JobEntity> claimNextBatch(int limit, String nodeId, NodeTagFilter tagFilter) {
+    ctx.claimRecovery.retryFailedClaims();
     Candidates candidates =
         findCandidatesByBoostedPriority(
             MongoStoreContext.EXECUTABLE_JOB_TYPES,
@@ -101,23 +106,17 @@ final class MongoJobClaimOperations {
       String nodeId,
       NodeTagFilter tagFilter,
       ExecutionTargetFilter executionTargetFilter) {
+    ctx.claimRecovery.retryFailedClaims();
     if (limit <= 0 || !StatusClassifier.isPollerExecutable(jobType)) {
       return List.of();
     }
     Candidates candidates =
         findCandidatesByBoostedPriority(
             List.of(jobType.name()), SCHEDULED_TIME, limit, tagFilter, executionTargetFilter);
-    return claimByIds(candidates, nodeId, DocumentMapper::toJobClaimDto);
+    return claimByIds(candidates, nodeId, MongoJobClaimOperations::toJobClaimDtoOrNull);
   }
 
-  /**
-   * Candidate plan output: the ordered candidate ids plus the exact predicate that selected them.
-   * MongoDB has no {@code FOR UPDATE SKIP LOCKED}, so the candidate aggregation and the claim write
-   * are not one locked operation. Re-asserting {@code guard} on each claim update closes that
-   * window — a job whose {@code scheduled_time} was pushed into the future, or whose tags/execution
-   * target moved it out of this filter, no longer matches and stays unclaimed.
-   */
-  private record Candidates(List<UUID> ids, Bson guard) {}
+  private record Candidates(List<Candidate> jobs, Bson guard) {}
 
   /** Finds candidate job IDs sorted by effective priority (raw priority + age-based boost). */
   private Candidates findCandidatesByBoostedPriority(
@@ -131,7 +130,7 @@ final class MongoJobClaimOperations {
     }
     String operation = NEXT_FIRE.equals(timeColumn) ? "claim_recurring_lookup" : "claim_lookup";
 
-    return ctx.timedStoreOperation(
+    return ctx.timedStoreOperationWithBestEffortMetrics(
         operation,
         () -> {
           Date now = DocumentMapper.toDate(Instant.now());
@@ -154,6 +153,7 @@ final class MongoJobClaimOperations {
           }
           Bson match =
               new Document("$match", conditions.size() == 1 ? conditions.get(0) : and(conditions));
+          // Only fields of the claim index, so selection never loads the documents of the backlog.
           Bson project =
               new Document(
                   "$project",
@@ -183,9 +183,25 @@ final class MongoJobClaimOperations {
           // predicate
           // rather than status alone.
           Bson guard = conditions.size() == 1 ? conditions.get(0) : and(conditions);
-          return new Candidates(ids, guard);
+          return new Candidates(withVersions(ids), guard);
         },
-        candidates -> candidates.ids().isEmpty() ? "empty" : "hit");
+        candidates -> candidates.jobs().isEmpty() ? "empty" : "hit");
+  }
+
+  /** Reads the versions of the selected jobs, keeping their order and dropping deleted jobs. */
+  private List<Candidate> withVersions(List<UUID> ids) {
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    Map<UUID, Candidate> byId = new HashMap<>();
+    try (MongoCursor<Document> cursor =
+        ctx.jobs().find(in(ID, ids)).projection(new Document(VERSION, 1)).iterator()) {
+      while (cursor.hasNext()) {
+        Candidate candidate = new Candidate(cursor.next());
+        byId.put(candidate.id(), candidate);
+      }
+    }
+    return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
   }
 
   private Bson executionTargetCondition(ExecutionTargetFilter filter) {
@@ -242,26 +258,26 @@ final class MongoJobClaimOperations {
   }
 
   /**
-   * Claims a set of candidate jobs in two round-trips: a single {@code bulkWrite(ordered=false)}
-   * for the conditional updates, then one {@code find} to read the claimed documents back.
-   *
-   * <p>A write-concern error attempts to release this batch's claims before rethrowing the error.
-   *
-   * <p><b>Invariant required of callers:</b> no two concurrent invocations on the same node may
-   * share candidate IDs. The read-back filter is {@code _id $in ids AND picked_by = node AND status
-   * = RUNNING}; if two threads on the same node have overlapping {@code ids}, the read-back cannot
-   * tell whose claim won and may double-return a document. Current callers ({@link
-   * run.ratchet.ri.core.Poller} sequentially per disjoint job type, and the recurring executor on a
-   * disjoint type) honor this invariant.
-   *
-   * <p>Documents transitioned away by another process (e.g., orphan recovery flipping
-   * RUNNING→PENDING) between the bulk write and the read-back are dropped from the result — orphan
-   * recovery has already taken responsibility for them, so dropping is safer than potentially
-   * double-executing.
+   * Skips a job whose stored fields are unreadable so the rest of the batch still runs. The job
+   * stays RUNNING: giving it back would make it the first candidate again on every poll.
+   */
+  @Nullable private static JobClaimDto toJobClaimDtoOrNull(Document doc) {
+    try {
+      return DocumentMapper.toJobClaimDto(doc);
+    } catch (RuntimeException failure) {
+      log.errorf(failure, "Cannot read claimed job %s; it stays RUNNING", doc.get(ID));
+      return null;
+    }
+  }
+
+  /**
+   * Reads back only running jobs bearing this batch's token, leaving out those {@code mapper} maps
+   * to null. If the outcome is unknown, recovery fences late writes and releases this batch before
+   * the next claim.
    */
   private <T> List<T> claimByIds(
       Candidates candidates, String nodeId, Function<Document, T> mapper) {
-    List<UUID> ids = candidates.ids();
+    List<UUID> ids = candidates.jobs().stream().map(Candidate::id).toList();
     if (ids.isEmpty()) {
       return List.of();
     }
@@ -269,20 +285,18 @@ final class MongoJobClaimOperations {
 
     beforeClaimWriteHook.run();
 
-    return ctx.timedStoreOperation(
+    return ctx.claimRecovery.execute(
+        nodeId,
         "claim_mark_running_batch",
-        () -> {
+        attempt -> {
           Date nowDate = DocumentMapper.toDate(Instant.now());
           List<UpdateOneModel<Document>> ops = new ArrayList<>(ids.size());
-          for (UUID id : ids) {
-            // Re-assert the candidate predicate (not just status) under each id: with no SKIP
-            // LOCKED
-            // a concurrent reschedule or tag move between selection and this write must invalidate
-            // the claim instead of promoting a job that no longer qualifies.
+          for (Candidate candidate : candidates.jobs()) {
             ops.add(
                 new UpdateOneModel<>(
-                    guard == null ? and(eq(ID, id), eq(STATUS, "PENDING")) : and(eq(ID, id), guard),
+                    candidate.filter(guard),
                     combine(
+                        set(CLAIM_TOKEN, attempt.token),
                         set(STATUS, "RUNNING"),
                         set(PICKED_BY, nodeId),
                         set(PICKED_AT, nowDate),
@@ -292,32 +306,19 @@ final class MongoJobClaimOperations {
                         inc(VERSION, 1))));
           }
 
+          var jobs = ctx.jobs().withWriteConcern(ctx.claimWriteConcern());
+          attempt.beforeWrite(candidates.jobs());
           long matched;
           try {
             // Claims need majority because currentClaim reads majority-committed data.
             // Configured timeout and journal settings still apply.
-            BulkWriteResult result =
-                ctx.jobs()
-                    .withWriteConcern(ctx.claimWriteConcern())
-                    .bulkWrite(ops, new BulkWriteOptions().ordered(false));
+            BulkWriteResult result = jobs.bulkWrite(ops, new BulkWriteOptions().ordered(false));
             matched = result.getMatchedCount();
           } catch (MongoBulkWriteException e) {
             if (e.getWriteConcernError() != null) {
-              try {
-                ctx.releaseUnacknowledgedClaim(ids, nodeId, nowDate);
-              } catch (RuntimeException releaseFailure) {
-                log.warnf(
-                    releaseFailure,
-                    "Failed to release claim %s at %s for node %s",
-                    ids,
-                    nowDate,
-                    nodeId);
-                e.addSuppressed(releaseFailure);
-              }
               throw e;
             }
-            // ordered=false: server applied every op; partial successes are durable. Log per-op
-            // failures and continue with the read-back of whatever did succeed.
+            // Unordered writes can partially succeed. Read back the successful claims.
             matched = e.getWriteResult().getMatchedCount();
             for (BulkWriteError err : e.getWriteErrors()) {
               log.warnf("Bulk claim error at index %d: %s", err.getIndex(), err.getMessage());
@@ -334,12 +335,13 @@ final class MongoJobClaimOperations {
                   .find(
                       and(
                           new Document(ID, new Document("$in", ids)),
-                          eq(PICKED_BY, nodeId),
+                          eq(CLAIM_TOKEN, attempt.token),
                           eq(STATUS, "RUNNING")))
                   .iterator()) {
             while (cursor.hasNext()) {
               Document doc = cursor.next();
-              byId.put(doc.get(ID, UUID.class), mapper.apply(doc));
+              UUID id = doc.get(ID, UUID.class);
+              byId.put(id, mapper.apply(doc));
             }
           }
           List<T> ordered = new ArrayList<>(byId.size());

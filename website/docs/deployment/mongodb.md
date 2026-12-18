@@ -120,18 +120,10 @@ wake-up increments it first, so two of them on the same resource always conflict
 
 ## How It Differs from SQL Stores
 
-MongoDB doesn't have `SELECT ... FOR UPDATE SKIP LOCKED`. Instead, the MongoDB store first ranks due candidates with an aggregation that computes effective priority, then claims each selected ID with an **atomic `findOneAndUpdate`**:
-
-```javascript
-// Claim one selected candidate ID (atomic)
-db.scheduler_job.findOneAndUpdate(
-  { _id: candidateId, status: "PENDING" },
-  { $set: { status: "RUNNING", picked_by: nodeId, picked_at: ISODate() } },
-  { returnDocument: "after" }
-)
-```
-
-This gives the same guarantee (no two nodes claim the same job) through MongoDB's document-level write lock rather than row-level `SKIP LOCKED`.
+MongoDB ranks due jobs by effective priority. An unordered bulk write claims each job only if
+it is still eligible and its version has not changed. The store reads back running jobs with
+the batch's unique token. If the outcome is unknown, the store tries to release those claims
+immediately and retries any failed release before the next claim.
 
 ### UUIDv7 Identifiers
 
@@ -223,7 +215,7 @@ db.system.profile.find({ ns: /scheduler_/ }).sort({ ts: -1 }).limit(10)
 Key metrics to watch:
 - `scheduler_job` collection size and index hit rates
 - Lock acquisition time on `scheduler_lock`
-- `findOneAndUpdate` latency on claim operations
+- Latency of claim bulk writes and read-back queries
 
 ## See Also
 
