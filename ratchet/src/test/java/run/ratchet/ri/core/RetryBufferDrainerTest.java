@@ -19,13 +19,16 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,9 +44,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -155,6 +162,54 @@ class RetryBufferDrainerTest {
     when(drainController.isDraining()).thenThrow(new RuntimeException("drain failed"));
 
     assertDoesNotThrow(task::run);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "false,true", "false,false"})
+  void drainRestoresLaterClaimsAndLogsLostClaim(boolean submitFails, boolean restoreThrows) {
+    var type = JobExecutionType.SINGLE;
+    var first = bufferedClaim(1);
+    var second = bufferedClaim(2);
+    var third = bufferedClaim(3);
+    retryBufferManager = spy(new RetryBufferManager(null, null, null, null));
+    for (var claim : List.of(first, second, third)) {
+      assertTrue(retryBufferManager.forceOffer(claim.toClaimDto()));
+    }
+    Runnable task = startAndCaptureTask();
+    when(poolRegistry.availableCapacitiesByPool(type)).thenReturn(platformCapacity(3));
+    when(poolRegistry.availableCapacity(type, ExecutorTargets.PLATFORM)).thenReturn(3);
+    when(poolRegistry.canAcceptWork(type, ExecutorTargets.PLATFORM)).thenReturn(submitFails);
+    var submit = new OutOfMemoryError("submit");
+    var restore = new OutOfMemoryError("restore");
+    if (submitFails) doThrow(submit).when(jobSubmissionService).submitBuffered(first.toClaimDto());
+    doAnswer(
+            invocation -> {
+              JobClaimDto claim = invocation.getArgument(0);
+              if (!claim.id().equals(second.jobId())) return invocation.callRealMethod();
+              if (restoreThrows) throw restore;
+              return false;
+            })
+        .when(retryBufferManager)
+        .forceOffer(any(JobClaimDto.class));
+
+    var logger = Logger.getLogger(RetryBufferDrainer.class.getName());
+    var handler = mock(Handler.class);
+    logger.addHandler(handler);
+    try {
+      if (restoreThrows) {
+        var failure = Assertions.assertThrows(OutOfMemoryError.class, task::run);
+        Assertions.assertSame(submitFails ? submit : restore, failure);
+        if (submitFails) Assertions.assertSame(restore, failure.getSuppressed()[0]);
+      } else {
+        task.run();
+      }
+      Assertions.assertEquals(
+          List.of(first, third), List.copyOf(retryBufferManager.getBuffer(type)));
+      String message = "Could not retain claim %s; restart required".formatted(second.jobId());
+      verify(handler).publish(argThat(record -> message.equals(record.getMessage())));
+    } finally {
+      logger.removeHandler(handler);
+    }
   }
 
   @Test

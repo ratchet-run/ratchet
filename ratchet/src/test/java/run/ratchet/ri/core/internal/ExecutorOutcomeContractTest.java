@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -132,7 +133,7 @@ public class ExecutorOutcomeContractTest {
   private final ExecutorProvider provider = mock(ExecutorProvider.class);
   private final PoolRegistry registry = mock(PoolRegistry.class);
   private final ExecutorService workers = mock(ExecutorService.class);
-  private final PollerFixture fixture = new PollerFixture(new DefaultDrainController());
+  private final PollerFixture fixture = new PollerFixture(new DefaultDrainController(), store);
   private DefaultJobExecutorService service;
   private JobTimeoutHandler watchdog;
 
@@ -360,6 +361,7 @@ public class ExecutorOutcomeContractTest {
     assertTrue(pool.tryAcquirePermit(type));
     if (started) {
       assertTrue(submit(0, executions::incrementAndGet).future().isDone());
+      clearInvocations(store);
       fixture.assertClaims(0);
     } else {
       assertThrows(OutOfMemoryError.class, () -> submit(0, executions::incrementAndGet));
@@ -378,7 +380,6 @@ public class ExecutorOutcomeContractTest {
 
   @Test
   void jobMemoryFailureFollowsNormalFailurePathAndLeavesClaimingEnabled() {
-    var fixture = new PollerFixture(new DefaultDrainController(), store);
     fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
     submit(
         0,

@@ -284,14 +284,20 @@ int canceled = scheduler.cancelRecurringJobByBusinessKey("hourly-report");
 
 ## When the engine runs out of memory
 
-If the poller or a scheduled engine task encounters an `OutOfMemoryError`, the node stops
-claiming new jobs. It keeps sending heartbeats and finishes jobs it has already claimed,
-including work waiting in its retry buffer. Other nodes pick up new work. The affected node
-can claim again only after a restart. Clearing drain mode has no effect on this stop.
-If the node can neither start nor keep a claim, the log names the claim and it stays with
-the node until restart.
+The node stops claiming new jobs if the poller catches an `OutOfMemoryError` or one
+escapes a scheduled engine task, such as the heartbeat or the recurring job scan.
+This includes errors from the poller's signal timeout scan and its retry write.
+Only a restart restores claiming. Clearing drain mode has no effect.
 
-An `OutOfMemoryError` in a job timeout callback or a retried write does not stop claiming.
+The node tries to keep sending heartbeats and finish jobs it already claimed, including
+those in its retry buffer. If it cannot retain a claim, it tries to log the job ID.
+If the heap is too full to schedule the next heartbeat, other nodes can treat the node
+as dead and recover its jobs.
+
+An `OutOfMemoryError` in a job timeout callback or a write retried on the release
+executor does not stop claiming. The same applies to delayed poller wake-ups and
+deferred `@Recurring` registration.
+
 An `OutOfMemoryError` in a job body follows the usual job failure and retry rules. Jobs share
 the JVM heap. The JVM reports the error on whichever thread asks for memory next, so a job
 that uses too much memory can cause an engine thread to fail and stop new claims.

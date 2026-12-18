@@ -200,6 +200,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     boolean reschedule = true;
     ScheduledFuture<?> renewalTask = null;
     Optional<SingletonLease> lease = Optional.empty();
+    Throwable cycleFailure = null;
     try {
       lease = singletonLeaseService.tryAcquire(LEASE_NAME, leaseTtl);
       if (lease.isPresent()) {
@@ -234,9 +235,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         if (!memoryFailure) {
           log.error("RecurringScheduler failed with unrecoverable error", ex);
         }
-        cancelRenewal(renewalTask);
-        lease.ifPresent(SingletonLease::close);
-        finishCycle(0, false);
+        cycleFailure = ex;
         throw ex;
       }
       if (!started.get()) {
@@ -251,11 +250,32 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         nextDelay = config.minPollMs();
       }
     } finally {
-      cancelRenewal(renewalTask);
-      lease.ifPresent(SingletonLease::close);
+      try {
+        cancelRenewal(renewalTask);
+      } catch (Throwable failure) {
+        if (cycleFailure == null) throw failure;
+        suppressCleanupFailure(cycleFailure, failure);
+      }
+      try {
+        if (lease.isPresent()) lease.get().close();
+      } catch (Throwable failure) {
+        if (cycleFailure == null) throw failure;
+        suppressCleanupFailure(cycleFailure, failure);
+      } finally {
+        if (cycleFailure != null) finishCycle(0, false);
+      }
     }
 
     finishCycle(nextDelay, reschedule);
+  }
+
+  private static void suppressCleanupFailure(Throwable original, Throwable failure) {
+    if (failure == original) return;
+    try {
+      original.addSuppressed(failure);
+    } catch (OutOfMemoryError ignored) {
+      // Recording a suppressed failure can itself require memory.
+    }
   }
 
   private void cancelRenewal(ScheduledFuture<?> renewalTask) {

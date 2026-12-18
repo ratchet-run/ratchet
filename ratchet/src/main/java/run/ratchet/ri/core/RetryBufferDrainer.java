@@ -192,21 +192,44 @@ public class RetryBufferDrainer {
     for (int i = 0; i < bufferedJobs.size(); i++) {
       BufferedClaim buffered = bufferedJobs.get(i);
       if (drainController.isDraining() || !poolRegistry.canAcceptWork(jobType, budget.poolName())) {
-        requeueRemaining(bufferedJobs, i);
+        Throwable failure = requeueRemaining(bufferedJobs, i);
+        if (failure instanceof Error error) throw error;
+        if (failure instanceof RuntimeException exception) throw exception;
         return;
       }
       try {
         jobSubmissionService.submitBuffered(buffered.toClaimDto());
       } catch (Exception | OutOfMemoryError e) {
-        requeueRemaining(bufferedJobs, i);
+        Throwable failure = requeueRemaining(bufferedJobs, i);
+        if (failure != null && failure != e) {
+          try {
+            e.addSuppressed(failure);
+          } catch (OutOfMemoryError ignored) {
+            // Preserve the submit failure even when the heap is full.
+          }
+        }
         throw e;
       }
     }
   }
 
-  private void requeueRemaining(List<BufferedClaim> bufferedJobs, int fromIndex) {
+  private @Nullable Throwable requeueRemaining(List<BufferedClaim> bufferedJobs, int fromIndex) {
+    Throwable firstFailure = null;
     for (int i = fromIndex; i < bufferedJobs.size(); i++) {
-      retryBufferManager.forceOffer(bufferedJobs.get(i).toClaimDto());
+      BufferedClaim claim = bufferedJobs.get(i);
+      Throwable failure = null;
+      try {
+        if (retryBufferManager.forceOffer(claim.toClaimDto())) continue;
+      } catch (RuntimeException | Error ex) {
+        failure = ex;
+        if (firstFailure == null) firstFailure = ex;
+      }
+      try {
+        log.errorf(failure, "Could not retain claim %s; restart required", claim.jobId());
+      } catch (RuntimeException | OutOfMemoryError loggingFailure) {
+        if (firstFailure == null) firstFailure = loggingFailure;
+      }
     }
+    return firstFailure;
   }
 }

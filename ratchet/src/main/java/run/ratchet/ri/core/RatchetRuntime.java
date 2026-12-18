@@ -75,6 +75,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
   private volatile List<SchedulerLifecycleHook> resolvedHooks;
   private volatile List<SchedulerLifecycleHook> startedHooks = List.of();
   private volatile boolean shutdownComplete;
+  private Error firstStopError;
   private volatile boolean started;
   private boolean startupAttempted;
   private volatile Duration shutdownTimeout = Duration.ZERO;
@@ -349,6 +350,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     notifyHooks(
         "afterStop", beforeStopSucceeded, SchedulerLifecycleHook::afterStop, false, ignored -> {});
     destroyHooks();
+    if (firstStopError != null) throw firstStopError;
   }
 
   private Duration awaitPollCycle(Duration timeout) {
@@ -454,6 +456,13 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
       stopAction.run();
     } catch (Exception e) {
       log.warnf(e, "Failed to stop %s: %s", name, e.getMessage());
+    } catch (Error failure) {
+      if (firstStopError == null) firstStopError = failure;
+      try {
+        log.errorf(failure, "Failed to stop %s", name);
+      } catch (RuntimeException | Error ignored) {
+        // Logging must not prevent the remaining services from stopping.
+      }
     }
   }
 
