@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import os
+import shutil
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -81,12 +82,25 @@ class CentralBundleTest(unittest.TestCase):
 
     def test_requires_the_java_25_layer(self):
         incomplete = [("Multi-Release: true\n", JAVA25_CLASSES - {name}) for name in JAVA25_CLASSES]
-        for manifest, classes in [("Created-By: test\n", JAVA25_CLASSES), *incomplete]:
+        manifests = ["Created-By: test\n", "X-Multi-Release: true\n", "Multi-Release: false\n",
+                     "Manifest-Version: 1.0\n\nName: a/B.class\nMulti-Release: true\n"]
+        for manifest, classes in [*((m, JAVA25_CLASSES) for m in manifests), *incomplete]:
             with self.subTest(manifest=manifest, classes=classes):
                 self.manifest, self.classes = manifest, classes
                 with self.assertRaisesRegex(ValueError, "no Java 25 layer"):
                     self.build()
                 self.assertFalse(self.output.exists())
+
+
+    def test_reads_multi_release_like_the_jdk(self):
+        for manifest in ("Multi-Release: TRUE\n", "multi-release: true\r\n",
+                         "Manifest-Version: 1.0\r\nMulti-Rel\r\n ease: true\r\n\r\n"):
+            with self.subTest(manifest=manifest):
+                self.manifest = manifest
+                self.build()
+                self.assertTrue(self.output.exists())
+                self.output.unlink()
+                shutil.rmtree(self.assets)
 
 
 class PortalTest(unittest.TestCase):

@@ -40,6 +40,20 @@ JAVA25_CLASSES = {
 SIDECARS = ("", ".asc", ".md5", ".sha1", ".sha256", ".sha512")
 
 
+def multi_release(manifest):
+    """Read Multi-Release from the main section, as java.util.jar.Manifest does."""
+    lines = []
+    for line in manifest.decode("utf-8").splitlines():
+        if not line:
+            break
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    main = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in lines)}
+    return main.get("multi-release", "").lower() == "true"
+
+
 def base(artifact, version):
     return f"run/ratchet/{artifact}/{version}/{artifact}-{version}"
 
@@ -74,7 +88,7 @@ def prepare(version, source, output, assets):
             raise ValueError(f"Missing {sorted(missing)}\nUnexpected {sorted(unexpected)}")
         with ZipFile(BytesIO(staged.read(base("ratchet", version) + ".jar"))) as jar:
             if (not JAVA25_CLASSES <= set(jar.namelist())
-                    or b"Multi-Release: true" not in jar.read("META-INF/MANIFEST.MF")):
+                    or not multi_release(jar.read("META-INF/MANIFEST.MF"))):
                 raise ValueError("The ratchet JAR has no Java 25 layer. Build on JDK 25 or later.")
 
         assets.mkdir()
