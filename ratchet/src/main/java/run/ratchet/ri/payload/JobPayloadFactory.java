@@ -125,6 +125,7 @@ public final class JobPayloadFactory {
           singleInvocationError(lambda, inspection.steps().size(), sl, runtimeArgs, condition));
     }
 
+    inspection.requireInvocationResult();
     InvocationStep step = resolveNestedFunctionalInvocation(inspection.last());
     if (condition
         && step.receiver() instanceof RuntimeParameter receiver
@@ -394,6 +395,7 @@ public final class JobPayloadFactory {
               false));
     }
 
+    nestedInvocation.requireInvocationResult();
     InvocationStep nestedStep = nestedInvocation.last();
     List<Object> mergedArguments = mergeInvocationArguments(nestedStep, step.arguments());
 
