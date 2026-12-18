@@ -34,6 +34,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
@@ -73,6 +74,7 @@ public class OrphanRecoveryTimer {
   static final int ORPHAN_PAGE_SIZE = 500;
   static final int MAX_ORPHAN_PAGES_PER_SCAN = 20;
   static final Duration ORPHAN_SCAN_BUDGET = Duration.ofSeconds(10);
+  private static final Duration SUBMIT_SCAN_BUDGET = Duration.ofSeconds(5);
   private static final Duration MIN_SUBMIT_GRACE = Duration.ofMinutes(10);
   static final int STALE_EXECUTION_LIMIT = 500;
   private final JobBulkStore jobBulkStore;
@@ -328,7 +330,7 @@ public class OrphanRecoveryTimer {
     Instant deadline = now.plus(ORPHAN_SCAN_BUDGET);
     try {
       recoverOrphans(cutoff, deadline);
-      recoverInterruptedSubmissions(now, deadline);
+      recoverInterruptedSubmissions();
     } finally {
       try {
         resourcePermitService.sweepWaiters();
@@ -349,33 +351,47 @@ public class OrphanRecoveryTimer {
     }
   }
 
-  private void recoverInterruptedSubmissions(Instant now, Instant deadline) {
-    if (queryStore == null || !effective().instant().isBefore(deadline)) {
+  private void recoverInterruptedSubmissions() {
+    if (queryStore == null) {
       return;
     }
+    Instant now = effective().instant();
+    Instant deadline = now.plus(SUBMIT_SCAN_BUDGET);
     // Heartbeat grace can be zero. Allow time for even a large, slow submission.
     Instant cutoff = now.minusSeconds(Math.max(orphanGraceSeconds, MIN_SUBMIT_GRACE.toSeconds()));
     JobFilter filter =
         JobFilter.builder()
             .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
             .types(JobType.SINGLE)
-            .scheduledAfter(ChainScheduler.CHAIN_LOCK_TIME.minusMillis(1))
+            .scheduledAfter(ChainScheduler.RECOVERY_LOCK_TIME.minusMillis(1))
             .createdBefore(cutoff)
             .build();
     for (JobEntity job : queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0)) {
       if (!effective().instant().isBefore(deadline)) {
         break;
       }
-      if (!ChainScheduler.CHAIN_LOCK_TIME.equals(job.getScheduledTime())) {
+      if (!ChainScheduler.isLocked(job.getScheduledTime())) {
         continue;
       }
       try {
-        Optional<JobEntity> latest = jobCrudStore.findByIdLatest(job.getId());
-        if (latest.isPresent()
-            && latest.get().getJobType() == JobExecutionType.SINGLE
-            && filter.statuses().contains(latest.get().getStatus())
-            && ChainScheduler.CHAIN_LOCK_TIME.equals(latest.get().getScheduledTime())
-            && cancelJob.test(job.getId())) {
+        JobEntity parent = jobCrudStore.findByIdLatest(job.getId()).orElse(null);
+        if (parent == null
+            || parent.getJobType() != JobExecutionType.SINGLE
+            || !filter.statuses().contains(parent.getStatus())
+            || !ChainScheduler.isLocked(parent.getScheduledTime())) {
+          continue;
+        }
+        if (ChainScheduler.CHAIN_LOCK_TIME.equals(parent.getScheduledTime())) {
+          parent.setScheduledTime(ChainScheduler.RECOVERY_LOCK_TIME);
+          try {
+            jobCrudStore.save(parent);
+          } catch (RatchetOptimisticLockException conflict) {
+            EngineScheduler.rethrowOutOfMemory(conflict);
+            log.debugf("Submission %s changed during recovery, deferring", job.getId());
+            continue;
+          }
+        }
+        if (cancelJob.test(job.getId())) {
           log.warnf("Canceled interrupted submission %s and its dependants", job.getId());
         }
       } catch (RuntimeException failure) {

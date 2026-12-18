@@ -580,6 +580,10 @@ public class JobTimeoutHandler {
         || job.getSignalTimeout().isAfter(now)) {
       return Optional.empty();
     }
+    // Leave the deadline expired so a later scan handles it after all children are saved.
+    if (ChainScheduler.isLocked(job.getScheduledTime())) {
+      return Optional.empty();
+    }
     int expectedAttempts = job.getAttempts();
     int newAttempts = expectedAttempts + 1;
     boolean retryAllowed = newAttempts <= job.getMaxRetries() && batchAllowsRetry(job);

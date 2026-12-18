@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -71,6 +72,7 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
@@ -98,6 +100,7 @@ class OrphanRecoveryTimerTest {
 
   @Mock private JobBulkStore jobBulkStore;
   @Mock private JobCrudStore jobCrudStore;
+  @Mock private Predicate<UUID> cancelJob;
   @Mock private PostExecutionHandler lifecycleFacade;
   @Mock private BiConsumer<JobEntity, Throwable> callbackInvoker;
   @Mock private ErrorSanitizer errorSanitizer;
@@ -142,7 +145,7 @@ class OrphanRecoveryTimerTest {
         JobFilter.builder()
             .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
             .types(JobType.SINGLE)
-            .scheduledAfter(ChainScheduler.CHAIN_LOCK_TIME.minusMillis(1))
+            .scheduledAfter(ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(1).minusMillis(1))
             .createdBefore(FIXED_NOW.minusSeconds(600))
             .build();
     JobEntity locked = submission(ChainScheduler.CHAIN_LOCK_TIME);
@@ -159,6 +162,74 @@ class OrphanRecoveryTimerTest {
 
     assertEquals(List.of(locked.getId()), canceled);
     verify(jobCrudStore, never()).findByIdLatest(released.getId());
+  }
+
+  @Test
+  void searchesForInterruptedSubmissionsAfterOrphanBudgetExpires() {
+    MutableClock clock = new MutableClock();
+    timer = timerWithClock(clock);
+    when(jobBulkStore.resetOrphanJobsBefore(
+            any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE)))
+        .thenAnswer(
+            invocation -> {
+              clock.advance(OrphanRecoveryTimer.ORPHAN_SCAN_BUDGET.plusSeconds(1));
+              return new OrphanRecovery(500, 500, 0, List.of());
+            });
+    JobQueryStore queries = mock(JobQueryStore.class);
+    timer.configureSubmitRecovery(queries, cancelJob);
+
+    timer.recoverNow();
+
+    verify(queries).searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0));
+  }
+
+  private JobEntity recoveryCandidate(Instant time) {
+    JobQueryStore queries = mock(JobQueryStore.class);
+    timer.configureSubmitRecovery(queries, cancelJob);
+    JobEntity parent = submission(time);
+    when(queries.searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0)))
+        .thenReturn(List.of(parent));
+    when(jobCrudStore.findByIdLatest(parent.getId())).thenReturn(Optional.of(parent));
+    return parent;
+  }
+
+  @Test
+  void releaseWinningTheVersionCheckPreventsCancellation() {
+    JobEntity parent = recoveryCandidate(ChainScheduler.CHAIN_LOCK_TIME);
+    when(jobCrudStore.save(parent)).thenThrow(new RatchetOptimisticLockException("released"));
+
+    timer.recoverNow();
+
+    verify(jobCrudStore).save(parent);
+    verify(cancelJob, never()).test(any());
+  }
+
+  @Test
+  void resumesCancellationWithoutSavingTheMarkerAgain() {
+    JobEntity parent = recoveryCandidate(ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(1));
+
+    timer.recoverNow();
+
+    verify(jobCrudStore, never()).save(any());
+    verify(cancelJob).test(parent.getId());
+  }
+
+  @Test
+  void savesRecoveryMarkerBeforeCancellation() {
+    JobEntity parent = recoveryCandidate(ChainScheduler.CHAIN_LOCK_TIME);
+    when(jobCrudStore.save(parent))
+        .thenAnswer(
+            invocation -> {
+              assertEquals(
+                  ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(1), parent.getScheduledTime());
+              return parent;
+            });
+
+    timer.recoverNow();
+
+    InOrder order = inOrder(jobCrudStore, cancelJob);
+    order.verify(jobCrudStore).save(parent);
+    order.verify(cancelJob).test(parent.getId());
   }
 
   private static JobEntity submission(Instant scheduledTime) {

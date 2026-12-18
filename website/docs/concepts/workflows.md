@@ -10,7 +10,9 @@ Ratchet workflows let you define multi-step job pipelines with conditional branc
 
 Single-job workflow branches inherit the root's priority, retries, backoff and timeout, like chain steps. The resource name, tags and business key stay on the root. Batch callbacks use `withCallbackOptions` and default to no retries. Child retry, backoff and timeout settings do not apply to batch callbacks.
 
-A job with steps or branches shows its requested scheduled time once Ratchet has saved all its children and their conditions. On MongoDB, the parent can be visible with a far-future time during submission. If the submitting node crashes before release, orphan recovery cancels the incomplete job and its children after the longer of ten minutes and the configured orphan grace period.
+A job with steps or branches shows its requested scheduled time once Ratchet has saved all its children and their conditions. On MongoDB, the parent can be visible with a far-future time during submission.
+
+If the submitting node crashes before release, orphan recovery cancels the incomplete job and its children after the longer of ten minutes and the configured orphan grace period. This requires a store that supports job queries, as all bundled stores do.
 
 ## Chains: sequential execution
 

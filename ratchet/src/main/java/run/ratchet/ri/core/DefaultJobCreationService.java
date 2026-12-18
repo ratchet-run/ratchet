@@ -1442,6 +1442,10 @@ public class DefaultJobCreationService
     for (int attempt = 1; ; attempt++) {
       // Tag writes and concurrent pause or signal delivery can advance the version.
       JobEntity parent = jobCrudStore.findByIdLatest(saved.getId()).orElse(null);
+      if (parent != null && ChainScheduler.RECOVERY_LOCK_TIME.equals(parent.getScheduledTime())) {
+        throw new IllegalStateException(
+            "Submission took longer than the recovery grace period and was cancelled");
+      }
       if (parent == null || parent.getStatus().isTerminal()) {
         // cancelChain walks findDependants by id, even after the root has been archived.
         workflowScheduler.cancelChain(parent == null ? saved : parent);

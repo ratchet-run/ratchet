@@ -210,6 +210,24 @@ class DefaultJobCreationServiceChildLockTest {
   }
 
   @Test
+  void recoveryMarkerAbortsSubmissionAndCompensates() {
+    JobEntity latest = locked(JobStatus.PENDING);
+    latest.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(1));
+    when(jobCrudStore.findByIdLatest(id)).thenReturn(Optional.of(latest));
+    builder.then(DefaultJobCreationServiceChildLockTest::noop);
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> service.submit(builder));
+
+    assertEquals(
+        "Submission took longer than the recovery grace period and was cancelled",
+        failure.getMessage());
+    verify(jobCrudStore, never()).save(any());
+    verify(cancellation).cancel(id);
+    verify(workflows).cancelChain(argThat(job -> id.equals(job.getId())));
+  }
+
+  @Test
   void staleReleaseRetriesWithFreshParent() {
     JobEntity first = locked(JobStatus.PENDING);
     JobEntity second = locked(JobStatus.PAUSED);
