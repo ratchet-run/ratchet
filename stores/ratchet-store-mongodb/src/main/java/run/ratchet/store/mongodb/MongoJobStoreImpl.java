@@ -173,13 +173,18 @@ class MongoJobStoreImpl implements MongoJobStore {
       Supplier<ClientSession> sessions,
       RatchetOptions options,
       MetricsCollector metricsCollector) {
-    this.database = database;
+    // Every read here can drive scheduling. On a client that prefers secondaries, a lagging one
+    // could hide a claim the store just made or show it an old job state.
+    this.database = database.withReadPreference(ReadPreference.primary());
     // Mongo operation delegates are pure synchronous wrappers around the injected database/session
     // supplier.
     // Startup validation and index creation remain in @PostConstruct because they touch the server.
     this.ctx =
         new MongoStoreContext(
-            sessions, database, metricsCollector, options.store().priorityBoostIntervalMinutes());
+            sessions,
+            this.database,
+            metricsCollector,
+            options.store().priorityBoostIntervalMinutes());
     MongoBusinessKeyReservations reservations = new MongoBusinessKeyReservations(ctx);
     this.tags = new MongoTagOperations(ctx);
     this.crud = new MongoJobCrudOperations(ctx, reservations);

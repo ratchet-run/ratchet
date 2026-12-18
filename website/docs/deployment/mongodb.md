@@ -195,6 +195,10 @@ public MongoDatabase mongoDatabase(
 }
 ```
 
+Ratchet always reads from the primary, even if the connection string sets another `readPreference`
+such as `secondaryPreferred`. This includes job searches and counts. A secondary can lag behind a claim
+that Ratchet has just written. Other code that uses the same client keeps the client's setting.
+
 Required unique indexes are created at startup. If Ratchet cannot create the idempotency or
 active-business-key indexes, startup fails so duplicate scheduling semantics are not silently
 weakened.
