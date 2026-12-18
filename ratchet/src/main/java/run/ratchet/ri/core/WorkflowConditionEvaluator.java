@@ -137,7 +137,15 @@ public class WorkflowConditionEvaluator {
     if (batchStore == null || parentJob.getJobType() != JobExecutionType.BATCH_PARENT) {
       return Optional.empty();
     }
-    return batchStore.findBatchById(parentJob.getId());
+    try {
+      return batchStore.findBatchById(parentJob.getId());
+    } catch (RatchetTransientStoreException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      // A batch that cannot be read says nothing about how the batch ended. Defer, as the
+      // scheduler does for unreadable conditions, so a store outage cannot cancel a branch.
+      throw new RatchetTransientStoreException("Cannot read batch " + parentJob.getId(), e);
+    }
   }
 
   private JobResult<?> createJobResult(JobEntity job) {
