@@ -250,7 +250,7 @@ The `PreExecutionValidator` invokes the `ClassPolicy` SPI to verify the target c
 
 **8. Bean Resolution**
 
-For instance methods, the `BeanResolver` SPI locates the CDI bean for the target class. For static methods, no bean is needed. Method resolution uses ASM descriptors to match the exact method signature, with results cached in a `ConcurrentHashMap`.
+For instance methods, the `BeanResolver` SPI locates the CDI bean for the target class. For static methods, no bean is needed. Method resolution uses JVM method descriptors to match the exact method signature, with results cached in a `ConcurrentHashMap`.
 
 **9. Execution**
 

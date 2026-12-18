@@ -16,6 +16,7 @@
 package run.ratchet.ri.payload;
 
 import java.io.Serializable;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -26,7 +27,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.jboss.logging.Logger;
-import org.objectweb.asm.Type;
 import run.ratchet.ri.payload.AsmLambdaAnalyzer.InspectionResult;
 import run.ratchet.ri.payload.AsmLambdaAnalyzer.InvocationStep;
 import run.ratchet.ri.payload.AsmLambdaAnalyzer.RuntimeParameter;
@@ -291,7 +291,7 @@ public final class JobPayloadFactory {
         See SerializableCheckedRunnable JavaDoc for examples and workarounds.\
         """
             .formatted(stepCount, lambda);
-    return Type.getArgumentTypes(sl.getInstantiatedMethodType()).length > 0
+    return MethodTypeDesc.ofDescriptor(sl.getInstantiatedMethodType()).parameterCount() > 0
         ? message + "\n\n" + receiverError(runtimeArgs, condition)
         : message;
   }
@@ -339,7 +339,7 @@ public final class JobPayloadFactory {
             .filter(
                 method ->
                     method.getName().equals(key.methodName())
-                        && Type.getMethodDescriptor(method).equals(key.methodDescriptor()))
+                        && MethodDescriptors.of(method).equals(key.methodDescriptor()))
             .findFirst()
             .orElse(null);
 
@@ -410,7 +410,8 @@ public final class JobPayloadFactory {
      * Runtime parameter markers bind by functional parameter index first, including markers passed
      * through another adapter. Literal nulls and unresolved values are never substitution slots.
      */
-    int nestedParamCount = Type.getArgumentTypes(nestedStep.methodDescriptor()).length;
+    int nestedParamCount =
+        MethodTypeDesc.ofDescriptor(nestedStep.methodDescriptor()).parameterCount();
 
     // Target method takes no arguments — wrapperArgs are loop variables or other
     // values the lambda never forwards, so drop them rather than leak into the payload.
@@ -468,7 +469,7 @@ public final class JobPayloadFactory {
         continue;
       }
       if (method.getName().equals(key.methodName())
-          && Type.getMethodDescriptor(method).equals(key.methodDescriptor())) {
+          && MethodDescriptors.of(method).equals(key.methodDescriptor())) {
         matchingAbstractMethods++;
       }
     }

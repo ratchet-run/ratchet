@@ -15,7 +15,6 @@
  */
 package run.ratchet.ri.core;
 
-import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -25,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.spi.ClassPolicy;
 import run.ratchet.store.entity.JobPayload;
 
@@ -115,9 +115,9 @@ public final class BatchResultTypes {
           Class.forName(payload.target(), false, Thread.currentThread().getContextClassLoader());
       for (Method method : target.getMethods()) {
         if (method.getName().equals(payload.method())
-            && MethodType.methodType(method.getReturnType(), method.getParameterTypes())
-                .toMethodDescriptorString()
-                .equals(payload.methodDescriptor())) return method;
+            && MethodDescriptors.of(method).equals(payload.methodDescriptor())) {
+          return method;
+        }
       }
       throw new IllegalArgumentException("Batch target method not found: " + payload.method());
     } catch (ClassNotFoundException ex) {
