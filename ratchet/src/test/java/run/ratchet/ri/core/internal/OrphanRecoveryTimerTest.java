@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,8 +67,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.JobType;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
@@ -80,6 +83,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -127,6 +131,73 @@ class OrphanRecoveryTimerTest {
             120,
             FIXED_CLOCK,
             new Random(341));
+  }
+
+  @Test
+  void cancelsOnlySubmissionsStillLockedAfterGrace() {
+    JobQueryStore queries = mock(JobQueryStore.class);
+    List<UUID> canceled = new ArrayList<>();
+    timer.configureSubmitRecovery(queries, canceled::add);
+    JobFilter filter =
+        JobFilter.builder()
+            .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
+            .types(JobType.SINGLE)
+            .scheduledAfter(ChainScheduler.CHAIN_LOCK_TIME.minusMillis(1))
+            .createdBefore(FIXED_NOW.minusSeconds(600))
+            .build();
+    JobEntity locked = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    JobEntity released = submission(ChainScheduler.CHAIN_LOCK_TIME.minusMillis(1));
+    JobEntity raced = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    when(queries.searchJobs(filter, OrphanRecoveryTimer.ORPHAN_PAGE_SIZE, 0))
+        .thenReturn(List.of(released, raced, locked));
+    when(jobCrudStore.findByIdLatest(locked.getId())).thenReturn(Optional.of(locked));
+    JobEntity fresh = submission(FIXED_NOW);
+    fresh.setId(raced.getId());
+    when(jobCrudStore.findByIdLatest(raced.getId())).thenReturn(Optional.of(fresh));
+
+    timer.recoverNow();
+
+    assertEquals(List.of(locked.getId()), canceled);
+    verify(jobCrudStore, never()).findByIdLatest(released.getId());
+  }
+
+  private static JobEntity submission(Instant scheduledTime) {
+    JobEntity job = new JobEntity();
+    job.setId(UUID.randomUUID());
+    job.setJobType(JobExecutionType.SINGLE);
+    job.setCreatedAt(FIXED_NOW.minusSeconds(601));
+    job.setScheduledTime(scheduledTime);
+    return job;
+  }
+
+  @Test
+  void interruptedSubmissionSweepRethrowsWrappedMemoryFailure() {
+    JobQueryStore queries = mock(JobQueryStore.class);
+    JobEntity locked = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    when(queries.searchJobs(any(), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE), eq(0)))
+        .thenReturn(List.of(locked));
+    when(jobCrudStore.findByIdLatest(locked.getId())).thenReturn(Optional.of(locked));
+    OutOfMemoryError failure = new OutOfMemoryError();
+    timer.configureSubmitRecovery(
+        queries,
+        id -> {
+          throw new IllegalStateException(failure);
+        });
+
+    assertSame(failure, assertThrows(OutOfMemoryError.class, timer::recoverNow));
+  }
+
+  @Test
+  void skipsSubmitRecoveryWithoutQueryCapability() {
+    List<UUID> canceled = new ArrayList<>();
+    timer.configureSubmitRecovery(null, canceled::add);
+
+    timer.recoverNow();
+
+    assertTrue(canceled.isEmpty());
+    verify(jobCrudStore, never()).findByIdLatest(any());
+    verify(jobBulkStore)
+        .resetOrphanJobsBefore(any(), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE));
   }
 
   @Test

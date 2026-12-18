@@ -28,6 +28,7 @@ import jakarta.inject.Inject;
 import java.time.Clock;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
@@ -75,6 +76,7 @@ import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobClaimStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.SignalStore;
@@ -304,27 +306,33 @@ public class RatchetProducer {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       ErrorSanitizer errorSanitizer,
+      Instance<JobQueryStore> queries,
+      Instance<DefaultJobSchedulerService> scheduler,
       Clock clock) {
-    return new OrphanRecoveryTimer(
-        jobBulkStore,
-        jobCrudStore,
-        nodeStore,
-        resourcePermitService,
-        singletonLeaseService,
-        postExecutionHandler,
-        new LifecycleCallbackInvoker(
-                validationFacade,
-                payloadInvoker,
-                payloadSerializer,
-                observabilityFacade,
-                clock,
-                errorSanitizer)
-            ::invokeOnFailureInJobContext,
-        errorSanitizer,
-        options.node().maxCrashRedeliveries(),
-        options.node().orphanGraceSeconds(),
-        options.node().orphanRecoveryLeaseTtlSeconds(),
-        clock);
+    OrphanRecoveryTimer timer =
+        new OrphanRecoveryTimer(
+            jobBulkStore,
+            jobCrudStore,
+            nodeStore,
+            resourcePermitService,
+            singletonLeaseService,
+            postExecutionHandler,
+            new LifecycleCallbackInvoker(
+                    validationFacade,
+                    payloadInvoker,
+                    payloadSerializer,
+                    observabilityFacade,
+                    clock,
+                    errorSanitizer)
+                ::invokeOnFailureInJobContext,
+            errorSanitizer,
+            options.node().maxCrashRedeliveries(),
+            options.node().orphanGraceSeconds(),
+            options.node().orphanRecoveryLeaseTtlSeconds(),
+            clock);
+    timer.configureSubmitRecovery(
+        queries.isResolvable() ? queries.get() : null, id -> scheduler.get().cancelJobAsSystem(id));
+    return timer;
   }
 
   /**

@@ -44,6 +44,7 @@ public final class StoreCallGate {
   // StoreCallGateDecoratorTest keeps this set aligned with the decorator overrides.
   private static final Set<String> GATED_METHODS =
       Set.of(
+          "create",
           "findById",
           "getJobStatus",
           "wasCanceledUnderClaim",

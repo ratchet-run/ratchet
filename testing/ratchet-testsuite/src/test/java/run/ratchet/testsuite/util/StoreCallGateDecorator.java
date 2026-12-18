@@ -49,6 +49,20 @@ public abstract class StoreCallGateDecorator implements JobStore {
   }
 
   @Override
+  public JobEntity create(JobEntity job) {
+    // Chain steps have no id until the store creates them. Gate by predecessor for both kinds.
+    UUID predecessor = job.getDependsOn();
+    StoreCallGate.Pause fired = StoreCallGate.enter("create", predecessor);
+    JobEntity result = null;
+    try {
+      result = delegate.create(job);
+      return result;
+    } finally {
+      StoreCallGate.exit("create", predecessor, fired, result != null, result);
+    }
+  }
+
+  @Override
   public Optional<JobEntity> findById(UUID id) {
     StoreCallGate.Pause fired = StoreCallGate.enter("findById", id);
     boolean completed = false;

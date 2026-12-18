@@ -24,21 +24,27 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
+import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import org.jboss.logging.Logger;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.JobType;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.OrphanRecovery;
 
@@ -67,6 +73,7 @@ public class OrphanRecoveryTimer {
   static final int ORPHAN_PAGE_SIZE = 500;
   static final int MAX_ORPHAN_PAGES_PER_SCAN = 20;
   static final Duration ORPHAN_SCAN_BUDGET = Duration.ofSeconds(10);
+  private static final Duration MIN_SUBMIT_GRACE = Duration.ofMinutes(10);
   static final int STALE_EXECUTION_LIMIT = 500;
   private final JobBulkStore jobBulkStore;
   private final JobCrudStore jobCrudStore;
@@ -80,6 +87,8 @@ public class OrphanRecoveryTimer {
   private final long orphanGraceSeconds;
   private final Clock clock;
   private final Random random;
+  private JobQueryStore queryStore;
+  private Predicate<UUID> cancelJob;
   private final Object scanMonitor = new Object();
 
   private volatile ScheduledFuture<?> handle;
@@ -161,6 +170,12 @@ public class OrphanRecoveryTimer {
     this.leaseTtl = Duration.ofSeconds(leaseTtlSeconds);
     this.clock = clock;
     this.random = Objects.requireNonNull(random, "random must not be null");
+  }
+
+  /** Enables interrupted submission cleanup when the store supports job searches. */
+  public void configureSubmitRecovery(JobQueryStore queryStore, Predicate<UUID> cancelJob) {
+    this.queryStore = queryStore;
+    this.cancelJob = cancelJob;
   }
 
   /** Runs once at start-up before the node claims work. Each attempt is its own store call. */
@@ -313,6 +328,7 @@ public class OrphanRecoveryTimer {
     Instant deadline = now.plus(ORPHAN_SCAN_BUDGET);
     try {
       recoverOrphans(cutoff, deadline);
+      recoverInterruptedSubmissions(now, deadline);
     } finally {
       try {
         resourcePermitService.sweepWaiters();
@@ -329,6 +345,42 @@ public class OrphanRecoveryTimer {
           // Runs after a failed recovery step too; it only touches execution rows.
           closeStaleExecutions(cutoff);
         }
+      }
+    }
+  }
+
+  private void recoverInterruptedSubmissions(Instant now, Instant deadline) {
+    if (queryStore == null || !effective().instant().isBefore(deadline)) {
+      return;
+    }
+    // Heartbeat grace can be zero. Allow time for even a large, slow submission.
+    Instant cutoff = now.minusSeconds(Math.max(orphanGraceSeconds, MIN_SUBMIT_GRACE.toSeconds()));
+    JobFilter filter =
+        JobFilter.builder()
+            .statuses(JobStatus.PENDING, JobStatus.WAITING, JobStatus.PAUSED)
+            .types(JobType.SINGLE)
+            .scheduledAfter(ChainScheduler.CHAIN_LOCK_TIME.minusMillis(1))
+            .createdBefore(cutoff)
+            .build();
+    for (JobEntity job : queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0)) {
+      if (!effective().instant().isBefore(deadline)) {
+        break;
+      }
+      if (!ChainScheduler.CHAIN_LOCK_TIME.equals(job.getScheduledTime())) {
+        continue;
+      }
+      try {
+        Optional<JobEntity> latest = jobCrudStore.findByIdLatest(job.getId());
+        if (latest.isPresent()
+            && latest.get().getJobType() == JobExecutionType.SINGLE
+            && filter.statuses().contains(latest.get().getStatus())
+            && ChainScheduler.CHAIN_LOCK_TIME.equals(latest.get().getScheduledTime())
+            && cancelJob.test(job.getId())) {
+          log.warnf("Canceled interrupted submission %s and its dependants", job.getId());
+        }
+      } catch (RuntimeException failure) {
+        EngineScheduler.rethrowOutOfMemory(failure);
+        log.warnf(failure, "Could not cancel interrupted submission %s", job.getId());
       }
     }
   }

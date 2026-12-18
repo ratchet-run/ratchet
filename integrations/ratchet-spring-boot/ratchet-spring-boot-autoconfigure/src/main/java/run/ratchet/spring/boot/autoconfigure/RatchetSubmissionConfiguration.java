@@ -205,6 +205,8 @@ class RatchetSubmissionConfiguration {
   @Bean
   @ConditionalOnMissingBean
   DefaultJobCreationService defaultJobCreationService(
+      ObjectProvider<SystemJobCancellation> cancellation,
+      WorkflowScheduler workflows,
       BatchService batchService,
       JobStore store,
       JobWakeupService wakeup,
@@ -249,6 +251,7 @@ class RatchetSubmissionConfiguration {
             registrar,
             errorSanitizer,
             conflictResolutionTransaction);
+    service.configureCancellation(workflows, id -> cancellation.getObject().cancel(id));
     service.configurePartitions(partitions);
     return service;
   }

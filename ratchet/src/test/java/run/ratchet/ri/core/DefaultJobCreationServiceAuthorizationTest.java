@@ -74,6 +74,7 @@ import run.ratchet.api.exception.DuplicateBusinessKeyException;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.JobAuthorizationException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
+import run.ratchet.ri.core.internal.ChainScheduler;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
 import run.ratchet.ri.core.internal.JobWakeupService;
@@ -297,6 +298,15 @@ class DefaultJobCreationServiceAuthorizationTest {
 
   @BeforeEach
   void setUp() {
+    lenient()
+        .when(jobCrudStore.findByIdLatest(any()))
+        .thenAnswer(
+            invocation -> {
+              JobEntity parent = new JobEntity();
+              parent.setId(invocation.getArgument(0));
+              parent.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+              return Optional.of(parent);
+            });
     lenient().when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_NO_TRANSACTION);
     // Every resource has a limit unless a test says otherwise.
     lenient()
