@@ -462,7 +462,14 @@ final class AttemptHistory {
       String errorClass,
       Supplier<String> error) {
     var services = start.services();
-    if (!hasTrackedExecution() && execution() != null) terminalFailure(errorClass, error.get());
+    if (!hasTrackedExecution()) {
+      try {
+        acceptedFailure(errorClass, error.get(), null);
+      } catch (Throwable failure) {
+        // The claim must be given back even when its history row cannot be saved.
+        log.warnf(failure, "Job %s could not save its history before its release", jobId);
+      }
+    }
     var failed = hasTrackedExecution() ? failure(errorClass, error.get(), null) : null;
     var request =
         new AttemptRelease.Request(

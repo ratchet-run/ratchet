@@ -124,7 +124,7 @@ Retries run through one drain for each kind of write: business-key hold releases
 
 A second hand-off of a hold release, permit release or claim reschedule that is already pending is dropped, and the first keeps its retry timing and callbacks. Outcome writes are never merged. Each drain warns, at most once every ten minutes, when more than 1000 writes are pending or its oldest write is more than a minute past due. No write is dropped to save memory, because nothing frees a permit or ends a RUNNING job while this node runs. A hold release still gives up after about five minutes and leaves the hold to expire. When the node stops, pending writes are left to hold expiry, node clean-up, shutdown reset or orphan recovery, and the log says which.
 
-A finished run that asks to continue gives its claim back through the same retries. A transient store failure during that release does not charge an attempt or rerun the body.
+A finished run that asks to continue gives its claim back through the same retries. A store failure during that release does not charge an attempt or rerun the body.
 
 A store call that fails transiently while the worker charges an attempt, checks its batch or reschedules a retry does not fail the job.
 The worker retries the rest of its failure handling until it lands.
@@ -138,7 +138,7 @@ The release pool also runs the store writes of a hard timeout. The watchdog clai
 
 Periodic checkpoint and progress flushes run on the release pool too, and only their timer stays on the scheduled executor. If the release pool refuses a flush, the state stays queued and Ratchet tries again later. It never flushes on the scheduled executor.
 
-The release pool also retries an attempt's outcome write that a hard timeout or a failed failure write left RUNNING. This includes the watchdog's timeout transition and the forced FAILED write. It retries until the write lands or the node stops. A retry the release executor refuses while the node runs is resubmitted from the scheduled executor. This applies to outcome writes, permit releases and claim reschedules.
+The release pool also retries an attempt's outcome write that a hard timeout or a failed failure write left RUNNING. This includes the watchdog's timeout transition, the forced FAILED write, and the dead-letter write of a job whose payload cannot be decrypted or whose argument was never set. It retries until the write lands or the node stops. A retry the release executor refuses while the node runs is resubmitted from the scheduled executor. This applies to outcome writes, permit releases and claim reschedules.
 
 In Jakarta EE, Ratchet builds the release pool from the managed thread factory named by `ratchet.worker.thread-factory-jndi` (default `java:comp/DefaultManagedThreadFactory`). The container's default managed scheduled executor can be shared with other applications on the server. Ratchet keeps its own release retries off it, but other applications' work can still delay the timers that run there.
 
@@ -219,7 +219,7 @@ Before doing any work, the task re-reads the job's status from the database. If 
 
 **5. Circuit Breaker Gate**
 
-The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades and failed batch checks; children of a paused batch remain PAUSED until resume.
+The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades, failed batch checks, a job row that cannot be loaded, and a transient store failure before the permit step; children of a paused batch remain PAUSED until resume.
 
 **6. Resource Permit**
 

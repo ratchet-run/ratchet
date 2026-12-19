@@ -115,7 +115,7 @@ List<NodeEntity> dead = nodeStore.findInactiveNodesSince(
 nodeStore.deleteInactiveNodesSince(cutoff);
 ```
 
-Jobs that were claimed by a dead node (status `RUNNING`, `picked_by` set to the dead node) can be reclaimed after the timeout expires. The poller will pick them up on the next cycle.
+Jobs that were claimed by a dead node (status `RUNNING`, `picked_by` set to the dead node) are taken back by orphan recovery, whatever their timeout. A live node does this on its next orphan scan after the dead node's heartbeat is older than `node.orphanGraceSeconds` (60 by default).
 
 ### Clock Skew
 

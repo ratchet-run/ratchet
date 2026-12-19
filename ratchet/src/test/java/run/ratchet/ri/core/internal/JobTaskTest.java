@@ -99,10 +99,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import run.ratchet.api.CircuitBreakerProtected;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableCheckedRunnable;
@@ -147,6 +149,7 @@ import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.JobLogger;
+import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PayloadEncryption;
@@ -3818,19 +3821,27 @@ class JobTaskTest {
   }
 
   @Test
-  void transitionExceptionUsesFailureHandlingAfterSpendingCounter() throws Exception {
-    var scenario = continuationScenario(() -> JobContext.current().requestContinuation(), 1000);
-    when(scenario.store().initState(eq(JOB_UUID), eq(CONTINUATION_NS), anyString(), eq(7L)))
-        .thenReturn(StateWriteResult.UPDATED);
+  @Timeout(10)
+  void continuationReleaseThatThrowsIsRetriedBecauseTheBodyAlreadySucceeded() throws Exception {
+    var scenario = preparedContinuation();
+    useBackgroundRetries();
+    var failure = new IllegalStateException("transition unavailable");
     when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L))
-        .thenThrow(new IllegalStateException("transition unavailable"));
+        .thenThrow(failure, failure, failure, failure)
+        .thenReturn(true);
     jobTask.call();
+    Assertions.assertEquals(JobStatus.RUNNING, scenario.job().getStatus());
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
+    Assertions.assertTrue(outcomePending.isEmpty());
     verify(scenario.store())
         .initState(JOB_UUID, CONTINUATION_NS, "{\"count\":1,\"claimSeq\":7}", 7L);
-    verify(lifecycleFacade)
-        .completeFailure(
-            argThat(job -> job.getAttempts() == 1), eq(JobStatus.RUNNING), eq(false), eq(0));
-    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    verify(jobStore, times(5)).releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L);
+    verify(resilienceStrategy).execute(anyString(), any(), any(Callable.class));
+    Assertions.assertEquals(JobStatus.PENDING, scenario.job().getStatus());
+    Assertions.assertEquals(ExecutionStatus.SUCCEEDED, scenario.execution().getStatus());
+    assertContinuationUncharged(scenario);
+    verifyNoChargedOutcome();
   }
 
   @Test
@@ -5991,18 +6002,29 @@ class JobTaskTest {
   }
 
   @Test
-  void call_hydrationDecryptPoison_compositeFailureLeavesRecoveryToStaleRunningPath() {
+  void call_hydrationDecryptPoison_failedDeadLetterWriteIsRetriedBecauseRecoverySkipsLiveNodes()
+      throws Exception {
     JobClaimDto claim = claimForNode("node-1");
     jobTask.initFromClaim(claim);
+    recordOutcomeRetries();
     when(jobStore.findById(JOB_UUID))
         .thenThrow(new PayloadDecryptionException("ciphertext failed authentication"));
-    doThrow(new IllegalStateException("batch store unavailable"))
-        .when(lifecycleFacade)
-        .moveToDlqAndHandlePermanentFailure(
-            any(JobEntity.class), any(PayloadDecryptionException.class), nullable(Integer.class));
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(
+            any(JobEntity.class), any(PayloadDecryptionException.class), nullable(Integer.class)))
+        .thenThrow(new IllegalStateException("batch store unavailable"))
+        .thenThrow(new RatchetTransientStoreException("still down"))
+        .thenReturn(true);
 
     jobTask.call();
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
 
+    Assertions.assertTrue(outcomePending.isEmpty());
+    verify(lifecycleFacade, times(3))
+        .moveToDlqAndHandlePermanentFailure(
+            argThat(job -> job.getId().equals(JOB_UUID)),
+            any(PayloadDecryptionException.class),
+            eq(claim.attempts()));
     verify(lifecycleFacade, never())
         .completeFailure(
             any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
@@ -7437,14 +7459,18 @@ class JobTaskTest {
     verify(jobStore, times(1)).releaseClaim(JOB_UUID, "release", FIXED_NOW, 2, 7L);
   }
 
-  @Test
-  void reschedule_refusedHandoffKeepsWorkerUntilWriteSucceeds() throws Exception {
+  @ParameterizedTest(name = "transientFailure={0}")
+  @ValueSource(booleans = {true, false})
+  void reschedule_refusedHandoffKeepsWorkerUntilWriteSucceeds(boolean transientFailure)
+      throws Exception {
     prepareClaimReschedule();
     var scheduler = new ManualScheduler(FIXED_NOW);
     jobTask.setRetrySleeper(scheduler::sleep);
-    doThrow(new RatchetTransientStoreException("unavailable"))
-        .doThrow(new RatchetTransientStoreException("unavailable"))
-        .doThrow(new RatchetTransientStoreException("unavailable"))
+    RuntimeException failure =
+        transientFailure
+            ? new RatchetTransientStoreException("unavailable")
+            : new IllegalStateException("broken store");
+    doThrow(failure, failure, failure)
         .doAnswer(
             inv -> {
               Assertions.assertFalse(Thread.currentThread().isInterrupted());
@@ -7844,10 +7870,13 @@ class JobTaskTest {
   }
 
   @Test
-  void parentCheckFailureLogsClaimReleaseFailureWithoutRethrowing() throws Exception {
+  @Timeout(10)
+  void parentCheckFailureLogsClaimReleaseFailureAndHandsTheReleaseOff() throws Exception {
     IllegalStateException releaseFailure = new IllegalStateException("release unavailable");
     when(jobStore.releaseClaim(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(2), eq(7L)))
         .thenThrow(releaseFailure);
+    when(writes.handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any()))
+        .thenReturn(true);
     Logger logger = Logger.getLogger(JobTask.class.getName());
     Level originalLevel = logger.getLevel();
     Handler handler = mock(Handler.class);
@@ -7867,8 +7896,7 @@ class JobTaskTest {
               .anyMatch(
                   record ->
                       record.getThrown() == releaseFailure
-                          && record.getLevel().intValue() >= Level.SEVERE.intValue()
-                          && record.getMessage().contains("could not release claim")));
+                          && record.getLevel().intValue() >= Level.WARNING.intValue()));
     } finally {
       logger.removeHandler(handler);
       logger.setLevel(originalLevel);
@@ -8863,6 +8891,11 @@ class JobTaskTest {
   }
 
   private JobTask newJobTaskWithTimeoutHandler(JobTimeoutHandler timeoutHandler, JobStore store) {
+    return newJobTaskWithTimeoutHandler(timeoutHandler, store, context -> noopLogger());
+  }
+
+  private JobTask newJobTaskWithTimeoutHandler(
+      JobTimeoutHandler timeoutHandler, JobStore store, JobLoggerFactory loggerFactory) {
     ResultPersistenceStrategy resultPersistenceStrategy =
         (jobId, result) -> SerializedJobResult.empty();
     return new JobTask(
@@ -8878,7 +8911,7 @@ class JobTaskTest {
         retryPolicy,
         resilienceStrategy,
         errorSanitizer,
-        context -> noopLogger(),
+        loggerFactory,
         resultPersistenceStrategy,
         null,
         new JsonbTestPayloadSerializer(),
@@ -12227,7 +12260,35 @@ class JobTaskTest {
 
   @Test
   void committedRetryWriteThatThrowsDoesNotRecordLaterPendingCancel() throws Exception {
-    assertUnknownOutcomeDoesNotRecordCancel("retry");
+    RuntimeException bodyFailure = new IllegalStateException("body");
+    var scenario =
+        hydratedClaimScenario(
+            () -> {
+              throw bodyFailure;
+            });
+    CancelRace race = cancelRace();
+    recordSaves(race, status -> {});
+    when(retryPolicy.shouldRetry(3, bodyFailure)).thenReturn(true);
+    when(retryPolicy.getDelay(3)).thenReturn(Duration.ofSeconds(1));
+    when(jobStore.retryClaim(retryRequest(7L, 2)))
+        .thenAnswer(
+            invocation -> {
+              race.status().set(JobStatus.PENDING);
+              throw new IllegalStateException("committed then threw");
+            });
+    // All forced writes miss because the uncertain write already ended this claim.
+    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), anyInt()))
+        .thenReturn(false);
+
+    jobTask.call();
+
+    Assertions.assertEquals(JobStatus.PENDING, race.status().get());
+    race.cancel();
+    Assertions.assertTrue(scenario.attempt().isTimeoutHandedBack());
+    runWatchdog(realTimeoutHandler(), scenario.attempt(), new FutureTask<>(() -> null));
+    Assertions.assertEquals(ExecutionStatus.FAILED, scenario.execution().getStatus());
+    Assertions.assertFalse(race.saved().contains(ExecutionStatus.CANCELED));
+    verify(observabilityFacade, never()).recordJobCancellation(any());
   }
 
   @Test
@@ -12285,51 +12346,30 @@ class JobTaskTest {
   }
 
   @Test
+  @Timeout(10)
   void committedContinuationWriteThatThrowsDoesNotRecordLaterPendingCancel() throws Exception {
-    assertUnknownOutcomeDoesNotRecordCancel("continuation");
-  }
-
-  private void assertUnknownOutcomeDoesNotRecordCancel(String write) throws Exception {
-    RuntimeException bodyFailure = new IllegalStateException("body");
-    var scenario =
-        hydratedClaimScenario(
-            () -> {
-              if (write.equals("continuation")) JobContext.current().requestContinuation();
-              else throw bodyFailure;
-            });
+    var scenario = hydratedClaimScenario(() -> JobContext.current().requestContinuation());
     CancelRace race = cancelRace();
     recordSaves(race, status -> {});
-    RuntimeException uncertain = new IllegalStateException("committed then threw");
-    if (write.equals("continuation")) {
-      when(scenario.store().initState(eq(JOB_UUID), eq(CONTINUATION_NS), anyString(), eq(7L)))
-          .thenReturn(StateWriteResult.UPDATED);
-      when(jobStore.releaseClaim(eq(JOB_UUID), isNull(), any(), eq(2), eq(7L)))
-          .thenAnswer(
-              invocation -> {
-                race.status().set(JobStatus.PENDING);
-                throw uncertain;
-              });
-      when(validationFacade.shouldNotRetry(uncertain))
-          .thenThrow(new IllegalStateException("policy"));
-    } else {
-      when(retryPolicy.shouldRetry(3, bodyFailure)).thenReturn(write.equals("retry"));
-      when(retryPolicy.getDelay(3)).thenReturn(Duration.ofSeconds(1));
-      when(jobStore.retryClaim(retryRequest(7L, 2)))
-          .thenAnswer(
-              invocation -> {
-                race.status().set(JobStatus.PENDING);
-                throw uncertain;
-              });
-    }
-    // All forced writes miss because the uncertain write already ended this claim.
-    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), anyInt()))
-        .thenReturn(false);
+    when(scenario.store().initState(eq(JOB_UUID), eq(CONTINUATION_NS), anyString(), eq(7L)))
+        .thenReturn(StateWriteResult.UPDATED);
+    when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 2, 7L))
+        .thenAnswer(
+            invocation -> {
+              // The store takes the release only from RUNNING, so the next try misses.
+              if (!race.status().compareAndSet(JobStatus.RUNNING, JobStatus.PENDING)) return false;
+              throw new IllegalStateException("committed then threw");
+            });
 
     jobTask.call();
 
+    verify(jobStore, times(2)).releaseClaim(JOB_UUID, null, FIXED_NOW, 2, 7L);
     Assertions.assertEquals(JobStatus.PENDING, race.status().get());
+    Assertions.assertTrue(scenario.attempt().isSuperseded());
+    verifyNoChargedOutcome();
     race.cancel();
-    Assertions.assertTrue(scenario.attempt().isTimeoutHandedBack());
+    // The second try proved that this claim had ended, so nothing is left for the watchdog.
+    Assertions.assertFalse(scenario.attempt().isTimeoutHandedBack());
     runWatchdog(realTimeoutHandler(), scenario.attempt(), new FutureTask<>(() -> null));
     Assertions.assertEquals(ExecutionStatus.FAILED, scenario.execution().getStatus());
     Assertions.assertFalse(race.saved().contains(ExecutionStatus.CANCELED));
@@ -12849,5 +12889,519 @@ class JobTaskTest {
     verify(observabilityFacade).saveExecution(execution.capture());
     Assertions.assertEquals(ExecutionStatus.CANCELED, execution.getValue().getStatus());
     verify(observabilityFacade).recordJobCancellation(job);
+  }
+
+  // ---- Claims of jobs that fail before their body starts ----
+
+  /** Its first use fails with ExceptionInInitializerError, every later one with a linkage error. */
+  public static class BrokenInitializer {
+    static final int PORT = Integer.parseInt("not a number");
+
+    public static void run() {}
+  }
+
+  private enum LoadFailure {
+    TRANSIENT,
+    OTHER,
+    MISSING_ROW,
+    LINKAGE_ERROR,
+    MEMORY,
+    WRAPPED_MEMORY
+  }
+
+  /**
+   * Binds the worker to a claim only, so it has to load the row. The attempt count read with the
+   * claim is 2 and the job has no retries left to spend.
+   */
+  private JobEntity bindClaimedRow(JobLoggerFactory loggerFactory) {
+    JobEntity job = createTestJob();
+    job.setStatus(JobStatus.RUNNING);
+    job.setPickedBy("node-1");
+    job.setClaimSeq(7L);
+    job.setAttempts(2);
+    job.setMaxRetries(0);
+    jobTask = newJobTaskWithTimeoutHandler(null, jobStore, loggerFactory);
+    jobTask.initFromClaim(attemptFenceClaim());
+    jobTask.attach(
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1"));
+    lenient().when(jobStore.findById(JOB_UUID)).thenReturn(Optional.of(job));
+    lenient().when(nodeIdProvider.getNodeId()).thenReturn("node-1");
+    lenient()
+        .when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong()))
+        .thenReturn(true);
+    return job;
+  }
+
+  private JobEntity bindClaimedRow() {
+    return bindClaimedRow(context -> noopLogger());
+  }
+
+  /** Runs refused claim releases and outcome writes through the real background drain. */
+  private void useBackgroundRetries() {
+    lenient()
+        .doCallRealMethod()
+        .when(writes)
+        .handOffClaim(any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any());
+    recordOutcomeRetries();
+  }
+
+  private void verifyClaimGivenBackUncharged(String reason) {
+    verify(jobStore).releaseClaim(JOB_UUID, reason, FIXED_NOW.plusSeconds(30), 2, 7L);
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+    Assertions.assertNull(JobContext.currentOrNull());
+  }
+
+  private void verifyNoChargedOutcome() {
+    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verify(lifecycleFacade, never())
+        .moveToDlqAndHandlePermanentFailure(any(), any(), nullable(Integer.class));
+  }
+
+  @ParameterizedTest
+  @EnumSource(LoadFailure.class)
+  void failedLoadGivesTheClaimBackUncharged(LoadFailure kind) {
+    bindClaimedRow();
+    var memory = new OutOfMemoryError("heap");
+    Throwable failure =
+        switch (kind) {
+          case TRANSIENT -> new RatchetTransientStoreException("connection reset");
+          case OTHER, MISSING_ROW -> new IllegalStateException("cannot map the row");
+          case LINKAGE_ERROR -> new NoClassDefFoundError("driver/Type");
+          case MEMORY -> memory;
+          case WRAPPED_MEMORY -> new IllegalStateException("read failed", memory);
+        };
+    var load = when(jobStore.findById(JOB_UUID));
+    if (kind == LoadFailure.MISSING_ROW) load.thenReturn(Optional.empty());
+    else load.thenThrow(failure);
+
+    if (kind == LoadFailure.MEMORY || kind == LoadFailure.WRAPPED_MEMORY) {
+      Assertions.assertSame(
+          memory, Assertions.assertThrows(OutOfMemoryError.class, () -> jobTask.call()));
+    } else {
+      Assertions.assertDoesNotThrow(() -> jobTask.call());
+    }
+
+    verifyClaimGivenBackUncharged(failure.getClass().getName());
+  }
+
+  @Test
+  void memoryErrorWhileLoadingIsReportedEvenWhenTheReleaseFails() {
+    bindClaimedRow();
+    var memory = new OutOfMemoryError("heap");
+    when(jobStore.findById(JOB_UUID)).thenThrow(memory);
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong()))
+        .thenThrow(new NoClassDefFoundError("driver/Type"));
+
+    Assertions.assertSame(
+        memory, Assertions.assertThrows(OutOfMemoryError.class, () -> jobTask.call()));
+
+    verifyClaimGivenBackUncharged(OutOfMemoryError.class.getName());
+  }
+
+  @Test
+  @Timeout(10)
+  void claimIsGivenBackInTheBackgroundWhenTheStoreRejectsEveryRelease() throws Exception {
+    bindClaimedRow();
+    useBackgroundRetries();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new RatchetTransientStoreException("down"));
+    AtomicInteger releases = new AtomicInteger();
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong()))
+        .thenAnswer(
+            invocation -> {
+              // Three quick tries on the worker and two background tries fail.
+              if (releases.incrementAndGet() <= JobTask.TRANSIENT_STORE_TRIES + 2) {
+                throw new IllegalStateException("read-only database");
+              }
+              return true;
+            });
+
+    jobTask.call();
+
+    for (int retry = 1; retry <= 3; retry++) {
+      Assertions.assertEquals(1, outcomePending.size(), "before background try " + retry);
+      runOutcomeRetryOffWorker();
+    }
+    Assertions.assertTrue(outcomePending.isEmpty());
+    verify(jobStore, times(JobTask.TRANSIENT_STORE_TRIES + 3))
+        .releaseClaim(
+            JOB_UUID,
+            RatchetTransientStoreException.class.getName(),
+            FIXED_NOW.plusSeconds(30),
+            2,
+            7L);
+    verifyNoChargedOutcome();
+  }
+
+  private enum StepBeforeHistory {
+    LOGGER,
+    PERMIT_TRACKING,
+    STATUS_READ
+  }
+
+  private void failStep(StepBeforeHistory step, RuntimeException failure) {
+    JobEntity job =
+        bindClaimedRow(
+            context -> {
+              if (step == StepBeforeHistory.LOGGER) throw failure;
+              return noopLogger();
+            });
+    if (step == StepBeforeHistory.PERMIT_TRACKING) {
+      job.setResourceName("gpu");
+      when(resourcePermitService.trackPermitUse("gpu", JOB_UUID, 7L)).thenThrow(failure);
+    } else if (step == StepBeforeHistory.STATUS_READ) {
+      when(jobStore.getJobStatus(JOB_UUID)).thenThrow(failure);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(StepBeforeHistory.class)
+  void transientFailureBeforeHistoryGivesTheClaimBackUncharged(StepBeforeHistory step) {
+    failStep(step, new RatchetTransientStoreException("connection reset"));
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    verifyClaimGivenBackUncharged(RatchetTransientStoreException.class.getName());
+  }
+
+  @ParameterizedTest
+  @EnumSource(StepBeforeHistory.class)
+  void otherFailureBeforeHistoryUsesTheRetryPolicy(StepBeforeHistory step) {
+    var failure = new IllegalStateException("broken step");
+    failStep(step, failure);
+    verifyRetryPolicyDecides(failure);
+  }
+
+  @Test
+  void brokenTargetClassUsesTheRetryPolicy() {
+    bindClaimedRow()
+        .setPayload(
+            new JobPayload(BrokenInitializer.class.getName(), "run", "()V", true, List.of(), null));
+    verifyRetryPolicyDecides(null);
+  }
+
+  private void verifyRetryPolicyDecides(@Nullable Throwable failure) {
+    jobStore.findById(JOB_UUID).orElseThrow().setMaxRetries(3);
+    when(retryPolicy.shouldRetry(eq(3), failure == null ? any(LinkageError.class) : same(failure)))
+        .thenReturn(true);
+    when(retryPolicy.getDelay(anyInt())).thenReturn(Duration.ofSeconds(1));
+    when(jobStore.retryClaim(any(ClaimRetry.class))).thenReturn(ClaimRetryResult.SCHEDULED);
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    ArgumentCaptor<ClaimRetry> retry = ArgumentCaptor.forClass(ClaimRetry.class);
+    verify(jobStore).retryClaim(retry.capture());
+    Assertions.assertEquals(7L, retry.getValue().claimSeq());
+    Assertions.assertEquals(2, retry.getValue().expectedAttempts());
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verifyNoAttemptRecorded();
+    Assertions.assertNull(JobContext.currentOrNull());
+  }
+
+  private ClaimExecutionAuditStore trackHistory() {
+    var audit = mock(ClaimExecutionAuditStore.class);
+    lenient()
+        .when(jobStore.capability(ClaimExecutionAuditStore.class))
+        .thenReturn(Optional.of(audit));
+    when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
+        .thenReturn(true);
+    return audit;
+  }
+
+  @ParameterizedTest(name = "trackedHistory={0}")
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
+  void openCircuitReleaseThatThrowsIsRetriedUntilItLands(boolean trackedHistory) throws Exception {
+    continuationScenario(() -> {}, 2);
+    failBody(() -> new CircuitBreakerOpenException("Circuit breaker OPEN"));
+    when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofMillis(250));
+    useBackgroundRetries();
+    AtomicInteger releases = new AtomicInteger();
+    Answer<Boolean> release =
+        invocation -> {
+          if (releases.incrementAndGet() <= JobTask.TRANSIENT_STORE_TRIES + 1) {
+            throw new IllegalStateException("release rejected");
+          }
+          return true;
+        };
+    Instant due = FIXED_NOW.plusMillis(250);
+    var audit = trackedHistory ? trackHistory() : null;
+    if (trackedHistory) {
+      when(audit.releaseClaimWithFailedExecution(any(), anyString(), eq(due), eq(0), eq(7L)))
+          .thenAnswer(release);
+    } else {
+      when(jobStore.releaseClaim(eq(JOB_UUID), anyString(), eq(due), eq(0), eq(7L)))
+          .thenAnswer(release);
+    }
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertEquals(JobTask.TRANSIENT_STORE_TRIES + 2, releases.get());
+    if (trackedHistory) {
+      // The history row and the release stay one write, so neither is written alone.
+      verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+      verify(audit, never()).finishFailedExecution(any(), anyLong());
+    }
+    verifyNoChargedOutcome();
+  }
+
+  /** The circuit rejects the job either at the check before its body or when the body is called. */
+  private ContinuationScenario openCircuit(boolean beforeBody) throws Exception {
+    var scenario = continuationScenario(() -> {}, 2);
+    if (beforeBody) {
+      when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(false);
+    } else {
+      failBody(() -> new CircuitBreakerOpenException("Circuit breaker OPEN"));
+    }
+    return scenario;
+  }
+
+  private enum BrokenRetryDelay {
+    THROWS,
+    LINKAGE_ERROR,
+    NULL,
+    TOO_LONG
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "true, THROWS",
+    "true, LINKAGE_ERROR",
+    "true, NULL",
+    "true, TOO_LONG",
+    "false, THROWS",
+    "false, LINKAGE_ERROR",
+    "false, NULL",
+    "false, TOO_LONG"
+  })
+  void openCircuitWithoutUsableRetryDelayReleasesForThirtySeconds(
+      boolean beforeBody, BrokenRetryDelay kind) throws Exception {
+    openCircuit(beforeBody);
+    var delay = when(resilienceStrategy.getRetryDelay(anyString()));
+    switch (kind) {
+      case THROWS -> delay.thenThrow(new IllegalStateException("no delay"));
+      case LINKAGE_ERROR -> delay.thenThrow(new NoClassDefFoundError("strategy/Type"));
+      case NULL -> delay.thenReturn(null);
+      case TOO_LONG -> delay.thenReturn(Duration.ofSeconds(Long.MAX_VALUE));
+    }
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong())).thenReturn(true);
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    verify(jobStore)
+        .releaseClaim(eq(JOB_UUID), anyString(), eq(FIXED_NOW.plusSeconds(30)), eq(0), eq(7L));
+    verifyNoChargedOutcome();
+  }
+
+  @Test
+  void openCircuitReleasesAndRetriesItsHistorySaveWhenTheStoreIsDown() throws Exception {
+    openCircuit(false);
+    when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofMillis(250));
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong())).thenReturn(true);
+    recordOutcomeRetries();
+    // The worker's save and its quick second try fail. The background try saves the row.
+    when(observabilityFacade.saveExecution(any(JobExecutionEntity.class)))
+        .thenThrow(new RatchetTransientStoreException("down"))
+        .thenThrow(new RatchetTransientStoreException("still down"))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    verify(jobStore)
+        .releaseClaim(eq(JOB_UUID), anyString(), eq(FIXED_NOW.plusMillis(250)), eq(0), eq(7L));
+    runOutcomeRetryOffWorker();
+    Assertions.assertTrue(outcomePending.isEmpty());
+    verify(observabilityFacade, times(3))
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+    verifyNoChargedOutcome();
+  }
+
+  @ParameterizedTest(name = "error={0}")
+  @ValueSource(booleans = {false, true})
+  void openCircuitReleasesWhenItsHistoryCannotBeSaved(boolean error) throws Exception {
+    openCircuit(false);
+    when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofMillis(250));
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong())).thenReturn(true);
+    when(observabilityFacade.saveExecution(any(JobExecutionEntity.class)))
+        .thenThrow(
+            error ? new NoClassDefFoundError("driver/Type") : new IllegalStateException("broken"));
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    verify(jobStore)
+        .releaseClaim(eq(JOB_UUID), anyString(), eq(FIXED_NOW.plusMillis(250)), eq(0), eq(7L));
+    verifyNoChargedOutcome();
+  }
+
+  @ParameterizedTest(name = "beforeBody={0}")
+  @ValueSource(booleans = {true, false})
+  void openCircuitCallbackThatThrowsDoesNotFailTheJob(boolean beforeBody) throws Exception {
+    var scenario = openCircuit(beforeBody);
+    when(resilienceStrategy.getRetryDelay(anyString())).thenReturn(Duration.ofMillis(250));
+    CancelRace race = cancelRace();
+    when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong()))
+        .thenAnswer(
+            invocation -> {
+              race.cancel();
+              return false;
+            });
+    doThrow(new IllegalStateException("metrics down"))
+        .when(observabilityFacade)
+        .recordJobCancellation(scenario.job());
+
+    Assertions.assertDoesNotThrow(() -> jobTask.call());
+
+    verify(observabilityFacade).recordJobCancellation(scenario.job());
+    verify(jobStore).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(validationFacade, never()).shouldNotRetry(any());
+    verifyNoChargedOutcome();
+  }
+
+  private static void leaveArgumentUnbound(JobEntity job) {
+    JobPayload original = job.getPayload();
+    job.setPayload(
+        new JobPayload(
+            original.target(),
+            original.method(),
+            original.methodDescriptor(),
+            original.isStatic(),
+            Arrays.asList((Object) null),
+            List.of(0)));
+  }
+
+  @ParameterizedTest(name = "trackedHistory={0}")
+  @ValueSource(booleans = {false, true})
+  void unboundArgumentRetriesOnlyItsDeadLetterWrite(boolean trackedHistory) throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    var scenario = continuationScenario(() -> bodyRan.set(true), 2);
+    leaveArgumentUnbound(scenario.job());
+    if (trackedHistory) trackHistory();
+    recordOutcomeRetries();
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(eq(scenario.job()), any(), eq(0)))
+        .thenThrow(new NoClassDefFoundError("driver/Type"))
+        .thenThrow(new RatchetTransientStoreException("still down"))
+        .thenReturn(true);
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertFalse(bodyRan.get());
+    verify(lifecycleFacade, times(3))
+        .moveToDlqAndHandlePermanentFailure(eq(scenario.job()), any(), eq(0));
+    verify(observabilityFacade)
+        .saveExecution(argThat(execution -> execution.getStatus() == ExecutionStatus.FAILED));
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+  }
+
+  @Test
+  void unboundArgumentIsDeadLetteredWhenItsHistoryCannotBeSaved() throws Exception {
+    var scenario = continuationScenario(() -> {}, 2);
+    leaveArgumentUnbound(scenario.job());
+    doThrow(new IllegalStateException("history unavailable"))
+        .when(observabilityFacade)
+        .saveExecution(any());
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(eq(scenario.job()), any(), eq(0)))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    verify(lifecycleFacade).moveToDlqAndHandlePermanentFailure(eq(scenario.job()), any(), eq(0));
+  }
+
+  private Attempt bindUndecryptableClaim(String businessKey) {
+    bindClaimedRow();
+    jobTask.initFromClaim(attemptFenceClaim(businessKey));
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    jobTask.attach(attempt);
+    when(jobStore.findById(JOB_UUID))
+        .thenThrow(new PayloadDecryptionException("ciphertext failed authentication"));
+    recordOutcomeRetries();
+    return attempt;
+  }
+
+  @ParameterizedTest(name = "undecryptable={0}")
+  @ValueSource(booleans = {false, true})
+  void deadLetterWriteWhoseReplyWasLostIsConfirmedAndNotRepeated(boolean undecryptable)
+      throws Exception {
+    if (undecryptable) {
+      bindUndecryptableClaim(null);
+    } else {
+      leaveArgumentUnbound(continuationScenario(() -> {}, 2).job());
+      recordOutcomeRetries();
+    }
+    var lost = new RatchetTransientStoreException("reply lost");
+    AtomicInteger confirmations = new AtomicInteger();
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), any()))
+        .thenThrow(
+            new AttemptOutcome.UnconfirmedCompletion(
+                "unknown",
+                lost,
+                () -> {
+                  if (confirmations.incrementAndGet() == 1) throw lost;
+                  return true;
+                }));
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertEquals(2, confirmations.get());
+    verify(lifecycleFacade).moveToDlqAndHandlePermanentFailure(any(), any(), any());
+  }
+
+  @Test
+  void undecryptableJobCanceledBeforeItsDeadLetterRetryReleasesTheHold() throws Exception {
+    Attempt attempt = bindUndecryptableClaim("held");
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2)))
+        .thenThrow(new IllegalStateException("dead-letter write failed"))
+        .thenReturn(false);
+
+    jobTask.call();
+    verify(jobStore, never()).releaseBusinessKeyHold(any(), anyLong());
+    when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L)).thenReturn(true);
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    Assertions.assertTrue(attempt.isSuperseded());
+    verify(jobStore).releaseBusinessKeyHold(JOB_UUID, 7L);
+  }
+
+  @Test
+  void refusedDeadLetterWriteStaysWithTheWorkerUntilTheDrainTakesIt() {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    var accepted = mock(Runnable.class);
+    var tries = new AtomicInteger();
+    when(drain.deferGuardedOutcome(eq("dead-letter write"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED, ReleaseRetries.Result.ACCEPTED);
+
+    var settlement =
+        outcome.settleUntilLanded(
+            "dead-letter write",
+            drain,
+            () -> {
+              if (tries.incrementAndGet() <= 2) throw new IllegalStateException("write failed");
+              return true;
+            },
+            delivery -> accepted.run(),
+            delivery -> Assertions.fail("unexpected rejection"));
+
+    Assertions.assertEquals(AttemptOutcome.TerminalSettlement.PENDING, settlement);
+    verifyNoInteractions(accepted);
+    var handoff = ArgumentCaptor.forClass(Runnable.class);
+    verify(drain, times(2)).deferGuardedOutcome(eq("dead-letter write"), handoff.capture());
+    handoff.getValue().run();
+    Assertions.assertEquals(3, tries.get());
+    verify(accepted).run();
   }
 }

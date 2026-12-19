@@ -44,6 +44,7 @@ import run.ratchet.store.spi.JobTerminalStore;
 /** Decisions and completion evidence for one claim, including writes that outlive its worker. */
 final class AttemptOutcome {
   private static final int MAX_ATTEMPTS = 5;
+  private static final Logger log = Logger.getLogger(JobTask.class);
   private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
 
   private final @Nullable Attempt attempt;
@@ -299,13 +300,41 @@ final class AttemptOutcome {
       BooleanSupplier write,
       Consumer<TerminalDelivery> accepted,
       Consumer<TerminalDelivery> rejected) {
+    return settleTerminal(what, writes, write, accepted, rejected, false);
+  }
+
+  /**
+   * Settles a terminal write whose caller has no other way to end the job. Any failure of the
+   * write, not only a lost reply, goes to the retry drain. Only the write is repeated.
+   */
+  TerminalSettlement settleUntilLanded(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected) {
+    return settleTerminal(what, writes, write, accepted, rejected, true);
+  }
+
+  private TerminalSettlement settleTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected,
+      boolean retryAll) {
     boolean committed;
     try {
       committed = write.getAsBoolean();
-    } catch (UnconfirmedCompletion original) {
-      if (writes == null) throw original;
+    } catch (RuntimeException | Error failure) {
+      if (writes == null) throw failure;
+      UnconfirmedCompletion proof = failure instanceof UnconfirmedCompletion lost ? lost : null;
+      if (proof == null) {
+        if (!retryAll) throw failure;
+        log.warnf(failure, "Could not save %s; retrying it until it lands", what);
+      }
       return handOffTerminal(
-          what, writes, new PendingTerminalWrite(original, write, accepted, rejected));
+          what, writes, new PendingTerminalWrite(proof, write, accepted, rejected), retryAll);
     }
     if (committed) {
       accepted.accept(TerminalDelivery.INLINE);
@@ -316,7 +345,7 @@ final class AttemptOutcome {
   }
 
   private TerminalSettlement handOffTerminal(
-      String what, AttemptWrites writes, PendingTerminalWrite pending) {
+      String what, AttemptWrites writes, PendingTerminalWrite pending, boolean retryAll) {
     ReleaseRetries.Result handoff =
         writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
     if (handoff == ReleaseRetries.Result.ACCEPTED) {
@@ -333,7 +362,7 @@ final class AttemptOutcome {
         try {
           return pending.settle(TerminalDelivery.RECOVERING_INLINE);
         } catch (RuntimeException failure) {
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+          if (!retryAll && !AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
           handoff =
               writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
           if (handoff == ReleaseRetries.Result.ACCEPTED) {
@@ -366,7 +395,7 @@ final class AttemptOutcome {
     private boolean mayWrite = true;
 
     private PendingTerminalWrite(
-        UnconfirmedCompletion proof,
+        @Nullable UnconfirmedCompletion proof,
         BooleanSupplier write,
         Consumer<TerminalDelivery> accepted,
         Consumer<TerminalDelivery> rejected) {
