@@ -119,7 +119,7 @@ mongosh --eval 'rs.initiate()'
 
 **Possible causes:**
 1. **Missing `SKIP LOCKED` support:** you're on a database version that doesn't support it (MySQL < 8.0, PostgreSQL < 9.5)
-2. **Job timeout too short:** the job takes longer than its timeout, so the poller reclaims it while it's still running on another node
+2. **Job timeout too short:** the job runs past its timeout and its body ignores the interrupt. The node running it reschedules the job at the timeout, so a second run can start while the first body is still going
 3. **Clock skew:** nodes have significantly different system clocks
 
 **Fix:**
@@ -148,11 +148,11 @@ nodeStore.deleteInactiveNodesSince(Instant.now().minus(Duration.ofHours(1)));
 
 **Symptom:** Rows in `scheduler_job_queue` have `status = 'RUNNING'` and `picked_by` set to a node that's no longer alive.
 
-**Cause:** The node crashed mid-execution. The job's timeout hasn't expired yet, or there's no timeout set.
+**Cause:** The node crashed mid-execution and orphan recovery has not taken its jobs back yet. It does so once the node's heartbeat is older than `node.orphanGraceSeconds` (60 by default), and it scans every `node.orphanScanIntervalSeconds` (300 by default). The job's timeout does not matter here, because the watchdog that enforces it stopped with the node.
 
 **Fix:**
-1. **Prevent:** Always set a reasonable `withTimeout()` on jobs
-2. **Recover:** After the timeout expires, the poller will automatically reclaim the job. To force recovery:
+1. **Wait:** With the defaults, a live node returns the job to `PENDING` within about 6 minutes. Lower the two settings above to recover sooner
+2. **Recover:** To force recovery:
 
 ```sql
 UPDATE scheduler_job_queue
