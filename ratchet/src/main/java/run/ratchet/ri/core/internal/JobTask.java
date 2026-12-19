@@ -60,6 +60,7 @@ import run.ratchet.ri.core.internal.AttemptSuccess.TransactionState;
 import run.ratchet.ri.core.internal.FinalizationAdmission.FinalizationClosed;
 import run.ratchet.ri.core.internal.JobPayloadInvoker.ResilienceTarget;
 import run.ratchet.ri.security.JobPayloadInputValidator;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.CircuitBreakerExceptionFilter;
 import run.ratchet.spi.ErrorSanitizer;
@@ -113,7 +114,9 @@ public class JobTask implements Callable<Void> {
   private static final Duration UNSTARTED_BACKOFF = Duration.ofSeconds(30);
 
   private final int maxContinuations;
+  private final Duration missingTargetGrace;
   private @Nullable JobContinuation continuation;
+  private boolean forgetMissingTarget;
   private final JobStore jobStore;
   private final ResourcePermitService resourcePermitService;
   private final PostExecutionHandler lifecycleFacade;
@@ -172,6 +175,7 @@ public class JobTask implements Callable<Void> {
 
   protected JobTask() {
     this.maxContinuations = 1000;
+    this.missingTargetGrace = Duration.ofSeconds(3600);
     this.jobStore = null;
     this.resourcePermitService = null;
     this.lifecycleFacade = null;
@@ -227,6 +231,7 @@ public class JobTask implements Callable<Void> {
       PreExecutionArgResolver argResolver,
       RatchetOptions options) {
     this.maxContinuations = options.execution().maxContinuations();
+    this.missingTargetGrace = Duration.ofSeconds(options.execution().missingTargetGraceSeconds());
     this.argResolver = argResolver;
     this.jobStore = jobStore;
     this.resourcePermitService = resourcePermitService;
@@ -499,6 +504,11 @@ public class JobTask implements Callable<Void> {
         JobStatus startStatus = jobStore.getJobStatus(jobId);
         if (cancellation().stopBeforeStart(jobId, startStatus)) return null;
 
+        Optional<TargetLookup> missing = validationFacade.findMissingTarget(jobEntity);
+        if (missing.isPresent() && gaveBackMissingTarget(jobId, jobEntity, missing.get())) {
+          return null;
+        }
+
         if (!resilienceStrategy.isServiceAvailable(resilienceServiceName)) {
           log.infof(
               "Job %s skipped - circuit breaker OPEN for service: %s",
@@ -616,6 +626,8 @@ public class JobTask implements Callable<Void> {
         dispatchPayload = payloadInvoker.materializeArguments(dispatchPayload, payloadSerializer);
 
         JobPayload invocationPayload = dispatchPayload;
+        // While a callback or a recurring method is still missing, a retry must not wait anew.
+        forgetMissingTarget = missing.isEmpty() && jobEntity.getTargetMissingSince() != null;
         if (transactional) {
           executeTransactional(start, invocationPayload, target);
           return null;
@@ -635,6 +647,7 @@ public class JobTask implements Callable<Void> {
                   filter,
                   () -> {
                     try (var bodyPermit = requireFreshFinalization()) {
+                      clearMissingTarget();
                       return runPayload(invocationPayload);
                     }
                   });
@@ -892,19 +905,74 @@ public class JobTask implements Callable<Void> {
   }
 
   /**
+   * Gives the job back when this node lacks code it names, so that a node running another version
+   * of the application can take it. Returns false once the code has been missing for too long. The
+   * job then starts as usual and fails with the reason.
+   */
+  private boolean gaveBackMissingTarget(UUID jobId, JobEntity jobEntity, TargetLookup missing) {
+    if (missingTargetGrace.isZero()) return false;
+    Instant now = jobStore.getDatabaseTime();
+    // The watchdog took the job over and ends it as a timeout. Its write can still be queued, so a
+    // release here could win and hide the timeout.
+    if (attempt != null && attempt.isRevoked()) return true;
+    Instant since = Objects.requireNonNullElse(jobEntity.getTargetMissingSince(), now);
+    if (Duration.between(since, now).compareTo(missingTargetGrace) >= 0) return false;
+    observabilityFacade.recordTargetMissing(jobEntity);
+    String reason = missing.failure().getMessage();
+    if (validationFacade.shouldWarnMissingTarget(reason)) {
+      log.warnf(
+          "Job %s handed back for another node: %s (first missing at %s, limit %s)",
+          jobId, reason, since, missingTargetGrace);
+    }
+    giveBackUnstarted(jobId, missing.failure(), since);
+    return true;
+  }
+
+  /** Called when the body is about to run. A circuit breaker can refuse the job until then. */
+  private void clearMissingTarget() {
+    if (!forgetMissingTarget) return;
+    forgetMissingTarget = false;
+    UUID jobId = getJobId();
+    try {
+      retryTransientStoreOperation(() -> jobStore.clearMissingTarget(jobId, expectedClaimSeq()));
+    } catch (RuntimeException failure) {
+      log.warnf(
+          failure,
+          "Could not clear the time since when the code of job %s was missing; a later wait for"
+              + " another node may be shorter",
+          jobId);
+    }
+  }
+
+  /**
    * Gives back the claim of a job that has not started, without charging an attempt. It never
    * throws, so it cannot hide the failure that stopped the job. claimAttempts comes from the claim,
    * or from the job on the entity path (buffered-entity resubmission, claim == null), so a non-zero
    * persisted count is preserved.
    */
   private void giveBackUnstarted(UUID jobId, Throwable cause) {
+    giveBackUnstarted(jobId, cause, null);
+  }
+
+  private void giveBackUnstarted(UUID jobId, Throwable cause, @Nullable Instant missingSince) {
     try {
+      String reason = sanitizeError(cause);
+      Duration delay =
+          missingSince == null
+              ? UNSTARTED_BACKOFF
+              : UNSTARTED_BACKOFF.plusSeconds(ThreadLocalRandom.current().nextInt(11));
+      Instant scheduledTime = effective().instant().plus(delay);
+      int attempts = claimAttempts;
+      long claimSeq = expectedClaimSeq();
+      BooleanSupplier writeOverride =
+          missingSince == null
+              ? null
+              : () ->
+                  jobStore.releaseClaimForMissingTarget(
+                      jobId, reason, scheduledTime, attempts, claimSeq, missingSince);
       claimRelease(
-              jobId,
-              sanitizeError(cause),
-              effective().instant().plus(UNSTARTED_BACKOFF),
-              claimAttempts,
-              expectedClaimSeq())
+              new AttemptRelease.Request(
+                  jobId, reason, scheduledTime, attempts, claimSeq, writeOverride))
           .beforeBody();
     } catch (Throwable failure) {
       log.errorf(
@@ -1505,6 +1573,8 @@ public class JobTask implements Callable<Void> {
     for (int transactionAttempt = 1; ; transactionAttempt++) {
       Object result;
       try (var carrier = requireFreshFinalization()) {
+        // Before the transaction, so that the job's queue row is not locked while the body runs.
+        clearMissingTarget();
         result =
             jobTransaction.run(
                 () -> {

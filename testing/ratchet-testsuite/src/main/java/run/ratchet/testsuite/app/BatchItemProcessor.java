@@ -15,8 +15,11 @@
  */
 package run.ratchet.testsuite.app;
 
+import java.util.List;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -32,6 +35,7 @@ public class BatchItemProcessor {
 
   private static final Set<String> PROCESSED_ITEMS = ConcurrentHashMap.newKeySet();
   private static final AtomicInteger EXECUTION_COUNT = new AtomicInteger();
+  private static final Queue<Integer> COUNTS_AT_BATCH_CALLBACK = new ConcurrentLinkedQueue<>();
   private static final String FAILING_ITEM = "s3";
 
   public static void process(String item) {
@@ -64,6 +68,15 @@ public class BatchItemProcessor {
     process(item);
   }
 
+  /** Batch callback that records how many items had been processed when it ran. */
+  public static void recordBatchCallback() {
+    COUNTS_AT_BATCH_CALLBACK.add(PROCESSED_ITEMS.size());
+  }
+
+  public static List<Integer> countsAtBatchCallback() {
+    return List.copyOf(COUNTS_AT_BATCH_CALLBACK);
+  }
+
   public static Set<String> processedItems() {
     return Set.copyOf(PROCESSED_ITEMS);
   }
@@ -81,5 +94,6 @@ public class BatchItemProcessor {
   public static void reset() {
     PROCESSED_ITEMS.clear();
     EXECUTION_COUNT.set(0);
+    COUNTS_AT_BATCH_CALLBACK.clear();
   }
 }

@@ -197,7 +197,7 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        30,
+        31,
         RatchetSchemaCatalog.CURRENT_VERSION,
         "catalog version should include live tag normalization");
   }

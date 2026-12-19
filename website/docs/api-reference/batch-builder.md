@@ -439,7 +439,7 @@ scheduler.<Long>streamingBatch("Stream Import")
 StreamingBatchBuilder<T> onBatchProgress(SerializableConsumer<BatchContext> hook)
 ```
 
-Registers a progress hook called during **job execution** (after streaming is complete). Receives a `BatchContext` with execution progress.
+Registers a progress hook called during **job execution**. Receives a `BatchContext` with execution progress. With the MongoDB store, child jobs can run while the stream is still being read. Until the stream ends, [`isTotalKnown()`](./batch-context#istotalknown) returns `false` and `percentDone()` returns 0.
 
 **Parameters:**
 - `hook` -- a consumer receiving `BatchContext` updates.
@@ -473,7 +473,9 @@ JobHandle start()
 
 Starts the streaming batch operation. The stream is consumed, items are inserted in chunks, and child jobs are created.
 
-**Returns:** a `JobHandle` for the batch parent job.
+**Returns:** a `JobHandle` for the batch parent job. If the batch was canceled while the stream was being read, the handle refers to the canceled batch.
+
+**Throws:** an exception if the stream, a chunk or the stream's `close()` fails. The SQL stores roll the submission back. The MongoDB store cancels the batch, unless it was fully written and every item had already finished. See [If the Submission Fails](../concepts/batches.md#if-the-submission-fails). With the MongoDB store, `start()` also throws if recovery canceled the batch because [its lease had run out](../concepts/batches.md#if-the-submitting-node-dies).
 
 ```java
 JobHandle handle = scheduler.<Long>streamingBatch("Full Migration")
@@ -496,7 +498,7 @@ JobHandle handle = scheduler.<Long>streamingBatch("Full Migration")
 | Memory | Entire collection loaded | Chunked, constant memory |
 | Total known at start | Yes | No (stream not exhausted) |
 | Progress during creation | N/A | `StreamingBatchContext` |
-| Progress during execution | `BatchContext` | `BatchContext` |
+| Progress during execution | `BatchContext` | `BatchContext` (total unknown while the stream is being read) |
 | Best for | Small-medium collections | Large datasets, database cursors |
 | Submit method | `submit()` | `start()` |
 

@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
@@ -29,12 +30,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.JobHandle;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
+import run.ratchet.ri.cdi.RecurringMethods;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.spi.InvocationSubmissionService;
@@ -102,10 +105,10 @@ class MicronautRecurringDiscoveryTest {
   void closestOverrideAndDefaultInterfaceMethodsAreRetainedOnce() throws Exception {
     assertEquals(
         Set.of(OverriddenTask.class.getMethod("run")),
-        MicronautRecurringDiscovery.recurringMethods(OverriddenTask.class).keySet());
+        RecurringMethods.find(OverriddenTask.class).keySet());
     assertEquals(
         Set.of(DefaultContract.class.getMethod("run")),
-        MicronautRecurringDiscovery.recurringMethods(DefaultTask.class).keySet());
+        RecurringMethods.find(DefaultTask.class).keySet());
   }
 
   @Test
@@ -140,6 +143,126 @@ class MicronautRecurringDiscoveryTest {
       // Factory AOP creates both a target and a forwarding proxy via the public constructor.
       // The two prototype invocations each construct one additional target.
       assertEquals(4, created.get());
+    }
+  }
+
+  public static class Overloads {
+    @Recurring(cron = "0 * * * * ?")
+    public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void run(JobContext context) {}
+  }
+
+  public static class Base {
+    @Recurring(id = "shared", cron = "0 * * * * ?")
+    public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void inherited() {}
+  }
+
+  public static class Replacement extends Base {
+    @Override
+    public void run() {}
+  }
+
+  @Factory
+  @Requires(property = "test.recurring", value = "overloads")
+  static class OverloadsFactory {
+    @Singleton
+    Overloads overloads() {
+      return new Overloads();
+    }
+  }
+
+  @Factory
+  @Requires(property = "test.recurring", value = "both")
+  static class BothFactory {
+    @Singleton
+    Base base() {
+      return new Base();
+    }
+
+    @Singleton
+    Replacement replacement() {
+      return new Replacement();
+    }
+  }
+
+  @Factory
+  @Requires(property = "test.recurring", value = "replacement")
+  static class ReplacementFactory {
+    @Singleton
+    Base base() {
+      return new Base();
+    }
+
+    @Primary
+    @Singleton
+    Replacement replacement() {
+      return new Replacement();
+    }
+  }
+
+  @Test
+  void overloadsWithTheSameIdFailRegistration() {
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> register("overloads", mock(RecurringJobBuilder.class, RETURNS_SELF)));
+    String method = Overloads.class.getName() + ".run";
+    for (String part :
+        Set.of(
+            "Duplicate @Recurring id",
+            method + "()",
+            method + "(" + JobContext.class.getName() + ")")) {
+      assertTrue(failure.getMessage().contains(part), failure.getMessage());
+    }
+  }
+
+  @Test
+  void superclassAndSubclassThatAreBothBeansFailWithTheDuplicateMessage() {
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> register("both", mock(RecurringJobBuilder.class, RETURNS_SELF)));
+    for (String part :
+        Set.of(
+            "Duplicate @Recurring id 'shared'",
+            Base.class.getName() + ".run()",
+            Replacement.class.getName() + ".run()")) {
+      assertTrue(failure.getMessage().contains(part), failure.getMessage());
+    }
+  }
+
+  @Test
+  void primaryBeanThatReplacesItsSuperclassRegistersEachMethodOnce() {
+    var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+    register("replacement", builder);
+    verify(builder).withBusinessKey("shared");
+    verify(builder).withBusinessKey(Replacement.class.getName() + ".inherited");
+    verify(builder, times(2)).submit();
+  }
+
+  private static void register(String scenario, RecurringJobBuilder builder) {
+    try (var context =
+        TestContexts.core(Map.of("ratchet.enabled", false, "test.recurring", scenario))) {
+      context.start();
+      var submissions = mock(InvocationSubmissionService.class);
+      when(submissions.scheduleRecurringInvocation(anyString(), any(), any())).thenReturn(builder);
+      when(builder.submit()).thenReturn((JobHandle) UUID::randomUUID);
+      new MicronautRecurringDiscovery(
+              context,
+              submissions,
+              mock(JobStore.class),
+              mock(RecurringAnnotationMaintenanceService.class),
+              new RecurringMethodInvoker(new MicronautBeanResolver(context), name -> true),
+              mock(StartupCoordinator.class),
+              new RecurringRegistrationState(),
+              RatchetOptions.defaults(),
+              Clock.systemUTC())
+          .register();
     }
   }
 }

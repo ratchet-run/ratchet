@@ -19,6 +19,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlCountScalars;
 
@@ -93,8 +94,9 @@ final class MysqlCountScalars extends SqlCountScalars {
         JOIN scheduler_job c ON c.job_id = b.batch_id
         LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
         WHERE COALESCE(q.updated_at, c.terminated_at) >= ?
+          AND b.total_items < ?
         """;
-    return doubleByNativeOrZero(sql, Timestamp.from(since));
+    return doubleByNativeOrZero(sql, Timestamp.from(since), BatchEntity.ABANDONED_TOTAL_ITEMS);
   }
 
   @Override

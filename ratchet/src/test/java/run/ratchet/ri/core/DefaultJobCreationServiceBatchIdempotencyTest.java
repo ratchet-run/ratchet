@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -203,6 +204,7 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
   void streamingNewKeyIsStoredOnParent() {
     DefaultJobCreationService service = newService();
     stubCreate();
+    when(batchStore.updateBatchTotalItems(any(), eq(1))).thenReturn(true);
     DefaultStreamingBatchBuilder<String> builder = streamingBuilder(service, Stream.of("one"));
     builder.withIdempotencyKey(" stream-42 ");
 
@@ -216,6 +218,7 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
   void streamingWithoutKeyKeepsGeneratedParentKeyAndSkipsLookup() {
     DefaultJobCreationService service = newService();
     stubCreate();
+    when(batchStore.updateBatchTotalItems(any(), eq(1))).thenReturn(true);
 
     streamingBuilder(service, Stream.of("one")).start();
 

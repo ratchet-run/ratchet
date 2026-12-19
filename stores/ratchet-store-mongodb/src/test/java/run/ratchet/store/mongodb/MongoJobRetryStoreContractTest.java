@@ -19,9 +19,12 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -68,6 +71,36 @@ class MongoJobRetryStoreContractTest extends AbstractJobRetryStoreContract {
     assertEquals(JobStatus.PENDING, reloaded.getStatus());
     assertEquals(1, reloaded.getAttempts());
     assertEquals(1, reloaded.getVersion());
+  }
+
+  @Test
+  void saveThatRetriesItsTransactionDoesNotRestoreAClearedMissingTargetTime() {
+    var job = persist(newPendingJob());
+    assertTrue(store().tryPickUpJob(job.getId(), "node-1"));
+    var claimed = store().findById(job.getId()).orElseThrow();
+    var now = Instant.now();
+    assertTrue(
+        store()
+            .releaseClaimForMissingTarget(
+                job.getId(), "class not found", now, 0, claimed.getClaimSeq(), now));
+    assertTrue(store().tryPickUpJob(job.getId(), "node-2"));
+    var stale = store().findById(job.getId()).orElseThrow();
+    assertNotNull(stale.getTargetMissingSince());
+    var replacements = new AtomicInteger();
+
+    fixture.observeCommandEvents(
+        event -> {
+          if (!event.getCommandName().equals("update")
+              || !event.getCommand().getString("update").getValue().equals("scheduler_job")
+              || !event.getCommand().containsKey("txnNumber")
+              || replacements.incrementAndGet() != 1) return;
+          // The save has read the time. Clearing it now makes the save's transaction run again.
+          assertTrue(store().clearMissingTarget(job.getId(), stale.getClaimSeq()));
+        },
+        () -> store().save(stale));
+
+    assertTrue(replacements.get() > 1, "the save must have retried");
+    assertNull(store().findById(job.getId()).orElseThrow().getTargetMissingSince());
   }
 
   @AfterAll

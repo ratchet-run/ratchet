@@ -263,7 +263,8 @@ public interface ReducingStreamingBatchBuilder<T extends Serializable, R> {
   ReducingStreamingBatchBuilder<T, R> onProgress(Consumer<StreamingBatchContext> hook);
 
   /**
-   * Attaches a batch-level progress hook invoked during job execution with batch metrics.
+   * Attaches a batch-level progress hook invoked during job execution with batch metrics. The total
+   * is {@link BatchContext#UNKNOWN_TOTAL} until submission stores the final size.
    *
    * @param hook receives a {@link BatchContext} with batch execution progress
    * @return this builder
@@ -305,6 +306,11 @@ public interface ReducingStreamingBatchBuilder<T extends Serializable, R> {
    * Submits the configured streaming batch for execution.
    *
    * <p>The stream is closed before this method returns or throws.
+   *
+   * <p>If this method throws after it created the batch, a store whose writes join the transaction
+   * rolls the batch back. Any other store cancels it, unless every item was written and has already
+   * finished. If the batch is cancelled while the stream is being read, this method stops reading
+   * and returns the handle of the cancelled batch.
    *
    * <p>The stream is closed on every path, including validation, duplicate submissions and
    * persistence failures. The invocation form of a reducing stream loads all items into memory and

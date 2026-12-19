@@ -535,6 +535,23 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return lifecycle.releaseClaimForMissingTarget(
+        id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince);
+  }
+
+  @Override
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return lifecycle.clearMissingTarget(id, claimSeq);
+  }
+
+  @Override
   public ClaimRetryResult retryClaim(ClaimRetry retry) {
     return lifecycle.retryClaim(retry);
   }
@@ -724,6 +741,16 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public void closeBatch(UUID batchId) {
     batches.closeBatch(batchId);
+  }
+
+  @Override
+  public List<UUID> findUnsealedBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findUnsealedBatchIds(afterBatchId, limit);
+  }
+
+  @Override
+  public boolean closeOpenBatch(UUID batchId) {
+    return batches.closeOpenBatch(batchId);
   }
 
   @Override
@@ -923,6 +950,7 @@ class MongoJobStoreImpl implements MongoJobStore {
         scheduledTime,
         expectedAttempts,
         claimSeq,
+        null,
         session -> {
           MongoExecutionAuditOperations.finishFailed(ctx, session, execution, claimSeq);
           return true;
@@ -939,6 +967,7 @@ class MongoJobStoreImpl implements MongoJobStore {
             scheduledTime,
             expectedAttempts,
             claimSeq,
+            null,
             session ->
                 MongoExecutionAuditOperations.finishSucceeded(ctx, session, execution, claimSeq)));
   }

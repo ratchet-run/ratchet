@@ -31,11 +31,24 @@ public record BatchContext(
 | Component | Type | Description |
 |---|---|---|
 | `batchId` | `UUID` | UUIDv7 identifier of the batch parent job |
-| `totalItems` | `int` | Total number of child jobs in the batch |
+| `totalItems` | `int` | Total number of child jobs in the batch, or `BatchContext.UNKNOWN_TOTAL` (-1) if a streaming submission has not stored the final size |
 | `completedItems` | `int` | Number of child jobs completed successfully |
 | `failedItems` | `int` | Number of child jobs that have failed |
 
 ### Computed methods
+
+#### isTotalKnown
+
+```java
+public boolean isTotalKnown()
+```
+
+Returns `false` while a streaming submission is still adding items, or if that submission stopped before it was finished. The size of the batch is not known then. Returns `true` in every other case. Only `onBatchProgress` of a streaming batch on the MongoDB store can see an unknown total: there, child jobs run while the stream is still being read. Workflow conditions always see the final total.
+
+```java
+String total = ctx.isTotalKnown() ? String.valueOf(ctx.totalItems()) : "?";
+log.info("{}/{} done", ctx.completedItems(), total);
+```
 
 #### isComplete
 
@@ -43,7 +56,7 @@ public record BatchContext(
 public boolean isComplete()
 ```
 
-Returns `true` when all items have been processed (completed + failed >= total).
+Returns `true` when all items have been processed (completed + failed >= total). Returns `false` while the total is unknown.
 
 ```java
 if (ctx.isComplete()) {
@@ -57,7 +70,7 @@ if (ctx.isComplete()) {
 public int percentDone()
 ```
 
-Calculates the completion percentage as `(completedItems * 100) / totalItems`. Returns 100 for empty batches. An empty collection or stream completes as succeeded when submitted. Its workflow branches are routed as for a batch with a 100% success rate and zero failures: the first matching branch runs, and every other branch is canceled.
+Calculates the completion percentage as `(completedItems * 100) / totalItems`. Returns 100 for empty batches and 0 while the total is unknown. An empty collection or stream completes as succeeded when submitted. Its workflow branches are routed as for a batch with a 100% success rate and zero failures: the first matching branch runs, and every other branch is canceled.
 
 **Returns:** an integer between 0 and 100.
 
@@ -178,7 +191,7 @@ scheduler.<Long>streamingBatch("Migrate Users")
 | Aspect | BatchContext | StreamingBatchContext |
 |---|---|---|
 | **Phase** | Job execution | Stream consumption (job creation) |
-| **Total known** | Yes (`totalItems`) | No (stream not yet exhausted) |
+| **Total known** | Yes (`totalItems`), unless a streaming submission has not finished (`isTotalKnown()`) | No (stream not yet exhausted) |
 | **Tracks** | Completed + failed items | Items streamed + chunks inserted |
 | **Success rate** | Available via `successRate()` | N/A (jobs haven't run yet) |
 | **Completion** | `isComplete()` available | N/A |

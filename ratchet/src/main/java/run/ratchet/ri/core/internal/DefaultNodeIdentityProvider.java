@@ -67,16 +67,20 @@ public class DefaultNodeIdentityProvider implements NodeIdentityProvider {
       String host = resolveHostnameWithTimeout();
       String suffix =
           "-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID().toString().substring(0, 8);
-      int hostLength = Math.min(host.length(), KeyRule.NODE_ID.maxLength() - suffix.length());
-      if (hostLength > 0 && Character.isHighSurrogate(host.charAt(hostLength - 1))) {
-        hostLength--;
-      }
-      generated = host.substring(0, hostLength) + suffix;
+      generated = withSuffix(host, suffix);
     } catch (Exception e) {
       log.warnf(e, "Hostname resolution error, using UUID fallback: %s", e.getMessage());
       return UUID.randomUUID().toString();
     }
     return KeyRule.NODE_ID.normalize(generated);
+  }
+
+  static String withSuffix(String prefix, String suffix) {
+    int length = Math.min(prefix.length(), KeyRule.NODE_ID.maxLength() - suffix.length());
+    if (length > 0 && Character.isHighSurrogate(prefix.charAt(length - 1))) {
+      length--;
+    }
+    return prefix.substring(0, length) + suffix;
   }
 
   private String resolveHostnameWithTimeout() throws Exception {

@@ -337,9 +337,14 @@ public final class SqlBatchStatements {
 
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
     return NativeQueries.create(
-                ctx.em(), "UPDATE scheduler_batch SET total_items = ? WHERE batch_id = ?")
+                ctx.em(),
+                """
+                UPDATE scheduler_batch SET total_items = ?
+                WHERE batch_id = ? AND total_items = ?
+                """)
             .setParameter(1, totalItems)
             .setParameter(2, dialect.uuid(batchId))
+            .setParameter(3, BatchEntity.OPEN_TOTAL_ITEMS)
             .executeUpdate()
         > 0;
   }

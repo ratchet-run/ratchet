@@ -28,14 +28,17 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BatchContext;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
 import run.ratchet.api.event.BatchCompletedEvent;
@@ -53,6 +56,7 @@ import run.ratchet.ri.core.internal.ExecutorClassLoader;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
+import run.ratchet.ri.core.internal.SingletonLeaseService;
 import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.ArgumentCoercion;
@@ -113,11 +117,43 @@ public class BatchService {
   private final BatchCompletionTransaction batchCompletionTransaction;
 
   private ExecutorProvider foldExecutor;
+  private SingletonLeaseService submissionLeases;
+  private Predicate<UUID> cancelSubmission;
   private PollerScheduler foldPoller;
   private ErrorSanitizer foldErrorSanitizer = new DefaultErrorSanitizer();
   private Duration foldTimeout = Duration.ofMinutes(5);
   private long maxResultBytes = 65536L;
   private final ConcurrentHashMap<UUID, CounterSnapshot> foldMismatches = new ConcurrentHashMap<>();
+
+  /**
+   * Connects the leases of streaming submissions and the recovery that respects them. Without this
+   * call neither runs.
+   */
+  public void configureSubmissionLeases(SingletonLeaseService leases, Predicate<UUID> cancelJob) {
+    submissionLeases = leases;
+    cancelSubmission = cancelJob;
+  }
+
+  /**
+   * Protects a streaming submission from recovery until the lease is closed. Returns null when the
+   * store has no locks, because recovery does not run then.
+   */
+  @Transactional(Transactional.TxType.NOT_SUPPORTED)
+  public @Nullable SubmissionLease leaseSubmission(UUID batchId) {
+    if (submissionLeases == null || !submissionLeases.hasLockStore()) return null;
+    var executor = foldExecutor.getScheduledExecutor();
+    SingletonLease lease =
+        trySubmissionLease(batchId)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "Could not acquire submission lease for batch " + batchId));
+    return new SubmissionLease(batchId, lease, executor);
+  }
+
+  private Optional<SingletonLease> trySubmissionLease(UUID id) {
+    return submissionLeases.tryAcquireUnique("batch-submit-" + id, SubmissionLease.TTL);
+  }
 
   /** Configures asynchronous folds while preserving the existing concrete test constructor. */
   @Inject
@@ -167,7 +203,9 @@ public class BatchService {
       AfterCommitRegistrar afterCommitRegistrar,
       BatchCompletionTransaction batchCompletionTransaction,
       PayloadSerializer payloadSerializer,
-      DurableTerminalEvents durableEvents) {
+      DurableTerminalEvents durableEvents,
+      SingletonLeaseService leases,
+      Instance<DefaultJobSchedulerService> scheduler) {
     this(
         batchStore.isResolvable() ? batchStore.get() : null,
         jobCrudStore,
@@ -184,6 +222,7 @@ public class BatchService {
         batchCompletionTransaction,
         payloadSerializer,
         durableEvents);
+    configureSubmissionLeases(leases, id -> scheduler.get().cancelJobAsSystem(id));
   }
 
   public BatchService(
@@ -297,6 +336,7 @@ public class BatchService {
         log.warnf(ex, "Failed to repair cancelled batch %s", batchId);
       }
     }
+    repaired += recoverUnsealedBatches();
     List<UUID> recoverableIds = batchStore.findRecoverableBatchIds(100);
     if (recoverableIds.isEmpty()) {
       return repaired;
@@ -325,6 +365,43 @@ public class BatchService {
       }
     }
     return recovered;
+  }
+
+  /** Cancels streaming batches whose submission stopped before it stored the size. */
+  private int recoverUnsealedBatches() {
+    // Without a lock store every lease is granted, so a live submission would look dead.
+    if (submissionLeases == null || !submissionLeases.hasLockStore()) return 0;
+    int recovered = 0;
+    UUID after = null;
+    while (true) {
+      List<UUID> page = batchStore.findUnsealedBatchIds(after, 100);
+      if (page.isEmpty()) return recovered;
+      for (UUID id : page) {
+        after = id;
+        try {
+          if (recoverUnsealedBatch(id)) recovered++;
+        } catch (RuntimeException ex) {
+          log.warnf(ex, "Failed to recover unsealed batch %s", id);
+        }
+      }
+    }
+  }
+
+  private boolean recoverUnsealedBatch(UUID id) {
+    BatchEntity batch = batchStore.findBatchById(id).orElse(null);
+    if (batch == null || !batch.isOpen()) return false;
+    if (batch.getTotalItems() == BatchEntity.OPEN_TOTAL_ITEMS) {
+      try (SingletonLease lease = trySubmissionLease(id).orElse(null)) {
+        if (lease == null || !batchStore.closeOpenBatch(id)) return false;
+      }
+    }
+    // Already abandoned: an earlier recovery stopped after the close, so finish its cancel.
+    if (!cancelSubmission.test(id)) return false;
+    log.warnf(
+        "Canceled streaming batch %s because its submission stopped before all items were written"
+            + " (%d items completed, %d failed)",
+        id, batch.getCompletedItems(), batch.getFailedItems());
+    return true;
   }
 
   /** Cancels children that became runnable while the parent cancellation was in flight. */
@@ -711,6 +788,12 @@ public class BatchService {
     return "Batch completed with " + batch.getFailedItems() + " failed children";
   }
 
+  private static int progressTotal(int totalItems) {
+    return totalItems >= BatchEntity.ABANDONED_TOTAL_ITEMS
+        ? BatchContext.UNKNOWN_TOTAL
+        : totalItems;
+  }
+
   private void trigger(BatchEntity batch) {
     JobPayload hookPayload = batch.getProgressHook();
     if (hookPayload == null) {
@@ -720,7 +803,7 @@ public class BatchService {
     BatchContext ctx =
         new BatchContext(
             batch.getId(),
-            batch.getTotalItems(),
+            progressTotal(batch.getTotalItems()),
             batch.getCompletedItems(),
             batch.getFailedItems());
 
@@ -739,7 +822,7 @@ public class BatchService {
     BatchContext ctx =
         new BatchContext(
             progress.batchId(),
-            progress.totalItems(),
+            progressTotal(progress.totalItems()),
             progress.completedItems(),
             progress.failedItems());
 

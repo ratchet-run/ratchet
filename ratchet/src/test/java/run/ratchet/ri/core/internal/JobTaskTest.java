@@ -54,12 +54,14 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -127,6 +129,7 @@ import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.api.exception.SignalOutcomeHydrationException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
+import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.DefaultResultPersistenceStrategy;
 import run.ratchet.ri.core.DrainController;
@@ -138,6 +141,7 @@ import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.RetryBufferManager;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.security.JobSecurityValidator;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -4699,6 +4703,7 @@ class JobTaskTest {
   @Mock private NodeIdentityProvider nodeIdProvider;
   @Mock private ExecutionObserver observabilityFacade;
   @Mock private PreExecutionValidator validationFacade;
+  private RatchetOptions options = RatchetOptions.defaults();
   @Mock private BeanResolver beanResolver;
   @Mock private RetryPolicy retryPolicy;
   @Mock private ResilienceStrategy resilienceStrategy;
@@ -8962,7 +8967,7 @@ class JobTaskTest {
         writes,
         FIXED_CLOCK,
         null,
-        RatchetOptions.defaults());
+        options);
   }
 
   private JobTask newJobTaskWithClock(Clock taskClock) {
@@ -12832,11 +12837,17 @@ class JobTaskTest {
 
   private static void runWatchdog(JobTimeoutHandler handler, Attempt attempt, Future<?> future)
       throws Exception {
+    runWatchdog(handler, attempt, future, null);
+  }
+
+  private static void runWatchdog(
+      JobTimeoutHandler handler, Attempt attempt, Future<?> future, AttemptWrites writes)
+      throws Exception {
     Method hardTimeout =
         JobTimeoutHandler.class.getDeclaredMethod(
             "handleHardTimeoutById", Attempt.class, Future.class, AttemptWrites.class);
     hardTimeout.setAccessible(true);
-    hardTimeout.invoke(handler, attempt, future, null);
+    hardTimeout.invoke(handler, attempt, future, writes);
   }
 
   /** Waits like a store call that ignores interrupts, and keeps the caller's interrupt. */
@@ -13482,5 +13493,509 @@ class JobTaskTest {
     handoff.getValue().run();
     Assertions.assertEquals(3, tries.get());
     verify(accepted).run();
+  }
+
+  // ---- Jobs whose code this node does not have ----
+
+  private static final String NEW_CLASS = "com.example.OnlyInTheNewVersion";
+
+  /** The database clock runs hours ahead of this node's clock, so mixing them up shows. */
+  private static final Instant STORE_NOW = FIXED_NOW.plus(Duration.ofHours(5));
+
+  private static final AtomicInteger KNOWN_RUNS = new AtomicInteger();
+
+  public static class KnownCode {
+    public static void run() {
+      KNOWN_RUNS.incrementAndGet();
+    }
+
+    static void hidden() {}
+
+    public void tick() {}
+  }
+
+  private enum MissingCode {
+    CLASS,
+    METHOD,
+    SIGNATURE,
+    ON_SUCCESS,
+    ON_FAILURE,
+    RECURRING_CLASS,
+    RECURRING_METHOD,
+    CHAIN_STEP
+  }
+
+  private static JobPayload staticCall(String target, String method) {
+    return new JobPayload(target, method, "()V", true, List.of(), null);
+  }
+
+  private static JobPayload recurringCall(String bean, String method) {
+    return new JobPayload(
+        RecurringMethodInvoker.class.getName(),
+        "invoke",
+        "(Ljava/lang/String;Ljava/lang/String;Z)V",
+        false,
+        List.of(bean, method, false),
+        null);
+  }
+
+  private JobEntity bindRowToRun(JobPayload payload) {
+    validationFacade =
+        new PreExecutionValidator(
+            new JobSecurityValidator(className -> !className.startsWith("com.denied.")),
+            new DoNotRetryPolicy());
+    KNOWN_RUNS.set(0);
+    JobEntity row = bindClaimedRow();
+    row.setPayload(payload);
+    lenient().when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
+    lenient().when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
+    lenient()
+        .when(
+            jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
+        .thenReturn(true);
+    return row;
+  }
+
+  /** Lets everything after the check succeed, so a job that gets past it runs its body. */
+  private void allowStart() throws Exception {
+    lenient().when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    lenient()
+        .when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
+        .thenAnswer(invocation -> ((Callable<?>) invocation.getArgument(2)).call());
+    lenient()
+        .when(observabilityFacade.startExecution(any(UUID.class), anyInt(), anyString()))
+        .thenReturn(JobExecutionEntity.start(JOB_UUID, 3, "node-1"));
+    lenient()
+        .when(observabilityFacade.startExecutionScope(any(JobEntity.class)))
+        .thenReturn(TracingCollector.NoOpExecutionScope.INSTANCE);
+    lenient()
+        .when(
+            lifecycleFacade.completeSuccess(
+                any(), any(), any(), any(), any(), anyLong(), anyLong(), any()))
+        .thenReturn(true);
+  }
+
+  private JobEntity bindRowWithMissing(MissingCode missing) {
+    JobEntity row =
+        bindRowToRun(
+            switch (missing) {
+              case CLASS, CHAIN_STEP -> staticCall(NEW_CLASS, "run");
+              case METHOD -> staticCall(KnownCode.class.getName(), "addedLater");
+              case SIGNATURE ->
+                  new JobPayload(
+                      KnownCode.class.getName(),
+                      "run",
+                      "(Ljava/lang/String;)V",
+                      true,
+                      List.of("x"),
+                      null);
+              case ON_SUCCESS, ON_FAILURE -> staticCall(KnownCode.class.getName(), "run");
+              case RECURRING_CLASS -> recurringCall(NEW_CLASS, "tick");
+              case RECURRING_METHOD -> recurringCall(KnownCode.class.getName(), "addedLater");
+            });
+    if (missing == MissingCode.ON_SUCCESS) row.setOnSuccessPayload(staticCall(NEW_CLASS, "done"));
+    if (missing == MissingCode.ON_FAILURE) row.setOnFailurePayload(staticCall(NEW_CLASS, "broke"));
+    if (missing == MissingCode.CHAIN_STEP) row.setJobType(JobExecutionType.CHAIN_STEP);
+    return row;
+  }
+
+  private void verifyHandedBackWithoutTrace(Instant missingSince) {
+    ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+    verify(jobStore)
+        .releaseClaimForMissingTarget(
+            eq(JOB_UUID),
+            eq(SecurityException.class.getName()),
+            next.capture(),
+            eq(2),
+            eq(7L),
+            eq(missingSince));
+    Duration delay = Duration.between(FIXED_NOW, next.getValue());
+    Assertions.assertTrue(
+        delay.compareTo(Duration.ofSeconds(30)) >= 0
+            && delay.compareTo(Duration.ofSeconds(40)) <= 0,
+        "handed back for " + delay);
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+    verifyNoInteractions(resilienceStrategy);
+    verify(resourcePermitService, never()).tryAcquire(any(), any(), anyLong(), any());
+    Assertions.assertEquals(0, KNOWN_RUNS.get());
+    Assertions.assertNull(JobContext.currentOrNull());
+  }
+
+  private void verifyNotHandedBack() {
+    verify(jobStore, never())
+        .releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any());
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+  }
+
+  @ParameterizedTest
+  @EnumSource(MissingCode.class)
+  void jobWithMissingCodeIsHandedBackWithoutTrace(MissingCode missing) {
+    JobEntity row = bindRowWithMissing(missing);
+    row.setResourceName("gpu");
+
+    jobTask.call();
+
+    verifyHandedBackWithoutTrace(STORE_NOW);
+    verify(observabilityFacade).recordTargetMissing(row);
+  }
+
+  @Test
+  void jobHandedBackByAnOldNodeRunsOnANewNode() throws Exception {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    ClassLoader newVersion = KnownCode.class.getClassLoader();
+    ClassLoader oldVersion =
+        new ClassLoader(newVersion) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.equals(KnownCode.class.getName())) throw new ClassNotFoundException(name);
+            return super.loadClass(name, resolve);
+          }
+        };
+    Thread worker = Thread.currentThread();
+    ClassLoader before = worker.getContextClassLoader();
+    try {
+      worker.setContextClassLoader(oldVersion);
+      jobTask.call();
+      verifyHandedBackWithoutTrace(STORE_NOW);
+
+      row = bindRowToRun(row.getPayload());
+      row.setTargetMissingSince(STORE_NOW);
+      allowStart();
+      worker.setContextClassLoader(newVersion);
+      jobTask.call();
+    } finally {
+      worker.setContextClassLoader(before);
+    }
+
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+    verify(jobStore).clearMissingTarget(JOB_UUID, 7L);
+  }
+
+  @Test
+  void laterHandBackKeepsTheFirstTimeUntilTheLimit() {
+    Instant first = STORE_NOW.minusSeconds(3599);
+    bindRowWithMissing(MissingCode.CLASS).setTargetMissingSince(first);
+
+    jobTask.call();
+
+    verifyHandedBackWithoutTrace(first);
+  }
+
+  @ParameterizedTest(name = "graceSeconds={0}")
+  @ValueSource(longs = {3600, 0})
+  void jobFailsAsBeforeOnceTheLimitIsReached(long graceSeconds) throws Exception {
+    options =
+        RatchetOptions.builder()
+            .execution(execution -> execution.missingTargetGraceSeconds(graceSeconds))
+            .build();
+    JobEntity row = bindRowWithMissing(MissingCode.CLASS);
+    if (graceSeconds > 0) row.setTargetMissingSince(STORE_NOW.minusSeconds(graceSeconds));
+    allowStart();
+
+    jobTask.call();
+
+    verifyNotHandedBack();
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    ArgumentCaptor<JobEntity> failed = ArgumentCaptor.forClass(JobEntity.class);
+    verify(lifecycleFacade)
+        .completeFailure(
+            failed.capture(), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
+    Assertions.assertEquals(SecurityException.class.getName(), failed.getValue().getLastError());
+  }
+
+  private enum NotMissing {
+    DENIED_CLASS,
+    DENIED_RECURRING_BEAN,
+    NON_PUBLIC_METHOD,
+    NON_PUBLIC_RECURRING_METHOD,
+    MALFORMED_RECURRING_CALL,
+    DENIED_WITH_MISSING_CALLBACK
+  }
+
+  @ParameterizedTest
+  @EnumSource(NotMissing.class)
+  void refusedJobIsNotHandedBack(NotMissing kind) throws Exception {
+    JobPayload payload =
+        switch (kind) {
+          case DENIED_CLASS, DENIED_WITH_MISSING_CALLBACK -> staticCall("com.denied.Job", "run");
+          case DENIED_RECURRING_BEAN -> recurringCall("com.denied.Job", "run");
+          case NON_PUBLIC_METHOD -> staticCall(KnownCode.class.getName(), "hidden");
+          case NON_PUBLIC_RECURRING_METHOD -> recurringCall(KnownCode.class.getName(), "hidden");
+          case MALFORMED_RECURRING_CALL ->
+              new JobPayload(
+                  RecurringMethodInvoker.class.getName(),
+                  "invoke",
+                  "(Ljava/lang/String;Ljava/lang/String;Z)V",
+                  false,
+                  List.of(NEW_CLASS),
+                  null);
+        };
+    JobEntity row = bindRowToRun(payload);
+    if (kind == NotMissing.DENIED_WITH_MISSING_CALLBACK) {
+      row.setOnFailurePayload(staticCall(NEW_CLASS, "broke"));
+    }
+    allowStart();
+
+    jobTask.call();
+
+    verifyNotHandedBack();
+    verify(lifecycleFacade)
+        .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), nullable(Integer.class));
+  }
+
+  @Test
+  void recurringMethodThatReturnsAValueIsNotMissing() {
+    validationFacade =
+        new PreExecutionValidator(new JobSecurityValidator(name -> true), new DoNotRetryPolicy());
+    JobEntity row = createTestJob();
+    row.setPayload(recurringCall(JobTaskTest.class.getName(), "testJobMethod"));
+
+    Assertions.assertTrue(validationFacade.findMissingTarget(row).isEmpty());
+  }
+
+  @Test
+  void startingTheBodyForgetsTheMissingTimeFirst() throws Exception {
+    bindRowToRun(staticCall(KnownCode.class.getName(), "run"))
+        .setTargetMissingSince(STORE_NOW.minusSeconds(7200));
+    allowStart();
+    when(jobStore.clearMissingTarget(JOB_UUID, 7L))
+        .thenAnswer(
+            invocation -> {
+              Assertions.assertEquals(0, KNOWN_RUNS.get(), "cleared before the body");
+              return true;
+            });
+
+    jobTask.call();
+
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+    verify(jobStore).clearMissingTarget(JOB_UUID, 7L);
+    verifyNotHandedBack();
+  }
+
+  @Test
+  void jobThatNeverMissedItsCodeWritesNothingExtra() throws Exception {
+    bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    allowStart();
+
+    jobTask.call();
+
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    verify(jobStore, never()).getDatabaseTime();
+  }
+
+  @Test
+  void failedClearDoesNotStopTheBody() throws Exception {
+    bindRowToRun(staticCall(KnownCode.class.getName(), "run")).setTargetMissingSince(STORE_NOW);
+    allowStart();
+    when(jobStore.clearMissingTarget(JOB_UUID, 7L)).thenThrow(new IllegalStateException("down"));
+
+    jobTask.call();
+
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+    verifyNoChargedOutcome();
+  }
+
+  @Test
+  void circuitThatOpensBeforeTheBodyKeepsTheMissingTime() throws Exception {
+    bindRowToRun(staticCall(KnownCode.class.getName(), "run")).setTargetMissingSince(STORE_NOW);
+    allowStart();
+    when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
+        .thenThrow(new CircuitBreakerOpenException("half-open trial taken"));
+
+    jobTask.call();
+
+    Assertions.assertEquals(0, KNOWN_RUNS.get());
+    verify(jobStore).releaseClaim(eq(JOB_UUID), any(), any(), eq(2), eq(7L));
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+  }
+
+  private enum Takeover {
+    WHILE_LOADING,
+    WHILE_LOOKING_UP_THE_CODE,
+    WHILE_READING_THE_CLOCK
+  }
+
+  @ParameterizedTest
+  @EnumSource(Takeover.class)
+  void watchdogThatTakesAJobWithMissingCodeEndsItAsOneTimeout(Takeover moment) throws Exception {
+    JobEntity stored = bindRowWithMissing(MissingCode.CLASS);
+    stored.setMaxRetries(5);
+    Attempt attempt =
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    AtomicReference<JobStatus> status = new AtomicReference<>(JobStatus.RUNNING);
+    when(jobStore.getJobStatus(JOB_UUID)).thenAnswer(invocation -> status.get());
+    when(jobStore.retryClaim(any(ClaimRetry.class)))
+        .thenAnswer(
+            invocation -> {
+              if (!status.compareAndSet(JobStatus.RUNNING, JobStatus.PENDING)) {
+                return ClaimRetryResult.SUPERSEDED;
+              }
+              stored.setAttempts(3);
+              return ClaimRetryResult.SCHEDULED;
+            });
+    lenient()
+        .when(
+            jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
+        .thenAnswer(invocation -> status.compareAndSet(JobStatus.RUNNING, JobStatus.PENDING));
+    JobTimeoutHandler handler = realTimeoutHandler();
+    // The watchdog queues its write, so the worker goes on while the job is still RUNNING.
+    Queue<Runnable> queued = new ArrayDeque<>();
+    AttemptWrites timeoutWrites = mock(AttemptWrites.class);
+    when(timeoutWrites.executeTimeout(anyString(), any()))
+        .thenAnswer(invocation -> queued.add(invocation.getArgument(1)));
+    when(timeoutWrites.retryOutcome(anyString(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(1).run();
+              return true;
+            });
+    AtomicBoolean fired = new AtomicBoolean();
+    Consumer<Takeover> watchdog =
+        reached -> {
+          if (reached != moment || !fired.compareAndSet(false, true)) return;
+          try {
+            runWatchdog(handler, attempt, new FutureTask<>(() -> null), timeoutWrites);
+          } catch (Exception failure) {
+            throw new AssertionError(failure);
+          }
+        };
+    validationFacade =
+        new PreExecutionValidator(
+            new JobSecurityValidator(
+                className -> {
+                  watchdog.accept(Takeover.WHILE_LOOKING_UP_THE_CODE);
+                  return true;
+                }),
+            new DoNotRetryPolicy());
+    jobTask = newJobTaskWithTimeoutHandler(handler);
+    jobTask.initFromClaim(attemptFenceClaim());
+    jobTask.attach(attempt);
+    when(jobStore.findById(JOB_UUID))
+        .thenAnswer(
+            invocation -> {
+              watchdog.accept(Takeover.WHILE_LOADING);
+              return Optional.of(stored);
+            });
+    lenient()
+        .when(jobStore.getDatabaseTime())
+        .thenAnswer(
+            invocation -> {
+              watchdog.accept(Takeover.WHILE_READING_THE_CLOCK);
+              return STORE_NOW;
+            });
+
+    jobTask.call();
+
+    Assertions.assertEquals(JobStatus.RUNNING, status.get());
+    Assertions.assertEquals(1, queued.size());
+    queued.remove().run();
+    ArgumentCaptor<ClaimRetry> charge = ArgumentCaptor.forClass(ClaimRetry.class);
+    verify(jobStore).retryClaim(charge.capture());
+    Assertions.assertEquals(3, charge.getValue().attemptsToStore());
+    Assertions.assertEquals(3, stored.getAttempts());
+    verify(jobStore, never())
+        .releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any());
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+    verifyNoAttemptRecorded();
+    verifyNoInteractions(resilienceStrategy);
+  }
+
+  @Test
+  void missingCallbackAfterTheLimitFailsAloneAndTheBodyRuns() throws Exception {
+    JobEntity row = bindRowWithMissing(MissingCode.ON_SUCCESS);
+    row.setTargetMissingSince(STORE_NOW.minusSeconds(3600));
+    allowStart();
+
+    jobTask.call();
+
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+    verifyNotHandedBack();
+    verifyNoChargedOutcome();
+    verify(observabilityFacade).recordCallbackFailure(eq(row), any(SecurityException.class), eq(1));
+    // The callback is still missing, so a retry of this job must not start a new wait.
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+  }
+
+  @Test
+  void missingRecurringMethodAfterTheLimitFailsInTheBodyWithoutStartingANewWait() throws Exception {
+    JobEntity row = bindRowWithMissing(MissingCode.RECURRING_CLASS);
+    row.setTargetMissingSince(STORE_NOW.minusSeconds(3600));
+    row.setMaxRetries(5);
+    allowStart();
+    BeanResolver.ManagedBean bean = mock(BeanResolver.ManagedBean.class);
+    when(bean.instance()).thenReturn(new RecurringMethodInvoker(beanResolver, name -> true));
+    when(beanResolver.acquire(RecurringMethodInvoker.class)).thenReturn(bean);
+    when(retryPolicy.shouldRetry(anyInt(), any(ClassNotFoundException.class))).thenReturn(true);
+    when(retryPolicy.getDelay(anyInt())).thenReturn(Duration.ofSeconds(1));
+    when(jobStore.retryClaim(any(ClaimRetry.class))).thenReturn(ClaimRetryResult.SCHEDULED);
+
+    jobTask.call();
+
+    verify(jobStore).retryClaim(any(ClaimRetry.class));
+    verifyNotHandedBack();
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+  }
+
+  @Test
+  void canceledJobWithMissingCodeIsNotHandedBack() {
+    bindRowWithMissing(MissingCode.CLASS);
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.CANCELED);
+
+    jobTask.call();
+
+    verifyNotHandedBack();
+    verify(jobStore, never()).getDatabaseTime();
+    verify(observabilityFacade, never()).recordTargetMissing(any());
+  }
+
+  @Test
+  void unreadableDatabaseTimeGivesTheClaimBackUncharged() {
+    bindRowWithMissing(MissingCode.CLASS);
+    when(jobStore.getDatabaseTime()).thenThrow(new RatchetTransientStoreException("down"));
+
+    jobTask.call();
+
+    verifyClaimGivenBackUncharged(RatchetTransientStoreException.class.getName());
+  }
+
+  @Test
+  @Timeout(10)
+  void handBackThatFailsIsRetriedWithTheSameTime() throws Exception {
+    bindRowWithMissing(MissingCode.CLASS);
+    useBackgroundRetries();
+    lenient()
+        .doCallRealMethod()
+        .when(writes)
+        .handOffClaim(
+            any(), anyLong(), any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+    AtomicInteger tries = new AtomicInteger();
+    when(jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
+        .thenAnswer(
+            invocation -> {
+              if (tries.incrementAndGet() <= JobTask.TRANSIENT_STORE_TRIES + 1) {
+                throw new IllegalStateException("read-only database");
+              }
+              return true;
+            });
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertTrue(outcomePending.isEmpty());
+    ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+    verify(jobStore, times(JobTask.TRANSIENT_STORE_TRIES + 2))
+        .releaseClaimForMissingTarget(
+            eq(JOB_UUID), any(), next.capture(), eq(2), eq(7L), eq(STORE_NOW));
+    Assertions.assertEquals(1, next.getAllValues().stream().distinct().count());
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verifyNoChargedOutcome();
   }
 }

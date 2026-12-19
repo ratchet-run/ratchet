@@ -65,6 +65,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.SCHEDULED_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TARGET_MISSING_SINCE;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
@@ -104,6 +105,7 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.id.UuidV7Factory;
@@ -224,6 +226,7 @@ final class MongoJobCrudOperations {
                           new Document(CRASH_COUNT, 1)
                               .append(CLAIM_SEQ, 1)
                               .append(CLAIM_TOKEN, 1)
+                              .append(TARGET_MISSING_SINCE, 1)
                               .append(STATUS, 1)
                               .append(CANCELED_CLAIM_SEQ, 1)
                               .append(COMPLETION_TOKEN, 1)
@@ -239,6 +242,13 @@ final class MongoJobCrudOperations {
                       : ((Number) current.getOrDefault(CLAIM_SEQ, 0L)).longValue());
               if (current != null && current.containsKey(CLAIM_TOKEN)) {
                 doc.put(CLAIM_TOKEN, current.get(CLAIM_TOKEN));
+              }
+              // A retried transaction reuses this document, and clearing the time does not change
+              // the version, so drop a time that an earlier try copied.
+              if (current != null && current.containsKey(TARGET_MISSING_SINCE)) {
+                doc.put(TARGET_MISSING_SINCE, current.get(TARGET_MISSING_SINCE));
+              } else {
+                doc.remove(TARGET_MISSING_SINCE);
               }
               if (job.getStatus() == JobStatus.CANCELED) {
                 if (current != null && "RUNNING".equals(current.getString(STATUS))) {
@@ -662,6 +672,9 @@ final class MongoJobCrudOperations {
   double getAverageBatchSize(Instant since) {
     List<Document> pipeline =
         List.of(
+            new Document(
+                "$match",
+                new Document(TOTAL_ITEMS, new Document("$lt", BatchEntity.ABANDONED_TOTAL_ITEMS))),
             new Document(
                 "$lookup",
                 new Document("from", "scheduler_job")

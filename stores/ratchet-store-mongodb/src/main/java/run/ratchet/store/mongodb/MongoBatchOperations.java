@@ -70,6 +70,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
@@ -230,6 +231,45 @@ final class MongoBatchOperations implements BatchStore {
     }
   }
 
+  private Document parentLookup() {
+    return new Document(
+        "$lookup",
+        new Document("from", ctx.jobs().getNamespace().getCollectionName())
+            .append("localField", ID)
+            .append("foreignField", ID)
+            .append("as", "parent"));
+  }
+
+  @Override
+  public List<UUID> findUnsealedBatchIds(@Nullable UUID afterBatchId, int limit) {
+    if (limit <= 0) return List.of();
+    Document match =
+        new Document(COMPLETION_PROCESSED, false)
+            .append(TOTAL_ITEMS, new Document("$gte", BatchEntity.ABANDONED_TOTAL_ITEMS));
+    if (afterBatchId != null) match.append(ID, new Document("$gt", afterBatchId));
+    List<Document> pipeline =
+        List.of(
+            new Document("$match", match),
+            new Document("$sort", new Document(ID, 1)),
+            parentLookup(),
+            new Document(
+                "$match",
+                new Document(
+                    "parent." + STATUS,
+                    new Document("$in", List.of("PENDING", "PAUSED", "RUNNING", "WAITING")))),
+            new Document("$limit", limit));
+    List<UUID> ids = new ArrayList<>();
+    for (Document batch : ctx.batches().aggregate(pipeline)) {
+      ids.add(batch.get(ID, UUID.class));
+    }
+    return ids;
+  }
+
+  @Override
+  public boolean closeOpenBatch(UUID batchId) {
+    return updateBatchTotalItems(batchId, BatchEntity.ABANDONED_TOTAL_ITEMS);
+  }
+
   @Override
   public List<UUID> findCancelledOpenBatchIds(int limit) {
     if (limit <= 0) {
@@ -239,12 +279,7 @@ final class MongoBatchOperations implements BatchStore {
     List<Document> pipeline =
         List.of(
             new Document("$match", new Document(COMPLETION_PROCESSED, false)),
-            new Document(
-                "$lookup",
-                new Document("from", ctx.jobs().getNamespace().getCollectionName())
-                    .append("localField", ID)
-                    .append("foreignField", ID)
-                    .append("as", "parent")),
+            parentLookup(),
             new Document("$match", new Document("parent." + STATUS, "CANCELED")),
             new Document("$limit", limit));
     for (Document batch : ctx.batches().aggregate(pipeline)) {
@@ -401,8 +436,12 @@ final class MongoBatchOperations implements BatchStore {
 
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
-    UpdateResult result = ctx.batches().updateOne(eq(ID, batchId), set(TOTAL_ITEMS, totalItems));
-    return result.getModifiedCount() > 0;
+    UpdateResult result =
+        ctx.batches()
+            .updateOne(
+                and(eq(ID, batchId), eq(TOTAL_ITEMS, BatchEntity.OPEN_TOTAL_ITEMS)),
+                set(TOTAL_ITEMS, totalItems));
+    return result.getMatchedCount() > 0;
   }
 
   @Override

@@ -115,6 +115,12 @@ public class ExecutionObserver {
     // The public MetricsCollector SPI has no cancellation callback.
   }
 
+  public void recordTargetMissing(JobEntity job) {
+    recordQuietly(
+        "jobTargetMissing",
+        () -> metricsCollector.jobTargetMissing(job.getId(), job.getPublicJobType()));
+  }
+
   public void recordEnvelopeVersionSkew(UUID jobId, int version, int maxSupportedVersion) {
     recordQuietly(
         "encryptionEnvelopeVersionSkew",

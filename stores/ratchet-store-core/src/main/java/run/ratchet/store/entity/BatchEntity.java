@@ -35,6 +35,14 @@ import run.ratchet.store.converter.JobPayloadConverter;
 @Table(name = "scheduler_batch")
 public class BatchEntity {
 
+  /**
+   * Submission is still adding items, so the size is unknown. A real batch never reaches this size.
+   */
+  public static final int OPEN_TOTAL_ITEMS = Integer.MAX_VALUE;
+
+  /** Recovery took over the batch because its submission stopped. The size stays unknown. */
+  public static final int ABANDONED_TOTAL_ITEMS = Integer.MAX_VALUE - 1;
+
   @Id
   @Column(name = "batch_id")
   private UUID id;
@@ -109,6 +117,11 @@ public class BatchEntity {
 
   public void setId(UUID id) {
     this.id = id;
+  }
+
+  /** Returns whether the size is unknown: the batch is still being submitted, or was abandoned. */
+  public boolean isOpen() {
+    return totalItems >= ABANDONED_TOTAL_ITEMS;
   }
 
   public int getTotalItems() {

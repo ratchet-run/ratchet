@@ -18,6 +18,7 @@ package run.ratchet.ri.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -80,6 +81,7 @@ import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
+import run.ratchet.ri.core.internal.SingletonLeaseService;
 import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.JobPayloadFactory;
@@ -99,6 +101,7 @@ import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.JobTerminalStore;
+import run.ratchet.store.spi.LockStore;
 
 @ExtendWith(MockitoExtension.class)
 class BatchServiceTest {
@@ -155,6 +158,23 @@ class BatchServiceTest {
     assertEquals(1, batchService.recoverStuckBatches());
     verify(batchStore).closeBatch(second);
     verify(batchCompletionTransaction, times(2)).complete(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {BatchEntity.OPEN_TOTAL_ITEMS, BatchEntity.ABANDONED_TOTAL_ITEMS})
+  void progressHookOfAnOpenBatchSeesAnUnknownTotalAndCompletesNothing(int total) {
+    when(classPolicy.isAllowed(Hooks.class.getName())).thenReturn(true);
+    UUID id = UUID.randomUUID();
+    when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, total, 2, 0)));
+    JobPayload hook =
+        JobPayloadFactory.fromLambda((SerializableConsumer<BatchContext>) Hooks::onProgress);
+
+    assertFalse(batchService.afterChildCompletion(new BatchProgress(id, total, 2, 0, hook)));
+
+    assertEquals(new BatchContext(id, BatchContext.UNKNOWN_TOTAL, 2, 0), Hooks.context);
+    assertFalse(Hooks.context.isComplete());
+    assertFalse(batchService.completeIfFinished(id));
+    verifyNoInteractions(jobCrudStore, jobTerminalStore);
   }
 
   @Test
@@ -1118,5 +1138,81 @@ class BatchServiceTest {
     parent.setPriority(JobPriority.NORMAL);
     parent.setCreatedAt(BATCH_CREATED);
     return parent;
+  }
+
+  @Test
+  void withoutALockStoreRecoveryLeavesOpenBatchesAlone() {
+    var leases = mock(SingletonLeaseService.class);
+    var cancellation = mock(SystemJobCancellation.class);
+    batchService.configureSubmissionLeases(leases, cancellation::cancel);
+    assertNull(batchService.leaseSubmission(UUID.randomUUID()));
+    assertEquals(0, batchService.recoverStuckBatches());
+    verify(batchStore, never()).findUnsealedBatchIds(any(), anyInt());
+    verify(batchStore, never()).closeOpenBatch(any());
+    verifyNoInteractions(cancellation);
+  }
+
+  @Test
+  void recoveryClosesThenReleasesBeforeCancelingAndSkipsAConcurrentSeal() {
+    var leases = mock(SingletonLeaseService.class);
+    var cancellation = mock(SystemJobCancellation.class);
+    batchService.configureSubmissionLeases(leases, cancellation::cancel);
+    when(leases.hasLockStore()).thenReturn(true);
+    UUID open = UUID.randomUUID();
+    UUID sealed = UUID.randomUUID();
+    var locks = mock(LockStore.class);
+    when(batchStore.findUnsealedBatchIds(null, 100)).thenReturn(List.of(open, sealed));
+    for (UUID id : List.of(open, sealed)) {
+      when(batchStore.findBatchById(id))
+          .thenReturn(Optional.of(batch(id, BatchEntity.OPEN_TOTAL_ITEMS, 1, 0)));
+    }
+    when(leases.tryAcquireUnique("batch-submit-" + open, SubmissionLease.TTL))
+        .thenReturn(Optional.of(new SingletonLease(locks, "open", "recovery-1")));
+    when(leases.tryAcquireUnique("batch-submit-" + sealed, SubmissionLease.TTL))
+        .thenReturn(Optional.of(new SingletonLease(locks, "sealed", "recovery-2")));
+    when(batchStore.closeOpenBatch(open)).thenReturn(true);
+    when(cancellation.cancel(open)).thenReturn(true);
+
+    assertEquals(1, batchService.recoverStuckBatches());
+    var order = inOrder(batchStore, locks, cancellation);
+    order.verify(batchStore).closeOpenBatch(open);
+    order.verify(locks).unlock("open", "recovery-1");
+    order.verify(cancellation).cancel(open);
+    verify(batchStore).closeOpenBatch(sealed);
+    verify(locks).unlock("sealed", "recovery-2");
+    verify(cancellation, never()).cancel(sealed);
+  }
+
+  @Test
+  void recoveryPagesPastLiveAndFailingSubmissionsAndResumesAbandonedOnes() {
+    var leases = mock(SingletonLeaseService.class);
+    var cancellation = mock(SystemJobCancellation.class);
+    batchService.configureSubmissionLeases(leases, cancellation::cancel);
+    when(leases.hasLockStore()).thenReturn(true);
+    UUID live = UUID.randomUUID();
+    UUID broken = UUID.randomUUID();
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    when(batchStore.findUnsealedBatchIds(null, 100)).thenReturn(List.of(first, live));
+    when(batchStore.findUnsealedBatchIds(live, 100)).thenReturn(List.of(broken));
+    when(batchStore.findUnsealedBatchIds(broken, 100)).thenReturn(List.of(second));
+    when(batchStore.findBatchById(live))
+        .thenReturn(Optional.of(batch(live, BatchEntity.OPEN_TOTAL_ITEMS, 0, 0)));
+    when(batchStore.findBatchById(broken)).thenThrow(new IllegalStateException("read failed"));
+    for (UUID id : List.of(first, second)) {
+      when(batchStore.findBatchById(id))
+          .thenReturn(Optional.of(batch(id, BatchEntity.ABANDONED_TOTAL_ITEMS, 0, 0)));
+      when(cancellation.cancel(id)).thenReturn(true);
+    }
+
+    assertEquals(2, batchService.recoverStuckBatches());
+    verify(batchStore).findUnsealedBatchIds(second, 100);
+    for (UUID id : List.of(first, live, broken, second)) verify(batchStore).findBatchById(id);
+    verify(leases).tryAcquireUnique("batch-submit-" + live, SubmissionLease.TTL);
+    verify(leases, times(1)).tryAcquireUnique(any(), any());
+    verify(batchStore, never()).closeOpenBatch(any());
+    verify(cancellation, never()).cancel(live);
+    verify(cancellation).cancel(first);
+    verify(cancellation).cancel(second);
   }
 }

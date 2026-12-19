@@ -569,15 +569,94 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   }
 
   @Test
-  void updateBatchTotalItems_changesTotalCount() {
+  void openBatch_isNeverReadyWhileItsChildrenFinish() {
     var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 5);
+    persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    assertTrue(batchStore().findBatchById(parent.getId()).orElseThrow().isOpen());
 
-    boolean updated = batchStore().updateBatchTotalItems(parent.getId(), 10);
+    // The scan must not see the batch before a child has finished, or after one has.
+    assertFalse(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId());
 
-    assertTrue(updated, "updateBatchTotalItems should succeed");
+    assertFalse(
+        batchStore().markBatchCompleteIfReady(parent.getId()),
+        "A batch that is still open must not complete");
+    assertFalse(
+        batchStore().findRecoverableBatchIds(10).contains(parent.getId()),
+        "Recovery must leave an open batch alone");
+    assertEquals(
+        Boolean.FALSE,
+        batchStore().findBatchById(parent.getId()).orElseThrow().getCompletionProcessed());
+  }
+
+  @Test
+  void updateBatchTotalItems_sealsAnOpenBatchAndKeepsTheCounts() {
+    var parent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    batchStore().incrementCompletedAtomic(parent.getId());
+
+    assertTrue(batchStore().updateBatchTotalItems(parent.getId(), 2));
+
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
-    assertEquals(10, batch.getTotalItems(), "Total items should be updated to 10");
+    assertFalse(batch.isOpen());
+    assertEquals(2, batch.getTotalItems());
+    assertEquals(1, batch.getCompletedItems());
+    assertFalse(batchStore().markBatchCompleteIfReady(parent.getId()), "One child is unfinished");
+    batchStore().incrementCompletedAtomic(parent.getId());
+    assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
+  }
+
+  @Test
+  void updateBatchTotalItems_whenEveryChildHasFinished_makesTheBatchReady() {
+    var parent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId());
+
+    assertTrue(batchStore().updateBatchTotalItems(parent.getId(), 2));
+
+    assertEquals(
+        Boolean.FALSE,
+        batchStore().findBatchById(parent.getId()).orElseThrow().getCompletionProcessed(),
+        "The seal itself completes nothing");
+    assertTrue(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
+  }
+
+  @Test
+  void updateBatchTotalItems_worksOnceAndOnlyOnAnOpenBatch() {
+    var parent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    var fixed = persist(newBatchParentJob());
+    persistBatch(fixed.getId(), 5);
+
+    assertTrue(batchStore().updateBatchTotalItems(parent.getId(), 3));
+    assertFalse(batchStore().updateBatchTotalItems(parent.getId(), 4), "Already sealed");
+    assertFalse(batchStore().updateBatchTotalItems(parent.getId(), 3), "Same total again");
+    assertFalse(batchStore().updateBatchTotalItems(fixed.getId(), 10), "Never open");
+    assertFalse(batchStore().updateBatchTotalItems(new UUID(0L, Long.MAX_VALUE), 1), "Unknown");
+
+    assertEquals(3, batchStore().findBatchById(parent.getId()).orElseThrow().getTotalItems());
+    assertEquals(5, batchStore().findBatchById(fixed.getId()).orElseThrow().getTotalItems());
+  }
+
+  @Test
+  void openBatchThatIsCancelledPartWay_isClosedAndNeverBecomesReady() {
+    var parent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    batchStore().incrementCompletedAtomic(parent.getId());
+    var unfinished = cascadeChild(parent.getId(), JobStatus.PENDING);
+
+    assertEquals(1, batchStore().cancelBatchChildren(parent.getId()));
+    batchStore().closeBatch(parent.getId());
+
+    assertEquals(JobStatus.CANCELED, store().getJobStatus(unfinished.getId()));
+    var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
+    assertEquals(1, batch.getCompletedItems());
+    assertEquals(1, batch.getFailedItems());
+    assertFalse(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    assertFalse(batchStore().markBatchCompleteIfReady(parent.getId()));
   }
 
   @Test
@@ -804,5 +883,15 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     metrics.setFailureCount(0);
     metrics.setStartedAt(Instant.now());
     return metrics;
+  }
+
+  @Test
+  void abandonedBatch_cannotBeSealedOrCompleted() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, BatchEntity.ABANDONED_TOTAL_ITEMS);
+    assertTrue(batchStore().findBatchById(id).orElseThrow().isOpen());
+    assertFalse(batchStore().updateBatchTotalItems(id, 0));
+    assertFalse(batchStore().markBatchCompleteIfReady(id));
+    assertFalse(batchStore().findRecoverableBatchIds(10).contains(id));
   }
 }

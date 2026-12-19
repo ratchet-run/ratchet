@@ -22,8 +22,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks a CDI bean method for automatic recurring execution on a cron schedule. Methods must be
- * public and accept either no parameters or a single {@link JobContext} parameter.
+ * Marks a managed bean method for recurring execution on a cron schedule. The annotation may also
+ * appear on an interface method. The method must be public and accept either no parameters or a
+ * single {@link JobContext} parameter.
  *
  * <pre>{@code
  * &#64;ApplicationScoped
@@ -68,9 +69,11 @@ public @interface Recurring {
   boolean enabled() default true;
 
   /**
-   * Unique job identifier used as a business key. Defaults to fully-qualified class name + method
-   * name if not specified. After trimming, the identifier must contain at most 255 printable ASCII
-   * characters ({@code U+0020} through {@code U+007E}).
+   * The business key. Startup fails if two enabled methods have the same id. The id defaults to the
+   * fully qualified name of the bean class and the method name, so an inherited method gets the
+   * name of the subclass. Give overloaded methods distinct explicit ids. If a bean replaces its
+   * superclass bean, only the replacement's methods are registered. After trimming, the id must
+   * contain at most 255 printable ASCII characters ({@code U+0020} through {@code U+007E}).
    */
   String id() default "";
 

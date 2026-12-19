@@ -129,6 +129,23 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
   }
 
   @Override
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return terminals.releaseClaimForMissingTarget(
+        id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince);
+  }
+
+  @Override
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return terminals.clearMissingTarget(id, claimSeq);
+  }
+
+  @Override
   public boolean releaseClaimAfter(
       UUID id,
       Instant scheduledTime,

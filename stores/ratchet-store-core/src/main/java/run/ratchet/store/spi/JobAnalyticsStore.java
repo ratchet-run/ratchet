@@ -163,7 +163,8 @@ public interface JobAnalyticsStore {
   double getAverageProcessingTime(Instant since);
 
   /**
-   * Returns the average number of child items for batches updated since the cutoff.
+   * Returns the average number of child items for batches updated since the cutoff. Batches that
+   * are still open or were abandoned are left out, because their size is not known.
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    */

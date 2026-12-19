@@ -31,6 +31,15 @@ import run.ratchet.store.entity.JobEntity;
 /**
  * Batch lifecycle, progress tracking, and metrics operations.
  *
+ * <p>A batch saved with {@link BatchEntity#OPEN_TOTAL_ITEMS} is open. Children may finish before it
+ * is sealed. The caller never adds that many children, so the counters cannot reach the total:
+ * {@link #markBatchCompleteIfReady} returns false for an open batch and {@link
+ * #findRecoverableBatchIds} skips it. Sealing does not complete the batch. If all children have
+ * finished, sealing makes it ready, so the caller must check for completion after sealing. A
+ * submission that fails partway cancels the parent without sealing. If a submission stops without
+ * doing either, recovery changes the size to {@link BatchEntity#ABANDONED_TOTAL_ITEMS}, which
+ * prevents a late seal, and then cancels the parent.
+ *
  * <p>Metrics rows are keyed by the batch parent job id. Increment methods are atomic and are no-ops
  * when the metrics row does not exist. Finalization is idempotent: the first call records {@code
  * completedAt}, derives total duration from {@code startedAt}, and derives overhead as {@code
@@ -142,12 +151,37 @@ public interface BatchStore {
   List<BatchEntity> findBatchesByIds(List<UUID> batchIds);
 
   /**
-   * Updates the total expected child count for a batch parent.
+   * Finds batches that were never sealed and whose parent has not ended, in ascending id order
+   * after the cursor. Returns open and abandoned batches, also while a submission is still adding
+   * children, so the caller must check that the submission has stopped. {@link
+   * #findCancelledOpenBatchIds} finds those whose parent is canceled. SUPPORTS; never locks or
+   * changes rows. SQL submissions are transactional and leave no such batch.
+   *
+   * @param afterBatchId last id of the previous page, or {@code null} for the first page
+   */
+  default List<UUID> findUnsealedBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return List.of();
+  }
+
+  /**
+   * Marks an open batch as abandoned in one conditional write from {@link
+   * BatchEntity#OPEN_TOTAL_ITEMS} to {@link BatchEntity#ABANDONED_TOTAL_ITEMS}. A batch is either
+   * sealed or abandoned, never both. Does not mark completion processed, so a canceled parent stays
+   * visible to {@link #findCancelledOpenBatchIds} until its cascade is done.
+   *
+   * @return {@code true} only for the call that changed the size
+   */
+  default boolean closeOpenBatch(UUID batchId) {
+    return false;
+  }
+
+  /**
+   * Seals an open batch exactly once by setting its final size in one conditional write.
    *
    * @param batchId batch parent id
-   * @param totalItems final expected child count
-   * @return {@code true} when the batch was found and updated, {@code false} when no batch exists
-   *     for {@code batchId}
+   * @param totalItems exact child count below {@link BatchEntity#ABANDONED_TOTAL_ITEMS}
+   * @return {@code true} when this call sealed the batch, {@code false} if it is missing, sealed or
+   *     abandoned
    *     <p>Transaction attribute: {@code REQUIRED}.
    */
   boolean updateBatchTotalItems(UUID batchId, int totalItems);

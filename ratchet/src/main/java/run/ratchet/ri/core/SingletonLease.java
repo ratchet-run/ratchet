@@ -61,6 +61,22 @@ public final class SingletonLease implements AutoCloseable {
     return lockStore == null || lockStore.renewLock(name, extension, ownerNode);
   }
 
+  /**
+   * Extends the lease, or takes it again if it has ended and nobody else holds it. {@link #renew}
+   * cannot do the second part, because a store may delete an expired lease.
+   */
+  public boolean reacquire(Duration ttl) {
+    if (closed.get()) return false;
+    if (lockStore == null) return true;
+    boolean held = lockStore.tryLock(name, ttl, ownerNode);
+    if (held && closed.get()) {
+      // close() may have released the lease just before this call took it again.
+      lockStore.unlock(name, ownerNode);
+      return false;
+    }
+    return held;
+  }
+
   @Override
   public void close() {
     if (!closed.compareAndSet(false, true)) {

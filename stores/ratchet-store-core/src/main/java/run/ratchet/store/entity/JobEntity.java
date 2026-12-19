@@ -47,6 +47,7 @@ import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.JobPriorityConverter;
 import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.id.UuidV7EntityListener;
+import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /** Persisted record of a scheduled task. @see JobStatus @see JobExecutionType */
@@ -248,6 +249,7 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   @Transient private String signalDeliveredBy;
 
   @Transient private String signalDeliveryId;
+  @Transient private Instant targetMissingSince;
 
   // populated by MysqlJobStore hydrator from cold.terminal_status; never persisted via JPA
   // (PG schema does not have the column yet — added in CP3).
@@ -789,6 +791,19 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
 
   public void setSignalDeliveryId(String signalDeliveryId) {
     this.signalDeliveryId = signalDeliveryId;
+  }
+
+  /**
+   * Returns when a node first found that it does not have this job's class, method or callback, or
+   * null. The store owns this time: {@link JobRetryStore#releaseClaimForMissingTarget} writes it,
+   * and saving an entity ignores it.
+   */
+  public Instant getTargetMissingSince() {
+    return targetMissingSince;
+  }
+
+  public void setTargetMissingSince(Instant targetMissingSince) {
+    this.targetMissingSince = targetMissingSince;
   }
 
   public JobStatus getTerminalStatus() {
