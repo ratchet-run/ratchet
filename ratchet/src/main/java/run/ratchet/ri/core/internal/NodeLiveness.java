@@ -22,10 +22,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
@@ -75,7 +73,7 @@ public class NodeLiveness {
   private final boolean dynamicHeartbeatEnabled;
   private final NodeIdentityProvider nodeIdentityProvider;
   private final Clock clock;
-  private final LongUnaryOperator retryDelayJitter;
+  private final RepeatedFailureLog heartbeatFailures = new RepeatedFailureLog(log);
   private final Object heartbeatLifecycleMonitor = new Object();
 
   private ScheduledExecutorService heartbeatScheduler;
@@ -93,7 +91,6 @@ public class NodeLiveness {
     this.dynamicHeartbeatEnabled = false;
     this.nodeIdentityProvider = null;
     this.clock = null;
-    this.retryDelayJitter = NodeLiveness::withRetryJitter;
   }
 
   public NodeLiveness(
@@ -116,8 +113,7 @@ public class NodeLiveness {
         orphanGraceSeconds,
         maxCrashRedeliveries,
         dynamicHeartbeatEnabled,
-        clock,
-        NodeLiveness::withRetryJitter);
+        clock);
   }
 
   public NodeLiveness(
@@ -131,32 +127,6 @@ public class NodeLiveness {
       int maxCrashRedeliveries,
       boolean dynamicHeartbeatEnabled,
       Clock clock) {
-    this(
-        nodeIdentityProvider,
-        nodeStore,
-        jobBulkStore,
-        claimAuditStore,
-        heartbeatCalculator,
-        heartbeatIntervalSeconds,
-        orphanGraceSeconds,
-        maxCrashRedeliveries,
-        dynamicHeartbeatEnabled,
-        clock,
-        NodeLiveness::withRetryJitter);
-  }
-
-  NodeLiveness(
-      NodeIdentityProvider nodeIdentityProvider,
-      NodeStore nodeStore,
-      JobBulkStore jobBulkStore,
-      @Nullable ClaimExecutionAuditStore claimAuditStore,
-      DynamicHeartbeatCalculator heartbeatCalculator,
-      long heartbeatIntervalSeconds,
-      long orphanGraceSeconds,
-      int maxCrashRedeliveries,
-      boolean dynamicHeartbeatEnabled,
-      Clock clock,
-      LongUnaryOperator retryDelayJitter) {
     this.nodeIdentityProvider = nodeIdentityProvider;
     this.nodeStore = nodeStore;
     this.jobBulkStore = jobBulkStore;
@@ -167,8 +137,6 @@ public class NodeLiveness {
     this.maxCrashRedeliveries = maxCrashRedeliveries;
     this.dynamicHeartbeatEnabled = dynamicHeartbeatEnabled;
     this.clock = clock;
-    this.retryDelayJitter =
-        retryDelayJitter != null ? retryDelayJitter : NodeLiveness::withRetryJitter;
   }
 
   private static boolean isContainerShutdownException(Throwable throwable) {
@@ -370,10 +338,7 @@ public class NodeLiveness {
       }
 
       heartbeatHandle =
-          heartbeatScheduler.schedule(
-              () -> runHeartbeat("Heartbeat retry failed", delaySeconds, false),
-              delaySeconds,
-              TimeUnit.SECONDS);
+          heartbeatScheduler.schedule(this::runHeartbeat, delaySeconds, TimeUnit.SECONDS);
     }
   }
 
@@ -394,15 +359,11 @@ public class NodeLiveness {
         intervalSeconds = heartbeatIntervalSeconds;
       }
 
-      heartbeatHandle =
-          heartbeatScheduler.schedule(
-              () -> runHeartbeat("Heartbeat failed", intervalSeconds, true),
-              intervalSeconds,
-              TimeUnit.SECONDS);
+      scheduleHeartbeatWithDelay(intervalSeconds);
     }
   }
 
-  private void runHeartbeat(String failureMessage, long failureDelaySeconds, boolean logSuccess) {
+  private void runHeartbeat() {
     synchronized (heartbeatLifecycleMonitor) {
       if (!initialized.get()) {
         return;
@@ -410,18 +371,19 @@ public class NodeLiveness {
 
       try {
         nodeStore.upsertHeartbeat(nodeId, effective().instant());
-        if (logSuccess) {
-          log.debugf("Heartbeat sent for node %s", nodeId);
-        }
+        log.debugf("Heartbeat sent for node %s", nodeId);
         if (initialized.get()) {
           scheduleNextHeartbeat();
         }
+        heartbeatFailures.succeeded();
       } catch (Exception | Error e) {
+        // Retry soon: other nodes recover this node's jobs once its heartbeat is older than the
+        // orphan grace.
+        long delaySeconds = Math.max(1, heartbeatIntervalSeconds / 4);
         if (EngineScheduler.outOfMemory(e) != null) {
-          scheduleHeartbeatWithDelay(retryDelaySeconds(failureDelaySeconds));
+          scheduleHeartbeatWithDelay(delaySeconds);
           throw e;
         }
-        if (e instanceof Error error) throw error;
         if (!initialized.get()) {
           return;
         }
@@ -430,28 +392,13 @@ public class NodeLiveness {
           log.debugf("Suppressing heartbeat failure during container shutdown: %s", e);
           return;
         }
-        log.error(failureMessage, e);
-        scheduleHeartbeatWithDelay(retryDelaySeconds(failureDelaySeconds));
+        try {
+          heartbeatFailures.failed("Heartbeat failed; retrying in " + delaySeconds + " s", e);
+        } finally {
+          scheduleHeartbeatWithDelay(delaySeconds);
+        }
       }
     }
-  }
-
-  private long retryDelaySeconds(long failureDelaySeconds) {
-    long doubled =
-        failureDelaySeconds > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : failureDelaySeconds * 2;
-    long cappedDelay = Math.min(doubled, orphanGraceSeconds);
-    long jitteredDelay = retryDelayJitter.applyAsLong(cappedDelay);
-    return Math.max(0, Math.min(jitteredDelay, orphanGraceSeconds));
-  }
-
-  private static long withRetryJitter(long cappedDelaySeconds) {
-    if (cappedDelaySeconds <= 1) {
-      return cappedDelaySeconds;
-    }
-    long jitterRange = Math.max(1, cappedDelaySeconds / 10);
-    long lowerBound = Math.max(1, cappedDelaySeconds - jitterRange);
-    long upperBound = cappedDelaySeconds + jitterRange;
-    return ThreadLocalRandom.current().nextLong(lowerBound, upperBound + 1);
   }
 
   private Clock effective() {

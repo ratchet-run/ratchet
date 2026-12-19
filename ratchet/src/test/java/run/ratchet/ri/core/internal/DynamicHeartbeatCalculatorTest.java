@@ -224,6 +224,18 @@ class DynamicHeartbeatCalculatorTest {
     verify(jobCrudStore, times(2)).countPendingJobs();
   }
 
+  @Test
+  void shortBaseIntervalIsNeverMoreThanDoubled() {
+    JobCrudStore store = mock(JobCrudStore.class);
+    when(store.countActiveNodes()).thenReturn(2L);
+    when(store.countPendingJobs()).thenReturn(5L);
+
+    long interval =
+        new DynamicHeartbeatCalculator(store, 1, 100, 1000).calculateHeartbeatInterval();
+
+    assertTrue(interval <= 2, "a 1 s heartbeat interval became " + interval + " s");
+  }
+
   private static long heartbeatIntervalFor(long activeNodes, long pendingJobs) {
     JobCrudStore store = mock(JobCrudStore.class);
     when(store.countActiveNodes()).thenReturn(activeNodes);

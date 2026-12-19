@@ -96,8 +96,9 @@ class DefaultRecurringSchedulerTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"2, 1", "10, 4", "300, 120"})
-  void run_failedLeaseRenewalReleasesLeaseButKeepsPolling(long ttlSeconds, long renewalSeconds) {
+  @CsvSource({"2, 1, false", "10, 4, false", "300, 120, false", "300, 120, true"})
+  void run_failedLeaseRenewalReleasesLeaseButKeepsPolling(
+      long ttlSeconds, long renewalSeconds, boolean error) {
     var executor = mock(ScheduledExecutorService.class);
     var scheduledScan = mock(ScheduledFuture.class);
     var renewalTask = mock(ScheduledFuture.class);
@@ -116,7 +117,10 @@ class DefaultRecurringSchedulerTest {
     var lease = new SingletonLease(lockStore, "recurringScheduler", "node-1");
     // A transient lock-store blip on the renewal — the next cycle would re-acquire cleanly.
     when(lockStore.renewLock("recurringScheduler", Duration.ofSeconds(ttlSeconds), "node-1"))
-        .thenThrow(new RuntimeException("transient lock-store blip"))
+        .thenThrow(
+            error
+                ? new NoClassDefFoundError("fake")
+                : new RuntimeException("transient lock-store blip"))
         .thenReturn(true);
     var singletonLeaseService = mock(SingletonLeaseService.class);
     when(singletonLeaseService.tryAcquire("recurringScheduler", Duration.ofSeconds(ttlSeconds)))
@@ -187,6 +191,93 @@ class DefaultRecurringSchedulerTest {
     if (releaseFails) assertSame(release, failure.getSuppressed()[0]);
     verify(locks).unlock("recurringScheduler", "node-1");
     verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    fixture.assertClaims(0);
+    clearInvocations(executor);
+    scheduler.kick();
+    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  void errorOtherThanMemoryReleasesLeaseAndKeepsPolling() {
+    var executor = mock(ScheduledExecutorService.class);
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    when(leases.tryAcquire("recurringScheduler", Duration.ofSeconds(300)))
+        .thenReturn(Optional.of(new SingletonLease(locks, "recurringScheduler", "node-1")));
+    var jobs = mock(RecurringJobExecutor.class);
+    when(jobs.process(20, "node-1")).thenThrow(new NoClassDefFoundError("fake"));
+    var scheduler =
+        new DefaultRecurringScheduler(
+            mock(RecurringJobStore.class),
+            leases,
+            () -> "node-1",
+            jobs,
+            mock(PollerScheduler.class),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            300);
+    scheduler.init(executor);
+    clearInvocations(executor);
+
+    scheduler.run();
+
+    verify(locks).unlock("recurringScheduler", "node-1");
+    verify(executor).schedule(any(Runnable.class), eq(1000L), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  void errorWhileReleasingTheLeaseDoesNotBlockLaterScans() {
+    var executor = mock(ScheduledExecutorService.class);
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    doThrow(new NoClassDefFoundError("fake")).when(locks).unlock("recurringScheduler", "node-1");
+    when(leases.tryAcquire("recurringScheduler", Duration.ofSeconds(300)))
+        .thenReturn(Optional.of(new SingletonLease(locks, "recurringScheduler", "node-1")));
+    var scheduler =
+        new DefaultRecurringScheduler(
+            mock(RecurringJobStore.class),
+            leases,
+            () -> "node-1",
+            mock(RecurringJobExecutor.class),
+            mock(PollerScheduler.class),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            300);
+    scheduler.init(executor);
+    clearInvocations(executor);
+
+    scheduler.run();
+
+    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  void memoryFailureWhileReleasingTheLeaseStopsClaimsWithoutRescheduling() {
+    var executor = mock(ScheduledExecutorService.class);
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(executor, fixture.poller);
+    fixture.poller.init(engine);
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    var failure = new OutOfMemoryError("release");
+    doThrow(failure).when(locks).unlock("recurringScheduler", "node-1");
+    when(leases.tryAcquire("recurringScheduler", Duration.ofSeconds(300)))
+        .thenReturn(Optional.of(new SingletonLease(locks, "recurringScheduler", "node-1")));
+    var scheduler =
+        new DefaultRecurringScheduler(
+            mock(RecurringJobStore.class),
+            leases,
+            () -> "node-1",
+            mock(RecurringJobExecutor.class),
+            mock(PollerScheduler.class),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            300);
+    scheduler.init(engine);
+    var scan = ArgumentCaptor.forClass(Runnable.class);
+    verify(executor).schedule(scan.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+    clearInvocations(executor);
+
+    assertSame(failure, assertThrows(OutOfMemoryError.class, scan.getValue()::run));
+
+    verify(executor, never()).schedule(any(Runnable.class), anyLong(), any());
     fixture.assertClaims(0);
     clearInvocations(executor);
     scheduler.kick();

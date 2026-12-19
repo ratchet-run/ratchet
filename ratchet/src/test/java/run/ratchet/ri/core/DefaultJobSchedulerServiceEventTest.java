@@ -93,7 +93,11 @@ class DefaultJobSchedulerServiceEventTest {
   private static final RatchetOptions OPTIONS =
       RatchetOptions.builder()
           .timeout(t -> t.defaultSlaSeconds(120))
-          .node(n -> n.orphanGraceSeconds(17).orphanScanIntervalSeconds(40))
+          .node(
+              n ->
+                  n.heartbeatIntervalSeconds(5)
+                      .orphanGraceSeconds(17)
+                      .orphanScanIntervalSeconds(40))
           .build();
 
   @Mock private WorkflowScheduler workflowScheduler;

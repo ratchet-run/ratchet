@@ -96,7 +96,8 @@ public class DynamicHeartbeatCalculator {
   }
 
   /**
-   * @return heartbeat interval in seconds, clamped to [base/4, base*2]
+   * @return heartbeat interval in seconds, clamped to [base/4, base*2]. The lower bound is at least
+   *     5 seconds, or the base interval if that is shorter.
    */
   public long calculateHeartbeatInterval() {
     try {
@@ -108,7 +109,8 @@ public class DynamicHeartbeatCalculator {
           calculateNodeBasedInterval(baseHeartbeatIntervalSeconds, (int) activeNodes);
       adjustedInterval = calculateLoadBasedInterval(adjustedInterval, (int) pendingJobs);
 
-      long minInterval = Math.max(baseHeartbeatIntervalSeconds / 4, 5);
+      long minInterval =
+          Math.min(baseHeartbeatIntervalSeconds, Math.max(baseHeartbeatIntervalSeconds / 4, 5));
       long maxInterval = baseHeartbeatIntervalSeconds * 2;
 
       long finalInterval = Math.max(minInterval, Math.min(adjustedInterval, maxInterval));
