@@ -167,6 +167,7 @@ class JobTaskTransactionalTest {
     job.setPriority(JobPriority.NORMAL);
     job.setPickedBy("node");
     job.setPickedAt(NOW);
+    job.setScheduledTime(NOW.minusSeconds(3600));
     job.setClaimSeq(7L);
     job.setMaxRetries(3);
     job.setPayload(payload("transactionalBody", "()Ljava/lang/Object;"));
@@ -277,6 +278,23 @@ class JobTaskTransactionalTest {
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), eq(2));
     assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
     verify(lifecycle, never()).retryClaim(any(), any());
+  }
+
+  @Test
+  void transactionalSuccessStoresTheWaitSinceTheJobWasDue() {
+    task.call();
+
+    verify(lifecycle)
+        .completeSuccessInCurrentTransaction(
+            eq(job),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            eq(3_600_000L),
+            nullable(Integer.class));
+    assertEquals(3_600_000L, job.getQueueWaitMs());
   }
 
   @Test

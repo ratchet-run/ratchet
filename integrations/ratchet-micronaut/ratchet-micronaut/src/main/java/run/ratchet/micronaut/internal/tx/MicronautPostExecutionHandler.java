@@ -88,7 +88,7 @@ public class MicronautPostExecutionHandler extends PostExecutionHandler {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts) {
     return super.completeSuccessInCurrentTransaction(
         source, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts);

@@ -111,7 +111,7 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
     Optional<Instant> getOldestPendingJobTime();
 
-    long getQueueWaitTimePercentile(double percentile);
+    long getQueueWaitTimePercentile(double percentile, Instant since);
   }
 
   public interface Deletes {
@@ -343,8 +343,8 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return counts.getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return counts.getQueueWaitTimePercentile(percentile, since);
   }
 
   @Override

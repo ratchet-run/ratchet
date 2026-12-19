@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
@@ -229,7 +230,7 @@ public abstract class BasePerformanceIT extends BaseRatchetIT {
   protected long[] queryQueueWaitPercentiles(double... percentiles) {
     long[] result = new long[percentiles.length];
     for (int i = 0; i < percentiles.length; i++) {
-      result[i] = jobAnalyticsStore.getQueueWaitTimePercentile(percentiles[i]);
+      result[i] = jobAnalyticsStore.getQueueWaitTimePercentile(percentiles[i], Instant.EPOCH);
     }
     return result;
   }

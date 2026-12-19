@@ -116,7 +116,7 @@ class DurableCompletionTest {
   void successRowsAndPublishedObjectsShareIdsAndClock() {
     JobEntity source = job();
     source.setClaimSeq(7L);
-    assertTrue(handler.completeSuccess(source, null, null, now, now, 5, 0, 1));
+    assertTrue(handler.completeSuccess(source, null, null, now, now, 5, 0L, 1));
     assertEquals(1, plan().expectedAttempts());
     assertEquals(7L, plan().expectedClaimSeq());
     assertEquals(1, plan().outboxEvents().size());
@@ -184,7 +184,7 @@ class DurableCompletionTest {
       names = {"ROLLBACK_ONLY", "REGISTRATION_FAILED", "REGISTERED"})
   void suppressedOrNotYetCommittedCallbackNeverQueuesDeletes(AfterCommitRegistrar.Result result) {
     when(registrar.registerAfterCommit(any())).thenReturn(result);
-    assertTrue(handler.completeSuccess(job(), null, null, now, now, 1, 0, null));
+    assertTrue(handler.completeSuccess(job(), null, null, now, now, 1, 0L, null));
     assertFalse(plan().outboxEvents().isEmpty());
     assertTrue(published.isEmpty());
     verifyNoInteractions(executor);
@@ -206,7 +206,7 @@ class DurableCompletionTest {
             registrar,
             null,
             disabled);
-    assertTrue(handler.completeSuccess(job(), null, null, now, now, 1, 0, null));
+    assertTrue(handler.completeSuccess(job(), null, null, now, now, 1, 0L, null));
     assertTrue(plan().outboxEvents().isEmpty());
     verify(workflow).publishTerminalEvent(any(JobCompletedEvent.class));
     verifyNoInteractions(executor);
@@ -237,7 +237,7 @@ class DurableCompletionTest {
             boundary,
             durable);
 
-    if (success) assertTrue(independent.completeSuccess(job(), null, null, now, now, 1, 0, null));
+    if (success) assertTrue(independent.completeSuccess(job(), null, null, now, now, 1, 0L, null));
     else assertTrue(independent.completeFailure(job(), JobStatus.RUNNING, false, null));
 
     assertEquals(success ? 1 : 2, published.size());
@@ -249,7 +249,7 @@ class DurableCompletionTest {
   @Test
   void losingCompletionNeverPublishesOrEnqueues() {
     when(store.commitCompletion(any())).thenReturn(JobCompletionResult.notCommitted());
-    assertFalse(handler.completeSuccess(job(), null, null, now, now, 1, 0, null));
+    assertFalse(handler.completeSuccess(job(), null, null, now, now, 1, 0L, null));
     assertTrue(published.isEmpty());
     verifyNoInteractions(executor, registrar);
   }

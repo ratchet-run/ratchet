@@ -352,8 +352,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return operations.jobs().getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return operations.jobs().getQueueWaitTimePercentile(percentile, since);
   }
 
   @Override

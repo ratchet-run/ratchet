@@ -244,7 +244,7 @@ public final class SqlJobCountOperations implements SqlJobCrudOperations.Counts 
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return scalars.getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return scalars.getQueueWaitTimePercentile(percentile, since);
   }
 }
