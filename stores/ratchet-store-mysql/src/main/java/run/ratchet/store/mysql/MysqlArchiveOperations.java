@@ -15,21 +15,17 @@
  */
 package run.ratchet.store.mysql;
 
-import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ArchiveParameterBinder;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
@@ -37,23 +33,13 @@ import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlTerminalJobRows;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
 final class MysqlArchiveOperations implements ArchiveStore {
-  private static final int TERMINAL_READ_CHUNK_SIZE = 500;
-
-  // language=MySQL
-  private static final String INSERT_ARCHIVE_SQL =
-      """
-      INSERT INTO scheduler_job_archive (%s)
-      VALUES %s
-      """
-          .formatted(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS,
-              ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
   private static final String FIND_ARCHIVED_JOB_SQL =
       """
@@ -93,48 +79,27 @@ final class MysqlArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Archives one terminal job in the caller's store transaction.
-   *
-   * @return the archived row that was inserted
-   */
-  @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    try {
-      JobEntity hydrated = hydrateForArchive(job);
-      ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
-      prepareArchive(archive);
-      ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
-      populateExtensionData(archive, extensionData, hydrated.getId());
-      SqlArchiveInsert.execute(
-          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.MYSQL::uuid);
-      return archive;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("archive job", e);
-    }
-  }
-
   /** Atomically archives and terminal-guard-deletes all supplied jobs. */
   @Override
-  public int archiveAndDeleteJobsBatch(
-      List<JobEntity> jobsToArchive, String reason, String archivedBy) {
+  public int archiveAndDeleteJobsBatch(List<UUID> ids, String reason, String archivedBy) {
     try {
-      if (jobsToArchive.isEmpty()) {
+      if (ids.isEmpty()) {
         return 0;
       }
 
-      List<UUID> ids = jobsToArchive.stream().map(JobEntity::getId).toList();
+      var rows = SqlTerminalJobRows.lockForArchive(ctx.em(), SqlDialectCodec.MYSQL, ids);
       List<UUID> ordered =
           ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
       List<JobEntity> currentJobs =
-          ArchiveHelper.requireCurrentTerminalJobs(ids, lockTerminalJobs(ordered));
+          ArchiveHelper.requireCurrentTerminalJobs(
+              ids, rows.stream().map(mapper::hydrateJobEntity).toList());
       ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ordered));
       tags.lockArchiveTags(ordered);
       ArchiveExtensionData extensionData =
           ArchiveExtensionData.fetchForUpdate(
               ctx.em(), ordered, SqlDialectCodec.MYSQL::uuid, RowValues::uuidOrNull);
       tags.hydrateArchivedTags(currentJobs);
-      List<ArchivedJobEntity> archives = new ArrayList<>(jobsToArchive.size());
+      List<ArchivedJobEntity> archives = new ArrayList<>(ids.size());
       for (JobEntity hydrated : currentJobs) {
         ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
         prepareArchive(archive);
@@ -142,18 +107,10 @@ final class MysqlArchiveOperations implements ArchiveStore {
         archives.add(archive);
       }
 
-      String rows =
-          String.join(
-              ",",
-              Collections.nCopies(
-                  archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       SqlArchiveInsert.execute(
           ctx.em(),
-          """
-          INSERT INTO scheduler_job_archive (%s)
-          VALUES %s
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS,
+          500,
           archives,
           SqlDialectCodec.MYSQL::uuid);
       return ArchiveHelper.requireAllDeleted(ids, jobs.deleteTerminalJobsByIds(ids));
@@ -162,45 +119,15 @@ final class MysqlArchiveOperations implements ArchiveStore {
     }
   }
 
-  /** Takes current cold-row locks in the same order as terminal purge and failed-job retry. */
-  private List<JobEntity> lockTerminalJobs(List<UUID> ids) {
-    List<JobEntity> jobs = new ArrayList<>(ids.size());
-    for (int start = 0; start < ids.size(); start += TERMINAL_READ_CHUNK_SIZE) {
-      List<UUID> chunk = ids.subList(start, Math.min(start + TERMINAL_READ_CHUNK_SIZE, ids.size()));
-      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-      // The terminal row has no queue key. Locking its absence would contend with retry's insert.
-      String sql =
-          "SELECT "
-              + MysqlJobRowMapper.TERMINAL_HYDRATION_SELECT
-              + " FROM scheduler_job c FORCE INDEX (PRIMARY)"
-              + " WHERE c.job_id IN ("
-              + placeholders
-              + ") AND c.terminal_status IS NOT NULL ORDER BY c.job_id FOR UPDATE";
-      Query query = NativeQueries.create(ctx.em(), sql);
-      int parameter = 1;
-      for (UUID id : chunk) {
-        query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-      }
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows = query.getResultList();
-      for (Object[] row : rows) {
-        jobs.add(mapper.hydrateJobEntity(row));
-      }
-    }
-    return jobs;
-  }
-
   @Override
-  @SuppressWarnings("unchecked")
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
     try {
       var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=MySQL
       String sql =
           """
-          SELECT %s
+          SELECT c.job_id
           FROM scheduler_job c
-          LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
@@ -213,20 +140,13 @@ final class MysqlArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(MysqlJobRowMapper.HYDRATION_SELECT, bound.operator());
-      List<Object[]> rows =
+              .formatted(bound.operator());
+      List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
-      List<JobEntity> jobs = new ArrayList<>(rows.size());
-      for (Object[] row : rows) {
-        jobs.add(mapper.hydrateJobEntity(row));
-      }
-      tags.hydrateTagsBatch(jobs);
-      return jobs;
-    } catch (RatchetTransientStoreException e) {
-      throw e;
+      return rows.stream().map(RowValues::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs for archiving", e);
     }
@@ -285,16 +205,6 @@ final class MysqlArchiveOperations implements ArchiveStore {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);
     }
-  }
-
-  private JobEntity hydrateForArchive(JobEntity job) {
-    return jobs.findById(job.getId())
-        .orElseThrow(() -> new IllegalStateException("Job not found for archival: " + job.getId()));
-  }
-
-  private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {
-    return ArchiveExtensionData.fetch(
-        ctx.em(), jobIds, true, true, SqlDialectCodec.MYSQL::uuid, RowValues::uuidOrNull);
   }
 
   private void populateExtensionData(

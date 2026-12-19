@@ -148,7 +148,8 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     assertEquals(1, auditStore().countExecutionAttempts(old.getId()));
     var terminal = store().findById(old.getId()).orElseThrow();
     assertEquals(
-        1, archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "retention", "test"));
+        1,
+        archiveStore().archiveAndDeleteJobsBatch(List.of(terminal.getId()), "retention", "test"));
     assertEquals(0, auditStore().countExecutionAttempts(old.getId()));
     assertFalse(claimExecutionAuditStore().hasClaimAfter(old.getId(), old.getClaimSeq()));
   }

@@ -17,29 +17,42 @@ package run.ratchet.store.sql;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.internal.NativeQueries;
 
-/** Executes one dialect-prepared archive insert in the caller's transaction. */
+/** Executes archive inserts in the caller's transaction. */
 public final class SqlArchiveInsert {
 
   private SqlArchiveInsert() {}
 
-  // Dialects supply the statement and its row placeholders. All archive values are bound.
+  // With 33 parameters per row, 500 rows fit under 65,535. SQL Server allows 2,100, so use 63.
   @SuppressWarnings("SqlSourceToSinkFlow")
   public static void execute(
       EntityManager em,
-      String sql,
+      String rowPlaceholders,
+      int rowsPerStatement,
       List<ArchivedJobEntity> rows,
       Function<UUID, Object> idEncoder) {
-    Query query = NativeQueries.create(em, sql);
-    int parameter = 1;
-    for (ArchivedJobEntity archive : rows) {
-      parameter = ArchiveParameterBinder.bind(query, archive, parameter, idEncoder);
+    for (int start = 0; start < rows.size(); start += rowsPerStatement) {
+      var chunk = rows.subList(start, Math.min(start + rowsPerStatement, rows.size()));
+      String sql =
+          """
+          INSERT INTO scheduler_job_archive (%s)
+          VALUES %s
+          """
+              .formatted(
+                  ArchiveParameterBinder.ARCHIVE_COLUMNS,
+                  String.join(",", Collections.nCopies(chunk.size(), rowPlaceholders)));
+      Query query = NativeQueries.create(em, sql);
+      int parameter = 1;
+      for (ArchivedJobEntity archive : chunk) {
+        parameter = ArchiveParameterBinder.bind(query, archive, parameter, idEncoder);
+      }
+      query.executeUpdate();
     }
-    query.executeUpdate();
   }
 }

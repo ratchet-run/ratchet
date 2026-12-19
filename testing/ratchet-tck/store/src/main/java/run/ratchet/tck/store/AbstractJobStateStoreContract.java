@@ -377,7 +377,7 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
   // ---- Archive retention ----
 
   @Test
-  void archiveJob_copiesStateOntoArchiveRow() {
+  void archiveBatch_copiesStateOntoArchiveRow() {
     var job = persist(newPendingJob());
     stateStore().initState(job.getId(), NAMESPACE, "{\"steps\":{}}");
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
@@ -386,7 +386,8 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
             job.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
 
-    var archived = archiveStore().archiveJob(completed, "tck", "tck-node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "tck", "tck-node");
+    var archived = archiveStore().findArchivedJob(completed.getId()).orElseThrow();
 
     assertTrue(
         archived.getExtensionState() != null && archived.getExtensionState().contains(NAMESPACE),
@@ -403,7 +404,7 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
    * self-sufficient.
    */
   @Test
-  void archiveJob_preservesEncryptedExtensionStateAsDecryptableCiphertext() {
+  void archiveBatch_preservesEncryptedExtensionStateAsDecryptableCiphertext() {
     var job = persist(newPendingJob());
     RecordingEngine engine = new RecordingEngine();
     EncryptionHolder.install(
@@ -417,7 +418,8 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
     int encryptCallsBeforeArchive = engine.encryptedPlaintexts.size();
     int decryptCallsBeforeArchive = engine.decryptCount.get();
 
-    var archived = archiveStore().archiveJob(completed, "tck", "tck-node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "tck", "tck-node");
+    var archived = archiveStore().findArchivedJob(completed.getId()).orElseThrow();
 
     // Verbatim copy: archiving must move the ciphertext without routing it through the engine.
     assertEquals(
@@ -527,7 +529,7 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
   }
 
   @Test
-  void archiveJob_copiesStateAtTheSizeLimit() {
+  void archiveBatch_copiesStateAtTheSizeLimit() {
     var job = persist(newPendingJob());
     String value = stateAtLimit();
     stateStore().initState(job.getId(), NAMESPACE, value);
@@ -536,7 +538,7 @@ public abstract class AbstractJobStateStoreContract implements JobStoreContractF
         .markJobSucceeded(
             job.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
-    archiveStore().archiveJob(completed, "tck", "tck-node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "tck", "tck-node");
     var archived =
         archiveStore()
             .findArchivedJobs(completed.getPayload().target(), null, null, null, 10)

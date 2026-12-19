@@ -211,7 +211,7 @@ Two hook checks skip tests. `supportsOwnerTransaction()` returning false skips e
 
 - `JobCrudStore.delete` of a held job throws `IllegalStateException` and writes nothing.
 - `JobBulkStore.deleteJobsByIds` skips held jobs and returns the number of jobs it deleted.
-- `ArchiveStore.findJobsForArchiving` and `countJobsForArchiving` leave held jobs out. `archiveAndDeleteJobsBatch` throws `RatchetTransientStoreException` and changes nothing when a member is held. An `archiveJob` that also deletes the active job must do the same.
+- `ArchiveStore.findJobIdsForArchiving` and `countJobsForArchiving` leave held jobs out. `archiveAndDeleteJobsBatch` throws `RatchetTransientStoreException` and changes nothing when a member is held.
 - `JobBatchStatusStore.cancelJobsByTag` deletes the reservations of only the jobs that the call cancels.
 
 Make each check in the delete's own transaction, after locking the job's queue row and then its job row. That is the order `cancelRunningJob` locks them in, so a cancel and a delete of the same job cannot both win. `AbstractActiveBusinessKeyContract` checks these rules.
@@ -382,6 +382,11 @@ TCK APIs.
 
 ### Store-core upgrade changes
 
+0.7.0 changes `ArchiveStore`. `archiveJob` is removed; call `archiveAndDeleteJobsBatch` with one id
+instead. `archiveAndDeleteJobsBatch` takes job ids, not entities. `findJobsForArchiving` is replaced
+by `findJobIdsForArchiving(olderThan, limit)`, which returns ids. Update and recompile a store
+that implements these methods.
+
 0.5.0 also removes four public store-core members present in `0.4.0`:
 `BatchMetricsEntity` no longer takes a `JobEntity` constructor argument and no longer exposes
 `getBatchJob()` or `setBatchJob(JobEntity)`. Use its `batchId` to identify the parent, and resolve
@@ -390,7 +395,7 @@ keys and persisted batch IDs remain unchanged.
 
 `ArchiveHelper.FIND_JOBS_FOR_ARCHIVING_JPQL` is also removed. That query referenced state fields
 which moved out of `JobEntity` in the hot/cold schema split. Use the store's
-`ArchiveStore.findJobsForArchiving` operation instead of copying the old query. Adopters that
+`ArchiveStore.findJobIdsForArchiving` operation instead of copying the old query. Adopters that
 used these members must update and recompile; these are store-core source and binary changes,
 not changes to the public `ratchet-api` contract.
 

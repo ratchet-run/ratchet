@@ -15,15 +15,12 @@
  */
 package run.ratchet.store.postgresql;
 
-import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
@@ -35,22 +32,13 @@ import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobReadOperations;
+import run.ratchet.store.sql.SqlTerminalJobRows;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
 final class PostgresqlArchiveOperations implements ArchiveStore {
-
-  // language=PostgreSQL
-  private static final String INSERT_ARCHIVE_SQL =
-      """
-      INSERT INTO scheduler_job_archive (%s)
-      VALUES %s
-      """
-          .formatted(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS,
-              ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
   private static final String FIND_ARCHIVED_JOB_SQL =
       """
@@ -88,44 +76,20 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Archives one terminal job in the caller's store transaction.
-   *
-   * @implNote TX: REQUIRED - joins the caller's active store transaction.
-   * @return the archived row that was inserted
-   */
-  @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    try {
-      JobEntity hydrated = reads.hydrateForArchive(job);
-      ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
-      prepareArchive(archive);
-      ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
-      populateExtensionData(archive, extensionData, hydrated.getId());
-      SqlArchiveInsert.execute(
-          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.POSTGRESQL::uuid);
-      return archive;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("archive job", e);
-    }
-  }
-
   /** Atomically archives and terminal-guard-deletes all supplied jobs. */
   @Override
-  public int archiveAndDeleteJobsBatch(
-      List<JobEntity> jobsToArchive, String reason, String archivedBy) {
-    if (jobsToArchive.isEmpty()) {
+  public int archiveAndDeleteJobsBatch(List<UUID> ids, String reason, String archivedBy) {
+    if (ids.isEmpty()) {
       return 0;
     }
 
     try {
-      List<UUID> ids = jobsToArchive.stream().map(JobEntity::getId).toList();
-      lockJobRowsForArchive(ids);
+      var rows = SqlTerminalJobRows.lockForArchive(ctx.em(), SqlDialectCodec.POSTGRESQL, ids);
       List<JobEntity> currentJobs =
-          ArchiveHelper.requireCurrentTerminalJobs(ids, reads.findByIds(ids));
+          ArchiveHelper.requireCurrentTerminalJobs(ids, reads.hydrateRowsWithTags(rows));
       ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ids));
-      List<ArchivedJobEntity> archives = new ArrayList<>(jobsToArchive.size());
-      List<UUID> archiveIds = new ArrayList<>(jobsToArchive.size());
+      List<ArchivedJobEntity> archives = new ArrayList<>(ids.size());
+      List<UUID> archiveIds = new ArrayList<>(ids.size());
       for (JobEntity hydrated : currentJobs) {
         ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
         prepareArchive(archive);
@@ -137,18 +101,10 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
         populateExtensionData(archives.get(i), extensionData, archiveIds.get(i));
       }
 
-      String rows =
-          String.join(
-              ",",
-              Collections.nCopies(
-                  archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       SqlArchiveInsert.execute(
           ctx.em(),
-          """
-          INSERT INTO scheduler_job_archive (%s)
-          VALUES %s
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS,
+          500,
           archives,
           SqlDialectCodec.POSTGRESQL::uuid);
       return ArchiveHelper.requireAllDeleted(ids, deletes.deleteTerminalJobsByIds(ids));
@@ -157,35 +113,15 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Locks the hot rows before the snapshot read so a concurrent resurrect cannot commit between the
-   * read and the terminal-guarded delete, which would archive stale content while deleting the
-   * newer terminal row.
-   */
-  private void lockJobRowsForArchive(List<UUID> ids) {
-    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // language=PostgreSQL
-    String sql =
-        "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (UUID id : ids) {
-      lock.setParameter(parameter++, id);
-    }
-    lock.getResultList();
-  }
-
   @Override
-  @SuppressWarnings("unchecked")
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
     try {
       var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=PostgreSQL
       String sql =
           """
-          SELECT %s
+          SELECT c.job_id
           FROM scheduler_job c
-          LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
@@ -199,15 +135,13 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(PostgresqlJobRowMapper.hydrationSelect(), bound.operator());
-      List<Object[]> rows =
+              .formatted(bound.operator());
+      List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
-      return reads.hydrateRowsWithTags(rows);
-    } catch (RatchetTransientStoreException e) {
-      throw e;
+      return rows.stream().map(RowValues::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs for archiving", e);
     }
