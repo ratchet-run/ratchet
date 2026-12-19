@@ -58,16 +58,15 @@ class SubmissionLeaseTest {
     when(locks.tryLock("lease", ttl, "owner"))
         .thenReturn(false)
         .thenThrow(new IllegalStateException())
+        .thenThrow(new StackOverflowError())
         .thenReturn(true);
     var logger = Logger.getLogger(SubmissionLease.class.getName());
     var handler = mock(Handler.class);
     logger.addHandler(handler);
     try (var submission = new SubmissionLease(id, lease, executor)) {
-      task.getValue().run();
-      task.getValue().run();
-      task.getValue().run();
-      verify(locks, times(3)).tryLock("lease", ttl, "owner");
-      verify(handler, times(2))
+      for (int i = 0; i < 4; i++) task.getValue().run();
+      verify(locks, times(4)).tryLock("lease", ttl, "owner");
+      verify(handler, times(3))
           .publish(
               argThat(
                   record ->

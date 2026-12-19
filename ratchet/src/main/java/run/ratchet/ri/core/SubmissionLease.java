@@ -41,10 +41,11 @@ public final class SubmissionLease implements AutoCloseable {
   }
 
   private void renew(UUID batchId) {
-    RuntimeException failure = null;
+    Throwable failure = null;
     try {
       if (lease.reacquire(TTL)) return;
-    } catch (RuntimeException ex) {
+    } catch (RuntimeException | Error ex) {
+      // An escaped error would end the renewals, and recovery would cancel a live submission.
       failure = ex;
     }
     log.warnf(
