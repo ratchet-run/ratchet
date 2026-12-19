@@ -167,6 +167,7 @@ final class AttemptContinuation {
             worker.discardExecution();
             return null;
           }
+          if (AttemptCompletions.cannotDecode(failure)) throw failure;
           if (!terminalRetry
               && !retryInterrupted
               && ++storeFailures < JobTask.TRANSIENT_STORE_TRIES) {

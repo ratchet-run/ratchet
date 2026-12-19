@@ -886,7 +886,9 @@ final class AttemptFailure {
         if (writeFailure instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
         boolean guarded = closedParentRetry == this;
         boolean invalidDelay = writeFailure instanceof InvalidDelay;
-        if (!invalidDelay && !AttemptCompletions.refusesValue(writeFailure)) {
+        if (!invalidDelay
+            && !AttemptCompletions.refusesValue(writeFailure)
+            && !AttemptCompletions.cannotDecode(writeFailure)) {
           if (guarded || writeFailure instanceof RuntimeException) throw writeFailure;
         }
         log.errorf(

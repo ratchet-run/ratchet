@@ -27,6 +27,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.entity.JobEntity;
@@ -202,6 +203,24 @@ public class AttemptCompletions {
         String state = sql.getSQLState();
         if (state != null && state.startsWith("22")) return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * A stored value cannot be decoded here, for example because its key was removed. Every try reads
+   * the same value, so no worker may wait for it. Damaged JSON arrives as an {@code
+   * IllegalArgumentException} and a MongoDB value of the wrong type as a {@code
+   * ClassCastException}.
+   */
+  public static boolean cannotDecode(Throwable failure) {
+    if (JobTask.isPoison(failure)) return true;
+    if (AttemptOutcome.mayPassLater(failure)) return false;
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+      if (cause instanceof EncryptionConfigurationException
+          || cause instanceof IllegalArgumentException
+          || cause instanceof ClassCastException) return true;
     }
     return false;
   }

@@ -520,12 +520,23 @@ final class AttemptOutcome {
         failure, "Job %s succeeded but success finalization is stuck: %s", job.getId(), failure);
   }
 
+  /** A write that may have landed still waits for its confirmation. */
+  private boolean cannotSaveSuccess(JobEntity job, RuntimeException failure) {
+    if (uncertain != null || !AttemptCompletions.cannotDecode(failure)) return false;
+    SUCCESS_LOG.errorf(
+        "Job %s succeeded, but its success cannot be saved because stored data of the job or of a"
+            + " follow-up cannot be decoded; handling it as a failure: %s",
+        job.getId(), failure);
+    return true;
+  }
+
   Outcome completeSuccess(AttemptCompletions writes, Success success) {
     JobEntity job = success.job();
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         return writeSuccess(writes, success);
       } catch (RuntimeException e) {
+        if (cannotSaveSuccess(job, e)) throw e;
         if (uncertain == null && this.attempt != null && this.attempt.isRevoked()) {
           return Outcome.STUCK;
         }
@@ -552,6 +563,7 @@ final class AttemptOutcome {
     try {
       return writeSuccess(writes, success);
     } catch (RuntimeException failure) {
+      if (cannotSaveSuccess(job, failure)) throw failure;
       if (reportStuck) {
         reportStuck(writes, job, failure);
       } else {

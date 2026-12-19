@@ -20,6 +20,8 @@ import java.io.Serializable;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -850,8 +852,9 @@ public class JobTask implements Callable<Void> {
    * stalled. After any other load failure (a missing row, a store error) the caller gives the claim
    * back without charging an attempt.
    */
-  private static boolean isPoison(Throwable t) {
-    for (Throwable c = t; c != null; c = c.getCause()) {
+  static boolean isPoison(Throwable t) {
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable c = t; c != null && visited.add(c); c = c.getCause()) {
       if (c instanceof PayloadDecryptionException || c instanceof KeyNotFoundException) {
         return true;
       }
