@@ -47,6 +47,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -148,7 +149,7 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     recurringStore().createRecurring(definition(id, "0 * * * * ?", due));
-    var claim = recurringStore().claimRecurringExecutions(1, "node", NodeTagFilter.NONE).get(0);
+    var claim = jobFixture().claimDueMasters(1, "node", NodeTagFilter.NONE).get(0);
     JobEntity child = jobFixture().newPendingJob();
     child.setRecurringMasterId(id);
     Instant next = due.plusSeconds(3600);
@@ -186,7 +187,7 @@ public abstract class AbstractRecurringJobStoreContract {
     first.setRecurringMasterId(gpu);
     second.setRecurringMasterId(gpu);
     other.setRecurringMasterId(cpu);
-    var claims = recurringStore().claimRecurringExecutions(2, "scheduler", NodeTagFilter.NONE);
+    var claims = jobFixture().claimDueMasters(2, "scheduler", NodeTagFilter.NONE);
     assertEquals(2, claims.size());
     var plans =
         claims.stream()
@@ -218,7 +219,7 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     recurringStore().createRecurring(definition(id, "0 * * * * ?", due));
-    var claim = recurringStore().claimRecurringExecutions(1, "node", NodeTagFilter.NONE).get(0);
+    var claim = jobFixture().claimDueMasters(1, "node", NodeTagFilter.NONE).get(0);
     JobEntity first = jobFixture().newPendingJob();
     first.setId(UuidV7Factory.create());
     first.setRecurringMasterId(id);
@@ -252,7 +253,7 @@ public abstract class AbstractRecurringJobStoreContract {
     recurringStore().createRecurring(definition(firstId, "0 * * * * ?", due));
     recurringStore().createRecurring(definition(secondId, "0 * * * * ?", due));
     tagStore().insertTags(firstId, List.of("rollback-placement"));
-    var claims = recurringStore().claimRecurringExecutions(2, "worker", NodeTagFilter.NONE);
+    var claims = jobFixture().claimDueMasters(2, "worker", NodeTagFilter.NONE);
     assertEquals(2, claims.size());
     var firstClaim =
         claims.stream().filter(c -> c.definition().id().equals(firstId)).findFirst().orElseThrow();
@@ -286,7 +287,7 @@ public abstract class AbstractRecurringJobStoreContract {
 
   /** TCK 1 — concurrent claim safety: a single due master is claimed exactly once. */
   @Test
-  void claimDueRecurring_concurrentNodesObserveExactlyOnce() {
+  void claimRecurringExecutions_concurrentNodesObserveExactlyOnce() {
     UUID id = UuidV7Factory.create();
     recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().minusSeconds(60)));
 
@@ -294,7 +295,7 @@ public abstract class AbstractRecurringJobStoreContract {
     // store impls open a fresh transaction per call; in containers with shared connections, both
     // calls run sequentially. Either way the second call must NOT also observe the master because
     // claim advances next_fire well into the future as part of the same fire-path operation.
-    var firstBatch = recurringStore().claimRecurringExecutions(10, "node-1", NodeTagFilter.NONE);
+    var firstBatch = jobFixture().claimDueMasters(10, "node-1", NodeTagFilter.NONE);
     assertEquals(1, firstBatch.size());
     recurringStore()
         .commitRecurringExecutions(
@@ -302,7 +303,8 @@ public abstract class AbstractRecurringJobStoreContract {
                 new RecurringExecutionPlan(
                     firstBatch.get(0), List.of(), Instant.now().plusSeconds(3600))));
 
-    List<RecurringJobDefinition> secondBatch = recurringStore().claimDueRecurring(10, "node-2");
+    List<RecurringClaim> secondBatch =
+        jobFixture().claimDueMasters(10, "node-2", NodeTagFilter.NONE);
     assertTrue(secondBatch.isEmpty(), "post-advance, the master must not re-claim");
   }
 
@@ -312,7 +314,7 @@ public abstract class AbstractRecurringJobStoreContract {
   // calls), while the SQL stores rely on FOR UPDATE SKIP LOCKED which only enforces mutex while
   // the two transactions' lock-hold windows overlap. A common test with no synchronization
   // could not prove either guarantee deterministically. The Mongo flavor lives at
-  // MongoRecurringJobStoreContractTest#claimDueRecurring_parallelClaimersDoNotDoubleObserve;
+  // MongoRecurringJobStoreContractTest#claimRecurringExecutions_parallelClaimersDoNotDoubleObserve;
   // the SQL flavor lives at AbstractJpaRecurringClaimConcurrencyContract, which uses
   // JpaContainerFixture.runInTransaction + latches to force the lock-hold windows to overlap.
 
@@ -327,7 +329,7 @@ public abstract class AbstractRecurringJobStoreContract {
     Instant pastDue = Instant.now().minusSeconds(60);
     recurringStore().createRecurring(definition(id, "0 * * * * ?", pastDue));
 
-    var firstBatch = recurringStore().claimRecurringExecutions(10, "node-1", NodeTagFilter.NONE);
+    var firstBatch = jobFixture().claimDueMasters(10, "node-1", NodeTagFilter.NONE);
     assertEquals(1, firstBatch.size(), "the past-due master must be claimable initially");
 
     // Without releaseClaim a Mongo lease would hide the row for CLAIM_LEASE_SECONDS; calling
@@ -335,10 +337,13 @@ public abstract class AbstractRecurringJobStoreContract {
     // next_fire value must be unchanged — the row goes back to its original schedule.
     recurringStore().releaseClaim(firstBatch.get(0));
 
-    List<RecurringJobDefinition> secondBatch = recurringStore().claimDueRecurring(10, "node-2");
+    List<RecurringClaim> secondBatch =
+        jobFixture().claimDueMasters(10, "node-2", NodeTagFilter.NONE);
     assertEquals(1, secondBatch.size(), "released claim must be observable on the next cycle");
     assertEquals(
-        id, secondBatch.get(0).id(), "the same master id must reappear in the second claim");
+        id,
+        secondBatch.get(0).definition().id(),
+        "the same master id must reappear in the second claim");
   }
 
   /** TCK 2 — atomic next-fire advance: the master's next_fire strictly increases. */
@@ -379,7 +384,7 @@ public abstract class AbstractRecurringJobStoreContract {
     // The contract validates the primitive: after advanceNextFire to the future, claim is empty.
     recurringStore().advanceNextFire(id, Instant.now().plusSeconds(3600));
     assertTrue(
-        recurringStore().claimDueRecurring(10, "node-1").isEmpty(),
+        jobFixture().claimDueMasters(10, "node-1", NodeTagFilter.NONE).isEmpty(),
         "post-catchup advance should empty the claim batch");
   }
 
@@ -391,12 +396,12 @@ public abstract class AbstractRecurringJobStoreContract {
 
     assertTrue(recurringStore().pauseRecurring(id));
     assertTrue(
-        recurringStore().claimDueRecurring(10, "node-1").isEmpty(),
+        jobFixture().claimDueMasters(10, "node-1", NodeTagFilter.NONE).isEmpty(),
         "paused masters must not appear in claim");
 
     assertTrue(recurringStore().resumeRecurring(id));
     assertFalse(
-        recurringStore().claimDueRecurring(10, "node-1").isEmpty(),
+        jobFixture().claimDueMasters(10, "node-1", NodeTagFilter.NONE).isEmpty(),
         "resumed past-due masters must reappear in claim");
   }
 
@@ -728,11 +733,11 @@ public abstract class AbstractRecurringJobStoreContract {
 
   /**
    * TCK 8 — claim honors require/exclude tag filters. Tags persist via {@link TagStore} after
-   * {@code createRecurring}, and {@code claimDueRecurring} must filter on them the same way the
-   * one-shot claim path does.
+   * {@code createRecurring}, and {@code claimRecurringExecutions} must filter on them the same way
+   * the one-shot claim path does.
    */
   @Test
-  void claimDueRecurring_honorsRequireAndExcludeTagFilters() {
+  void claimRecurringExecutions_honorsRequireAndExcludeTagFilters() {
     UUID gpuMaster = UuidV7Factory.create();
     UUID cpuMaster = UuidV7Factory.create();
     Instant pastDue = Instant.now().minusSeconds(60);
@@ -742,16 +747,14 @@ public abstract class AbstractRecurringJobStoreContract {
     tagStore().insertTags(cpuMaster, List.of("cpu"));
 
     NodeTagFilter requireGpu = new NodeTagFilter(List.of(" GPU "), List.of());
-    List<RecurringJobDefinition> required =
-        recurringStore().claimDueRecurring(10, "node-gpu", requireGpu);
+    List<RecurringClaim> required = jobFixture().claimDueMasters(10, "node-gpu", requireGpu);
     assertEquals(1, required.size(), "only the gpu master matches a gpu require-filter");
-    assertEquals(gpuMaster, required.get(0).id());
+    assertEquals(gpuMaster, required.get(0).definition().id());
 
     NodeTagFilter excludeGpu = new NodeTagFilter(List.of(), List.of(" GPU "));
-    List<RecurringJobDefinition> filtered =
-        recurringStore().claimDueRecurring(10, "node-no-gpu", excludeGpu);
+    List<RecurringClaim> filtered = jobFixture().claimDueMasters(10, "node-no-gpu", excludeGpu);
     assertEquals(1, filtered.size(), "only the cpu master remains when gpu is excluded");
-    assertEquals(cpuMaster, filtered.get(0).id());
+    assertEquals(cpuMaster, filtered.get(0).definition().id());
   }
 
   /**

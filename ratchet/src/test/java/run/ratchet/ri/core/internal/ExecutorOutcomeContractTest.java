@@ -1183,7 +1183,7 @@ public class ExecutorOutcomeContractTest {
         .when(results)
         .serialize(any(), any());
     runWorker();
-    scheduler.advance(Duration.ofSeconds(30));
+    // The clock has not reached the hard timeout, so only the worker can have done this.
     var row = store.findById(id).orElseThrow();
     assertEquals(
         "status=PENDING attempts=1",
@@ -2180,6 +2180,8 @@ public class ExecutorOutcomeContractTest {
                 if (canceled) assertTrue(store.cancelJob(id));
                 else takeOver();
               }
+              // A worker that misses the lost claim must reach the assertions, not wait for ever.
+              if (tries.get() > 10) return call.callRealMethod();
               throw new KeyProviderUnavailableException("key service unavailable");
             })
         .when(results)
@@ -2194,6 +2196,35 @@ public class ExecutorOutcomeContractTest {
         "bodies=%s onSuccess=%s onFailure=%s"
             .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
     assertEquals(canceled ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(id));
+  }
+
+  /** An unanswered question about a cancel must not end the attempt as taken over. */
+  @Test
+  void aCancelIsRecordedWhenItsFirstReadFails() {
+    var tries = new AtomicInteger();
+    submit(2, () -> {});
+    doAnswer(
+            call -> {
+              if (tries.incrementAndGet() == 1) assertTrue(store.cancelJob(id));
+              if (tries.get() > 10) return call.callRealMethod();
+              throw new KeyProviderUnavailableException("key service unavailable");
+            })
+        .when(results)
+        .serialize(any(), any());
+    doThrow(new RatchetTransientStoreException("database is away"))
+        .doCallRealMethod()
+        .when(store)
+        .wasCanceledUnderClaim(any(), anyLong());
+
+    runWorker();
+
+    assertEquals(2, tries.get());
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
   }
 
   /** A null breaks the contract of the strategy. The attempt must still get an outcome. */

@@ -25,6 +25,7 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
 
 /**
  * Shared hydration of recurring definitions from live and archive projections. Column order matches
@@ -35,6 +36,13 @@ public final class RecurringJobRows {
   private static final JobPayloadConverter PAYLOAD_CONVERTER = new JobPayloadConverter();
 
   private RecurringJobRows() {}
+
+  public static RecurringScanPosition position(Object[] row) {
+    return new RecurringScanPosition(
+        ((Number) row[1]).intValue(),
+        RowValues.instantOrNull(row[8]),
+        RowValues.uuidOrNull(row[0]));
+  }
 
   /**
    * Maps a single recurring-master row. Column coercions go through {@link RowValues} so the same

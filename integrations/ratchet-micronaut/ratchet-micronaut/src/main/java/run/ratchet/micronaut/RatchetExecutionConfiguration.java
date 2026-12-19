@@ -150,12 +150,14 @@ class RatchetExecutionConfiguration {
       JobStore store,
       RecurringRegistrationState registrationState,
       NodeTagAffinityProvider tagAffinityProvider,
+      ExecutionObserver observer,
       Clock clock) {
     return new MicronautRecurringJobExecutor(
         store,
         store.capability(RecurringJobStore.class).orElse(null),
         registrationState,
         tagAffinityProvider,
+        observer,
         clock);
   }
 

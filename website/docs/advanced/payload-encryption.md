@@ -188,6 +188,10 @@ or deleted. A reference to a key the provider has permanently forgotten is poiso
 no read can recover. A finished job in that state is still archived and purged on schedule,
 because [archiving](../concepts/job-lifecycle.md#archival) does not decrypt the payload.
 
+A recurring schedule is such a row too. It keeps the key it was written with until its definition
+changes, so a schedule that has run unchanged for years still needs its first key. Changing the
+current key does not rewrite it.
+
 A missing key also affects jobs that do not use it themselves. A job whose waiting follow-up cannot be
 decrypted [cannot store its success](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
@@ -208,6 +212,15 @@ of three states:
 
 At read time, a value that cannot be decrypted because the bytes are corrupt, the key is
 wrong, or the binding does not match fails the job instead of looping into a retry storm.
+
+A recurring schedule that cannot be decrypted does not run, and the other schedules still do. Ratchet
+logs an error that names the schedule and leaves the stored row unchanged. The schedule runs again
+once a node can read it. See
+[Recurring schedule cannot be read or cannot run](../troubleshooting/common-issues.md#recurring-schedule-cannot-be-read-or-cannot-run).
+
+A key service outage is different. When the `KeyProvider` throws `KeyProviderUnavailableException`,
+Ratchet cannot tell which schedules are readable. The whole poll fails, no schedule is reported as
+unreadable, and the next poll tries again.
 
 ## See also
 

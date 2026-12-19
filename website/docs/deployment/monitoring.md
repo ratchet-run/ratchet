@@ -52,7 +52,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.jobs.target_missing` | Counter | `type` | Claims this node gave up because it does not have the class, method or callback of the job. Counted before the job is written back, so it includes a write that is refused because another node already has the job |
 | `ratchet.store.finalization.retries` | Counter | `type` | Store, key or workflow failures during the quick tries of a success write |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Jobs that succeeded with a marker in place of the result, because the database refused the result value |
-| `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded but whose success is still not stored after the quick tries. The worker keeps trying, without rerunning the body, until the write lands, the claim is gone or the node stops |
+| `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded, but for which Ratchet failed twice to prepare the result, or could not confirm the success write after the quick tries. The worker keeps trying, without rerunning the body, until the write is confirmed, the claim is gone or the node stops. A job can count once for each of the two |
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
@@ -76,7 +76,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.queue.wait.p95` | Gauge | — | 95th-percentile queue wait time in milliseconds |
 | `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained plaintext. The read succeeds, but the writer or rollout needs investigation. |
-| `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A newer envelope reached this node. `next`, `multiple_versions_ahead`, and `not_newer` keep the diagnostic bounded; Ratchet releases valid newer jobs for an upgraded peer. |
+| `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A newer envelope reached this node. `next`, `multiple_versions_ahead`, and `not_newer` keep the diagnostic bounded; Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. |
 
 Queue-health gauges read `JobQueryService.getQueueHealth()`, which runs several aggregate store queries. The snapshot is cached for 15 seconds per node, and values are zero when the store lacks the `JobAnalyticsStore` capability. A failed refresh keeps the previous snapshot and waits 15 seconds before retrying; values are `NaN` until the first successful fetch. The oldest pending age is calculated at each read. To disable these gauges and their queries, add this filter before the scheduler starts:
 

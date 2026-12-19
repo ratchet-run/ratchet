@@ -18,25 +18,20 @@ package run.ratchet.store.oracle;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
-import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlRecurringJobOperations;
-import run.ratchet.store.util.RecurringJobRows;
 
 /**
  * Oracle implementation of {@link RecurringJobStore} against the dedicated {@code
@@ -97,74 +92,16 @@ final class OracleRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
-  public List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    if (limit <= 0) {
-      return List.of();
-    }
-    try {
-      String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
-      // Phase A: due masters ordered by effective priority, NO lock. Oracle rejects FETCH FIRST
-      // combined with FOR UPDATE SKIP LOCKED (ORA-02014), so selection and locking are split.
-      // language=Oracle
-      String selectSql =
-          ("SELECT "
-                  + SELECT_COLUMNS
-                  + " FROM scheduler_recurring_job r"
-                  + " WHERE r.is_paused = FALSE"
-                  + " AND r.next_fire <= CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"
-                  + tagSql
-                  + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC"
-                  + " FETCH FIRST ? ROWS ONLY")
-              .replaceAll("\\s+", " ");
-      Query q = NativeQueries.create(ctx.em(), selectSql);
-      int p = 1;
-      p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
-      q.setParameter(p, limit);
-      @SuppressWarnings("unchecked")
-      List<Object[]> candidateRows = q.getResultList();
-      if (candidateRows.isEmpty()) {
-        return List.of();
-      }
-
-      // Phase B: lock the candidates still due, skipping any another node already holds. The
-      // re-checked next_fire/is_paused predicate drops masters a racing node fired between phases,
-      // and FOR UPDATE SKIP LOCKED is the only concurrency guard (advanceNextFire has no CAS).
-      List<UUID> ids = new ArrayList<>(candidateRows.size());
-      for (Object[] row : candidateRows) {
-        ids.add(OracleJobRowMapper.uuidOrNull(row[0]));
-      }
-      String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-      // language=Oracle
-      String lockSql =
-          "SELECT id FROM scheduler_recurring_job WHERE id IN ("
-              + placeholders
-              + ") AND is_paused = FALSE"
-              + " AND next_fire <= CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)"
-              + " FOR UPDATE SKIP LOCKED";
-      Query lockQuery = NativeQueries.create(ctx.em(), lockSql);
-      int lp = 1;
-      for (UUID id : ids) {
-        lockQuery.setParameter(lp++, UuidRawConverter.toBytes(id));
-      }
-      @SuppressWarnings("unchecked")
-      List<Object> lockedRows = lockQuery.getResultList();
-      Set<UUID> locked = new HashSet<>(lockedRows.size());
-      for (Object lockedRow : lockedRows) {
-        locked.add(OracleJobRowMapper.uuidOrNull(lockedRow));
-      }
-
-      List<RecurringJobDefinition> defs = new ArrayList<>(candidateRows.size());
-      for (Object[] row : candidateRows) {
-        if (locked.contains(OracleJobRowMapper.uuidOrNull(row[0]))) {
-          defs.add(hydrate(row));
-        }
-      }
-      return defs;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("claim recurring (new)", e);
-    }
+  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
+    // Oracle cannot combine FETCH FIRST with FOR UPDATE SKIP LOCKED. Read the definition
+    // under the lock so an update between statements cannot fire the old definition.
+    return discoverAndLock(
+        limit,
+        tagFilter,
+        after,
+        "r.is_paused = FALSE AND r.next_fire <= CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)",
+        "FETCH FIRST ? ROWS ONLY",
+        "");
   }
 
   @Override
@@ -224,9 +161,5 @@ final class OracleRecurringJobOperations extends SqlRecurringJobOperations {
       deleteQ.setParameter(p++, UuidRawConverter.toBytes(id));
     }
     return deleteQ.executeUpdate();
-  }
-
-  private static RecurringJobDefinition hydrate(Object[] row) {
-    return RecurringJobRows.hydrate(row);
   }
 }

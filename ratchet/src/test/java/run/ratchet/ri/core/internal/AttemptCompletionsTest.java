@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -192,6 +193,14 @@ class AttemptCompletionsTest {
     assertEquals(
         AttemptCompletions.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
 
+    var writes = inOrder(lifecycleFacade);
+    writes
+        .verify(lifecycleFacade)
+        .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
+    writes.verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
+    writes
+        .verify(lifecycleFacade)
+        .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
     verify(observer, never()).recordSuccessFinalizationMinimal(any());
   }
 
