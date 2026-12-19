@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -98,12 +99,31 @@ public class SingletonLeaseService {
   }
 
   public Optional<SingletonLease> tryAcquire(String leaseName, Duration ttl) {
+    String name = validate(leaseName, ttl);
+    return tryAcquire(
+        name, ttl, KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()));
+  }
+
+  /** Like {@link #tryAcquire}, but a live lease also stops other callers on this node. */
+  public Optional<SingletonLease> tryAcquireUnique(String leaseName, Duration ttl) {
+    String name = validate(leaseName, ttl);
+    String owner =
+        DefaultNodeIdentityProvider.withSuffix(
+            KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId()),
+            "-" + UUID.randomUUID());
+    return tryAcquire(name, ttl, owner);
+  }
+
+  private static String validate(String leaseName, Duration ttl) {
     String normalizedName =
         KeyRule.LOCK_NAME.normalize(
             Objects.requireNonNull(leaseName, "leaseName must not be null"));
     requirePositiveDuration(ttl, "ttl");
 
-    String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdentityProvider.getNodeId());
+    return normalizedName;
+  }
+
+  private Optional<SingletonLease> tryAcquire(String normalizedName, Duration ttl, String nodeId) {
     if (lockStore == null) {
       // No distributed lock available: grant a perpetually-held no-op lease so leased work (e.g.
       // orphan recovery, which is core) still runs on this node.

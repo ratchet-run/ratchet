@@ -727,6 +727,16 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public List<UUID> findUnsealedBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findUnsealedBatchIds(afterBatchId, limit);
+  }
+
+  @Override
+  public boolean closeOpenBatch(UUID batchId) {
+    return batches.closeOpenBatch(batchId);
+  }
+
+  @Override
   public List<UUID> findCancelledOpenBatchIds(int limit) {
     return batches.findCancelledOpenBatchIds(limit);
   }

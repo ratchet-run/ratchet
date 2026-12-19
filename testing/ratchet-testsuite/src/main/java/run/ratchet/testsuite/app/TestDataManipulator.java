@@ -26,4 +26,8 @@ public interface TestDataManipulator {
   void setJobPickedAt(UUID jobId, Instant pickedAt);
 
   void setArchivedAt(UUID archiveId, Instant archivedAt);
+
+  default void expireLease(String name) {
+    throw new UnsupportedOperationException();
+  }
 }

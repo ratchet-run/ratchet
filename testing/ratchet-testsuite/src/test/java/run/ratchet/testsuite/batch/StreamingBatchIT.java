@@ -50,6 +50,7 @@ import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.testsuite.app.BatchCompletionTracker;
 import run.ratchet.testsuite.app.BatchItemProcessor;
+import run.ratchet.testsuite.app.TestDataManipulator;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.app.TestRuntimeConfig;
 import run.ratchet.testsuite.util.BaseRatchetIT;
@@ -68,6 +69,7 @@ class StreamingBatchIT extends BaseRatchetIT {
   @Inject private BatchStore batchStore;
 
   @Inject private BatchService batchService;
+  @Inject private TestDataManipulator dataManipulator;
 
   @Deployment
   public static WebArchive createDeployment() {
@@ -429,6 +431,53 @@ class StreamingBatchIT extends BaseRatchetIT {
     assertEquals(Set.of("item-1", "item-2"), BatchItemProcessor.processedItems());
     assertEquals(2, batchStore.findBatchById(handle.id()).orElseThrow().getTotalItems());
     assertEquals(List.of(), BatchItemProcessor.countsAtBatchCallback());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(
+      named = "ratchet.test.db.type",
+      matches = "mysql|postgresql|oracle|sqlserver")
+  void recoveryAfterLeaseExpiry_shouldStopTheSubmission() throws Exception {
+    ManagedExecutorService executor =
+        InitialContext.doLookup("java:comp/DefaultManagedExecutorService");
+    AtomicReference<UUID> batchId = new AtomicReference<>();
+    Stream<String> stream =
+        itemsWithActionBefore(
+            4,
+            () -> {
+              awaitProcessed(2);
+              UUID id = batchId.get();
+              try {
+                executor.submit(batchService::recoverStuckBatches).get(30, TimeUnit.SECONDS);
+                assertEquals(JobStatus.PENDING, jobCrudStore.getJobStatus(id));
+                assertEquals(
+                    BatchEntity.OPEN_TOTAL_ITEMS,
+                    batchStore.findBatchById(id).orElseThrow().getTotalItems());
+                dataManipulator.expireLease("batch-submit-" + id);
+                executor.submit(batchService::recoverStuckBatches).get(30, TimeUnit.SECONDS);
+                assertEquals(JobStatus.CANCELED, jobCrudStore.getJobStatus(id));
+              } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+              }
+            });
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                jobService
+                    .<String>streamingBatch("streaming-abandoned")
+                    .fromStream(stream)
+                    .process(BatchItemProcessor::process)
+                    .withChunkSize(2)
+                    .onProgress(progress -> batchId.set(progress.batchId()))
+                    .thenOnBatchSuccess(BatchItemProcessor::recordBatchCallback)
+                    .start());
+    assertTrue(failure.getMessage().contains("5 minutes"));
+    assertEquals(Set.of("item-1", "item-2"), BatchItemProcessor.processedItems());
+    assertEquals(List.of(), BatchItemProcessor.countsAtBatchCallback());
+    assertEquals(
+        BatchEntity.ABANDONED_TOTAL_ITEMS,
+        batchStore.findBatchById(batchId.get()).orElseThrow().getTotalItems());
   }
 
   private static boolean showsOpenBatch() {

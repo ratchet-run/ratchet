@@ -106,4 +106,11 @@ public class DocumentStoreTestDataManipulator implements TestDataManipulator {
           "scheduler_job_archive archived_at was already " + archivedAt + " for " + archiveId);
     }
   }
+
+  @Override
+  public void expireLease(String name) {
+    if (mongoDb.getCollection("scheduler_lock").deleteOne(eq("_id", name)).getDeletedCount() != 1) {
+      throw new IllegalStateException("Missing lease " + name);
+    }
+  }
 }

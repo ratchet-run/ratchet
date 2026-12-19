@@ -475,7 +475,7 @@ Starts the streaming batch operation. The stream is consumed, items are inserted
 
 **Returns:** a `JobHandle` for the batch parent job. If the batch was canceled while the stream was being read, the handle refers to the canceled batch.
 
-**Throws:** an exception if the stream, a chunk or the stream's `close()` fails. The SQL stores roll the submission back. The MongoDB store cancels the batch, unless it was fully written and every item had already finished. See [If the Submission Fails](../concepts/batches.md#if-the-submission-fails).
+**Throws:** an exception if the stream, a chunk or the stream's `close()` fails. The SQL stores roll the submission back. The MongoDB store cancels the batch, unless it was fully written and every item had already finished. See [If the Submission Fails](../concepts/batches.md#if-the-submission-fails). With the MongoDB store, `start()` also throws if recovery canceled the batch because [its lease had run out](../concepts/batches.md#if-the-submitting-node-dies).
 
 ```java
 JobHandle handle = scheduler.<Long>streamingBatch("Full Migration")

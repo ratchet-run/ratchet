@@ -40,6 +40,9 @@ public class BatchEntity {
    */
   public static final int OPEN_TOTAL_ITEMS = Integer.MAX_VALUE;
 
+  /** Recovery took over the batch because its submission stopped. The size stays unknown. */
+  public static final int ABANDONED_TOTAL_ITEMS = Integer.MAX_VALUE - 1;
+
   @Id
   @Column(name = "batch_id")
   private UUID id;
@@ -116,9 +119,9 @@ public class BatchEntity {
     this.id = id;
   }
 
-  /** Returns whether submission is still adding items. */
+  /** Returns whether the size is unknown: the batch is still being submitted, or was abandoned. */
   public boolean isOpen() {
-    return totalItems == OPEN_TOTAL_ITEMS;
+    return totalItems >= ABANDONED_TOTAL_ITEMS;
   }
 
   public int getTotalItems() {

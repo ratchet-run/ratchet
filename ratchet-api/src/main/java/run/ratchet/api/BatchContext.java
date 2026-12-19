@@ -21,8 +21,8 @@ import java.util.UUID;
  * Immutable snapshot of batch execution progress, passed to progress hooks and workflow conditions.
  *
  * @param batchId UUIDv7 id of the batch parent job
- * @param totalItems total child jobs, or {@link #UNKNOWN_TOTAL} while a streaming submission is
- *     still adding items
+ * @param totalItems total child jobs, or {@link #UNKNOWN_TOTAL} if a streaming submission has not
+ *     stored its final size
  * @param completedItems successfully completed child jobs
  * @param failedItems failed child jobs
  * @see BatchBuilder#onProgress(SerializableConsumer)
@@ -30,11 +30,11 @@ import java.util.UUID;
  */
 public record BatchContext(UUID batchId, int totalItems, int completedItems, int failedItems) {
 
-  /** The value of {@link #totalItems()} while a streaming submission is still adding items. */
+  /** The value of {@link #totalItems()} when the final size is unknown. */
   public static final int UNKNOWN_TOTAL = -1;
 
   /**
-   * @return false while a streaming submission is still adding items, true from then on
+   * @return true if the final batch size is known
    */
   public boolean isTotalKnown() {
     return totalItems != UNKNOWN_TOTAL;
