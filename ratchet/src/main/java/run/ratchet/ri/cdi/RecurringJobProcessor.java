@@ -35,7 +35,6 @@ import java.time.ZoneId;
 import java.time.zone.ZoneRulesException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -103,7 +102,7 @@ public class RecurringJobProcessor {
   private final Set<Class<?>> discoveredRecurringBeanClasses;
   private final Clock clock;
   private final RecurringJobStore explicitRecurringJobStore;
-  private final Function<Class<?>, Map<Method, Recurring>> recurringMethods;
+  private final Function<Class<?>, Class<?>> effectiveBeanClass;
 
   // Field-injected (not constructor) so direct-construction test/SE paths leave them null and
   // register inline; the CDI-managed bean uses the managed scheduled executor (a post-deployment
@@ -115,7 +114,11 @@ public class RecurringJobProcessor {
   // Guarded by this: publication arms the grace gate; cleanup may need subsequent attempts.
   private boolean registrationPublished;
   private boolean cleanupCompleted;
-  private Set<String> publishedJobIds;
+  private List<DeclaredRecurringMethod> declarations;
+
+  /** Ids this node's code declares, also when a method could not be registered: never deleted. */
+  private Set<String> declaredJobIds;
+
   private Instant cleanupCutoff;
 
   protected RecurringJobProcessor() {
@@ -130,7 +133,7 @@ public class RecurringJobProcessor {
     this.discoveredRecurringBeanClasses = Set.of();
     this.clock = null;
     this.explicitRecurringJobStore = null;
-    this.recurringMethods = RecurringJobProcessor::declaredRecurringMethods;
+    this.effectiveBeanClass = Function.identity();
   }
 
   RecurringJobProcessor(
@@ -224,7 +227,10 @@ public class RecurringJobProcessor {
         discoveredRecurringBeanClasses,
         clock,
         null,
-        RecurringJobProcessor::declaredRecurringMethods);
+        type -> {
+          Bean<?> bean = beanManager.resolve(beanManager.getBeans(type, Any.Literal.INSTANCE));
+          return bean == null ? null : bean.getBeanClass();
+        });
   }
 
   private RecurringJobProcessor(
@@ -239,7 +245,7 @@ public class RecurringJobProcessor {
       Set<Class<?>> discoveredRecurringBeanClasses,
       Clock clock,
       RecurringJobStore recurringJobStore,
-      Function<Class<?>, Map<Method, Recurring>> recurringMethods) {
+      Function<Class<?>, Class<?>> effectiveBeanClass) {
     this.invocationSubmissionService = invocationSubmissionService;
     this.jobBatchStatusStore = jobBatchStatusStore;
     this.recurringAnnotationMaintenanceService = recurringAnnotationMaintenanceService;
@@ -251,7 +257,7 @@ public class RecurringJobProcessor {
     this.discoveredRecurringBeanClasses = Set.copyOf(discoveredRecurringBeanClasses);
     this.clock = clock;
     this.explicitRecurringJobStore = recurringJobStore;
-    this.recurringMethods = Objects.requireNonNull(recurringMethods);
+    this.effectiveBeanClass = Objects.requireNonNull(effectiveBeanClass);
   }
 
   RecurringJobProcessor(
@@ -273,7 +279,7 @@ public class RecurringJobProcessor {
         RatchetOptions.defaults());
   }
 
-  /** Uses host-resolved annotations, including annotations inherited from interfaces. */
+  /** Uses host metadata to identify declarations that resolve to the same bean. */
   public RecurringJobProcessor(
       InvocationSubmissionService submissions,
       JobBatchStatusStore store,
@@ -285,7 +291,7 @@ public class RecurringJobProcessor {
       Set<Class<?>> types,
       Clock clock,
       RecurringJobStore recurringStore,
-      Function<Class<?>, Map<Method, Recurring>> recurringMethods) {
+      Function<Class<?>, Class<?>> effectiveBeanClass) {
     this(
         submissions,
         store,
@@ -298,7 +304,29 @@ public class RecurringJobProcessor {
         types,
         clock,
         recurringStore,
-        recurringMethods);
+        effectiveBeanClass);
+  }
+
+  void validateOnStartup(
+      @Observes
+          @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_VALIDATION)
+          @Initialized(ApplicationScoped.class) Object init) {
+    if (RatchetRuntimeStart.autoStartDeferred()) return;
+    validateDeclarations();
+  }
+
+  void validateOnRuntimeStart(
+      @Observes @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_VALIDATION)
+          RatchetRuntimeStart event) {
+    validateDeclarations();
+  }
+
+  /**
+   * Fails when two enabled methods share an id. Reads bean metadata only: it creates no bean and
+   * does not use the store.
+   */
+  public void validateDeclarations() {
+    declarationSnapshot();
   }
 
   void onStartup(
@@ -434,9 +462,13 @@ public class RecurringJobProcessor {
     Instant startTime = effective().instant();
     log.info("Starting registration of @Recurring annotated jobs");
 
+    List<DeclaredRecurringMethod> snapshot = declarationSnapshot();
     RecurringJobStore store = resolveRecurringJobStore();
-    List<RecurringMethodRegistration> registrations = discoverRecurringMethods();
-    Set<String> discoveredJobIds =
+    List<RecurringMethodRegistration> registrations = new ArrayList<>();
+    for (DeclaredRecurringMethod declaration : snapshot) {
+      prepareRecurringMethod(declaration).ifPresent(registrations::add);
+    }
+    Set<String> registeredIds =
         registrations.stream()
             .map(RecurringMethodRegistration::jobId)
             .collect(Collectors.toCollection(LinkedHashSet::new));
@@ -466,7 +498,7 @@ public class RecurringJobProcessor {
             || registrations.stream()
                 .allMatch(r -> store.findRecurringByBusinessKey(r.jobId()).isPresent());
     if (committed) {
-      finalizeRegistration(startTime, discoveredJobIds);
+      finalizeRegistration(startTime, registeredIds);
     }
     return committed;
   }
@@ -479,13 +511,12 @@ public class RecurringJobProcessor {
     return recurringJobStoreInstance.get();
   }
 
-  private void finalizeRegistration(Instant startTime, Set<String> discoveredJobIds) {
+  private void finalizeRegistration(Instant startTime, Set<String> registeredIds) {
     // Called under the registration monitor, so overlapping startup callbacks cannot clean up
-    // concurrently. Freeze the snapshot and cutoff before publishing; retries only repeat cleanup.
-    publishedJobIds = Set.copyOf(discoveredJobIds);
+    // concurrently. Freeze the cutoff before publishing; retries only repeat cleanup.
     cleanupCutoff = startTime.minusSeconds(options.recurring().convergenceWindowSeconds());
     if (registrationState != null) {
-      registrationState.markRegistrationComplete(publishedJobIds);
+      registrationState.markRegistrationComplete(Set.copyOf(registeredIds));
     }
     registrationPublished = true;
     log.infof("Completed registration of %s recurring jobs", registeredJobIds.size());
@@ -502,15 +533,10 @@ public class RecurringJobProcessor {
   }
 
   private void cleanupOrphanedRecurringJobs() {
-    // Cleanup is DESTRUCTIVE — cancel jobs whose business_key is not in this node's local
-    // annotation set. Two guards are required for multi-node safety:
-    //
-    //  1. Startup lease: only one node in the cluster should run cleanup, otherwise a node that
-    //     booted with a stale JAR would silently cancel jobs peers just registered.
-    //  2. Convergence window: shift the cutoff back by N seconds so jobs that a peer node
-    //     registered in the last N seconds (but after this node's startTime) are exempt.
-    //     Closes a race window on rolling deploys where Node A's newer registration commits
-    //     after Node B's startTime but before Node B's cleanup runs.
+    // Cleanup is destructive: it cancels stored schedules that this node's code does not declare.
+    // The lease only stops two nodes cleaning up at the same moment; it is released after each run.
+    // The convergence window spares schedules that a peer registered in the last N seconds. Neither
+    // stops a node with an older version from canceling schedules that only newer nodes declare.
     // A null coordinator is the explicit single-node/test path. Clustered deployments must wire a
     // StartupCoordinator so destructive orphan cleanup is lease-guarded.
     boolean leaseAcquired = startupCoordinator == null;
@@ -525,7 +551,7 @@ public class RecurringJobProcessor {
     try {
       int canceled =
           recurringAnnotationMaintenanceService.cancelOrphanedRecurringAnnotationJobs(
-              publishedJobIds, cleanupCutoff);
+              declaredJobIds, cleanupCutoff);
       if (canceled > 0) {
         log.infof(
             "Canceled %s orphaned recurring jobs (annotations removed from codebase)", canceled);
@@ -552,87 +578,86 @@ public class RecurringJobProcessor {
     return new ArrayList<>(beans);
   }
 
-  private List<RecurringMethodRegistration> discoverRecurringMethods() {
-    List<RecurringMethodRegistration> registrations = new ArrayList<>();
+  private synchronized List<DeclaredRecurringMethod> declarationSnapshot() {
+    if (declarations != null) return declarations;
+
+    Map<String, List<DeclaredRecurringMethod>> byId = new LinkedHashMap<>();
     Set<Class<?>> beanClasses =
         beanManager == null
             ? discoveredRecurringBeanClasses
             : recurringBeans().stream().map(Bean::getBeanClass).collect(Collectors.toSet());
-    for (Class<?> beanClass : beanClasses) {
-      processBean(beanClass, registrations);
-    }
-    return registrations;
-  }
-
-  private void processBean(Class<?> beanClass, List<RecurringMethodRegistration> registrations) {
-    recurringMethods
-        .apply(beanClass)
-        .forEach(
-            (method, annotation) -> processMethod(beanClass, method, annotation, registrations));
-  }
-
-  private static Map<Method, Recurring> declaredRecurringMethods(Class<?> beanClass) {
-    Map<Method, Recurring> methods = new LinkedHashMap<>();
-    // Walk the class hierarchy so @Recurring methods declared on a superclass are picked up.
-    // getDeclaredMethods() alone misses inherited methods. Filter synthetic/bridge methods
-    // (which Weld and other CDI implementations sometimes generate) and dedupe by signature
-    // so a bridge + real method pair only registers once.
-    Set<String> seen = new HashSet<>();
-    Class<?> current = beanClass;
-    while (current != null && current != Object.class) {
-      for (var method : current.getDeclaredMethods()) {
-        if (method.isSynthetic() || method.isBridge()) {
+    // A bean that replaces another one declares the schedules for both.
+    Set<Class<?>> effectiveClasses =
+        beanClasses.stream().map(this::resolveEffectiveClass).collect(Collectors.toSet());
+    for (Class<?> beanClass : effectiveClasses) {
+      for (var entry : RecurringMethods.find(beanClass).entrySet()) {
+        Method method = entry.getKey();
+        Recurring annotation = entry.getValue();
+        if (!RecurringAnnotationParser.isEnabled(annotation)) {
+          log.infof(
+              "Skipping disabled recurring job: %s.%s", beanClass.getName(), method.getName());
           continue;
         }
-        Recurring annotation = method.getAnnotation(Recurring.class);
-        if (annotation == null) {
+        String jobId;
+        try {
+          jobId =
+              RecurringAnnotationParser.generateJobId(
+                  annotation, beanClass.getName(), method.getName());
+        } catch (IllegalArgumentException e) {
+          log.errorf(e, "Invalid @Recurring id for %s.%s", beanClass.getName(), method.getName());
           continue;
         }
-        String signature = method.getName() + Arrays.toString(method.getParameterTypes());
-        if (!seen.add(signature)) {
-          continue;
-        }
-        methods.put(method, annotation);
+        byId.computeIfAbsent(jobId, ignored -> new ArrayList<>())
+            .add(new DeclaredRecurringMethod(beanClass, method, annotation, jobId));
       }
-      current = current.getSuperclass();
     }
-    return methods;
+    declarations = byId.values().stream().map(this::onlyDeclaration).toList();
+    declaredJobIds = Set.copyOf(byId.keySet());
+    return declarations;
   }
 
-  private void processMethod(
-      Class<?> beanClass,
-      Method method,
-      Recurring annotation,
-      List<RecurringMethodRegistration> registrations) {
+  private DeclaredRecurringMethod onlyDeclaration(List<DeclaredRecurringMethod> group) {
+    DeclaredRecurringMethod first = group.get(0);
+    if (group.size() == 1) return first;
+
+    String methods =
+        group.stream().map(DeclaredRecurringMethod::signature).collect(Collectors.joining(", "));
+    throw new IllegalStateException(
+        "Duplicate @Recurring id '"
+            + first.jobId()
+            + "' for "
+            + methods
+            + ". Give each method its own id.");
+  }
+
+  private Class<?> resolveEffectiveClass(Class<?> type) {
     try {
-      RecurringMethodValidator.validate(method);
-    } catch (IllegalArgumentException e) {
-      log.errorf(e, "Invalid @Recurring method: %s.%s", beanClass.getName(), method.getName());
-      return;
+      Class<?> resolved = effectiveBeanClass.apply(type);
+      // A producer bean reports the class that declares the producer, which says nothing here.
+      return resolved != null && type.isAssignableFrom(resolved) ? resolved : type;
+    } catch (RuntimeException e) {
+      // An ambiguous or missing bean is never a replacement for another one.
+      return type;
     }
-    prepareRecurringMethod(beanClass, method.getName(), method.getParameterCount() == 1, annotation)
-        .ifPresent(registrations::add);
   }
 
   private Optional<RecurringMethodRegistration> prepareRecurringMethod(
-      Class<?> beanClass, String methodName, boolean hasJobContextParam, Recurring annotation) {
+      DeclaredRecurringMethod declaration) {
+    Class<?> beanClass = declaration.beanClass();
+    String methodName = declaration.method().getName();
+    Recurring annotation = declaration.annotation();
+    String jobId = declaration.jobId();
     try {
-      if (!RecurringAnnotationParser.isEnabled(annotation)) {
-        log.infof("Skipping disabled recurring job: %s.%s", beanClass.getName(), methodName);
-        return Optional.empty();
-      }
-
+      RecurringMethodValidator.validate(declaration.method());
       methodInvoker.validateBeanResolvable(beanClass);
-
-      String jobId =
-          RecurringAnnotationParser.generateJobId(annotation, beanClass.getName(), methodName);
 
       try {
         CRON_PARSER.parse(annotation.cron()).validate();
       } catch (IllegalArgumentException e) {
         log.errorf(
-            "Invalid cron expression '%s' for @Recurring method %s.%s: %s",
-            annotation.cron(), beanClass.getName(), methodName, e.getMessage());
+            "Invalid cron expression '%s' for @Recurring method %s.%s: %s."
+                + " Keeping any schedule already stored under id '%s'.",
+            annotation.cron(), beanClass.getName(), methodName, e.getMessage(), jobId);
         return Optional.empty();
       }
 
@@ -641,8 +666,9 @@ public class RecurringJobProcessor {
         zone = ZoneId.of(annotation.zone());
       } catch (ZoneRulesException | IllegalArgumentException e) {
         log.errorf(
-            "Invalid timezone '%s' for @Recurring method %s.%s: %s",
-            annotation.zone(), beanClass.getName(), methodName, e.getMessage());
+            "Invalid timezone '%s' for @Recurring method %s.%s: %s."
+                + " Keeping any schedule already stored under id '%s'.",
+            annotation.zone(), beanClass.getName(), methodName, e.getMessage(), jobId);
         return Optional.empty();
       }
 
@@ -650,9 +676,20 @@ public class RecurringJobProcessor {
 
       return Optional.of(
           new RecurringMethodRegistration(
-              beanClass, methodName, hasJobContextParam, annotation, jobId, zone, priority));
+              beanClass,
+              methodName,
+              declaration.method().getParameterCount() == 1,
+              annotation,
+              jobId,
+              zone,
+              priority));
     } catch (Exception e) {
-      log.errorf(e, "@Recurring registration error: %s.%s", beanClass.getName(), methodName);
+      log.errorf(
+          e,
+          "Skipping @Recurring method %s.%s. Keeping any schedule already stored under id '%s'.",
+          beanClass.getName(),
+          methodName,
+          jobId);
       return Optional.empty();
     }
   }
@@ -721,6 +758,17 @@ public class RecurringJobProcessor {
       return ext.getRecurringBeanClasses();
     } catch (Exception e) {
       return Set.of();
+    }
+  }
+
+  private record DeclaredRecurringMethod(
+      Class<?> beanClass, Method method, Recurring annotation, String jobId) {
+    String signature() {
+      String parameters =
+          Arrays.stream(method.getParameterTypes())
+              .map(Class::getTypeName)
+              .collect(Collectors.joining(", "));
+      return beanClass.getName() + "." + method.getName() + "(" + parameters + ")";
     }
   }
 

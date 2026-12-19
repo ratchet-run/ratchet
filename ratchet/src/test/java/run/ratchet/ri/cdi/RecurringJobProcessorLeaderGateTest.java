@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -145,7 +146,7 @@ class RecurringJobProcessorLeaderGateTest {
 
     processor.registerRecurringJobs();
 
-    verify(beanManager).getBeans(eq(LeaderGateBean.class), any());
+    verify(beanManager, atLeastOnce()).getBeans(eq(LeaderGateBean.class), any());
     verify(beanManager, never()).getBeans(eq(Object.class), any());
     verify(invocationSubmissionService)
         .scheduleRecurringInvocation(eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any());

@@ -16,19 +16,16 @@
 package run.ratchet.micronaut;
 
 import io.micronaut.context.BeanContext;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ProxyBeanDefinition;
-import java.lang.reflect.Method;
 import java.time.Clock;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
+import run.ratchet.ri.cdi.RecurringMethods;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.spi.InvocationSubmissionService;
@@ -74,7 +71,6 @@ public final class MicronautRecurringDiscovery {
 
   public void register() {
     var types = discover();
-    types.forEach(this::validateExposedMethods);
     var processor =
         new RecurringJobProcessor(
             submissions,
@@ -87,7 +83,9 @@ public final class MicronautRecurringDiscovery {
             types,
             clock,
             store.capability(RecurringJobStore.class).orElse(null),
-            MicronautRecurringDiscovery::recurringMethods);
+            type -> targetType(beanFactory.getBeanDefinition(type)));
+    processor.validateDeclarations();
+    types.forEach(this::validateExposedMethods);
     if (!processor.registerRecurringJobs())
       throw new IllegalStateException(
           "Ratchet recurring registration did not complete; workers have not started");
@@ -100,54 +98,18 @@ public final class MicronautRecurringDiscovery {
   Set<Class<?>> discover() {
     Set<Class<?>> types = new LinkedHashSet<>();
     for (var definition : beanFactory.getAllBeanDefinitions()) {
-      Class<?> type =
-          definition instanceof ProxyBeanDefinition<?> proxy
-              ? proxy.getTargetType()
-              : definition.getBeanType();
+      Class<?> type = targetType(definition);
       if (type.getName().startsWith("io.micronaut.")) continue;
-      if (recurringMethods(type).values().stream().anyMatch(Recurring::enabled)) types.add(type);
+      if (RecurringMethods.find(type).values().stream().anyMatch(Recurring::enabled)) {
+        types.add(type);
+      }
     }
     return Set.copyOf(types);
   }
 
-  static Map<Method, Recurring> recurringMethods(Class<?> type) {
-    Map<Method, Recurring> methods = new LinkedHashMap<>();
-    collectMethods(type, methods, new LinkedHashSet<>());
-    return methods;
-  }
-
-  private static void collectMethods(
-      Class<?> type, Map<Method, Recurring> methods, Set<List<Object>> seen) {
-    if (type == null || type == Object.class) return;
-    for (Method method : type.getDeclaredMethods()) {
-      if (method.isBridge() || method.isSynthetic()) continue;
-      List<Object> signature = List.of(method.getName(), Arrays.asList(method.getParameterTypes()));
-      if (!seen.add(signature)) continue;
-      Recurring annotation = method.getAnnotation(Recurring.class);
-      if (annotation == null) annotation = inheritedAnnotation(type, method);
-      if (annotation != null) methods.put(method, annotation);
-    }
-    for (Class<?> parent : type.getInterfaces()) collectMethods(parent, methods, seen);
-    collectMethods(type.getSuperclass(), methods, seen);
-  }
-
-  private static Recurring inheritedAnnotation(Class<?> type, Method method) {
-    for (Class<?> parent : type.getInterfaces()) {
-      Recurring annotation = annotationOn(parent, method);
-      if (annotation != null) return annotation;
-    }
-    return annotationOn(type.getSuperclass(), method);
-  }
-
-  private static Recurring annotationOn(Class<?> type, Method method) {
-    if (type == null || type == Object.class) return null;
-    try {
-      Recurring annotation =
-          type.getDeclaredMethod(method.getName(), method.getParameterTypes())
-              .getAnnotation(Recurring.class);
-      if (annotation != null) return annotation;
-    } catch (NoSuchMethodException ignored) {
-    }
-    return inheritedAnnotation(type, method);
+  private static Class<?> targetType(BeanDefinition<?> definition) {
+    return definition instanceof ProxyBeanDefinition<?> proxy
+        ? proxy.getTargetType()
+        : definition.getBeanType();
   }
 }

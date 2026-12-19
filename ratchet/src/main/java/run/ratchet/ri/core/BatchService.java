@@ -711,6 +711,10 @@ public class BatchService {
     return "Batch completed with " + batch.getFailedItems() + " failed children";
   }
 
+  private static int progressTotal(int totalItems) {
+    return totalItems == BatchEntity.OPEN_TOTAL_ITEMS ? BatchContext.UNKNOWN_TOTAL : totalItems;
+  }
+
   private void trigger(BatchEntity batch) {
     JobPayload hookPayload = batch.getProgressHook();
     if (hookPayload == null) {
@@ -720,7 +724,7 @@ public class BatchService {
     BatchContext ctx =
         new BatchContext(
             batch.getId(),
-            batch.getTotalItems(),
+            progressTotal(batch.getTotalItems()),
             batch.getCompletedItems(),
             batch.getFailedItems());
 
@@ -739,7 +743,7 @@ public class BatchService {
     BatchContext ctx =
         new BatchContext(
             progress.batchId(),
-            progress.totalItems(),
+            progressTotal(progress.totalItems()),
             progress.completedItems(),
             progress.failedItems());
 
