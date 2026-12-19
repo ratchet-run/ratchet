@@ -911,9 +911,10 @@ public class JobTask implements Callable<Void> {
    */
   private boolean gaveBackMissingTarget(UUID jobId, JobEntity jobEntity, TargetLookup missing) {
     if (missingTargetGrace.isZero()) return false;
-    // The watchdog took the job over and ends it as a timeout.
-    if (attempt != null && attempt.isRevoked()) return true;
     Instant now = jobStore.getDatabaseTime();
+    // The watchdog took the job over and ends it as a timeout. Its write can still be queued, so a
+    // release here could win and hide the timeout.
+    if (attempt != null && attempt.isRevoked()) return true;
     Instant since = Objects.requireNonNullElse(jobEntity.getTargetMissingSince(), now);
     if (Duration.between(since, now).compareTo(missingTargetGrace) >= 0) return false;
     observabilityFacade.recordTargetMissing(jobEntity);

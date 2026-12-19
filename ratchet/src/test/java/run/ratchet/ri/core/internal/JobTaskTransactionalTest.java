@@ -333,7 +333,7 @@ class JobTaskTransactionalTest {
     InOrder order = inOrder(store, carrier);
     order.verify(store).clearMissingTarget(job.getId(), 7L);
     order.verify(carrier, times(2)).run(any());
-    order.verify(store, never()).clearMissingTarget(any(), anyLong());
+    verify(store).clearMissingTarget(any(), anyLong());
   }
 
   @Test

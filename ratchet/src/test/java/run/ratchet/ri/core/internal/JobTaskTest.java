@@ -54,12 +54,14 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -12800,11 +12802,17 @@ class JobTaskTest {
 
   private static void runWatchdog(JobTimeoutHandler handler, Attempt attempt, Future<?> future)
       throws Exception {
+    runWatchdog(handler, attempt, future, null);
+  }
+
+  private static void runWatchdog(
+      JobTimeoutHandler handler, Attempt attempt, Future<?> future, AttemptWrites writes)
+      throws Exception {
     Method hardTimeout =
         JobTimeoutHandler.class.getDeclaredMethod(
             "handleHardTimeoutById", Attempt.class, Future.class, AttemptWrites.class);
     hardTimeout.setAccessible(true);
-    hardTimeout.invoke(handler, attempt, future, null);
+    hardTimeout.invoke(handler, attempt, future, writes);
   }
 
   /** Waits like a store call that ignores interrupts, and keeps the caller's interrupt. */
@@ -13793,12 +13801,23 @@ class JobTaskTest {
             jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
         .thenAnswer(invocation -> status.compareAndSet(JobStatus.RUNNING, JobStatus.PENDING));
     JobTimeoutHandler handler = realTimeoutHandler();
+    // The watchdog queues its write, so the worker goes on while the job is still RUNNING.
+    Queue<Runnable> queued = new ArrayDeque<>();
+    AttemptWrites timeoutWrites = mock(AttemptWrites.class);
+    when(timeoutWrites.executeTimeout(anyString(), any()))
+        .thenAnswer(invocation -> queued.add(invocation.getArgument(1)));
+    when(timeoutWrites.retryOutcome(anyString(), any()))
+        .thenAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(1).run();
+              return true;
+            });
     AtomicBoolean fired = new AtomicBoolean();
     Consumer<Takeover> watchdog =
         reached -> {
           if (reached != moment || !fired.compareAndSet(false, true)) return;
           try {
-            runWatchdog(handler, attempt, new FutureTask<>(() -> null));
+            runWatchdog(handler, attempt, new FutureTask<>(() -> null), timeoutWrites);
           } catch (Exception failure) {
             throw new AssertionError(failure);
           }
@@ -13830,13 +13849,14 @@ class JobTaskTest {
 
     jobTask.call();
 
-    Assertions.assertTrue(fired.get());
+    Assertions.assertEquals(JobStatus.RUNNING, status.get());
+    Assertions.assertEquals(1, queued.size());
+    queued.remove().run();
     ArgumentCaptor<ClaimRetry> charge = ArgumentCaptor.forClass(ClaimRetry.class);
     verify(jobStore).retryClaim(charge.capture());
     Assertions.assertEquals(3, charge.getValue().attemptsToStore());
     Assertions.assertEquals(3, stored.getAttempts());
-    // Only a takeover after the last check reaches the store, which refuses the hand-back.
-    verify(jobStore, times(moment == Takeover.WHILE_READING_THE_CLOCK ? 1 : 0))
+    verify(jobStore, never())
         .releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any());
     verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
     verify(jobStore, never()).clearMissingTarget(any(), anyLong());
