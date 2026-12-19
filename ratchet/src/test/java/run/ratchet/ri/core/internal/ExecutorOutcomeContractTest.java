@@ -58,6 +58,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -343,11 +344,34 @@ public class ExecutorOutcomeContractTest {
     assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
   }
 
+  private enum ExecutorFailure {
+    LINKAGE_ERROR,
+    MEMORY,
+    ERROR_CAUSED_BY_MEMORY,
+    EXCEPTION_CAUSED_BY_MEMORY
+  }
+
   @ParameterizedTest
-  @CsvSource({"false, true", "true, true", "false, false", "true, false"})
-  void executorErrorPreservesSingleExecutionAndPermits(boolean started, boolean memory) {
-    Error failure =
+  @CsvSource({
+    "false, LINKAGE_ERROR",
+    "true, LINKAGE_ERROR",
+    "false, MEMORY",
+    "true, MEMORY",
+    "false, ERROR_CAUSED_BY_MEMORY",
+    "true, ERROR_CAUSED_BY_MEMORY",
+    "false, EXCEPTION_CAUSED_BY_MEMORY",
+    "true, EXCEPTION_CAUSED_BY_MEMORY"
+  })
+  void executorErrorPreservesSingleExecutionAndPermits(boolean started, ExecutorFailure kind) {
+    boolean memory = kind != ExecutorFailure.LINKAGE_ERROR;
+    Error reported =
         memory ? new OutOfMemoryError("executor") : new NoClassDefFoundError("executor");
+    Throwable failure =
+        switch (kind) {
+          case LINKAGE_ERROR, MEMORY -> reported;
+          case ERROR_CAUSED_BY_MEMORY -> new AssertionError(reported);
+          case EXCEPTION_CAUSED_BY_MEMORY -> new RejectedExecutionException(reported);
+        };
     fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
     var type = JobExecutionType.SINGLE;
     var pool =
@@ -381,7 +405,8 @@ public class ExecutorOutcomeContractTest {
       fixture.assertClaims(memory ? 0 : 1);
     } else {
       assertSame(
-          failure, assertThrows(failure.getClass(), () -> submit(0, executions::incrementAndGet)));
+          reported,
+          assertThrows(reported.getClass(), () -> submit(0, executions::incrementAndGet)));
       assertEquals(1, pool.getAvailableCapacity(type));
       assertTrue(watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1)).isEmpty());
       runWorker();

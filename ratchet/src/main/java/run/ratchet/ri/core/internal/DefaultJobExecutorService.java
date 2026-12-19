@@ -198,6 +198,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         return task.success;
       }
       cancelTimeoutHandles(handlesRef);
+      EngineScheduler.rethrowOutOfMemory(e);
       if (e instanceof Error error) throw error;
       return ExecutionResult.rejected(
           e instanceof RejectedExecutionException rejected
@@ -208,7 +209,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
 
   private void reportStartedTaskFailure(UUID jobId, Throwable failure) {
     try {
-      if (failure instanceof OutOfMemoryError oom) {
+      OutOfMemoryError oom = EngineScheduler.outOfMemory(failure);
+      if (oom != null) {
         if (pollerScheduler instanceof DefaultPollerScheduler scheduler) {
           scheduler.stopOnOutOfMemory(oom);
           return;
