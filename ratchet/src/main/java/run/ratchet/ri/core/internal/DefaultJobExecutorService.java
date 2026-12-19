@@ -190,7 +190,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         cancelTimeoutHandles(handlesRef);
       }
       return task.success;
-    } catch (RuntimeException | OutOfMemoryError e) {
+    } catch (RuntimeException | Error e) {
       // An executor is allowed to fail after handing the task to a runner. Once execution has
       // begun, keep ownership here instead of rebuffering another execution of the same claim.
       if (!task.cancelBeforeStart()) {
@@ -198,7 +198,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         return task.success;
       }
       cancelTimeoutHandles(handlesRef);
-      if (e instanceof OutOfMemoryError oom) throw oom;
+      if (e instanceof Error error) throw error;
       return ExecutionResult.rejected(
           e instanceof RejectedExecutionException rejected
               ? rejected
@@ -216,7 +216,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
         if (pollerScheduler != null) pollerScheduler.stop();
       }
       log.warnf(failure, "Executor reported failure after starting job %s", jobId);
-    } catch (RuntimeException | OutOfMemoryError ignored) {
+    } catch (RuntimeException | Error ignored) {
       // Reporting must never hand a started claim back to the caller.
     }
   }

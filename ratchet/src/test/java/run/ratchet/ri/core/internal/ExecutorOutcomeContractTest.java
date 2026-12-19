@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -67,6 +68,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import run.ratchet.api.JobContext;
@@ -342,8 +344,10 @@ public class ExecutorOutcomeContractTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void executorMemoryFailurePreservesSingleExecutionAndPermits(boolean started) {
+  @CsvSource({"false, true", "true, true", "false, false", "true, false"})
+  void executorErrorPreservesSingleExecutionAndPermits(boolean started, boolean memory) {
+    Error failure =
+        memory ? new OutOfMemoryError("executor") : new NoClassDefFoundError("executor");
     fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
     var type = JobExecutionType.SINGLE;
     var pool =
@@ -360,7 +364,7 @@ public class ExecutorOutcomeContractTest {
             invocation -> {
               queued.set(invocation.getArgument(0));
               if (started) runWorker();
-              throw new OutOfMemoryError("executor");
+              throw failure;
             })
         .doAnswer(
             invocation -> {
@@ -374,9 +378,10 @@ public class ExecutorOutcomeContractTest {
     if (started) {
       assertTrue(submit(0, executions::incrementAndGet).future().isDone());
       clearInvocations(store);
-      fixture.assertClaims(0);
+      fixture.assertClaims(memory ? 0 : 1);
     } else {
-      assertThrows(OutOfMemoryError.class, () -> submit(0, executions::incrementAndGet));
+      assertSame(
+          failure, assertThrows(failure.getClass(), () -> submit(0, executions::incrementAndGet)));
       assertEquals(1, pool.getAvailableCapacity(type));
       assertTrue(watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1)).isEmpty());
       runWorker();
