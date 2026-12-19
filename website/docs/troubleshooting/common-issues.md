@@ -167,6 +167,11 @@ arguments of the task itself when a
 [`PreExecutionArgResolver`](../api-reference/spi-interfaces.md#preexecutionargresolver) is
 registered, because the resolver can replace them.
 
+The check does not find every wrong type. Strings, booleans and most numbers are not checked, so an
+`Integer` for a type variable that your class sets to `Integer` still arrives as a `BigDecimal`. The
+elements of a `List<T>` with an open type variable and of generic arrays such as `List<Order>[]` are
+not checked either. Declare concrete types where the exact type matters.
+
 ### Record fails to deserialize on JDK 17
 
 **Symptom:** a job argument or job result that is a Java record fails to deserialize with
