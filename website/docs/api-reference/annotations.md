@@ -77,7 +77,9 @@ second minute hour day-of-month month day-of-week [year]
 
 ### Recurring ids and annotation placement
 
-Each enabled method needs a unique id in the application. Give overloaded methods distinct explicit ids. If two methods share an id, startup fails and the error names both methods. Disabled methods do not count.
+Each enabled method needs a unique id in the application. Give overloaded methods distinct explicit ids. If two enabled methods share an id, startup fails and the error names both methods. Methods with `enabled = false` do not count.
+
+The default id starts with the bean class, so a method inherited from a superclass gets the name of the subclass. If a bean replaces its superclass bean, for example with `@Primary` or `@Alternative`, Ratchet registers only the methods of the replacement.
 
 You can put `@Recurring` on a method in the bean class, a superclass or an interface. The nearest class annotation wins over any interface annotation. A child interface takes precedence over its parent. If two unrelated interfaces give the same method different values, startup fails unless you put `@Recurring` on the class method.
 

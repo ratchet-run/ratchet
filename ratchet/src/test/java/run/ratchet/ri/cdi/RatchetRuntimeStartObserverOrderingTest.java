@@ -60,11 +60,20 @@ class RatchetRuntimeStartObserverOrderingTest {
     assertTrue(
         priorityOf(RecurringJobProcessor.class, "validateOnRuntimeStart")
             < priorityOf(EncryptionInstaller.class, "onRuntimeStart"));
+    // Plain Jakarta EE starts on @Initialized(ApplicationScoped.class) instead.
+    assertTrue(
+        priorityOf(RecurringJobProcessor.class, "validateOnStartup", Object.class)
+            < priorityOf(EncryptionInstaller.class, "onStartup", Object.class));
   }
 
   private static int priorityOf(Class<?> declaringClass, String methodName)
       throws NoSuchMethodException {
-    Method method = declaringClass.getDeclaredMethod(methodName, RatchetRuntimeStart.class);
+    return priorityOf(declaringClass, methodName, RatchetRuntimeStart.class);
+  }
+
+  private static int priorityOf(Class<?> declaringClass, String methodName, Class<?> eventType)
+      throws NoSuchMethodException {
+    Method method = declaringClass.getDeclaredMethod(methodName, eventType);
     for (Parameter parameter : method.getParameters()) {
       Priority priority = parameter.getAnnotation(Priority.class);
       if (priority != null) {

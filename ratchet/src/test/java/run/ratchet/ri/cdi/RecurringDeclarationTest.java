@@ -155,6 +155,24 @@ class RecurringDeclarationTest {
   }
 
   @Test
+  void inheritedMethodOfAReplacedBeanIsRegisteredOnceUnderItsDefaultId() {
+    processor(Map.of(Parent.class, Child.class), Parent.class, Child.class).registerRecurringJobs();
+
+    assertEquals(Set.of(Child.class.getName() + ".run"), idsRegistered());
+    assertEquals(Set.of(Child.class.getName() + ".run"), idsKeptFromCleanup());
+  }
+
+  @Test
+  void replacementThatDisablesTheMethodStopsTheSchedule() {
+    // Spring and Micronaut leave out a class that has only disabled methods.
+    processor(Map.of(Parent.class, DisabledChild.class), Parent.class, DisabledChild.class)
+        .registerRecurringJobs();
+
+    assertEquals(Set.of(), idsRegistered());
+    assertEquals(Set.of(), idsKeptFromCleanup());
+  }
+
+  @Test
   void replacementWithASecondMethodUnderTheSameIdIsRejected() {
     assertRejected(
         processor(Map.of(Base.class, ExtraMethod.class), Base.class, ExtraMethod.class),
@@ -339,6 +357,19 @@ class RecurringDeclarationTest {
   static class Replacement extends Base {
     @Override
     @Recurring(id = "shared", cron = OVERRIDE_CRON)
+    public void run() {}
+  }
+
+  static class Parent {
+    @Recurring(cron = CRON)
+    public void run() {}
+  }
+
+  static class Child extends Parent {}
+
+  static class DisabledChild extends Parent {
+    @Recurring(cron = CRON, enabled = false)
+    @Override
     public void run() {}
   }
 

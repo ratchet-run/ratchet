@@ -235,7 +235,7 @@ populated store that holds tags.
 
 ### Check recurring ids and interface annotations before 0.7.0
 
-Two changes can affect an application that starts normally on 0.6.0:
+Three changes can affect an application that starts normally on 0.6.0:
 
 - Startup fails when two enabled `@Recurring` methods share an id. Before, the last method
   registered replaced the other one. Give each method its own `id`. Check overloaded methods in
@@ -243,6 +243,9 @@ Two changes can affect an application that starts normally on 0.6.0:
 - Jakarta EE and Quarkus now find `@Recurring` on interface methods, as Spring Boot and Micronaut
   already did. A method that was ignored until now starts to run. Remove the annotation, or set
   `enabled = false`, if you do not want that.
+- If a bean replaces its superclass bean, an inherited method without an `id` now has one schedule,
+  named after the replacement. Before, it had a second one, named after the superclass, so the
+  method ran twice. The second schedule is canceled at startup.
 
 If a method has no annotation of its own, an annotation on its superclass now wins over one on an
 interface on every platform. Spring Boot and Micronaut used the interface before. If the two ids

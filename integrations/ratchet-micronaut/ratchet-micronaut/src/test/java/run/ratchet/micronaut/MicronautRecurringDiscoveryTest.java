@@ -157,6 +157,9 @@ class MicronautRecurringDiscoveryTest {
   public static class Base {
     @Recurring(id = "shared", cron = "0 * * * * ?")
     public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void inherited() {}
   }
 
   public static class Replacement extends Base {
@@ -234,11 +237,12 @@ class MicronautRecurringDiscoveryTest {
   }
 
   @Test
-  void primaryBeanThatReplacesItsSuperclassIsRegisteredOnce() {
+  void primaryBeanThatReplacesItsSuperclassRegistersEachMethodOnce() {
     var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
     register("replacement", builder);
     verify(builder).withBusinessKey("shared");
-    verify(builder).submit();
+    verify(builder).withBusinessKey(Replacement.class.getName() + ".inherited");
+    verify(builder, times(2)).submit();
   }
 
   private static void register(String scenario, RecurringJobBuilder builder) {

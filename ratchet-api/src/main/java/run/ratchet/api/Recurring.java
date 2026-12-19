@@ -69,9 +69,11 @@ public @interface Recurring {
   boolean enabled() default true;
 
   /**
-   * The business key must be unique in the application. It defaults to the fully qualified class
-   * name and method name. Give overloaded methods distinct explicit ids. After trimming, the id
-   * must contain at most 255 printable ASCII characters ({@code U+0020} through {@code U+007E}).
+   * The business key. Startup fails if two enabled methods have the same id. The id defaults to the
+   * fully qualified name of the bean class and the method name, so an inherited method gets the
+   * name of the subclass. Give overloaded methods distinct explicit ids. If a bean replaces its
+   * superclass bean, only the replacement's methods are registered. After trimming, the id must
+   * contain at most 255 printable ASCII characters ({@code U+0020} through {@code U+007E}).
    */
   String id() default "";
 

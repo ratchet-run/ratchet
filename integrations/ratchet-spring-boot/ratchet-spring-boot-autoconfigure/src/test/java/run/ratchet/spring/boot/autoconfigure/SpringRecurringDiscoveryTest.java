@@ -197,6 +197,9 @@ class SpringRecurringDiscoveryTest {
   public static class Base {
     @Recurring(id = "shared", cron = "0 * * * * ?")
     public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void inherited() {}
   }
 
   public static class Replacement extends Base {
@@ -233,7 +236,7 @@ class SpringRecurringDiscoveryTest {
   }
 
   @Test
-  void primaryBeanThatReplacesItsSuperclassIsRegisteredOnce() {
+  void primaryBeanThatReplacesItsSuperclassRegistersEachMethodOnce() {
     try (var context = new AnnotationConfigApplicationContext()) {
       context.registerBean("base", Base.class, Base::new);
       context.registerBean(
@@ -245,7 +248,8 @@ class SpringRecurringDiscoveryTest {
       var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
       discovery(context, builder).register();
       verify(builder).withBusinessKey("shared");
-      verify(builder).submit();
+      verify(builder).withBusinessKey(Replacement.class.getName() + ".inherited");
+      verify(builder, times(2)).submit();
     }
   }
 

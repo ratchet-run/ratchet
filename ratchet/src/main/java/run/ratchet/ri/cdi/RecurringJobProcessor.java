@@ -586,7 +586,10 @@ public class RecurringJobProcessor {
         beanManager == null
             ? discoveredRecurringBeanClasses
             : recurringBeans().stream().map(Bean::getBeanClass).collect(Collectors.toSet());
-    for (Class<?> beanClass : beanClasses) {
+    // A bean that replaces another one declares the schedules for both.
+    Set<Class<?>> effectiveClasses =
+        beanClasses.stream().map(this::resolveEffectiveClass).collect(Collectors.toSet());
+    for (Class<?> beanClass : effectiveClasses) {
       for (var entry : RecurringMethods.find(beanClass).entrySet()) {
         Method method = entry.getKey();
         Recurring annotation = entry.getValue();
@@ -608,37 +611,23 @@ public class RecurringJobProcessor {
             .add(new DeclaredRecurringMethod(beanClass, method, annotation, jobId));
       }
     }
-    declarations = byId.values().stream().map(this::selectDeclaration).toList();
+    declarations = byId.values().stream().map(this::onlyDeclaration).toList();
     declaredJobIds = Set.copyOf(byId.keySet());
     return declarations;
   }
 
-  private DeclaredRecurringMethod selectDeclaration(List<DeclaredRecurringMethod> group) {
+  private DeclaredRecurringMethod onlyDeclaration(List<DeclaredRecurringMethod> group) {
     DeclaredRecurringMethod first = group.get(0);
     if (group.size() == 1) return first;
 
-    Class<?> target = resolveEffectiveClass(first.beanClass());
-    DeclaredRecurringMethod selected = first;
-    for (int i = 1; i < group.size(); i++) {
-      DeclaredRecurringMethod other = group.get(i);
-      if (target != resolveEffectiveClass(other.beanClass())
-          || !first.method().getName().equals(other.method().getName())
-          || !Arrays.equals(
-              first.method().getParameterTypes(), other.method().getParameterTypes())) {
-        String methods =
-            group.stream()
-                .map(DeclaredRecurringMethod::signature)
-                .collect(Collectors.joining(", "));
-        throw new IllegalStateException(
-            "Duplicate @Recurring id '"
-                + first.jobId()
-                + "' for "
-                + methods
-                + ". Give each method its own id.");
-      }
-      if (other.beanClass() == target) selected = other;
-    }
-    return selected;
+    String methods =
+        group.stream().map(DeclaredRecurringMethod::signature).collect(Collectors.joining(", "));
+    throw new IllegalStateException(
+        "Duplicate @Recurring id '"
+            + first.jobId()
+            + "' for "
+            + methods
+            + ". Give each method its own id.");
   }
 
   private Class<?> resolveEffectiveClass(Class<?> type) {
