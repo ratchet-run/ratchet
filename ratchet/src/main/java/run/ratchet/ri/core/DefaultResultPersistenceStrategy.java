@@ -23,6 +23,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.PayloadTooLargeException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.ResultPersistenceStrategy;
@@ -106,6 +107,7 @@ public class DefaultResultPersistenceStrategy implements ResultPersistenceStrate
       try {
         storedJob = jobCrudStore == null ? Optional.empty() : jobCrudStore.findById(jobId);
       } catch (RuntimeException | Error failure) {
+        if (AttemptCompletions.cannotDecode(failure)) throw failure;
         throw new RatchetTransientStoreException(
             "Cannot read the encryption setting of job " + jobId, failure);
       }

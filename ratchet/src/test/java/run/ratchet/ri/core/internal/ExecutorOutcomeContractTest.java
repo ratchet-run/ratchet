@@ -68,12 +68,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
@@ -90,7 +93,10 @@ import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.EncryptionConfigurationException;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.BatchService;
@@ -2043,6 +2049,122 @@ public class ExecutorOutcomeContractTest {
         "bodies=%s onSuccess=%s onFailure=%s"
             .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
     assertEquals(canceled ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(id));
+  }
+
+  private enum Undecodable {
+    FOLLOW_UP,
+    FOLLOW_UP_AFTER_AN_OUTAGE,
+    CONDITION,
+    OWN_ROW,
+    CONTINUATION_COUNTER,
+    RETRY,
+    RETRY_AFTER_AN_OUTAGE
+  }
+
+  static Stream<Arguments> undecodableData() {
+    return Arrays.stream(Undecodable.values())
+        .flatMap(
+            where ->
+                Stream.of(
+                        new KeyNotFoundException("key k1 was removed"),
+                        new PayloadDecryptionException("damaged value"),
+                        new EncryptionConfigurationException("no encryption on this node"),
+                        new IllegalArgumentException("damaged JSON"))
+                    .map(failure -> Arguments.of(where, failure)));
+  }
+
+  /** Time cannot repair the data, so a few such rows could take every worker of the node. */
+  @ParameterizedTest(name = "{0}: {1}")
+  @MethodSource("undecodableData")
+  void dataThatCannotBeDecodedDoesNotHoldTheWorker(Undecodable where, RuntimeException failure)
+      throws Exception {
+    var bodies = new AtomicInteger();
+    var reads = new AtomicInteger();
+    var keyIsBack = new AtomicBoolean();
+    Answer<Object> read =
+        call -> {
+          if (keyIsBack.get()) return call.callRealMethod();
+          // Lets a worker that waits for this data return, so that the test can end.
+          if (reads.incrementAndGet() == 20) store.cancelJob(id);
+          throw failure;
+        };
+    boolean retries = where == Undecodable.RETRY || where == Undecodable.RETRY_AFTER_AN_OUTAGE;
+    submit(
+        retries ? 2 : 0,
+        () -> {
+          bodies.incrementAndGet();
+          switch (where) {
+            case RETRY, RETRY_AFTER_AN_OUTAGE -> throw new IllegalStateException("body failed");
+            case CONTINUATION_COUNTER ->
+                JobContext.current().requestContinuation(Duration.ofSeconds(4));
+            case OWN_ROW -> doAnswer(read).when(store).findById(id);
+            default -> {}
+          }
+        });
+    addStep(id);
+    switch (where) {
+      case FOLLOW_UP -> doAnswer(read).when(store).findDependants(eq(id), anyInt(), anyInt());
+      case FOLLOW_UP_AFTER_AN_OUTAGE -> {
+        var outage = new RatchetTransientStoreException("database is away");
+        // Five quick tries and two slow ones.
+        doThrow(outage, outage, outage, outage, outage, outage, outage)
+            .doAnswer(read)
+            .when(store)
+            .findDependants(eq(id), anyInt(), anyInt());
+      }
+      case CONDITION ->
+          when(conditions.findConditionsByParentJobId(id))
+              .thenAnswer(call -> keyIsBack.get() ? List.of() : read.answer(call));
+      case CONTINUATION_COUNTER -> {
+        var state = mock(JobStateStore.class);
+        doReturn(Optional.of(state)).when(store).capability(JobStateStore.class);
+        when(state.getState(any(), anyString())).thenAnswer(read);
+      }
+      case RETRY -> doAnswer(read).when(store).retryClaim(any());
+      case RETRY_AFTER_AN_OUTAGE ->
+          doThrow(new RatchetTransientStoreException("database is away"))
+              .doAnswer(read)
+              .when(store)
+              .retryClaim(any());
+      case OWN_ROW -> {}
+    }
+
+    runWorker();
+
+    assertTrue(reads.get() <= 4, () -> "the worker waited: " + reads.get() + " reads");
+    if (where == Undecodable.RETRY) assertEquals(JobStatus.FAILED, store.getJobStatus(id));
+    // A retry write must end without the key. The follow-ups hold back the FAILED write until then.
+    if (!retries) keyIsBack.set(true);
+    scheduler.advance(Duration.ofMinutes(1));
+    keyIsBack.set(true);
+    assertEquals(JobStatus.FAILED, store.getJobStatus(id));
+    assertEquals(1, bodies.get());
+    assertEquals(0, callbacks.get());
+    assertEquals(1, FAILURE_CALLBACKS.get());
+  }
+
+  /** The write landed. Its error must not turn the job into a failed one. */
+  @Test
+  void aDecodeErrorFromACommitThatMayHaveLandedWaitsForTheConfirmation() {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              call.callRealMethod();
+              throw new KeyNotFoundException("key k1 was removed");
+            })
+        .doCallRealMethod()
+        .when(store)
+        .commitCompletion(any());
+    var away = new RatchetTransientStoreException("database is away");
+    doThrow(away, away, away, away, away, away, away, away)
+        .doCallRealMethod()
+        .when(store)
+        .wasCompletionCommitted(any(), any(), anyLong(), any());
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
   }
 
   /** The job waits for the key service. Its claim ends in the meantime, so nobody may be told. */

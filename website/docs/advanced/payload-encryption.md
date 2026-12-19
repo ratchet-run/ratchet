@@ -188,6 +188,9 @@ or deleted. A reference to a key the provider has permanently forgotten is poiso
 no read can recover. A finished job in that state is still archived and purged on schedule,
 because [archiving](../concepts/job-lifecycle.md#archival) does not decrypt the payload.
 
+A missing key also affects jobs that do not use it themselves. A job whose waiting follow-up cannot be
+decrypted [cannot store its success](../concepts/execution-model.md#when-the-success-write-has-to-wait).
+
 ## Failure behavior
 
 Encryption fails loud and never falls back to plaintext. At startup the deployment is in one

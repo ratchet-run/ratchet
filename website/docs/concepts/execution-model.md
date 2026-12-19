@@ -347,6 +347,15 @@ PostgreSQL JSON), Ratchet stores a marker in place of the result and the job is 
 treat the marker like a [truncated result](./workflows.md#passing-a-result), and so does a batch that
 combines the results of its items.
 
+The worker does not wait for stored data that cannot be decoded. The success write reads the job's
+waiting follow-ups, so it fails if the [encryption key](../advanced/payload-encryption.md#key-rotation)
+of one of them was removed. Ratchet logs an error, frees the worker and handles the run as a failure.
+A missing key or a failed decryption is not retried, so the job has to end as FAILED. That write reads
+the same follow-ups. Until they can be read, the job stays RUNNING and Ratchet repeats the write in the
+background, about once a minute. When the key is back, the job ends as FAILED and its `onFailure`
+callback runs. If the node stops before that, the body can run again. After other damage, such as
+broken JSON in a follow-up, a job with retries left can also run again.
+
 A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries) is different. Its success
 commits together with the writes of its body, so a failed success write rolls the body back and the
 body can run again.

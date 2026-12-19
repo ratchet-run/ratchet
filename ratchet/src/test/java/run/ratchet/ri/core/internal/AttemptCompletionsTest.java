@@ -37,7 +37,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.exception.EncryptionConfigurationException;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.entity.JobEntity;
 
 class AttemptCompletionsTest {
@@ -268,6 +273,32 @@ class AttemptCompletionsTest {
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
     verifyNoMinimalWrite();
     assertTrue(delays.isEmpty());
+  }
+
+  @Test
+  void onlyDataThatStaysUnreadableCannotBeDecoded() {
+    var keyGone = new KeyNotFoundException("key k1 was removed");
+    assertTrue(AttemptCompletions.cannotDecode(new IllegalStateException(keyGone)));
+    assertTrue(
+        AttemptCompletions.cannotDecode(new RatchetTransientStoreException("read failed", keyGone)),
+        "the key is gone, whatever the store calls it");
+    assertTrue(AttemptCompletions.cannotDecode(new PayloadDecryptionException("damaged value")));
+    assertTrue(AttemptCompletions.cannotDecode(new EncryptionConfigurationException("no key")));
+    assertTrue(AttemptCompletions.cannotDecode(new IllegalArgumentException("damaged JSON")));
+    assertTrue(AttemptCompletions.cannotDecode(new ClassCastException("wrong type")));
+
+    assertFalse(AttemptCompletions.cannotDecode(new KeyProviderUnavailableException("away")));
+    assertFalse(AttemptCompletions.cannotDecode(new UnsupportedEnvelopeVersionException(9, 1)));
+    assertFalse(AttemptCompletions.cannotDecode(storeFailure("25006")));
+    assertFalse(
+        AttemptCompletions.cannotDecode(
+            new RatchetTransientStoreException(
+                "connection lost", new IllegalArgumentException("driver"))));
+    assertFalse(AttemptCompletions.cannotDecode(new IllegalStateException("unknown")));
+
+    var first = new IllegalStateException("first");
+    first.initCause(new IllegalStateException("second", first));
+    assertFalse(AttemptCompletions.cannotDecode(first), "a cycle of causes must end");
   }
 
   @Test

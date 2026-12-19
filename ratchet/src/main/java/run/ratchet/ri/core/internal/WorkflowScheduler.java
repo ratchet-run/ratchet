@@ -228,6 +228,7 @@ public class WorkflowScheduler extends ChainScheduler {
     try {
       return reads.findConditionsByParentJobId(id);
     } catch (RuntimeException failure) {
+      if (AttemptCompletions.cannotDecode(failure)) throw failure;
       throw new RatchetTransientStoreException(
           "Cannot read workflow conditions for " + id, failure);
     }
