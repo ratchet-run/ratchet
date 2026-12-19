@@ -41,11 +41,11 @@ public interface ResultPersistenceStrategy {
    * @throws RatchetTransientStoreException if a store that this strategy needs is away. Ratchet
    *     then calls the strategy again without running the job body again, until the strategy
    *     answers, the claim of the job is gone or the node stops. The hard timeout does not stop
-   *     these calls, unless the job had already timed out when the body returned. Ratchet also
-   *     repeats the call when the encryption key service is away, or when the job was encrypted by
-   *     a newer version of Ratchet that this node cannot read. Any other exception fails the
-   *     attempt. For a {@code @TransactionalJob}, every exception rolls the transaction back, and
-   *     the body can run again.
+   *     these calls, unless it ends the attempt before Ratchet starts to save the result. Ratchet
+   *     also repeats the call when the encryption key service is away, or when the job was
+   *     encrypted by a newer version of Ratchet that this node cannot read. Any other exception
+   *     fails the attempt. For a {@code @TransactionalJob}, every exception rolls the transaction
+   *     back, and the body can run again.
    * @apiNote Returning {@code null} violates the SPI contract and will fail callers that persist
    *     the returned value without another null check.
    */
