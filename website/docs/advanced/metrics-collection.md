@@ -81,9 +81,9 @@ The Micrometer adapter publishes the following meters:
 | Metric Name | Type | Tags | Description |
 |-------------|------|------|-------------|
 | `ratchet.jobs.started` | Counter | `type`, `priority` | Job execution attempts started |
-| `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
+| `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
-| `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
+| `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
 | `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal terminal-success write |
 | `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
@@ -119,6 +119,12 @@ The Micrometer adapter publishes the following meters:
 registry.config().meterFilter(
     MeterFilter.deny(id -> id.getName().startsWith("ratchet.queue")));
 ```
+
+#### Batch Samples
+
+A successful batch adds one sample of its own to `ratchet.jobs.completed` and `ratchet.jobs.duration`. The sample uses `type=BATCH`, the same as the items in the batch. Its duration is the time from creating the batch to its completion. That includes time in the queue, retries and pauses, so it is often much longer than the time for one item. An empty batch records 0. A failed batch adds no sample.
+
+A batch does not run itself, so it never adds to `ratchet.jobs.started`. Do not subtract `ratchet.jobs.completed` from `ratchet.jobs.started` to count running jobs.
 
 #### Tag Values
 
@@ -169,8 +175,9 @@ Common PromQL queries for a Ratchet monitoring dashboard:
 rate(ratchet_jobs_started_total[5m])
 
 # Success rate
-rate(ratchet_jobs_completed_total[5m])
-  / rate(ratchet_jobs_started_total[5m])
+(sum(rate(ratchet_jobs_completed_total[5m])) or vector(0))
+  / ((sum(rate(ratchet_jobs_completed_total[5m])) or vector(0))
+    + (sum(rate(ratchet_jobs_failed_total[5m])) or vector(0)))
 
 # Failure rate by exception family
 sum by (family) (rate(ratchet_jobs_failed_total[5m]))
@@ -178,10 +185,8 @@ sum by (family) (rate(ratchet_jobs_failed_total[5m]))
 # P95 execution time
 histogram_quantile(0.95, rate(ratchet_jobs_duration_seconds_bucket[5m]))
 
-# Jobs in flight (started minus completed+failed)
-ratchet_jobs_started_total
-  - ratchet_jobs_completed_total
-  - ratchet_jobs_failed_total
+# Jobs in flight (every node reports the same cluster-wide count)
+max(ratchet_queue_jobs{status="RUNNING"})
 ```
 
 ## Implementing a Custom MetricsCollector

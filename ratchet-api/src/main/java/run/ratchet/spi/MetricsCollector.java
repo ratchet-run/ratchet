@@ -32,11 +32,13 @@ public interface MetricsCollector {
   void jobStarted(UUID jobId, JobType type, JobPriority priority);
 
   /**
-   * Called when a job completes successfully.
+   * Called when a job completes successfully. A successful batch gets one call of its own, in
+   * addition to the calls for its items.
    *
    * @param jobId job that completed; never {@code null}
    * @param type public job type; never {@code null}
-   * @param executionTimeMs wall-clock duration of the completed attempt
+   * @param executionTimeMs wall-clock duration of the completed attempt, or for a batch the time
+   *     from its creation to its completion
    */
   void jobCompleted(UUID jobId, JobType type, long executionTimeMs);
 
