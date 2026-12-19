@@ -35,14 +35,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 
 /**
- * SQL-only concurrency contract for {@link RecurringJobStore#claimDueRecurring}.
+ * SQL-only concurrency contract for {@link RecurringJobStore#claimRecurringExecutions}.
  *
  * <p>The SQL claim path is a pure {@code SELECT ... FOR UPDATE SKIP LOCKED}: it returns rows but
  * does not modify state. Mutex only holds for the lifetime of the transaction's row locks. The
@@ -82,7 +84,7 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
   }
 
   /**
-   * Two workers calling {@code claimDueRecurring} with their transactions held open across a
+   * Two workers calling {@code claimRecurringExecutions} with their transactions held open across a
    * barrier must observe each due master exactly once. The barrier guarantees both lock-hold
    * windows overlap — without that, a serial BEGIN+SELECT+COMMIT pair on either thread would
    * re-observe every row.
@@ -140,10 +142,10 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     fixture()
         .runInTransaction(
             () -> {
-              List<RecurringJobDefinition> claimed =
-                  recurringStore().claimDueRecurring(limit, nodeId);
-              for (RecurringJobDefinition def : claimed) {
-                ids.add(def.id());
+              List<RecurringClaim> claimed =
+                  fixture().claimDueMasters(limit, nodeId, NodeTagFilter.NONE);
+              for (RecurringClaim claim : claimed) {
+                ids.add(claim.definition().id());
               }
               bothInTx.countDown();
               try {

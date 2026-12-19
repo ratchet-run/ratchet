@@ -760,7 +760,7 @@ A store advertises each of these by implementing the interface; the engine probe
 
 | Capability | Responsibility | Key Methods |
 |-----------|---------------|-------------|
-| `RecurringJobStore` | Recurring-master persistence | `claimDueRecurring()`, `advanceNextFire()`, `cancelRecurringAndArchive()` |
+| `RecurringJobStore` | Recurring-master persistence | `claimRecurringExecutions()`, `commitRecurringExecutions()`, `cancelRecurringAndArchive()` |
 | `BatchStore` | Batch progress tracking and metrics | `saveBatch()`, `incrementCompletedAtomic()`, `markBatchCompleteIfReady()` |
 | `WorkflowConditionStore` | Workflow branch conditions | `saveCondition()`, `findConditionsByParentJobId()` |
 | `SignalStore` | Signal-waiting jobs | `deliverSignalById()`, `deliverSignalByKey()`, `findTimedOutSignalJobs()` |
@@ -1074,6 +1074,26 @@ and claim sequence of the job's live row, and is empty when the job is missing o
   never change it.
 
 `AbstractJobClaimStoreContract` checks the values; the transaction boundary is below.
+
+### Recurring claims
+
+`RecurringJobStore.claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept)` claims due
+recurring masters for one poll. Custom stores must follow these rules:
+
+- Decode one master at a time. When a master cannot be decoded, do not claim or change it. Add it to
+  `unreadable` in the result and go on with the next one.
+- Call `accept` once for each decoded master. When it returns false, do not claim the master and do not
+  report it. `accept` runs inside the claim, so it never calls the store.
+- Masters that are unreadable or not accepted do not count towards `limit`.
+- Follow the order priority descending, next fire ascending, ID ascending, and start after
+  `resumeAfter` when it is not null.
+- Limit the work of one claim. When you stop before the last due master and have found fewer than
+  `limit`, return the last master you looked at as `resumeAfter`. Otherwise, return null.
+- Let a failure that is not about one master fail the whole claim, for example
+  `KeyProviderUnavailableException` or a database error. Leave no lease behind.
+
+The SQL stores and the MongoDB store share `run.ratchet.store.util.RecurringScan` for these rules, and a
+custom store can use it too. `AbstractUnreadableRecurringScheduleContract` checks them.
 
 ### Recurring registration and execution targets
 

@@ -20,8 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import org.opentest4j.TestAbortedException;
+import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
@@ -37,6 +39,7 @@ import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.PartitionStore;
+import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
@@ -85,6 +88,12 @@ public interface JobStoreContractFixture {
 
   default RecurringJobStore recurringStore() {
     return capabilityView(RecurringJobStore.class);
+  }
+
+  default List<RecurringClaim> claimDueMasters(int limit, String nodeId, NodeTagFilter tagFilter) {
+    return recurringStore()
+        .claimRecurringExecutions(limit, nodeId, tagFilter, null, master -> true)
+        .claims();
   }
 
   default EventOutboxStore eventOutboxStore() {

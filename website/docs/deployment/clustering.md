@@ -84,10 +84,10 @@ The optimized path skips deserializing large payload blobs during the claim quer
 Recurring master jobs have their own claim method:
 
 ```java
-claimDueRecurring(int limit, String nodeId)
+claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept)
 ```
 
-This selects recurring jobs whose `next_fire` has arrived, claims them, and the engine creates a child instance for each execution cycle.
+This selects recurring jobs whose `next_fire` has arrived, claims them, and the engine creates a child instance for each execution cycle. The store skips jobs that it cannot read and jobs that the engine does not accept, so they do not take the place of jobs that can run. One claim looks at a limited number of jobs. If it reaches that number before the batch is full, the next claim continues from that place.
 
 ## Node Identity and Heartbeats
 
