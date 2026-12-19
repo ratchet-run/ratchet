@@ -20,6 +20,7 @@ import jakarta.transaction.Transactional;
 import java.time.Clock;
 import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.ri.core.RecurringJobExecutor;
+import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.spi.NodeTagAffinityProvider;
 import run.ratchet.store.spi.JobBulkStore;
@@ -41,7 +42,8 @@ public class MicronautRecurringJobExecutor extends RecurringJobExecutor {
       RecurringJobStore recurringJobStore,
       RecurringRegistrationState registrationState,
       NodeTagAffinityProvider tagAffinityProvider,
+      ExecutionObserver observer,
       Clock clock) {
-    super(jobBulkStore, recurringJobStore, registrationState, tagAffinityProvider, clock);
+    super(jobBulkStore, recurringJobStore, registrationState, tagAffinityProvider, observer, clock);
   }
 }

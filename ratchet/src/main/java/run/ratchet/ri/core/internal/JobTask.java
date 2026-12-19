@@ -861,7 +861,7 @@ public class JobTask implements Callable<Void> {
    * it mid-rollout), distinct from poison: it must be requeued for an upgraded peer, not
    * dead-lettered.
    */
-  private static UnsupportedEnvelopeVersionException findUpgradePending(Throwable t) {
+  public static UnsupportedEnvelopeVersionException findUpgradePending(Throwable t) {
     for (Throwable c = t; c != null; c = c.getCause()) {
       if (c instanceof UnsupportedEnvelopeVersionException u) {
         return u;
