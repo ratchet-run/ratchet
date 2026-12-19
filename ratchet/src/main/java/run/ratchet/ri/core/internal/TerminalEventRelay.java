@@ -27,15 +27,11 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import org.jboss.logging.Logger;
-import run.ratchet.api.JobType;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventRead;
-import run.ratchet.store.dto.OutboxEventType;
-import run.ratchet.store.entity.BatchMetricsEntity;
-import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobStore;
 
@@ -45,7 +41,6 @@ public class TerminalEventRelay {
   private static final Logger log = Logger.getLogger(TerminalEventRelay.class);
   private final EventOutboxStore store;
   private final Clock clock;
-  private final BatchStore batchStore;
   private final SingletonLeaseService leases;
   private final InternalEventPublisher publisher;
   private final RatchetOptions options;
@@ -56,7 +51,6 @@ public class TerminalEventRelay {
   protected TerminalEventRelay() {
     store = null;
     clock = null;
-    batchStore = null;
     leases = null;
     publisher = null;
     options = null;
@@ -65,18 +59,11 @@ public class TerminalEventRelay {
   @Inject
   public TerminalEventRelay(
       Instance<EventOutboxStore> store,
-      Instance<BatchStore> batches,
       SingletonLeaseService leases,
       InternalEventPublisher publisher,
       RatchetOptions options,
       Clock clock) {
-    this(
-        store.isResolvable() ? store.get() : null,
-        batches.isResolvable() ? batches.get() : null,
-        leases,
-        publisher,
-        options,
-        clock);
+    this(store.isResolvable() ? store.get() : null, leases, publisher, options, clock);
   }
 
   public TerminalEventRelay(
@@ -85,25 +72,17 @@ public class TerminalEventRelay {
       InternalEventPublisher publisher,
       RatchetOptions options,
       Clock clock) {
-    this(
-        store.capability(EventOutboxStore.class).orElse(null),
-        store.capability(BatchStore.class).orElse(null),
-        leases,
-        publisher,
-        options,
-        clock);
+    this(store.capability(EventOutboxStore.class).orElse(null), leases, publisher, options, clock);
   }
 
   public TerminalEventRelay(
       EventOutboxStore store,
-      BatchStore batchStore,
       SingletonLeaseService leases,
       InternalEventPublisher publisher,
       RatchetOptions options,
       Clock clock) {
     this.store = store;
     this.clock = clock;
-    this.batchStore = batchStore;
     this.leases = leases;
     this.publisher = publisher;
     this.options = options;
@@ -166,20 +145,9 @@ public class TerminalEventRelay {
               continue;
             }
             OutboxEvent row = result.event();
-            Long duration = row.executionTimeMs();
-            if (row.eventType() == OutboxEventType.JOB_COMPLETED
-                && row.jobType() == JobType.BATCH
-                && duration == null
-                && batchStore != null) {
-              duration =
-                  batchStore
-                      .findBatchMetrics(row.jobId())
-                      .map(BatchMetricsEntity::getTotalDurationMs)
-                      .orElse(null);
-            }
             AbstractJobSchedulerEvent event;
             try {
-              event = TerminalEventMapper.toEvent(row, duration);
+              event = TerminalEventMapper.toEvent(row);
             } catch (RuntimeException invalid) {
               EngineScheduler.rethrowOutOfMemory(invalid);
               // Rows are read oldest first, so a row that can never become an event would block

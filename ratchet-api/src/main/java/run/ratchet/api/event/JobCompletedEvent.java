@@ -85,7 +85,10 @@ public class JobCompletedEvent extends AbstractJobSchedulerEvent {
     this.executionTimeMs = EventContract.requireNonNegative(executionTimeMs, "executionTimeMs");
   }
 
-  /** Returns the wall-clock execution duration in milliseconds, or {@code null} if not recorded. */
+  /**
+   * Returns the wall-clock execution duration in milliseconds, or {@code null} if not recorded. For
+   * a batch, this is the time from its creation to its completion.
+   */
   public Long getExecutionTimeMs() {
     return executionTimeMs;
   }
