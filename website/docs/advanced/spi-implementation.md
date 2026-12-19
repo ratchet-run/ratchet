@@ -1110,7 +1110,8 @@ stored tags equal to the latest registration:
   ones. Two nodes can apply the same change, and the second one must not fail.
 - `replaceRecurringTags(expected, tags)` takes the definition the engine read. Find the schedule by
   `expected.id()`. Return an empty result if it is missing. Change only the tags and only when
-  `stored.sameTemplate(expected)` is true. Make the check and the write atomic. A change to
+  `stored.sameTemplate(expected)` is true. Make the check and the write atomic, and check the current
+  row, not a transaction snapshot. Otherwise the engine can retry without end. A change to
   `next_fire` alone still allows the update. Never write `next_fire`. Return the stored definition
   even if the template differs. The engine uses it to retry registration.
 - `cancelOrphanedRecurringAnnotationJobs(...)` must check the tag again while it holds the schedule, for

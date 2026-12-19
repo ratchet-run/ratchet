@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -183,6 +184,37 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     assertEquals("0 0 * * * ?", stored.orElseThrow().cronExpr());
     assertEquals(1L, recurringStore().countRecurring(JobFilter.builder().tags("reports").build()));
     assertEquals(0L, recurringStore().countRecurring(JobFilter.builder().tags("billing").build()));
+  }
+
+  /**
+   * At REPEATABLE READ, a plain read keeps showing the definition that the transaction read first.
+   * The registration must still get its tags onto the definition that replaced it.
+   */
+  @Test
+  void tagReplacementAcceptsTheDefinitionItReturnedInTheSameTransaction() {
+    UUID id = UuidV7Factory.create();
+    Instant fire = Instant.now().plusSeconds(60);
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", fire), List.of("old"));
+
+    fixture()
+        .runInTransaction(
+            () -> {
+              var read = recurringStore().getRecurring(id).orElseThrow();
+              CompletableFuture.runAsync(
+                      () ->
+                          recurringStore()
+                              .updateRecurring(
+                                  id, definition(id, "0 0 * * * ?", fire), List.of("reports")))
+                  .join();
+              var tags = List.of("billing");
+              var current = recurringStore().replaceRecurringTags(read, tags).orElseThrow();
+              assertEquals("0 0 * * * ?", current.cronExpr());
+              assertEquals(
+                  current, recurringStore().replaceRecurringTags(current, tags).orElseThrow());
+            });
+
+    assertEquals(1L, recurringStore().countRecurring(JobFilter.builder().tags("billing").build()));
+    assertEquals(0L, recurringStore().countRecurring(JobFilter.builder().tags("reports").build()));
   }
 
   /** Commits {@code write} only after {@code blocked} has had time to wait for its row lock. */

@@ -488,9 +488,10 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
       RecurringJobDefinition expected, List<String> tags) {
     UUID id = expected.id();
     Optional<RecurringJobDefinition> stored = getRecurring(id);
+    // Only a match may skip the lock. On MySQL at REPEATABLE READ this read can show a definition
+    // that is already replaced, and the caller would retry with the two definitions in turn.
     if (stored.isEmpty()
-        || !stored.get().sameTemplate(expected)
-        || storedTags(id).equals(Set.copyOf(tags))) {
+        || (stored.get().sameTemplate(expected) && storedTags(id).equals(Set.copyOf(tags)))) {
       return stored;
     }
     Optional<RecurringJobDefinition> locked = lockRecurring(id);
