@@ -28,20 +28,25 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.KeyRule;
+import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
+import run.ratchet.store.util.RecurringScan;
 import run.ratchet.store.util.RowValues;
 
 /**
@@ -145,6 +150,133 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             "id = ? AND next_fire = ? AND is_paused = "
                 + (codec == SqlDialectCodec.SQLSERVER ? "0" : "FALSE"),
             "id");
+  }
+
+  /**
+   * One page in claim order, locked for this transaction. The last position is the last due master
+   * considered, or null when there are no more due masters.
+   */
+  protected record DuePage(List<Object[]> rows, RecurringScanPosition last) {
+    // Public, because the dialects that create a page are in other packages.
+    public DuePage {}
+  }
+
+  protected abstract DuePage lockDue(
+      int limit, NodeTagFilter tagFilter, RecurringScanPosition after);
+
+  @Override
+  public final RecurringClaimScan claimRecurringExecutions(
+      int limit,
+      String nodeId,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept) {
+    if (limit <= 0) {
+      return new RecurringClaimScan(List.of(), List.of(), null);
+    }
+    try {
+      RecurringScan scan = new RecurringScan(limit, accept);
+      RecurringScanPosition after = resumeAfter;
+      for (int page = 0; page < RecurringScan.MAX_PAGES; page++) {
+        DuePage due = lockDue(limit, tagFilter, after);
+        for (int i = 0; i < due.rows().size(); i++) {
+          Object[] row = due.rows().get(i);
+          if (!scan.examine(
+              RecurringJobRows.position(row),
+              (String) row[14],
+              () -> RecurringJobRows.hydrate(row))) {
+            return result(scan, due.last() == null && i + 1 == due.rows().size());
+          }
+        }
+        after = due.last();
+        if (after == null) {
+          return result(scan, true);
+        }
+      }
+      // Discovery can advance even when every candidate on the final page was locked.
+      RecurringClaimScan result = result(scan, false);
+      return new RecurringClaimScan(result.claims(), result.unreadable(), after);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("claim recurring (new)", e);
+    }
+  }
+
+  private static RecurringClaimScan result(RecurringScan scan, boolean sawEveryDueMaster) {
+    return scan.result(
+        scan.accepted().stream().map(definition -> new RecurringClaim(definition, null)).toList(),
+        sawEveryDueMaster);
+  }
+
+  protected static String seek(RecurringScanPosition after) {
+    return after == null
+        ? ""
+        : """
+        \sAND (r.priority < ? OR (r.priority = ? AND (r.next_fire > ? OR (r.next_fire = ? AND r.id > ?))))\
+        """;
+  }
+
+  protected final int bindSeek(Query query, RecurringScanPosition after, int p) {
+    if (after != null) {
+      query.setParameter(p++, after.priority());
+      query.setParameter(p++, after.priority());
+      query.setParameter(p++, Timestamp.from(after.nextFire()));
+      query.setParameter(p++, Timestamp.from(after.nextFire()));
+      query.setParameter(p++, codec.uuid(after.id()));
+    }
+    return p;
+  }
+
+  @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
+  protected final DuePage discoverAndLock(
+      int limit,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition after,
+      String eligibility,
+      String pagination,
+      String indexHint) {
+    eligibility += JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
+    Query candidates =
+        NativeQueries.create(
+            context.em(),
+            """
+            SELECT r.id, r.priority, r.next_fire FROM scheduler_recurring_job r
+            WHERE %s%s ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC %s
+            """
+                .formatted(eligibility, seek(after), pagination));
+    int p = JobClaimSqlSupport.bindTagFilter(candidates, tagFilter, 1);
+    candidates.setParameter(bindSeek(candidates, after, p), limit);
+    List<Object[]> discovered = candidates.getResultList();
+    if (discovered.isEmpty()) {
+      return new DuePage(List.of(), null);
+    }
+    String placeholders = String.join(",", Collections.nCopies(discovered.size(), "?"));
+    Query locked =
+        NativeQueries.create(
+            context.em(),
+            """
+            SELECT %s FROM scheduler_recurring_job r %s
+            WHERE r.id IN (%s) AND %s FOR UPDATE SKIP LOCKED
+            """
+                .formatted(selectColumns, indexHint, placeholders, eligibility));
+    List<UUID> order = new ArrayList<>();
+    p = 1;
+    for (Object[] row : discovered) {
+      UUID id = RowValues.uuidOrNull(row[0]);
+      order.add(id);
+      locked.setParameter(p++, codec.uuid(id));
+    }
+    JobClaimSqlSupport.bindTagFilter(locked, tagFilter, p);
+    List<Object[]> rows = locked.getResultList();
+    Object[] tail = discovered.get(discovered.size() - 1);
+    RecurringScanPosition last =
+        discovered.size() < limit
+            ? null
+            : new RecurringScanPosition(
+                ((Number) tail[1]).intValue(),
+                RowValues.instantOrNull(tail[2]),
+                RowValues.uuidOrNull(tail[0]));
+    return new DuePage(
+        JobClaimSqlSupport.reorderById(rows, order, row -> RowValues.uuidOrNull(row[0])), last);
   }
 
   @Override

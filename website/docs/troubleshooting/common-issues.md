@@ -250,6 +250,39 @@ scheduler.scheduleRecurring("0 */5 * * * ?", ZoneId.of("UTC"), myService::cleanu
     .submit();
 ```
 
+## Recurring schedule cannot be read or cannot run
+
+**Symptom:** One recurring schedule does not run, and the log contains one of these errors:
+
+```
+Recurring schedule 0197... (business key nightly-report) is due, but this node cannot read it: ...
+Recurring schedule 0197... (business key nightly-report) is due, but it cannot run, because ...
+```
+
+Ratchet skips the schedule and still runs the others. It does not change the stored row. Each error
+appears about once every 10 minutes while the problem lasts. Ratchet names at most 100 schedules in
+that time and then logs one more error that says there are others.
+
+| The error names | Meaning | What to do |
+|---|---|---|
+| `KeyNotFoundException` or `PayloadDecryptionException` | The key of the stored arguments was removed, or the stored value is damaged | Make the old key available again. See [Key rotation](../advanced/payload-encryption.md#key-rotation) |
+| `UnsupportedEnvelopeVersionException` | A newer Ratchet version wrote the schedule | Upgrade this node. Do not cancel the schedule, because upgraded nodes can run it |
+| `EncryptionConfigurationException` | The schedule is encrypted and this node has no encryption configured | Configure the same encryption on every node |
+| `IllegalArgumentException` or another class, "cannot read it" | The stored row has a value that this version does not know, or its JSON is damaged | Upgrade the node if a newer version wrote the row. Otherwise, cancel the schedule and create it again |
+| Any class, "cannot run" | The cron expression, the time zone or another stored setting is not valid | Cancel the schedule and create it again with valid settings |
+
+To cancel the schedule, use its business key:
+
+```java
+scheduler.cancelRecurringJobByBusinessKey("nightly-report");
+```
+
+This works when the schedule cannot be read. Calls that have to read the schedule fail until it is
+readable again: cancel, pause and resume by job ID, and the list of recurring schedules.
+
+When a schedule becomes readable after missing some runs, its
+[misfire policy](../concepts/scheduling.md#downtime-and-misfires) decides which of them still happen.
+
 ## Circuit breaker stuck open
 
 **Symptom:** Jobs for a specific service keep getting rescheduled with the message "Circuit breaker OPEN for service: X"

@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -58,9 +59,11 @@ import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -576,8 +579,12 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public List<RecurringJobDefinition> claimDueRecurring(
-        int limit, String nodeId, NodeTagFilter tagFilter) {
+    public RecurringClaimScan claimRecurringExecutions(
+        int limit,
+        String nodeId,
+        NodeTagFilter tagFilter,
+        RecurringScanPosition resumeAfter,
+        Predicate<RecurringJobDefinition> accept) {
       throw new UnsupportedOperationException();
     }
 

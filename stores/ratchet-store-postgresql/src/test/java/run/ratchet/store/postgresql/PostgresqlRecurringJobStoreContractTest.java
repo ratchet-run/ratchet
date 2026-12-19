@@ -70,8 +70,7 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
     recurringStore()
         .createRecurring(definition(master, "0 * * * * ?", Instant.now().minusSeconds(60)));
     tagStore().insertTags(master, List.of("master", "shared"));
-    var claim =
-        recurringStore().claimRecurringExecutions(1, "scheduler", NodeTagFilter.NONE).get(0);
+    var claim = jobFixture().claimDueMasters(1, "scheduler", NodeTagFilter.NONE).get(0);
     var children =
         IntStream.range(0, 501)
             .mapToObj(
