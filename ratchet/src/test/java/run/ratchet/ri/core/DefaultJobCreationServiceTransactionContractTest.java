@@ -72,4 +72,16 @@ class DefaultJobCreationServiceTransactionContractTest {
           method.toString());
     }
   }
+
+  @Test
+  void streamingSubmitRollsBackOnEveryException() throws NoSuchMethodException {
+    // A stream can throw a checked exception that it does not declare. Without this, the commit
+    // would leave a batch that stays open for ever.
+    Transactional transactional =
+        DefaultJobCreationService.class
+            .getMethod("submit", DefaultStreamingBatchBuilder.class)
+            .getAnnotation(Transactional.class);
+
+    assertEquals(Set.of(Exception.class), Set.of(transactional.rollbackOn()));
+  }
 }

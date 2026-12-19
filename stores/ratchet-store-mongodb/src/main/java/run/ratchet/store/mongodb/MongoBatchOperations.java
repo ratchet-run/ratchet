@@ -401,8 +401,12 @@ final class MongoBatchOperations implements BatchStore {
 
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
-    UpdateResult result = ctx.batches().updateOne(eq(ID, batchId), set(TOTAL_ITEMS, totalItems));
-    return result.getModifiedCount() > 0;
+    UpdateResult result =
+        ctx.batches()
+            .updateOne(
+                and(eq(ID, batchId), eq(TOTAL_ITEMS, BatchEntity.OPEN_TOTAL_ITEMS)),
+                set(TOTAL_ITEMS, totalItems));
+    return result.getMatchedCount() > 0;
   }
 
   @Override

@@ -65,7 +65,7 @@ Streaming batches support the same method before `start()`. If the key already b
 
 If two batch submissions of any kind, including partitioned batches, race on the same key, the loser waits until the winner's transaction ends, then returns the original handle if it commits. If it rolls back, submission can proceed. The caller's transaction stays usable. If the winner commits but the original job cannot be looked up, the loser throws `DuplicateIdempotencyKeyException` instead, and the caller's transaction still stays usable. A streaming loser closes the stream. Unlike a duplicate that `start()` finds before it reads the stream, a streaming loser may already have read items, because payloads are validated before the parent is created. If a streaming loser would throw `DuplicateIdempotencyKeyException` and closing the stream fails, `start()` throws `IllegalStateException` instead, with the duplicate as its cause and the close failure suppressed on it, and the transaction rolls back. On MySQL the wait is bounded by `innodb_lock_wait_timeout`. If the wait times out, submission throws `RatchetTransientStoreException` and marks the caller's transaction rollback-only. Roll it back and retry in a new transaction. With the MongoDB store, the winner's parent write commits in its own transaction, so rolling back the winner's caller transaction does not release the key, and the loser returns the original handle. Execution remains at least once.
 
-With the MongoDB store, the writes of a submission do not join the caller's transaction. If `submit()` or `start()` throws after the parent was written, the parent and its key stay. A retry with the same key then returns that parent's handle and writes nothing, so a batch that was only partly written stays that way. A single job keeps its key the same way when its tags, chain steps or branches fail to save.
+With the MongoDB store, the writes of a submission do not join the caller's transaction. If `submit()` or `start()` throws after the parent was written, the parent and its key stay. A retry with the same key then returns that parent's handle and writes nothing. If the first call was a streaming batch, that parent is normally canceled (see [If the submission fails](#if-the-submission-fails)), so use a new key to submit the items again. A `BatchBuilder` batch that was only partly written stays that way. A single job keeps its key the same way when its tags, chain steps or branches fail to save.
 
 ## BatchBuilder -- In-Memory Collections
 
@@ -206,7 +206,9 @@ scheduler.<User>streamingBatch("Process All Users")
 2. Each chunk creates a batch of child jobs via a bulk insert
 3. The parent BATCH_PARENT job is created to track overall progress
 4. Streaming continues until the stream is exhausted
-5. Child jobs execute in parallel as they're created (no need to wait for streaming to finish)
+5. The submission stores the exact number of items once the stream ends. Until then the batch is *open* and cannot complete, whatever its children have done.
+
+With the SQL stores, the whole submission is one transaction, so no child runs before `start()` returns and the transaction commits. With the MongoDB store, child jobs run as soon as their chunk is written, while the stream is still being read.
 
 This means a million-row result set is never held in memory; it's processed in 100-item chunks.
 
@@ -233,7 +235,42 @@ scheduler.<Transaction>streamingBatch("Reconcile Transactions")
 | Context | Phase | Total Known? |
 |---------|-------|-------------|
 | `StreamingBatchContext` | Stream consumption (job creation) | No |
-| `BatchContext` | Job execution | Yes |
+| `BatchContext` | Job execution | Once the stream has been read |
+
+With the MongoDB store, `onBatchProgress` can run while the stream is still being read. The size of the batch is not known then: `isTotalKnown()` returns `false`, `totalItems()` returns `BatchContext.UNKNOWN_TOTAL`, `isComplete()` returns `false` and `percentDone()` returns 0.
+
+### If the Submission Fails {#if-the-submission-fails}
+
+`start()` throws if the stream, a chunk or the stream's `close()` fails. You get the original exception, with one difference: if the stream itself submits a job and that fails because of a duplicate key or a resource with no limit, `start()` throws `IllegalStateException` with the original as its cause.
+
+- With the SQL stores, the transaction rolls back and nothing is left behind.
+- With the MongoDB store, Ratchet cancels the batch, its waiting items and its callbacks. Items that had already run are not undone. If the batch was fully written and every item had already finished, for example because only `close()` failed, Ratchet keeps the finished batch, runs its callbacks and logs a warning. `start()` still throws.
+
+If you cancel the batch while its stream is still being read, `start()` stops reading, cancels any items written during the cancel and returns the handle of the canceled batch.
+
+### If the Submitting Node Dies (MongoDB) {#if-the-submitting-node-dies}
+
+If the node that calls `start()` dies while the stream is being read, the MongoDB store keeps an open batch. The items already written still run, but Ratchet does not know that no more will come. **The batch stays open, and its callbacks do not run, until someone cancels it.** Automatic recovery does not do this. The SQL stores do not have this limit, because the database rolls the submission back.
+
+Find open batches in the MongoDB shell. An open batch has the reserved size 2147483647:
+
+```javascript
+db.scheduler_batch.aggregate([
+  { $match: { total_items: 2147483647, completion_processed: false } },
+  { $lookup: { from: "scheduler_job", localField: "_id", foreignField: "_id", as: "parent" } },
+  { $unwind: "$parent" },
+  { $project: { created_at: "$parent.created_at", status: "$parent.status",
+                completed_items: 1, failed_items: 1 } }
+]);
+```
+
+A batch whose stream is still being read looks the same, so first check that no node is still submitting it. Then cancel it with the `_id` from the result:
+
+```java
+scheduler.cancelJob(UUID.fromString("019b2f3c-7a41-7c55-9d0e-3f6b8a2c1d4e"));
+```
+
+Canceling also cancels the items that have not started. To process the rest, submit a new batch, with a new idempotency key if you used one.
 
 ### Streaming Completion Handlers
 
@@ -338,7 +375,7 @@ Two timers keep batches moving after a crash. The general crash-recovery scan re
 
 The `BatchRecoveryTimer` handles a different failure mode. A batch can finish all of its children, yet the parent's completion flag is never set because the marking transaction was lost to a crash, network partition, or rollback. The timer scans every 15 minutes for these stuck-but-complete batches, sets the completion flag, and fires the parent's completion handlers and any conditional branches.
 
-The parent job is never "stuck" indefinitely: it tracks progress based on child status counts, so when orphaned children are recovered and re-executed, progress catches up, and the recovery timer closes out batches whose completion was never recorded.
+The parent job tracks progress based on child status counts, so when orphaned children are recovered and re-executed, progress catches up, and the recovery timer closes out batches whose completion was never recorded. The timer leaves a batch alone while its submission is still adding items. One case needs a person: with the MongoDB store, a batch whose submitting node died stays open until you [cancel it](#if-the-submitting-node-dies).
 
 ## Related
 

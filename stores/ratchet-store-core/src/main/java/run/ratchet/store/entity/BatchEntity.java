@@ -35,6 +35,11 @@ import run.ratchet.store.converter.JobPayloadConverter;
 @Table(name = "scheduler_batch")
 public class BatchEntity {
 
+  /**
+   * Submission is still adding items, so the size is unknown. A real batch never reaches this size.
+   */
+  public static final int OPEN_TOTAL_ITEMS = Integer.MAX_VALUE;
+
   @Id
   @Column(name = "batch_id")
   private UUID id;
@@ -109,6 +114,11 @@ public class BatchEntity {
 
   public void setId(UUID id) {
     this.id = id;
+  }
+
+  /** Returns whether submission is still adding items. */
+  public boolean isOpen() {
+    return totalItems == OPEN_TOTAL_ITEMS;
   }
 
   public int getTotalItems() {

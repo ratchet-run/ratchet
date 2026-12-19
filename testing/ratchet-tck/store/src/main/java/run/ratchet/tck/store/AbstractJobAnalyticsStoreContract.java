@@ -330,6 +330,15 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     assertEquals(1.5, analyticsStore().getAverageBatchSize(since));
   }
 
+  @Test
+  void batchSizeAverageLeavesOutOpenBatches() {
+    Instant since = Instant.now().minusSeconds(60);
+    persistBatch(persist(newBatchParentJob()).getId(), 4);
+    persistBatch(persist(newBatchParentJob()).getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+
+    assertEquals(4.0, analyticsStore().getAverageBatchSize(since));
+  }
+
   private void persistSucceededJobWithQueueWait(long queueWaitMs) {
     var saved = persist(newPendingJob());
     store().compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);

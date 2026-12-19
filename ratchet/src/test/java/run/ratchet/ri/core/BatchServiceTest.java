@@ -158,6 +158,25 @@ class BatchServiceTest {
   }
 
   @Test
+  void progressHookOfAnOpenBatchSeesAnUnknownTotalAndCompletesNothing() {
+    when(classPolicy.isAllowed(Hooks.class.getName())).thenReturn(true);
+    UUID id = UUID.randomUUID();
+    when(batchStore.findBatchById(id))
+        .thenReturn(Optional.of(batch(id, BatchEntity.OPEN_TOTAL_ITEMS, 2, 0)));
+    JobPayload hook =
+        JobPayloadFactory.fromLambda((SerializableConsumer<BatchContext>) Hooks::onProgress);
+
+    assertFalse(
+        batchService.afterChildCompletion(
+            new BatchProgress(id, BatchEntity.OPEN_TOTAL_ITEMS, 2, 0, hook)));
+
+    assertEquals(new BatchContext(id, BatchContext.UNKNOWN_TOTAL, 2, 0), Hooks.context);
+    assertFalse(Hooks.context.isComplete());
+    assertFalse(batchService.completeIfFinished(id));
+    verifyNoInteractions(jobCrudStore, jobTerminalStore);
+  }
+
+  @Test
   void progressHookBindsContextBesideCapturedValueAndSupportsMethodReference() throws Exception {
     when(classPolicy.isAllowed(Hooks.class.getName())).thenReturn(true);
     BatchContext ctx = new BatchContext(UUID.randomUUID(), 3, 1, 0);

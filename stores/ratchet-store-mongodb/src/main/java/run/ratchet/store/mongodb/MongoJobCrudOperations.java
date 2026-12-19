@@ -104,6 +104,7 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.id.UuidV7Factory;
@@ -662,6 +663,9 @@ final class MongoJobCrudOperations {
   double getAverageBatchSize(Instant since) {
     List<Document> pipeline =
         List.of(
+            new Document(
+                "$match",
+                new Document(TOTAL_ITEMS, new Document("$ne", BatchEntity.OPEN_TOTAL_ITEMS))),
             new Document(
                 "$lookup",
                 new Document("from", "scheduler_job")
