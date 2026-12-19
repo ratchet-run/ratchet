@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -57,6 +58,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -67,6 +69,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import run.ratchet.api.JobContext;
@@ -341,9 +344,34 @@ public class ExecutorOutcomeContractTest {
     assertEquals(List.of(expectedEvents), events.stream().map(Object::getClass).toList());
   }
 
+  private enum ExecutorFailure {
+    LINKAGE_ERROR,
+    MEMORY,
+    ERROR_CAUSED_BY_MEMORY,
+    EXCEPTION_CAUSED_BY_MEMORY
+  }
+
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void executorMemoryFailurePreservesSingleExecutionAndPermits(boolean started) {
+  @CsvSource({
+    "false, LINKAGE_ERROR",
+    "true, LINKAGE_ERROR",
+    "false, MEMORY",
+    "true, MEMORY",
+    "false, ERROR_CAUSED_BY_MEMORY",
+    "true, ERROR_CAUSED_BY_MEMORY",
+    "false, EXCEPTION_CAUSED_BY_MEMORY",
+    "true, EXCEPTION_CAUSED_BY_MEMORY"
+  })
+  void executorErrorPreservesSingleExecutionAndPermits(boolean started, ExecutorFailure kind) {
+    boolean memory = kind != ExecutorFailure.LINKAGE_ERROR;
+    Error reported =
+        memory ? new OutOfMemoryError("executor") : new NoClassDefFoundError("executor");
+    Throwable failure =
+        switch (kind) {
+          case LINKAGE_ERROR, MEMORY -> reported;
+          case ERROR_CAUSED_BY_MEMORY -> new AssertionError(reported);
+          case EXCEPTION_CAUSED_BY_MEMORY -> new RejectedExecutionException(reported);
+        };
     fixture.poller.init(new EngineScheduler(scheduler, fixture.poller));
     var type = JobExecutionType.SINGLE;
     var pool =
@@ -360,7 +388,7 @@ public class ExecutorOutcomeContractTest {
             invocation -> {
               queued.set(invocation.getArgument(0));
               if (started) runWorker();
-              throw new OutOfMemoryError("executor");
+              throw failure;
             })
         .doAnswer(
             invocation -> {
@@ -374,9 +402,11 @@ public class ExecutorOutcomeContractTest {
     if (started) {
       assertTrue(submit(0, executions::incrementAndGet).future().isDone());
       clearInvocations(store);
-      fixture.assertClaims(0);
+      fixture.assertClaims(memory ? 0 : 1);
     } else {
-      assertThrows(OutOfMemoryError.class, () -> submit(0, executions::incrementAndGet));
+      assertSame(
+          reported,
+          assertThrows(reported.getClass(), () -> submit(0, executions::incrementAndGet)));
       assertEquals(1, pool.getAvailableCapacity(type));
       assertTrue(watchdog.localAttemptsStartedBefore(clock.instant().plusNanos(1)).isEmpty());
       runWorker();

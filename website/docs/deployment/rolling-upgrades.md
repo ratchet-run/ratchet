@@ -233,6 +233,12 @@ populated store that holds tags.
 
 [tag-report]: ../concepts/persistence.md#preview-the-tag-migration
 
+### Check the orphan grace period in 0.7.0
+
+Ratchet no longer starts if `ratchet.node.orphan-grace-seconds` is less than three times
+`ratchet.node.heartbeat-interval-seconds`. The defaults, 60 and 10, are fine. If you set either
+one, check both before you upgrade.
+
 ### Migrate stored job tags
 
 With writers stopped, migrate one-off and recurring tags before registering recurring jobs or

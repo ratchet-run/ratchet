@@ -48,6 +48,8 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
 
   private static final Logger log = Logger.getLogger(DefaultRecurringScheduler.class);
   private static final String LEASE_NAME = "recurringScheduler";
+  private final RepeatedFailureLog cycleFailures = new RepeatedFailureLog(log);
+  private final RepeatedFailureLog cleanupFailures = new RepeatedFailureLog(log);
   private final Duration leaseTtl;
   private final long renewalPeriodSeconds;
 
@@ -200,7 +202,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     boolean reschedule = true;
     ScheduledFuture<?> renewalTask = null;
     Optional<SingletonLease> lease = Optional.empty();
-    Throwable cycleFailure = null;
+    Throwable memoryFailure = null;
     try {
       lease = singletonLeaseService.tryAcquire(LEASE_NAME, leaseTtl);
       if (lease.isPresent()) {
@@ -229,13 +231,10 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
           nextDelay = calculateNextDelay(processedCount);
         }
       }
+      cycleFailures.succeeded();
     } catch (Exception | Error ex) {
-      boolean memoryFailure = EngineScheduler.outOfMemory(ex) != null;
-      if (ex instanceof Error || memoryFailure) {
-        if (!memoryFailure) {
-          log.error("RecurringScheduler failed with unrecoverable error", ex);
-        }
-        cycleFailure = ex;
+      if (EngineScheduler.outOfMemory(ex) != null) {
+        memoryFailure = ex;
         throw ex;
       }
       if (!started.get()) {
@@ -246,27 +245,38 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         reschedule = false;
         log.info("RecurringScheduler detected inactive CDI context — stopping permanently");
       } else {
-        log.error("RecurringScheduler failed", ex);
+        cycleFailures.failed("RecurringScheduler failed", ex);
         nextDelay = config.minPollMs();
       }
     } finally {
       try {
         cancelRenewal(renewalTask);
       } catch (Throwable failure) {
-        if (cycleFailure == null) throw failure;
-        suppressCleanupFailure(cycleFailure, failure);
+        memoryFailure = handleCleanupFailure(memoryFailure, failure);
       }
       try {
         if (lease.isPresent()) lease.get().close();
       } catch (Throwable failure) {
-        if (cycleFailure == null) throw failure;
-        suppressCleanupFailure(cycleFailure, failure);
-      } finally {
-        if (cycleFailure != null) finishCycle(0, false);
+        memoryFailure = handleCleanupFailure(memoryFailure, failure);
       }
+      finishCycle(nextDelay, reschedule && memoryFailure == null);
     }
 
-    finishCycle(nextDelay, reschedule);
+    EngineScheduler.rethrowOutOfMemory(memoryFailure);
+  }
+
+  private Throwable handleCleanupFailure(Throwable memoryFailure, Throwable failure) {
+    if (memoryFailure != null) {
+      suppressCleanupFailure(memoryFailure, failure);
+      return memoryFailure;
+    }
+    if (EngineScheduler.outOfMemory(failure) != null) return failure;
+    try {
+      cleanupFailures.failed("RecurringScheduler lease cleanup failed", failure);
+    } catch (RuntimeException | Error loggingFailure) {
+      return EngineScheduler.outOfMemory(loggingFailure);
+    }
+    return null;
   }
 
   private static void suppressCleanupFailure(Throwable original, Throwable failure) {
@@ -337,7 +347,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         log.warnf("RecurringScheduler could not renew singleton lease %s", lease.name());
         leaseValid.set(false);
       }
-    } catch (Exception | OutOfMemoryError e) {
+    } catch (Exception | Error e) {
       leaseValid.set(false);
       EngineScheduler.rethrowOutOfMemory(e);
       log.warnf(e, "RecurringScheduler lease renewal failed for %s", lease.name());

@@ -199,7 +199,7 @@ public class RetryBufferDrainer {
       }
       try {
         jobSubmissionService.submitBuffered(buffered.toClaimDto());
-      } catch (Exception | OutOfMemoryError e) {
+      } catch (Exception | Error e) {
         // requeueRemaining logs each claim it cannot keep, with its failure.
         OutOfMemoryError restoreOom =
             EngineScheduler.outOfMemory(requeueRemaining(bufferedJobs, i));
