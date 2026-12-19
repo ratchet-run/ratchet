@@ -306,6 +306,10 @@ final class AttemptOutcome {
   /**
    * Settles a terminal write whose caller has no other way to end the job. Any failure of the
    * write, not only a lost reply, goes to the retry drain. Only the write is repeated.
+   *
+   * <p>The worker holds the timeout, so the watchdog cannot take over while the write is owed. If
+   * the watchdog took over earlier, the write still goes out: the watchdog cannot end a job whose
+   * row it cannot decrypt. The store accepts only one outcome for the claim.
    */
   TerminalSettlement settleUntilLanded(
       String what,
@@ -313,7 +317,10 @@ final class AttemptOutcome {
       BooleanSupplier write,
       Consumer<TerminalDelivery> accepted,
       Consumer<TerminalDelivery> rejected) {
-    return settleTerminal(what, writes, write, accepted, rejected, true);
+    holdTimeoutForWorker();
+    TerminalSettlement settlement = settleTerminal(what, writes, write, accepted, rejected, true);
+    if (settlement == TerminalSettlement.REFUSED) handBackTimeoutToWatchdog();
+    return settlement;
   }
 
   private TerminalSettlement settleTerminal(
@@ -334,7 +341,10 @@ final class AttemptOutcome {
         log.warnf(failure, "Could not save %s; retrying it until it lands", what);
       }
       return handOffTerminal(
-          what, writes, new PendingTerminalWrite(proof, write, accepted, rejected), retryAll);
+          what,
+          writes,
+          new PendingTerminalWrite(proof, write, accepted, rejected, retryAll),
+          retryAll);
     }
     if (committed) {
       accepted.accept(TerminalDelivery.INLINE);
@@ -355,7 +365,7 @@ final class AttemptOutcome {
     if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
 
     // No executor took the write. The worker retains the original proof and its timeout ownership.
-    if (!holdTimeoutForWorker()) pending.restrictToKnownOutcome();
+    if (!holdTimeoutForWorker() && !retryAll) pending.restrictToKnownOutcome();
     boolean interrupted = Thread.interrupted();
     try {
       while (true) {
@@ -390,6 +400,7 @@ final class AttemptOutcome {
     private final BooleanSupplier write;
     private final Consumer<TerminalDelivery> accepted;
     private final Consumer<TerminalDelivery> rejected;
+    private final boolean evenIfRevoked;
     private @Nullable UnconfirmedCompletion proof;
     private @Nullable TerminalSettlement decision;
     private boolean mayWrite = true;
@@ -398,11 +409,13 @@ final class AttemptOutcome {
         @Nullable UnconfirmedCompletion proof,
         BooleanSupplier write,
         Consumer<TerminalDelivery> accepted,
-        Consumer<TerminalDelivery> rejected) {
+        Consumer<TerminalDelivery> rejected,
+        boolean evenIfRevoked) {
       this.proof = proof;
       this.write = write;
       this.accepted = accepted;
       this.rejected = rejected;
+      this.evenIfRevoked = evenIfRevoked;
     }
 
     void restrictToKnownOutcome() {
@@ -416,7 +429,8 @@ final class AttemptOutcome {
         proof = null;
         if (confirmed) return accept(delivery);
       }
-      if (decision == null && (!mayWrite || (attempt != null && attempt.isRevoked()))) {
+      if (decision == null
+          && (!mayWrite || (!evenIfRevoked && attempt != null && attempt.isRevoked()))) {
         return TerminalSettlement.REFUSED;
       }
       try (var permit = enterFreshFinalization()) {

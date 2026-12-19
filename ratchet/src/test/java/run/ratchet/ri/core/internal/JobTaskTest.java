@@ -6001,6 +6001,44 @@ class JobTaskTest {
     Assertions.assertEquals(parentId, failedChild.getValue().getDependsOn());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void undecryptableJobIsDeadLetteredWhenItsTimeoutPassesFirst(boolean duringLoad)
+      throws Exception {
+    // The watchdog cannot end this job, because its own read of the row fails to decrypt too.
+    jobTask.initFromClaim(attemptFenceClaim());
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    jobTask.attach(attempt);
+    recordOutcomeRetries();
+    when(jobStore.findById(JOB_UUID))
+        .thenAnswer(
+            invocation -> {
+              if (duringLoad) attempt.claimTimeoutForWatchdog();
+              throw new PayloadDecryptionException("ciphertext failed authentication");
+            });
+    AtomicBoolean watchdogClaimed = new AtomicBoolean();
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(
+            any(JobEntity.class), any(PayloadDecryptionException.class), eq(2)))
+        .thenAnswer(
+            invocation -> {
+              watchdogClaimed.set(attempt.claimTimeoutForWatchdog());
+              throw new IllegalStateException("store unavailable");
+            })
+        .thenReturn(true);
+
+    jobTask.call();
+    runOutcomeRetryOffWorker();
+
+    Assertions.assertFalse(watchdogClaimed.get());
+    Assertions.assertEquals(duringLoad, attempt.isRevoked());
+    Assertions.assertTrue(outcomePending.isEmpty());
+    verify(lifecycleFacade, times(2))
+        .moveToDlqAndHandlePermanentFailure(
+            argThat(job -> job.getId().equals(JOB_UUID) && job.getClaimSeq() == 7L),
+            any(PayloadDecryptionException.class),
+            eq(2));
+  }
+
   @Test
   void call_hydrationDecryptPoison_failedDeadLetterWriteIsRetriedBecauseRecoverySkipsLiveNodes()
       throws Exception {
