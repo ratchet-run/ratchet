@@ -400,7 +400,7 @@ final class AttemptOutcome {
     private final BooleanSupplier write;
     private final Consumer<TerminalDelivery> accepted;
     private final Consumer<TerminalDelivery> rejected;
-    private final boolean evenIfRevoked;
+    private final boolean untilLanded;
     private @Nullable UnconfirmedCompletion proof;
     private @Nullable TerminalSettlement decision;
     private boolean mayWrite = true;
@@ -410,12 +410,12 @@ final class AttemptOutcome {
         BooleanSupplier write,
         Consumer<TerminalDelivery> accepted,
         Consumer<TerminalDelivery> rejected,
-        boolean evenIfRevoked) {
+        boolean untilLanded) {
       this.proof = proof;
       this.write = write;
       this.accepted = accepted;
       this.rejected = rejected;
-      this.evenIfRevoked = evenIfRevoked;
+      this.untilLanded = untilLanded;
     }
 
     void restrictToKnownOutcome() {
@@ -423,6 +423,12 @@ final class AttemptOutcome {
     }
 
     TerminalSettlement settle(TerminalDelivery delivery) {
+      return untilLanded
+          ? AttemptWrites.errorsAsExceptions(() -> trySettle(delivery))
+          : trySettle(delivery);
+    }
+
+    private TerminalSettlement trySettle(TerminalDelivery delivery) {
       if (decision == TerminalSettlement.COMMITTED) return TerminalSettlement.COMMITTED;
       if (proof != null) {
         boolean confirmed = proof.confirm();
@@ -430,7 +436,7 @@ final class AttemptOutcome {
         if (confirmed) return accept(delivery);
       }
       if (decision == null
-          && (!mayWrite || (!evenIfRevoked && attempt != null && attempt.isRevoked()))) {
+          && (!mayWrite || (!untilLanded && attempt != null && attempt.isRevoked()))) {
         return TerminalSettlement.REFUSED;
       }
       try (var permit = enterFreshFinalization()) {

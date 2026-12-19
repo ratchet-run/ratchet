@@ -256,31 +256,6 @@ class ClaimReschedulesTest {
   }
 
   @Test
-  void storeErrorDropsOnceAndLaterHandOffsStillWork() {
-    Runnable dropped = mock(Runnable.class);
-    Runnable accepted = mock(Runnable.class);
-    Runnable rejected = mock(Runnable.class);
-    AssertionError failure = new AssertionError("store error");
-    when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenThrow(failure).thenReturn(true);
-    assertTrue(
-        reschedules.handOffClaim(
-            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
-    assertSame(failure, assertThrows(AssertionError.class, () -> drainAt(1)));
-    verify(dropped).run();
-    verifyNoMoreInteractions(dropped);
-    verifyNoInteractions(accepted, rejected);
-    assertTrue(
-        reschedules.handOffClaim(
-            JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
-    drainAt(2);
-    verify(store, times(2)).releaseClaim(JOB, "release", TIME, 2, 7L);
-    verify(accepted).run();
-    verifyNoMoreInteractions(accepted, dropped);
-    verifyNoInteractions(rejected);
-    assertTrue(tasks.isEmpty());
-  }
-
-  @Test
   void drainYieldsAfterTimeBudget() {
     reschedules = new AttemptWrites(1, store, () -> scheduler, null, clock::get);
     when(store.releaseClaim(eq(JOB), any(), any(), anyInt(), anyLong()))
@@ -370,14 +345,15 @@ class ClaimReschedulesTest {
     assertTrue(tasks.isEmpty());
   }
 
-  @Test
-  void nonTransientFailureIsRetriedAndThenRunsOnlyAcceptedCallbackOnce() {
+  @ParameterizedTest
+  @ValueSource(
+      classes = {IllegalStateException.class, NoClassDefFoundError.class, OutOfMemoryError.class})
+  void nonTransientFailureIsRetriedAndThenRunsOnlyAcceptedCallbackOnce(
+      Class<? extends Throwable> failure) {
     Runnable accepted = mock(Runnable.class);
     Runnable rejected = mock(Runnable.class);
     Runnable dropped = mock(Runnable.class);
-    when(store.releaseClaim(JOB, "release", TIME, 2, 7L))
-        .thenThrow(new IllegalStateException("broken store"))
-        .thenReturn(true);
+    when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenThrow(failure).thenReturn(true);
     assertTrue(
         reschedules.handOffClaim(
             JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));

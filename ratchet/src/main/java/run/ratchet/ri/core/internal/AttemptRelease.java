@@ -196,13 +196,16 @@ final class AttemptRelease {
   }
 
   private boolean write() {
-    if (request.writeOverride() != null) return request.writeOverride().getAsBoolean();
-    return store.releaseClaim(
-        request.jobId(),
-        request.reason(),
-        request.scheduledTime(),
-        request.attempts(),
-        request.claimSeq());
+    return AttemptWrites.errorsAsExceptions(
+        () ->
+            request.writeOverride() != null
+                ? request.writeOverride().getAsBoolean()
+                : store.releaseClaim(
+                    request.jobId(),
+                    request.reason(),
+                    request.scheduledTime(),
+                    request.attempts(),
+                    request.claimSeq()));
   }
 
   private boolean handOff(Runnable accepted, Runnable rejected, Runnable dropped) {
