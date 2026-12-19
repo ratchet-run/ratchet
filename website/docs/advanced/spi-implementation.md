@@ -1108,12 +1108,11 @@ stored tags equal to the latest registration:
   definition. An empty list removes every tag.
 - Both update methods return `true` when the schedule exists, even if the new values equal the stored
   ones. Two nodes can apply the same change, and the second one must not fail.
-- The engine calls `replaceRecurringTags(...)` when only the tags may differ. Change nothing else. Do not
-  write `next_fire`, because another node may have advanced it. Return the definition that is stored
-  together with the new tags, read under the same lock or in the same atomic update. The engine
-  compares it with the definition it read before. If another node has replaced the definition in
-  between, the engine writes its own definition and tags again. Return an empty result when the
-  schedule does not exist.
+- `replaceRecurringTags(expected, tags)` takes the definition the engine read. Find the schedule by
+  `expected.id()`. Return an empty result if it is missing. Change only the tags and only when
+  `stored.sameTemplate(expected)` is true. Make the check and the write atomic. A change to
+  `next_fire` alone still allows the update. Never write `next_fire`. Return the stored definition
+  even if the template differs. The engine uses it to retry registration.
 - `cancelOrphanedRecurringAnnotationJobs(...)` must check the tag again while it holds the schedule, for
   example with a locking read after the row lock. Application code may have just taken the schedule
   over and removed the tag.

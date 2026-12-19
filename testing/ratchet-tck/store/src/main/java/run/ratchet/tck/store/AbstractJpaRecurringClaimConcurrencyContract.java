@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.store.entity.JobPayload;
@@ -149,11 +150,14 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
                 id, "0 * * * * ?", cutoff.plusSeconds(60), "billing", cutoff.minusSeconds(60)),
             List.of(RecurringJobStore.ANNOTATION_TAG));
 
+    var expected = recurringStore().getRecurring(id).orElseThrow();
     int deleted =
         callWhileAnotherTransactionHoldsTheMaster(
             () ->
                 assertTrue(
-                    recurringStore().replaceRecurringTags(id, List.of("billing")).isPresent()),
+                    recurringStore()
+                        .replaceRecurringTags(expected, List.of("billing"))
+                        .isPresent()),
             () -> recurringStore().cancelOrphanedRecurringAnnotationJobs(Set.of(), cutoff));
 
     assertEquals(0, deleted);
@@ -166,6 +170,7 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     Instant fire = Instant.now().plusSeconds(60);
     recurringStore().createRecurring(definition(id, "0 * * * * ?", fire), List.of("old"));
 
+    var expected = recurringStore().getRecurring(id).orElseThrow();
     var stored =
         callWhileAnotherTransactionHoldsTheMaster(
             () ->
@@ -173,9 +178,11 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
                     recurringStore()
                         .updateRecurring(
                             id, definition(id, "0 0 * * * ?", fire), List.of("reports"))),
-            () -> recurringStore().replaceRecurringTags(id, List.of("billing")));
+            () -> recurringStore().replaceRecurringTags(expected, List.of("billing")));
 
     assertEquals("0 0 * * * ?", stored.orElseThrow().cronExpr());
+    assertEquals(1L, recurringStore().countRecurring(JobFilter.builder().tags("reports").build()));
+    assertEquals(0L, recurringStore().countRecurring(JobFilter.builder().tags("billing").build()));
   }
 
   /** Commits {@code write} only after {@code blocked} has had time to wait for its row lock. */

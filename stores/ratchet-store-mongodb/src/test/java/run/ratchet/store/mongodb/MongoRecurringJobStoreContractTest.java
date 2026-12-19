@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -110,6 +111,31 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
   }
 
   @Test
+  void replacementBetweenReadAndTagWriteKeepsItsOwnTags() {
+    var store = recurringStore();
+    UUID id = UuidV7Factory.create();
+    Instant fire = Instant.now().plusSeconds(60);
+    var expected = definition(id, "0 * * * * ?", fire);
+    var replacement = definition(id, "0 15 * * * ?", fire);
+    store.createRecurring(expected, List.of("old"));
+    var replaced = new AtomicBoolean();
+
+    var result =
+        fixture.observeCommands(
+            command -> {
+              if (command.equals("findAndModify") && replaced.compareAndSet(false, true)) {
+                store.updateRecurring(id, replacement, List.of("reports"));
+              }
+            },
+            () -> store.replaceRecurringTags(expected, List.of("billing")));
+
+    assertTrue(replaced.get());
+    assertEquals(replacement.cronExpr(), result.orElseThrow().cronExpr());
+    var rows = fixture.database().getCollection("scheduler_recurring_job");
+    assertEquals(List.of("reports"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+  }
+
+  @Test
   void everyTagWriteStoresEachTagOnce() {
     UUID id = UuidV7Factory.create();
     var rows = fixture.database().getCollection("scheduler_recurring_job");
@@ -122,7 +148,7 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     assertEquals(List.of("c", "d"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
     store.updateRecurringPreservingExecutionTarget(id, master, List.of("e", "f", "e"));
     assertEquals(List.of("e", "f"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
-    store.replaceRecurringTags(id, List.of("g", "h", "g"));
+    store.replaceRecurringTags(master, List.of("g", "h", "g"));
     assertEquals(List.of("g", "h"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
   }
 

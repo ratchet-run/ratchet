@@ -182,9 +182,10 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
 
   @Override
   public synchronized Optional<RecurringJobDefinition> replaceRecurringTags(
-      UUID id, List<String> tags) {
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
     RecurringJobDefinition existing = recurringJobs.get(id);
-    if (existing != null) {
+    if (existing != null && existing.sameTemplate(expected)) {
       recurringTags.put(id, new HashSet<>(tags));
     }
     return Optional.ofNullable(existing);

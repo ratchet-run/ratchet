@@ -124,7 +124,7 @@ class MariaDbSchemaMigratorIT {
         assertNull(preserved.onSuccessPayload());
         assertEquals("replacement", preserved.executionTarget());
 
-        assertTrue(recurring.replaceRecurringTags(id, List.of("reports")).isPresent());
+        assertTrue(recurring.replaceRecurringTags(preserved, List.of("reports")).isPresent());
         assertEquals(
             List.of("reports"),
             em.createNativeQuery("SELECT tag FROM scheduler_job_tag").getResultList());

@@ -484,13 +484,17 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public final Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
+  public final Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
     Optional<RecurringJobDefinition> stored = getRecurring(id);
-    if (stored.isEmpty() || storedTags(id).equals(Set.copyOf(tags))) {
+    if (stored.isEmpty()
+        || !stored.get().sameTemplate(expected)
+        || storedTags(id).equals(Set.copyOf(tags))) {
       return stored;
     }
     Optional<RecurringJobDefinition> locked = lockRecurring(id);
-    if (locked.isPresent()) {
+    if (locked.filter(expected::sameTemplate).isPresent()) {
       replaceTags(id, tags);
     }
     return locked;

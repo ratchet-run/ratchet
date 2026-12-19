@@ -1284,8 +1284,9 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
-    return operations.recurringJobs().replaceRecurringTags(id, tags);
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    return operations.recurringJobs().replaceRecurringTags(expected, tags);
   }
 
   @Override

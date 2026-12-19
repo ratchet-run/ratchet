@@ -279,18 +279,17 @@ public interface RecurringJobStore {
       UUID id, RecurringJobDefinition definition, List<String> tags);
 
   /**
-   * Replaces the tags of a recurring master and changes nothing else. Registration calls this when
-   * the stored definition already matches. Do not write {@code next_fire}: another node may have
-   * advanced it since the caller read it. Transaction attribute: {@code REQUIRED}.
+   * Replaces only the tags if the master with the expected id still has the {@linkplain
+   * RecurringJobDefinition#sameTemplate same template}. Check the template and write the tags
+   * atomically. Never write {@code next_fire}. Transaction attribute: {@code REQUIRED}.
    *
-   * @param id recurring master id; never {@code null}
-   * @param tags the complete new tag set, empty to remove every tag; duplicates collapse; never
-   *     {@code null}
-   * @return the definition stored together with these tags, also when the tags did not change. The
-   *     caller compares it with the one it read before, because another node may have replaced the
-   *     definition in between. Empty when no row matched {@code id}
+   * @param expected definition read by the caller, never {@code null}
+   * @param tags the complete new tag set, empty to remove every tag. Duplicates collapse.
+   * @return the stored definition after the write or the unchanged definition if the template
+   *     differs or the tags already match. Empty if the master is missing.
    */
-  Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags);
+  Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags);
 
   /** Reads a single recurring definition by id. Transaction attribute: {@code SUPPORTS}. */
   Optional<RecurringJobDefinition> getRecurring(UUID id);

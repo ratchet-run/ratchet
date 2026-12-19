@@ -175,7 +175,7 @@ releaseClaimWithSucceededExecution(SucceededExecution,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED
 releaseLeaseFromInactiveNode(String,String,Instant) REQUIRES_NEW
 renewLock(String,Duration,String) REQUIRES_NEW
-replaceRecurringTags(UUID,List) REQUIRED
+replaceRecurringTags(RecurringJobDefinition,List) REQUIRED
 requireJoinedTransaction() MANDATORY
 resetFailedToPending(JobFilter,int) REQUIRED
 resetFailedToPending(UUID) REQUIRED

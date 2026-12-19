@@ -1057,22 +1057,37 @@ public abstract class AbstractRecurringJobStoreContract {
   }
 
   @Test
+  void replaceRecurringTagsLeavesADifferentTemplateAlone() {
+    UUID id = UuidV7Factory.create();
+    Instant fire = Instant.now().plusSeconds(60);
+    var store = recurringStore();
+    var expected = definition(id, "0 * * * * ?", fire);
+    store.createRecurring(definition(id, "0 15 * * * ?", fire), List.of("reports"));
+    var stored = store.getRecurring(id).orElseThrow();
+
+    assertEquals(stored, store.replaceRecurringTags(expected, List.of("billing")).orElseThrow());
+    assertEquals(1L, countTagged("reports"));
+    assertEquals(0L, countTagged("billing"));
+  }
+
+  @Test
   void replaceRecurringTagsPreservesAdvancedNextFireAndCanClearTags() {
     UUID id = UuidV7Factory.create();
     Instant fire = Instant.parse("2027-01-01T00:00:00Z");
     Instant advanced = fire.plusSeconds(60);
     var store = recurringStore();
-    store.createRecurring(definition(id, "0 * * * * ?", fire), List.of("old"));
+    var expected = definition(id, "0 * * * * ?", fire);
+    store.createRecurring(expected, List.of("old"));
     store.advanceNextFire(id, advanced);
-    var replaced = store.replaceRecurringTags(id, List.of("billing", "reports", "billing"));
+    var replaced = store.replaceRecurringTags(expected, List.of("billing", "reports", "billing"));
     assertEquals(advanced, replaced.orElseThrow().nextFire());
     assertEquals(0L, countTagged("old"));
     assertEquals(1L, countTagged("billing"));
     assertEquals(1L, countTagged("reports"));
-    var unchanged = store.replaceRecurringTags(id, List.of("reports", "billing"));
+    var unchanged = store.replaceRecurringTags(expected, List.of("reports", "billing"));
     assertEquals(advanced, unchanged.orElseThrow().nextFire());
-    assertTrue(store.replaceRecurringTags(id, List.of()).isPresent());
-    assertTrue(store.replaceRecurringTags(id, List.of()).isPresent());
+    assertTrue(store.replaceRecurringTags(expected, List.of()).isPresent());
+    assertTrue(store.replaceRecurringTags(expected, List.of()).isPresent());
     assertEquals(0L, countTagged("billing"));
     assertEquals(0L, countTagged("reports"));
     assertEquals(advanced, store.getRecurring(id).orElseThrow().nextFire());
@@ -1081,8 +1096,9 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void replaceRecurringTagsRejectsMissingMasterEvenForEmptyTags() {
     UUID id = UuidV7Factory.create();
-    assertTrue(recurringStore().replaceRecurringTags(id, List.of("billing")).isEmpty());
-    assertTrue(recurringStore().replaceRecurringTags(id, List.of()).isEmpty());
+    var expected = definition(id, "0 * * * * ?", Instant.now());
+    assertTrue(recurringStore().replaceRecurringTags(expected, List.of("billing")).isEmpty());
+    assertTrue(recurringStore().replaceRecurringTags(expected, List.of()).isEmpty());
   }
 
   @Test
@@ -1096,8 +1112,14 @@ public abstract class AbstractRecurringJobStoreContract {
     var annotation = List.of(RecurringJobStore.ANNOTATION_TAG);
     store.createRecurring(orphanCandidate(code, "code", fire, created), annotation);
     store.createRecurring(orphanCandidate(annotated, "annotated", fire, created), List.of());
-    assertTrue(store.replaceRecurringTags(code, List.of("billing")).isPresent());
-    assertTrue(store.replaceRecurringTags(annotated, annotation).isPresent());
+    assertTrue(
+        store
+            .replaceRecurringTags(store.getRecurring(code).orElseThrow(), List.of("billing"))
+            .isPresent());
+    assertTrue(
+        store
+            .replaceRecurringTags(store.getRecurring(annotated).orElseThrow(), annotation)
+            .isPresent());
 
     assertEquals(1, store.cancelOrphanedRecurringAnnotationJobs(Set.of(), cutoff));
     assertTrue(store.getRecurring(code).isPresent());

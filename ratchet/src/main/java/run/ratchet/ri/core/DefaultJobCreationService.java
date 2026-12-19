@@ -1404,21 +1404,25 @@ public class DefaultJobCreationService
         Objects.equals(
             KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(existing.executionTarget()),
             candidate.executionTarget());
-    RecurringJobDefinition replacement =
-        reconciledDefinition(
-            existing,
-            candidate,
-            preserveTarget ? existing.executionTarget() : candidate.executionTarget());
-    if (recurringDefinitionsMatch(existing, replacement)) {
-      RecurringJobDefinition stored =
+    RecurringJobDefinition replacement;
+    while (true) {
+      replacement =
+          reconciledDefinition(
+              existing,
+              candidate,
+              preserveTarget ? existing.executionTarget() : candidate.executionTarget());
+      if (!recurringDefinitionsMatch(existing, replacement)) {
+        break;
+      }
+      UUID id = existing.id();
+      var stored =
           recurringJobStore
-              .replaceRecurringTags(existing.id(), tags)
-              .orElseThrow(() -> recurringMasterDisappeared(existing.id()));
-      // Another node may have replaced the definition since this one read it. These tags belong to
-      // this definition, so write both.
-      return recurringTemplatesMatch(stored, replacement)
-          ? stored
-          : reconcileRecurring(stored, candidate, tags);
+              .replaceRecurringTags(existing, tags)
+              .orElseThrow(() -> recurringMasterDisappeared(id));
+      if (stored.sameTemplate(replacement)) {
+        return stored;
+      }
+      existing = stored;
     }
     boolean updated =
         preserveTarget
@@ -1469,26 +1473,7 @@ public class DefaultJobCreationService
   private static boolean recurringDefinitionsMatch(
       RecurringJobDefinition existing, RecurringJobDefinition replacement) {
     return Objects.equals(existing.nextFire(), replacement.nextFire())
-        && recurringTemplatesMatch(existing, replacement);
-  }
-
-  private static boolean recurringTemplatesMatch(
-      RecurringJobDefinition existing, RecurringJobDefinition replacement) {
-    return Objects.equals(existing.cronExpr(), replacement.cronExpr())
-        && Objects.equals(existing.zoneId(), replacement.zoneId())
-        && existing.priority() == replacement.priority()
-        && existing.maxRetries() == replacement.maxRetries()
-        && existing.backoffPolicy() == replacement.backoffPolicy()
-        && existing.backoffParamMs() == replacement.backoffParamMs()
-        && existing.timeoutSec() == replacement.timeoutSec()
-        && Objects.equals(existing.payload(), replacement.payload())
-        && Objects.equals(existing.onSuccessPayload(), replacement.onSuccessPayload())
-        && Objects.equals(existing.onFailurePayload(), replacement.onFailurePayload())
-        && Objects.equals(existing.businessKey(), replacement.businessKey())
-        && Objects.equals(existing.resourceName(), replacement.resourceName())
-        && Objects.equals(existing.executionTarget(), replacement.executionTarget())
-        && existing.encryptedPayload() == replacement.encryptedPayload()
-        && Objects.equals(existing.misfirePolicy(), replacement.misfirePolicy());
+        && existing.sameTemplate(replacement);
   }
 
   private static final class OwnSubmissionCheckFailure extends RuntimeException {

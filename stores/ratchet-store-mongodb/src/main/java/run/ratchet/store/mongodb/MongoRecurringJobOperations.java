@@ -112,6 +112,24 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   // sentinel avoids the null-vs-missing-field comparison quirks that bit the first cut of this
   // implementation.
   private static final Date UNCLAIMED = new Date(0L);
+  private static final List<String> TEMPLATE_FIELDS =
+      List.of(
+          CRON_EXPR,
+          ZONE_ID,
+          PRIORITY_FIELD,
+          MAX_RETRIES_FIELD,
+          BACKOFF_POLICY,
+          BACKOFF_PARAM_MS,
+          TIMEOUT_SEC,
+          PAYLOAD,
+          ON_SUCCESS_PAYLOAD,
+          ON_FAILURE_PAYLOAD,
+          BUSINESS_KEY,
+          RESOURCE_NAME,
+          EXECUTION_TARGET,
+          "encrypted_payload",
+          MISFIRE_POLICY,
+          MAX_CATCH_UP_EXECUTIONS);
 
   private final MongoStoreContext ctx;
   private final MongoBusinessKeyReservations reservations;
@@ -526,14 +544,32 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
-    Document doc =
-        ctx.recurringJobs()
-            .findOneAndUpdate(
-                eq(ID, id),
-                set(TAGS, tags.stream().distinct().toList()),
-                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
-    return doc == null ? Optional.empty() : Optional.of(hydrate(doc));
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
+    var distinctTags = tags.stream().distinct().toList();
+    var requested = Set.copyOf(distinctTags);
+    while (true) {
+      Document doc = ctx.recurringJobs().find(eq(ID, id)).first();
+      if (doc == null) return Optional.empty();
+      var stored = hydrate(doc);
+      if (!stored.sameTemplate(expected)
+          || requested.equals(Set.copyOf(doc.getList(TAGS, String.class, List.of())))) {
+        return Optional.of(stored);
+      }
+      // Match the original ciphertext. A null value also matches a missing field.
+      var filter = new Document(ID, id);
+      for (String field : TEMPLATE_FIELDS) {
+        filter.put(field, doc.get(field));
+      }
+      Document updated =
+          ctx.recurringJobs()
+              .findOneAndUpdate(
+                  filter,
+                  set(TAGS, distinctTags),
+                  new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+      if (updated != null) return Optional.of(hydrate(updated));
+    }
   }
 
   @Override
