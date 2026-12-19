@@ -205,9 +205,9 @@ The runtime registers and heartbeats every node in `scheduler_node` under this I
 
 Nodes register themselves in the `scheduler_node` table on startup and update their `heartbeat_ts` timestamp periodically via heartbeats. The interval is `ratchet.node.heartbeat-interval-seconds` (default 10). With dynamic heartbeats on, which is the default, the `DynamicHeartbeatCalculator` adjusts it to the load. A quiet node can wait up to twice the configured interval.
 
-If the first heartbeat at startup fails, the node does not start. If a later heartbeat fails, the node tries again after a quarter of the configured interval, but waits at least one second. It keeps trying until a heartbeat succeeds.
+If the first heartbeat at startup fails, the node does not start. If a later heartbeat fails, the node tries again after a quarter of the configured interval, rounded down to whole seconds, but waits at least one second. With the default interval, that is 2 seconds. It keeps trying until a heartbeat succeeds.
 
-Other nodes recover a node's jobs once its last heartbeat is older than `ratchet.node.orphan-grace-seconds` (default 60). The grace period must be at least three times the heartbeat interval, so that one failed heartbeat does not make a healthy node look dead. Ratchet does not start with a shorter one.
+Other nodes recover a node's jobs once its last heartbeat is older than `ratchet.node.orphan-grace-seconds` (default 60). The grace period must be at least three times the heartbeat interval, so that one heartbeat that fails quickly does not make a healthy node look dead. Ratchet does not start with a shorter one. A heartbeat call that hangs uses up the grace period too, so make it longer if calls to your database can take many seconds.
 
 | `node_id` | `heartbeat_ts` | `started_at` |
 |-----------|----------------|--------------|
