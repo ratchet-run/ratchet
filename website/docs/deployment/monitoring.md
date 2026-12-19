@@ -46,9 +46,9 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | Metric | Type | Tags | Description |
 |--------|------|------|-------------|
 | `ratchet.jobs.started` | Counter | `type`, `priority` | Job execution attempts started |
-| `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
+| `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](../advanced/metrics-collection.md#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, grouped by bounded exception family |
-| `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
+| `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](../advanced/metrics-collection.md#batch-samples) |
 | `ratchet.jobs.target_missing` | Counter | `type` | Jobs given back because this node does not have their class, method or callback |
 | `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal success write |

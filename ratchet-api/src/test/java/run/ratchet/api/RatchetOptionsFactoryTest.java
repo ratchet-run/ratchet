@@ -806,7 +806,7 @@ class RatchetOptionsFactoryTest {
                     Map.entry("ratchet.rate-limit-per-minute.workflow-join", "11"),
                     Map.entry("ratchet.node.id", "node-a"),
                     Map.entry("ratchet.node.heartbeat-interval-seconds", "12"),
-                    Map.entry("ratchet.node.orphan-grace-seconds", "13"),
+                    Map.entry("ratchet.node.orphan-grace-seconds", "36"),
                     Map.entry("ratchet.node.orphan-scan-interval-seconds", "14"),
                     Map.entry("ratchet.node.dynamic-heartbeat-enabled", "false"),
                     Map.entry("ratchet.recurring.batch-limit", "15"),
@@ -853,7 +853,7 @@ class RatchetOptionsFactoryTest {
     assertEquals(11, options.execution().rateLimitPerMinute("WORKFLOW_JOIN"));
     assertEquals(Optional.of("node-a"), options.node().explicitNodeId());
     assertEquals(12L, options.node().heartbeatIntervalSeconds());
-    assertEquals(13L, options.node().orphanGraceSeconds());
+    assertEquals(36L, options.node().orphanGraceSeconds());
     assertEquals(14L, options.node().orphanScanIntervalSeconds());
     assertFalse(options.node().dynamicHeartbeatEnabled());
     assertEquals(15, options.recurring().batchLimit());

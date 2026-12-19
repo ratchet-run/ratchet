@@ -15,15 +15,12 @@
  */
 package run.ratchet.store.sqlserver;
 
-import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
@@ -35,7 +32,7 @@ import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobReadOperations;
-import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
+import run.ratchet.store.sql.SqlTerminalJobRows;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ExtensionArchiveJson;
@@ -51,14 +48,6 @@ final class SqlserverArchiveOperations implements ArchiveStore {
   // the shared binder's positional order exactly (tags 31, properties 32, extension_state 33).
   private static final String SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS =
       "(" + "?, ".repeat(28) + "CAST(? AS BINARY(16)), CAST(? AS BINARY(16)), ?, ?, ?)";
-
-  // language=SQL Server
-  private static final String INSERT_ARCHIVE_SQL =
-      """
-      INSERT INTO scheduler_job_archive (%s)
-      VALUES %s
-      """
-          .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS);
 
   private static final String FIND_ARCHIVED_JOB_SQL =
       """
@@ -97,59 +86,20 @@ final class SqlserverArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Archives one terminal job in the caller's store transaction.
-   *
-   * @implNote TX: REQUIRED - joins the caller's active store transaction.
-   * @return the archived row that was inserted
-   */
-  @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    try {
-      JobEntity hydrated = reads.hydrateForArchive(job);
-      ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
-      prepareArchive(archive);
-      ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
-      populateExtensionData(archive, extensionData, hydrated.getId());
-      SqlArchiveInsert.execute(
-          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.SQLSERVER::uuid);
-      return archive;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("archive job", e);
-    }
-  }
-
   /** Atomically archives and terminal-guard-deletes all supplied jobs. */
   @Override
-  public int archiveAndDeleteJobsBatch(
-      List<JobEntity> jobsToArchive, String reason, String archivedBy) {
-    // Bound ID lookups, locks, extension reads and deletes as well as the archive INSERT.
-    // The facade's REQUIRED transaction covers every chunk, including a later rollback.
-    int deleted = 0;
-    for (int start = 0; start < jobsToArchive.size(); start += 1000) {
-      deleted +=
-          archiveAndDeleteChunk(
-              jobsToArchive.subList(start, Math.min(start + 1000, jobsToArchive.size())),
-              reason,
-              archivedBy);
-    }
-    return deleted;
-  }
-
-  private int archiveAndDeleteChunk(
-      List<JobEntity> jobsToArchive, String reason, String archivedBy) {
-    if (jobsToArchive.isEmpty()) {
+  public int archiveAndDeleteJobsBatch(List<UUID> ids, String reason, String archivedBy) {
+    if (ids.isEmpty()) {
       return 0;
     }
 
     try {
-      List<UUID> ids = jobsToArchive.stream().map(JobEntity::getId).toList();
-      lockJobRowsForArchive(ids);
+      var rows = SqlTerminalJobRows.lockForArchive(ctx.em(), SqlDialectCodec.SQLSERVER, ids);
       List<JobEntity> currentJobs =
-          ArchiveHelper.requireCurrentTerminalJobs(ids, reads.findByIds(ids));
+          ArchiveHelper.requireCurrentTerminalJobs(ids, reads.hydrateRowsWithTags(rows));
       ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ids));
-      List<ArchivedJobEntity> archives = new ArrayList<>(jobsToArchive.size());
-      List<UUID> archiveIds = new ArrayList<>(jobsToArchive.size());
+      List<ArchivedJobEntity> archives = new ArrayList<>(ids.size());
+      List<UUID> archiveIds = new ArrayList<>(ids.size());
       for (JobEntity hydrated : currentJobs) {
         ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
         prepareArchive(archive);
@@ -161,61 +111,27 @@ final class SqlserverArchiveOperations implements ArchiveStore {
         populateExtensionData(archives.get(i), extensionData, archiveIds.get(i));
       }
 
-      // 33 bound columns per row; SQL Server accepts at most 2,100 parameters.
-      // Keep every chunk in this transaction so a later failure rolls back the whole move.
-      for (int start = 0; start < archives.size(); start += 63) {
-        List<ArchivedJobEntity> chunk =
-            archives.subList(start, Math.min(start + 63, archives.size()));
-        String rows =
-            String.join(
-                ",", Collections.nCopies(chunk.size(), SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS));
-        SqlArchiveInsert.execute(
-            ctx.em(),
-            """
-            INSERT INTO scheduler_job_archive (%s)
-            VALUES %s
-            """
-                .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
-            chunk,
-            SqlDialectCodec.SQLSERVER::uuid);
-      }
+      SqlArchiveInsert.execute(
+          ctx.em(),
+          SQLSERVER_ARCHIVE_VALUE_PLACEHOLDERS,
+          63,
+          archives,
+          SqlDialectCodec.SQLSERVER::uuid);
       return ArchiveHelper.requireAllDeleted(ids, deletes.deleteTerminalJobsByIds(ids));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive and delete jobs batch", e);
     }
   }
 
-  /**
-   * Locks the hot rows before the snapshot read so a concurrent resurrect cannot commit between the
-   * read and the terminal-guarded delete, which would archive stale content while deleting the
-   * newer terminal row.
-   */
-  private void lockJobRowsForArchive(List<UUID> ids) {
-    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // language=SQL Server
-    String sql =
-        "SELECT job_id FROM scheduler_job WITH (UPDLOCK, ROWLOCK) WHERE job_id IN ("
-            + placeholders
-            + ")";
-    Query lock = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (UUID id : ids) {
-      lock.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
-    }
-    lock.getResultList();
-  }
-
   @Override
-  @SuppressWarnings("unchecked")
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
     try {
       var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=SQL Server
       String sql =
           """
-          SELECT %s
+          SELECT c.job_id
           FROM scheduler_job c
-          LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
@@ -229,15 +145,13 @@ final class SqlserverArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY
           """
-              .formatted(SqlserverJobRowMapper.hydrationSelect(), bound.operator());
-      List<Object[]> rows =
+              .formatted(bound.operator());
+      List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
               .setParameter(2, limit)
               .getResultList();
-      return reads.hydrateRowsWithTags(rows);
-    } catch (RatchetTransientStoreException e) {
-      throw e;
+      return rows.stream().map(RowValues::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs for archiving", e);
     }

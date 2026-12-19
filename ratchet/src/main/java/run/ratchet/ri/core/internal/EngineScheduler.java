@@ -21,10 +21,13 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import org.jboss.logging.Logger;
 
 /** Guards runtime callbacks without changing the provider's job or release executors. */
 public final class EngineScheduler extends AbstractExecutorService
     implements ScheduledExecutorService {
+  private static final Logger log = Logger.getLogger(EngineScheduler.class);
+
   private final ScheduledExecutorService delegate;
   private final Poller poller;
 
@@ -53,19 +56,37 @@ public final class EngineScheduler extends AbstractExecutorService
     if (oom != null) throw oom;
   }
 
-  private Runnable guard(Runnable task, boolean periodic) {
+  private Runnable guard(Runnable task) {
     return () -> {
       try {
         task.run();
       } catch (Throwable failure) {
-        if (!poller.stopOnOutOfMemory(failure) || !periodic) throw failure;
+        poller.stopOnOutOfMemory(failure);
+        throw failure;
+      }
+    };
+  }
+
+  private Runnable guardPeriodic(Runnable task) {
+    var failures = new RepeatedFailureLog(log);
+    return () -> {
+      try {
+        task.run();
+        failures.succeeded();
+      } catch (Throwable failure) {
+        if (poller.stopOnOutOfMemory(failure)) return;
+        try {
+          failures.failed("A periodic engine task failed; it will run again", failure);
+        } catch (RuntimeException | Error loggingFailure) {
+          poller.stopOnOutOfMemory(loggingFailure);
+        }
       }
     };
   }
 
   @Override
   public ScheduledFuture<?> schedule(Runnable task, long delay, TimeUnit unit) {
-    return delegate.schedule(guard(task, false), delay, unit);
+    return delegate.schedule(guard(task), delay, unit);
   }
 
   @Override
@@ -86,18 +107,18 @@ public final class EngineScheduler extends AbstractExecutorService
   @Override
   public ScheduledFuture<?> scheduleAtFixedRate(
       Runnable task, long initial, long period, TimeUnit unit) {
-    return delegate.scheduleAtFixedRate(guard(task, true), initial, period, unit);
+    return delegate.scheduleAtFixedRate(guardPeriodic(task), initial, period, unit);
   }
 
   @Override
   public ScheduledFuture<?> scheduleWithFixedDelay(
       Runnable task, long initial, long delay, TimeUnit unit) {
-    return delegate.scheduleWithFixedDelay(guard(task, true), initial, delay, unit);
+    return delegate.scheduleWithFixedDelay(guardPeriodic(task), initial, delay, unit);
   }
 
   @Override
   public void execute(Runnable task) {
-    delegate.execute(guard(task, false));
+    delegate.execute(guard(task));
   }
 
   @Override

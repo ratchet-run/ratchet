@@ -446,14 +446,14 @@ ANALYZE TABLE scheduler_job_queue;
 Unbounded table growth degrades polling performance. Configure retention to keep the active job table small:
 
 ```bash
-# Auto-delete completed jobs after 14 days
+# Archive finished jobs after 14 days and purge archive rows after 42 days
 RATCHET_JOB_RETENTION_DAYS=14
 
 # Purge DLQ jobs after 90 days
 RATCHET_DLQ_PURGE_DAYS=90
 ```
 
-The `scheduler_job_archive` table stores historical data for completed and failed jobs. It has its own indexes for reporting queries, separate from the active job table's performance-critical indexes.
+The `scheduler_job_archive` table stores historical data for succeeded, failed and cancelled jobs. It has its own indexes for reporting queries, separate from the active job table's performance-critical indexes.
 
 ### Manual cleanup
 

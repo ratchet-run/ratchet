@@ -95,6 +95,10 @@ This build exposes **74 fixed keys**.
 The crash redelivery limit has a minimum of 0. Zero fails a job after its first node crash.
 Graceful shutdown releases do not consume this budget.
 
+`ratchet.node.orphan-grace-seconds` must be at least three times
+`ratchet.node.heartbeat-interval-seconds`. Ratchet does not start with a shorter grace period, so
+raise both together.
+
 ## Release pool size
 
 `ratchet.worker.release-threads` sets how many threads the release pool has. The default is `2`

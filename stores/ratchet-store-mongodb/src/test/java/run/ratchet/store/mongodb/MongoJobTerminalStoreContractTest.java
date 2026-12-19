@@ -103,7 +103,6 @@ class MongoJobTerminalStoreContractTest extends AbstractJobTerminalStoreContract
   }
 
   private enum Removal {
-    ARCHIVE,
     BATCH_ARCHIVE,
     BULK_DELETE,
     DLQ_PURGE
@@ -128,18 +127,13 @@ class MongoJobTerminalStoreContractTest extends AbstractJobTerminalStoreContract
 
     JobEntity failed = store().findById(job.getId()).orElseThrow();
     switch (removal) {
-      case ARCHIVE ->
-          store()
-              .capability(ArchiveStore.class)
-              .orElseThrow()
-              .archiveJob(failed, "retention", "test");
       case BATCH_ARCHIVE ->
           assertEquals(
               1,
               store()
                   .capability(ArchiveStore.class)
                   .orElseThrow()
-                  .archiveAndDeleteJobsBatch(List.of(failed), "retention", "test"));
+                  .archiveAndDeleteJobsBatch(List.of(failed.getId()), "retention", "test"));
       case BULK_DELETE -> assertEquals(1, store().deleteJobsByIds(List.of(job.getId())));
       case DLQ_PURGE -> assertEquals(1, store().deleteDlqOlderThan(Instant.now().plusSeconds(60)));
     }

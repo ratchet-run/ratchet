@@ -55,9 +55,13 @@ WHERE status = 'PENDING';
 
 ### Schema version mismatch
 
-**Symptom:** Column not found errors or constraint violations after upgrading Ratchet.
+**Symptom:** Column not found errors or constraint violations after upgrading Ratchet, or startup fails with `Ratchet schema is missing recorded migration`.
 
-**Fix:** Compare your applied schema against the latest DDL in the new version. Ratchet does not auto-migrate, so you must diff and apply changes manually or through your migration tool.
+**Fix:** The schema is older than the application. Spring Boot and Micronaut apply the bundled migrations at startup by default. Jakarta EE and Quarkus do so only with `ratchet.schema.auto-migrate=true`. If auto-migration is off, apply the new version's migrations through your migration tool. See [Auto-migration](./database-setup.md#auto-migration).
+
+**Symptom:** Startup fails with `Ratchet schema is newer than this runtime supports`.
+
+**Fix:** A newer version of Ratchet has already migrated the database. Upgrade this node, or restore the database backup that matches its version. See [Old nodes refuse a newer schema](./rolling-upgrades.md#old-nodes-refuse-a-newer-schema).
 
 ## Connection Issues
 

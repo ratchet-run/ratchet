@@ -33,9 +33,9 @@ import java.util.Objects;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.micronaut.internal.tx.MicronautCancelStatusReader;
-import run.ratchet.micronaut.internal.tx.MicronautDefaultJobArchivingService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultJobSchedulerService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultRecurringAnnotationMaintenanceService;
+import run.ratchet.micronaut.internal.tx.MicronautJobArchivePass;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.cdi.StandaloneExecutorProvider;
 import run.ratchet.ri.core.BatchService;
@@ -56,11 +56,13 @@ import run.ratchet.ri.core.internal.CancelRequestRelay;
 import run.ratchet.ri.core.internal.CancelStatusReader;
 import run.ratchet.ri.core.internal.DeadLetterService;
 import run.ratchet.ri.core.internal.DefaultDrainController;
+import run.ratchet.ri.core.internal.DefaultJobArchivingService;
 import run.ratchet.ri.core.internal.DefaultNodeIdentityProvider;
 import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.DynamicHeartbeatCalculator;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
+import run.ratchet.ri.core.internal.JobArchivePass;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobStateFlusher;
@@ -154,17 +156,18 @@ class RatchetRuntimeConfiguration {
   @Singleton
   @Secondary
   @RatchetTransactionBoundary
-  @Transactional
-  MicronautDefaultJobArchivingService defaultJobArchivingService(
-      JobStore store,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
-      Clock clock) {
-    return new MicronautDefaultJobArchivingService(
-        store.capability(ArchiveStore.class).orElse(null),
-        singletonLeaseService,
-        executorProvider,
-        clock);
+  @Transactional(TxType.NOT_SUPPORTED)
+  MicronautJobArchivePass jobArchivePass(
+      JobStore store, SingletonLeaseService leases, Clock clock) {
+    return new MicronautJobArchivePass(
+        store.capability(ArchiveStore.class).orElse(null), leases, clock);
+  }
+
+  @Singleton
+  @Requires(missingBeans = JobArchivingService.class)
+  JobArchivingService defaultJobArchivingService(
+      JobArchivePass archivePass, ExecutorProvider executorProvider, Clock clock) {
+    return new DefaultJobArchivingService(archivePass, executorProvider, clock);
   }
 
   @Singleton

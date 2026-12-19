@@ -859,18 +859,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    return archives.archiveJob(job, reason, archivedBy);
+  public int archiveAndDeleteJobsBatch(List<UUID> jobIds, String reason, String archivedBy) {
+    return archives.archiveAndDeleteJobsBatch(jobIds, reason, archivedBy);
   }
 
   @Override
-  public int archiveAndDeleteJobsBatch(List<JobEntity> jobList, String reason, String archivedBy) {
-    return archives.archiveAndDeleteJobsBatch(jobList, reason, archivedBy);
-  }
-
-  @Override
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
-    return archives.findJobsForArchiving(olderThan, limit);
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
+    return archives.findJobIdsForArchiving(olderThan, limit);
   }
 
   @Override

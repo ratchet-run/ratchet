@@ -336,12 +336,12 @@ class PostgresqlExceptionTranslationTest {
   }
 
   @Test
-  void archiveJobTranslatesInsertDeadlock() {
+  void archiveBatchTranslatesInsertDeadlock() {
     EntityManager em =
         entityManager(
             queryReturning(Collections.singletonList(terminalRow())),
             queryReturning(List.of()),
-            // archive copy of extension data: properties + extension-state reads
+            queryReturning(List.of()), // Held business keys
             queryReturning(List.of()),
             queryReturning(List.of()),
             queryThrowingOnExecute());
@@ -351,35 +351,32 @@ class PostgresqlExceptionTranslationTest {
     var deletes =
         new PostgresqlJobDeleteOperations(ctx, new PostgresqlBusinessKeyReservations(ctx));
     var archives = new PostgresqlArchiveOperations(ctx, reads, deletes);
-    JobEntity input = new JobEntity();
-    input.setId(JOB_ID);
 
     assertThrows(
         RatchetTransientStoreException.class,
-        () -> archives.archiveJob(input, "retention", "test"));
+        () -> archives.archiveAndDeleteJobsBatch(List.of(JOB_ID), "retention", "test"));
   }
 
   @Test
-  void findJobsForArchivingTranslatesDeadlock() {
+  void findJobIdsForArchivingTranslatesDeadlock() {
     var archives = archiveOperations(entityManager(queryThrowingOnResults()));
 
     assertThrows(
         RatchetTransientStoreException.class,
-        () -> archives.findJobsForArchiving(Instant.now(), 10));
+        () -> archives.findJobIdsForArchiving(Instant.now(), 10));
   }
 
   @Test
-  void findJobsForArchivingDoesNotRewrapInnerTagFailure() {
+  void archiveBatchDoesNotRewrapInnerTagFailure() {
     var archives =
         archiveOperations(
             entityManager(
                 queryReturning(Collections.singletonList(terminalRow())),
                 queryThrowingOnResults()));
-
     RatchetTransientStoreException thrown =
         assertThrows(
             RatchetTransientStoreException.class,
-            () -> archives.findJobsForArchiving(Instant.now(), 10));
+            () -> archives.archiveAndDeleteJobsBatch(List.of(JOB_ID), "retention", "test"));
     // The guard rethrows the inner transient as-is; it is not re-translated to the outer op label.
     assertTrue(thrown.getMessage().contains("hydrate job tags batch"));
   }

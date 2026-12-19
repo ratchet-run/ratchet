@@ -17,29 +17,26 @@ package run.ratchet.micronaut.internal.tx;
 
 import io.micronaut.core.annotation.Creator;
 import jakarta.transaction.Transactional;
+import jakarta.transaction.Transactional.TxType;
 import java.time.Clock;
 import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
-import run.ratchet.ri.core.internal.DefaultJobArchivingService;
+import run.ratchet.ri.core.internal.JobArchivePass;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
-import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.store.spi.ArchiveStore;
 
 /**
- * Micronaut proxy carrier for {@link DefaultJobArchivingService}; see {@link
- * RatchetTransactionBoundary} and the package documentation for why.
+ * Micronaut proxy carrier for {@link JobArchivePass}; see {@link RatchetTransactionBoundary} and
+ * the package documentation for why.
  */
-@Transactional
-public class MicronautDefaultJobArchivingService extends DefaultJobArchivingService {
+@Transactional(TxType.NOT_SUPPORTED)
+public class MicronautJobArchivePass extends JobArchivePass {
   @Creator
-  public MicronautDefaultJobArchivingService() {
+  public MicronautJobArchivePass() {
     super();
   }
 
-  public MicronautDefaultJobArchivingService(
-      ArchiveStore archiveStore,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
-      Clock clock) {
-    super(archiveStore, singletonLeaseService, executorProvider, clock);
+  public MicronautJobArchivePass(
+      ArchiveStore archiveStore, SingletonLeaseService singletonLeaseService, Clock clock) {
+    super(archiveStore, singletonLeaseService, clock);
   }
 }

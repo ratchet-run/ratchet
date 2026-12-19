@@ -15,19 +15,15 @@
  */
 package run.ratchet.store.oracle;
 
-import jakarta.persistence.Query;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.sql.ArchiveParameterBinder;
 import run.ratchet.store.sql.ExclusiveMicrosecondCutoff;
@@ -35,22 +31,13 @@ import run.ratchet.store.sql.SqlArchiveInsert;
 import run.ratchet.store.sql.SqlArchiveReadOperations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobCrudOperations;
+import run.ratchet.store.sql.SqlTerminalJobRows;
 import run.ratchet.store.util.ArchiveExtensionData;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.ExtensionArchiveJson;
 import run.ratchet.store.util.RowValues;
 
 final class OracleArchiveOperations implements ArchiveStore {
-
-  // language=Oracle
-  private static final String INSERT_ARCHIVE_SQL =
-      """
-      INSERT INTO scheduler_job_archive (%s)
-      VALUES %s
-      """
-          .formatted(
-              ArchiveParameterBinder.ARCHIVE_COLUMNS,
-              ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS);
 
   private static final String FIND_ARCHIVED_JOB_SQL =
       """
@@ -91,43 +78,22 @@ final class OracleArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Archives one terminal job in the caller's store transaction.
-   *
-   * @return the archived row that was inserted
-   */
-  @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    try {
-      JobEntity hydrated = hydrateForArchive(job);
-      ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
-      prepareArchive(archive);
-      ArchiveExtensionData extensionData = fetchArchiveExtensionData(List.of(hydrated.getId()));
-      populateExtensionData(archive, extensionData, hydrated.getId());
-      SqlArchiveInsert.execute(
-          ctx.em(), INSERT_ARCHIVE_SQL, List.of(archive), SqlDialectCodec.ORACLE::uuid);
-      return archive;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("archive job", e);
-    }
-  }
-
   /** Atomically archives and terminal-guard-deletes all supplied jobs. */
   @Override
-  public int archiveAndDeleteJobsBatch(
-      List<JobEntity> jobsToArchive, String reason, String archivedBy) {
+  public int archiveAndDeleteJobsBatch(List<UUID> ids, String reason, String archivedBy) {
     try {
-      if (jobsToArchive.isEmpty()) {
+      if (ids.isEmpty()) {
         return 0;
       }
 
-      List<UUID> ids = jobsToArchive.stream().map(JobEntity::getId).toList();
-      lockJobRowsForArchive(ids);
+      var rows = SqlTerminalJobRows.lockForArchive(ctx.em(), SqlDialectCodec.ORACLE, ids);
       List<JobEntity> currentJobs =
-          ArchiveHelper.requireCurrentTerminalJobs(ids, jobs.findByIds(ids));
+          ArchiveHelper.requireCurrentTerminalJobs(
+              ids, rows.stream().map(mapper::hydrateJobEntity).toList());
+      tags.hydrateTagsBatch(currentJobs);
       ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(ids));
-      List<ArchivedJobEntity> archives = new ArrayList<>(jobsToArchive.size());
-      List<UUID> archiveIds = new ArrayList<>(jobsToArchive.size());
+      List<ArchivedJobEntity> archives = new ArrayList<>(ids.size());
+      List<UUID> archiveIds = new ArrayList<>(ids.size());
       for (JobEntity hydrated : currentJobs) {
         ArchivedJobEntity archive = ArchiveHelper.buildArchive(hydrated, reason, archivedBy);
         prepareArchive(archive);
@@ -139,18 +105,10 @@ final class OracleArchiveOperations implements ArchiveStore {
         populateExtensionData(archives.get(i), extensionData, archiveIds.get(i));
       }
 
-      String rows =
-          String.join(
-              ",",
-              Collections.nCopies(
-                  archives.size(), ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS));
       SqlArchiveInsert.execute(
           ctx.em(),
-          """
-          INSERT INTO scheduler_job_archive (%s)
-          VALUES %s
-          """
-              .formatted(ArchiveParameterBinder.ARCHIVE_COLUMNS, rows),
+          ArchiveParameterBinder.ARCHIVE_VALUE_PLACEHOLDERS,
+          500,
           archives,
           SqlDialectCodec.ORACLE::uuid);
       return ArchiveHelper.requireAllDeleted(ids, jobs.deleteTerminalJobsByIds(ids));
@@ -159,35 +117,15 @@ final class OracleArchiveOperations implements ArchiveStore {
     }
   }
 
-  /**
-   * Locks the hot rows before the snapshot read so a concurrent resurrect cannot commit between the
-   * read and the terminal-guarded delete, which would archive stale content while deleting the
-   * newer terminal row.
-   */
-  private void lockJobRowsForArchive(List<UUID> ids) {
-    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    // language=Oracle
-    String sql =
-        "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders + ") FOR UPDATE";
-    Query lock = NativeQueries.create(ctx.em(), sql);
-    int parameter = 1;
-    for (UUID id : ids) {
-      lock.setParameter(parameter++, UuidRawConverter.toBytes(id));
-    }
-    lock.getResultList();
-  }
-
   @Override
-  @SuppressWarnings("unchecked")
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
     try {
       var bound = new ExclusiveMicrosecondCutoff(olderThan);
       // language=Oracle
       String sql =
           """
-          SELECT %s
+          SELECT c.job_id
           FROM scheduler_job c
-          LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
@@ -200,20 +138,13 @@ final class OracleArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           FETCH FIRST ? ROWS ONLY
           """
-              .formatted(OracleJobRowMapper.HYDRATION_SELECT, bound.operator());
-      List<Object[]> rows =
+              .formatted(bound.operator());
+      List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, bound.timestamp())
               .setParameter(2, limit)
               .getResultList();
-      List<JobEntity> jobs = new ArrayList<>(rows.size());
-      for (Object[] row : rows) {
-        jobs.add(mapper.hydrateJobEntity(row));
-      }
-      tags.hydrateTagsBatch(jobs);
-      return jobs;
-    } catch (RatchetTransientStoreException e) {
-      throw e;
+      return rows.stream().map(RowValues::uuidOrNull).toList();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find jobs for archiving", e);
     }
@@ -268,11 +199,6 @@ final class OracleArchiveOperations implements ArchiveStore {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("purge archived jobs", e);
     }
-  }
-
-  private JobEntity hydrateForArchive(JobEntity job) {
-    return jobs.findById(job.getId())
-        .orElseThrow(() -> new IllegalStateException("Job not found for archival: " + job.getId()));
   }
 
   private ArchiveExtensionData fetchArchiveExtensionData(List<UUID> jobIds) {

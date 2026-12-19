@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import java.util.UUID;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
@@ -39,7 +40,7 @@ class MongoActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContra
   private static final MongoTestFixture fixture = new MongoTestFixture();
 
   @Test
-  void archiveJob_heldJob_throwsAndChangesNothing() {
+  void archiveBatch_heldJob_throwsAndChangesNothing() {
     // Mongo archiving preserves a held active job and its reservation.
     var archives = archiveStore();
     String bk = "abk-" + UUID.randomUUID();
@@ -49,7 +50,8 @@ class MongoActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContra
     assertTrue(store().cancelRunningJob(job.getId(), Instant.now().plus(Duration.ofMinutes(10))));
     var canceled = store().findById(job.getId()).orElseThrow();
     assertThrows(
-        RatchetTransientStoreException.class, () -> archives.archiveJob(canceled, "test", "tck"));
+        RatchetTransientStoreException.class,
+        () -> archives.archiveAndDeleteJobsBatch(List.of(canceled.getId()), "test", "tck"));
     assertEquals(JobStatus.CANCELED, store().findById(job.getId()).orElseThrow().getStatus());
     assertEquals(
         new BusinessKeyHolder(job.getId(), JobType.SINGLE, JobStatus.CANCELED),
@@ -58,7 +60,7 @@ class MongoActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContra
   }
 
   @Test
-  void archiveJob_afterRelease_freesKey() {
+  void archiveBatch_afterRelease_freesKey() {
     // Mongo archiving after release allows the key to be reused.
     var archives = archiveStore();
     String bk = "abk-" + UUID.randomUUID();
@@ -67,7 +69,7 @@ class MongoActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContra
     assertEquals(job.getId(), claim.getId());
     assertTrue(store().cancelRunningJob(job.getId(), Instant.now().plus(Duration.ofMinutes(10))));
     assertTrue(store().releaseBusinessKeyHold(job.getId(), claim.getClaimSeq()));
-    archives.archiveJob(store().findById(job.getId()).orElseThrow(), "test", "tck");
+    archives.archiveAndDeleteJobsBatch(List.of(job.getId()), "test", "tck");
     assertTrue(store().findById(job.getId()).isEmpty());
     persist(keyedJob(bk));
   }

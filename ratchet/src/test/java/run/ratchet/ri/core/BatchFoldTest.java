@@ -107,6 +107,7 @@ class BatchFoldTest {
     parent.setId(id);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(clock.instant().minusMillis(1_234));
     batch.setId(id);
     batch.setTotalItems(1);
     batch.setCompletedItems(1);

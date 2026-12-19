@@ -872,12 +872,10 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
     assertEquals(other.getId(), store().claimNextBatch(1, "hold-node").get(0).getId());
     assertTrue(store().cancelRunningJob(other.getId(), null));
     Instant olderThan = Instant.now().plus(Duration.ofDays(1));
-    assertEquals(
-        List.of(other.getId()),
-        archives.findJobsForArchiving(olderThan, 100).stream().map(JobEntity::getId).toList());
+    assertEquals(List.of(other.getId()), archives.findJobIdsForArchiving(olderThan, 100));
     assertEquals(1, archives.countJobsForArchiving(olderThan));
     assertTrue(store().releaseBusinessKeyHold(job.getId(), claim.getClaimSeq()));
-    var ids = archives.findJobsForArchiving(olderThan, 100).stream().map(JobEntity::getId).toList();
+    var ids = archives.findJobIdsForArchiving(olderThan, 100);
     assertTrue(ids.containsAll(List.of(job.getId(), other.getId())));
     assertEquals(2, archives.countJobsForArchiving(olderThan));
   }
@@ -894,10 +892,7 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
     var other = persist(jobWithBusinessKey(uniqueBusinessKey()));
     assertEquals(other.getId(), store().claimNextBatch(1, "hold-node").get(0).getId());
     assertTrue(store().cancelRunningJob(other.getId(), null));
-    var batch =
-        List.of(
-            store().findById(other.getId()).orElseThrow(),
-            store().findById(job.getId()).orElseThrow());
+    var batch = List.of(other.getId(), job.getId());
     assertThrows(
         RatchetTransientStoreException.class,
         () -> archives.archiveAndDeleteJobsBatch(batch, "test", "tck"));
@@ -920,10 +915,7 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
     assertEquals(job.getId(), claim.getId());
     assertTrue(store().cancelRunningJob(job.getId(), Instant.now().plus(Duration.ofMinutes(10))));
     assertTrue(store().releaseBusinessKeyHold(job.getId(), claim.getClaimSeq()));
-    assertEquals(
-        1,
-        archives.archiveAndDeleteJobsBatch(
-            List.of(store().findById(job.getId()).orElseThrow()), "test", "tck"));
+    assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(job.getId()), "test", "tck"));
     assertTrue(store().findById(job.getId()).isEmpty());
     persist(jobWithBusinessKey(bk));
   }

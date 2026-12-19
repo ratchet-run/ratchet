@@ -18,13 +18,15 @@ package run.ratchet.ri.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -52,6 +54,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -88,7 +91,6 @@ import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -192,6 +194,8 @@ class BatchServiceTest {
 
   private static final Instant FIXED_NOW = Instant.parse("2026-05-12T12:00:00Z");
   private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+  private static final long BATCH_AGE_MS = 1_234L;
+  private static final Instant BATCH_CREATED = FIXED_NOW.minusMillis(BATCH_AGE_MS);
 
   @Mock private BatchStore batchStore;
   @Mock private JobCrudStore jobCrudStore;
@@ -361,18 +365,15 @@ class BatchServiceTest {
     assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
     assertEquals(new JobCompletionPlan.BatchCompletion(0, 0, 0), plan.getValue().completedBatch());
     assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
-    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, 0L);
     verify(workflowScheduler).publishCompletion(workflow);
     verifyNoInteractions(batchCompletionTransaction);
     verify(batchStore, never()).markBatchCompleteIfReady(any());
 
-    ArgumentCaptor<Synchronization> synchronization =
-        ArgumentCaptor.forClass(Synchronization.class);
-    verify(txRegistry).registerInterposedSynchronization(synchronization.capture());
-    verifyNoInteractions(eventPublisher);
+    verifyNoInteractions(eventPublisher, metricsCollector);
 
-    synchronization.getValue().afterCompletion(Status.STATUS_COMMITTED);
+    endTransaction(Status.STATUS_COMMITTED);
 
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, 0L);
     InOrder events = inOrder(eventPublisher);
     events.verify(eventPublisher).publish(any(BatchCompletingEvent.class));
     events.verify(eventPublisher).publish(any(BatchCompletedEvent.class));
@@ -382,20 +383,10 @@ class BatchServiceTest {
     assertEquals(0L, completed.getValue().getExecutionTimeMs());
   }
 
-  @Test
-  void emptyBatchWithMetricsWithoutDurationRecordsZeroDuration() {
-    UUID parentId = UUID.randomUUID();
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.of(new BatchMetricsEntity()));
-
-    batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
-
-    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, 0L);
-  }
-
   @ParameterizedTest
   @ValueSource(ints = {0, 2})
-  void durableParentStoresKnownEmptyDurationAndPublishesCommittedDuration(int total) {
+  void durableParentStoresAndPublishesTheSameDuration(int total) {
+    when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
     AfterCommitRegistrar registrar =
         action -> {
           action.run();
@@ -427,24 +418,24 @@ class BatchServiceTest {
             null,
             durable);
     UUID parentId = UUID.randomUUID();
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setTotalDurationMs(total == 0 ? null : 7L);
     when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.of(metrics));
     if (total == 0) batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
     else {
       when(batchStore.findBatchById(parentId))
           .thenReturn(Optional.of(batch(parentId, total, total, 0)));
       batchService.afterChildCompletion(new BatchProgress(parentId, total, total, 0, null));
     }
+    verifyNoInteractions(eventPublisher, metricsCollector);
+    endTransaction(Status.STATUS_COMMITTED);
     ArgumentCaptor<JobCompletionPlan> plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
     verify(jobTerminalStore).commitCompletion(plan.capture());
     assertEquals(1, plan.getValue().outboxEvents().size());
-    if (total == 0) assertEquals(0L, plan.getValue().outboxEvents().get(0).executionTimeMs());
-    else assertNull(plan.getValue().outboxEvents().get(0).executionTimeMs());
+    long duration = total == 0 ? 0L : BATCH_AGE_MS;
+    assertEquals(duration, plan.getValue().outboxEvents().get(0).executionTimeMs());
     ArgumentCaptor<JobCompletedEvent> completed = ArgumentCaptor.forClass(JobCompletedEvent.class);
     verify(eventPublisher).publish(completed.capture());
-    assertEquals(total == 0 ? 0L : 7L, completed.getValue().getExecutionTimeMs());
+    assertEquals(duration, completed.getValue().getExecutionTimeMs());
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, duration);
     assertEquals(
         plan.getValue().outboxEvents().get(0).eventId(), completed.getValue().getEventId());
   }
@@ -521,32 +512,74 @@ class BatchServiceTest {
     assertEquals(plan.getValue().outboxEvents().get(1).eventId(), dlq.getValue().getEventId());
   }
 
-  @Test
-  void emptyBatchPreservesExistingMetricsDuration() {
+  @ParameterizedTest
+  @CsvSource({"1234, 1234", "0, 0", "-5000, 0"})
+  void completedBatchReportsTheTimeSinceItWasCreated(long ageMs, long expectedMs) {
     UUID parentId = UUID.randomUUID();
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setTotalDurationMs(7L);
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.of(metrics));
+    JobEntity parent = parent(parentId);
+    // A negative age is a batch created by a node whose clock is ahead of this one.
+    parent.setCreatedAt(FIXED_NOW.minusMillis(ageMs));
+    when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
+    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
 
-    batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
+    batchService.afterChildCompletion(new BatchProgress(parentId, 2, 2, 0, null));
 
-    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, 7L);
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, expectedMs);
+    assertEquals(expectedMs, publishedCompletion().getExecutionTimeMs());
   }
 
   @Test
-  void nonEmptyBatchWithoutMetricsDurationStillDoesNotRecordCompletionMetric() {
+  void recoveredBatchReportsTheTimeSinceItWasCreated() {
     UUID parentId = UUID.randomUUID();
-    JobEntity child = new JobEntity();
-    child.setDependsOn(parentId);
-    when(batchStore.incrementCompletedAtomic(parentId))
-        .thenReturn(new BatchProgress(parentId, 1, 1, 0, null));
-    when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
+    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(parentId));
+    when(batchStore.findBatchesByIds(List.of(parentId)))
+        .thenReturn(List.of(batch(parentId, 2, 2, 0)));
+    when(jobCrudStore.findByIds(List.of(parentId))).thenReturn(List.of(parent(parentId)));
+
+    assertEquals(1, batchService.recoverStuckBatches());
+
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, BATCH_AGE_MS);
+    assertEquals(BATCH_AGE_MS, publishedCompletion().getExecutionTimeMs());
+  }
+
+  @Test
+  void failedBatchIsNotCountedAsCompleted() {
+    UUID parentId = UUID.randomUUID();
+    when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 1, 1)));
     when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
 
-    batchService.markChildSucceeded(child);
+    batchService.afterChildCompletion(new BatchProgress(parentId, 2, 1, 1, null));
 
+    verify(eventPublisher).publish(any(JobFailedEvent.class));
     verifyNoInteractions(metricsCollector);
+  }
+
+  @Test
+  void throwingMetricsCollectorDoesNotStopCompletionEvents() {
+    UUID parentId = UUID.randomUUID();
+    JobEntity parent = parent(parentId);
+    when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
+    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    doThrow(new IllegalStateException("registry closed"))
+        .when(metricsCollector)
+        .jobCompleted(any(), any(), anyLong());
+
+    batchService.afterChildCompletion(new BatchProgress(parentId, 2, 2, 0, null));
+
+    assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
+    assertEquals(BATCH_AGE_MS, publishedCompletion().getExecutionTimeMs());
+  }
+
+  private void endTransaction(int status) {
+    ArgumentCaptor<Synchronization> callbacks = ArgumentCaptor.forClass(Synchronization.class);
+    verify(txRegistry, atLeastOnce()).registerInterposedSynchronization(callbacks.capture());
+    callbacks.getAllValues().forEach(callback -> callback.afterCompletion(status));
+  }
+
+  private JobCompletedEvent publishedCompletion() {
+    ArgumentCaptor<JobCompletedEvent> completed = ArgumentCaptor.forClass(JobCompletedEvent.class);
+    verify(eventPublisher).publish(completed.capture());
+    return completed.getValue();
   }
 
   @ParameterizedTest
@@ -591,11 +624,22 @@ class BatchServiceTest {
 
     batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
 
-    ArgumentCaptor<Synchronization> synchronization =
-        ArgumentCaptor.forClass(Synchronization.class);
-    verify(txRegistry).registerInterposedSynchronization(synchronization.capture());
-    synchronization.getValue().afterCompletion(Status.STATUS_ROLLEDBACK);
+    endTransaction(Status.STATUS_ROLLEDBACK);
 
+    verifyNoInteractions(eventPublisher, metricsCollector);
+  }
+
+  @Test
+  void batchCompletedByADurableStoreCommitIsCountedWhenTheCallerRollsBack() {
+    when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
+    when(jobTerminalStore.commitCompletion(any())).thenReturn(JobCompletionResult.durable(null));
+    UUID parentId = UUID.randomUUID();
+    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+
+    batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
+    endTransaction(Status.STATUS_ROLLEDBACK);
+
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, 0L);
     verifyNoInteractions(eventPublisher);
   }
 
@@ -610,6 +654,7 @@ class BatchServiceTest {
     parent.setId(parentId);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(BATCH_CREATED);
     parent.setBusinessKey("invoice-run");
     parent.setPriority(JobPriority.HIGH);
     parent.setPickedBy("batch-node-1");
@@ -624,7 +669,6 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.SUCCEEDED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildSucceeded(child);
 
@@ -683,6 +727,7 @@ class BatchServiceTest {
     parent.setId(parentId);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(BATCH_CREATED);
     parent.setPriority(JobPriority.NORMAL);
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(staleProgress);
@@ -695,7 +740,6 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.FAILED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildSucceeded(child);
 
@@ -742,8 +786,6 @@ class BatchServiceTest {
   @Test
   void completedBatchEventPublishesAfterCommit() {
     when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
-    ArgumentCaptor<Synchronization> synchronizationCaptor =
-        ArgumentCaptor.forClass(Synchronization.class);
     UUID parentId = UUID.randomUUID();
     JobEntity child = new JobEntity();
     child.setDependsOn(parentId);
@@ -752,6 +794,7 @@ class BatchServiceTest {
     parent.setId(parentId);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(BATCH_CREATED);
     parent.setPriority(JobPriority.NORMAL);
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
@@ -764,15 +807,14 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.SUCCEEDED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildSucceeded(child);
 
-    verify(txRegistry).registerInterposedSynchronization(synchronizationCaptor.capture());
-    verify(eventPublisher, never()).publish(any());
+    verifyNoInteractions(eventPublisher, metricsCollector);
 
-    synchronizationCaptor.getValue().afterCompletion(Status.STATUS_COMMITTED);
+    endTransaction(Status.STATUS_COMMITTED);
 
+    verify(metricsCollector).jobCompleted(parentId, JobType.BATCH, BATCH_AGE_MS);
     verify(eventPublisher).publish(any(BatchCompletingEvent.class));
   }
 
@@ -797,7 +839,6 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.FAILED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildFailed(child);
 
@@ -835,7 +876,6 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.FAILED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildFailed(child);
 
@@ -866,7 +906,6 @@ class BatchServiceTest {
                         && parentId.equals(plan.jobId())
                         && plan.terminalStatus() == JobStatus.FAILED)))
         .thenReturn(JobCompletionResult.joined(null));
-    when(batchStore.findBatchMetrics(parentId)).thenReturn(Optional.empty());
 
     batchService.markChildSucceeded(child);
 
@@ -906,6 +945,7 @@ class BatchServiceTest {
     parent.setId(parentId);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(BATCH_CREATED);
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
@@ -933,6 +973,7 @@ class BatchServiceTest {
     parent.setId(parentId);
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
+    parent.setCreatedAt(BATCH_CREATED);
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
@@ -1075,6 +1116,7 @@ class BatchServiceTest {
     parent.setStatus(JobStatus.PENDING);
     parent.setJobType(JobExecutionType.BATCH_PARENT);
     parent.setPriority(JobPriority.NORMAL);
+    parent.setCreatedAt(BATCH_CREATED);
     return parent;
   }
 }

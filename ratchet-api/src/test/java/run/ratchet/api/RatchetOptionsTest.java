@@ -31,6 +31,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.spi.CallerPrincipalResolver;
 
 class RatchetOptionsTest {
@@ -693,7 +695,7 @@ class RatchetOptionsTest {
   void withCallerPrincipalResolverCopiesEveryOtherFieldAndLeavesOriginalUnchanged() {
     RatchetOptions original =
         RatchetOptions.builder()
-            .node(node -> node.heartbeatIntervalSeconds(42L))
+            .node(node -> node.heartbeatIntervalSeconds(42L).orphanGraceSeconds(126L))
             .polling(polling -> polling.batchSize(77))
             .security(security -> security.maskPayloads(true))
             .execution(execution -> execution.jobExecutorJndi("java:app/concurrent/CustomExecutor"))
@@ -736,5 +738,31 @@ class RatchetOptionsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> RatchetOptions.builder().maintenance(maintenance -> maintenance.logPurgeCron(" ")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, 5, 29})
+  void rejectsOrphanGraceShorterThanThreeHeartbeats(long grace) {
+    var builder =
+        RatchetOptions.builder()
+            .node(node -> node.heartbeatIntervalSeconds(10).orphanGraceSeconds(grace));
+
+    var failure = assertThrows(IllegalArgumentException.class, builder::build);
+
+    assertEquals(
+        "orphanGraceSeconds ("
+            + grace
+            + ") must be at least 30, which is 3 times heartbeatIntervalSeconds (10)",
+        failure.getMessage());
+  }
+
+  @Test
+  void acceptsOrphanGraceOfThreeHeartbeats() {
+    var options =
+        RatchetOptions.builder()
+            .node(node -> node.heartbeatIntervalSeconds(10).orphanGraceSeconds(30))
+            .build();
+
+    assertEquals(30, options.node().orphanGraceSeconds());
   }
 }

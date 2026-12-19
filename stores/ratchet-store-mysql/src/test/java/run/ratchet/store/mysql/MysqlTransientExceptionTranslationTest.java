@@ -403,18 +403,17 @@ class MysqlTransientExceptionTranslationTest {
   }
 
   @Test
-  void archiveJobTranslatesTransientReadFailure() {
+  void archiveBatchTranslatesTransientReadFailure() {
     MysqlStoreContext ctx = throwingContext("getResultList");
     MysqlJobRowMapper mapper = new MysqlJobRowMapper();
     MysqlTagOperations tags = new MysqlTagOperations(ctx);
     SqlJobReadOperations reads = MysqlSqlDialectProvider.reads(ctx, mapper, tags);
     SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     MysqlArchiveOperations archives = new MysqlArchiveOperations(ctx, mapper, tags, jobs);
-    JobEntity job = new JobEntity();
-    job.setId(JOB_ID);
 
     assertThrows(
-        RatchetTransientStoreException.class, () -> archives.archiveJob(job, "ttl", "node-1"));
+        RatchetTransientStoreException.class,
+        () -> archives.archiveAndDeleteJobsBatch(List.of(JOB_ID), "ttl", "node-1"));
   }
 
   @Test

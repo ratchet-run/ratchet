@@ -34,7 +34,7 @@ import run.ratchet.store.util.StatusClassifier;
 final class MysqlJobRowMapper extends AbstractJobRowMapper {
 
   // language=MySQL
-  private static final String COLD_COLUMNS =
+  static final String HYDRATION_SELECT =
       """
       c.job_id, c.job_type, c.priority, c.max_retries, c.backoff_policy, c.backoff_param_ms,
       c.timeout_sec, c.cron_expr, c.zone_id, c.payload, c.params,
@@ -44,27 +44,13 @@ final class MysqlJobRowMapper extends AbstractJobRowMapper {
       c.total_attempts, c.terminated_at, c.execution_start_time, c.execution_end_time,
       c.execution_duration_ms, c.queue_wait_ms, c.job_result, c.result_type,
       c.trace_context, c.recurring_master_id,
+      q.status, q.scheduled_time, q.attempts, q.picked_by, q.picked_at,
+      q.paused_from_status, q.last_error, q.version, q.updated_at,
+      q.signal_key, q.signal_timeout, q.signal_payload, q.signal_payload_type,
+      q.signal_outcome, q.signal_rejection_reason, q.signal_delivered_at,
+      q.signal_delivered_by, q.signal_delivery_id, c.encrypted_payload, q.claim_seq, c.row_version,
+      c.execution_target, q.target_missing_since\
       """;
-
-  // language=MySQL
-  static final String HYDRATION_SELECT =
-      COLD_COLUMNS
-          + """
-          q.status, q.scheduled_time, q.attempts, q.picked_by, q.picked_at,
-          q.paused_from_status, q.last_error, q.version, q.updated_at,
-          q.signal_key, q.signal_timeout, q.signal_payload, q.signal_payload_type,
-          q.signal_outcome, q.signal_rejection_reason, q.signal_delivered_at,
-          q.signal_delivered_by, q.signal_delivery_id, c.encrypted_payload, q.claim_seq, c.row_version,
-          c.execution_target, q.target_missing_since\
-          """;
-  // Terminal rows have no queue row. Keep its slots null for the existing terminal mapper.
-  static final String TERMINAL_HYDRATION_SELECT =
-      COLD_COLUMNS
-          + """
-          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-          c.encrypted_payload, NULL, c.row_version, c.execution_target, NULL
-          """;
 
   static final int HYDRATION_COL_COUNT = AbstractJobRowMapper.HYDRATION_COL_COUNT;
   static final int IDX_Q_STATUS = AbstractJobRowMapper.IDX_Q_STATUS;
