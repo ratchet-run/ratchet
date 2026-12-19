@@ -403,11 +403,6 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
     return jobs;
   }
 
-  public JobEntity hydrateForArchive(JobEntity job) {
-    return findById(job.getId())
-        .orElseThrow(() -> new IllegalStateException("Job not found for archival: " + job.getId()));
-  }
-
   private boolean usesLegacyReadLabels() {
     return codec == SqlDialectCodec.MYSQL || codec == SqlDialectCodec.ORACLE;
   }

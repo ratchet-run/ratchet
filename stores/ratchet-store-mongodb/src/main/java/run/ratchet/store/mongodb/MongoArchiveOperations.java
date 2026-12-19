@@ -46,6 +46,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
 import com.mongodb.client.ClientSession;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.result.DeleteResult;
 import java.time.Clock;
 import java.time.Instant;
@@ -115,62 +116,23 @@ final class MongoArchiveOperations implements ArchiveStore {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
-  /**
-   * Archives one terminal job and atomically deletes it from the active collection. Consistent with
-   * the batch variant: both insert and delete succeed together or neither does.
-   */
   @Override
-  public ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy) {
-    ArchivedJobEntity archive = buildArchive(job, reason, archivedBy);
-    archive.setId(UuidV7Factory.create());
-    try (ClientSession session = ctx.startSession()) {
-      session.withTransaction(
-          () -> {
-            ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(session, List.of(job.getId())));
-            populateExtensionData(
-                archive,
-                extensionProperties(session, List.of(job.getId()))
-                    .getOrDefault(job.getId(), Map.of()),
-                extensionStates(session, List.of(job.getId()))
-                    .getOrDefault(job.getId(), List.of()));
-            var terminal =
-                and(eq(ID, job.getId()), in(STATUS, MongoStoreContext.TERMINAL_STATUSES));
-            // The caller's job snapshot can predate a retry. Only the exact terminal document
-            // removed by this transaction supplies durable claim evidence.
-            Document stored =
-                ctx.jobs().find(session, terminal).projection(new Document(CLAIM_SEQ, 1)).first();
-            Number claimSeq = stored == null ? null : stored.get(CLAIM_SEQ, Number.class);
-            ctx.archives().insertOne(session, archiveDocument(archive, claimSeq));
-            // Only delete a job that is still terminal: a concurrent reset to PENDING must not be
-            // archived away. If nothing was deleted, the snapshot is stale, so roll back.
-            DeleteResult deleted = ctx.jobs().deleteOne(session, terminal);
-            if (deleted.getDeletedCount() == 0) {
-              throw new RatchetTransientStoreException(
-                  "Archive raced a status change on job " + job.getId() + "; rolling back");
-            }
-            reservations.releaseByOwners(session, List.of(job.getId()));
-            ctx.deleteCompletionReceipts(session, List.of(job.getId()));
-            deleteExtensionData(session, List.of(job.getId()));
-            return Boolean.TRUE;
-          },
-          TRANSACTION_OPTIONS);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("archive job", e);
-    }
-    return archive;
-  }
-
-  @Override
-  public int archiveAndDeleteJobsBatch(List<JobEntity> jobList, String reason, String archivedBy) {
-    if (jobList.isEmpty()) {
-      return 0;
-    }
-    List<UUID> ids = jobList.stream().map(JobEntity::getId).toList();
+  public int archiveAndDeleteJobsBatch(List<UUID> ids, String reason, String archivedBy) {
+    if (ids.isEmpty()) return 0;
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
           () -> {
             List<JobEntity> currentJobs = new ArrayList<>(ids.size());
-            for (Document doc : ctx.jobs().find(session, in(ID, ids))) {
+            for (Document doc :
+                ctx.jobs()
+                    .find(session, in(ID, ids))
+                    .projection(
+                        Projections.exclude(
+                            "payload",
+                            "params",
+                            "on_success_payload",
+                            "on_failure_payload",
+                            "trace_context"))) {
               currentJobs.add(DocumentMapper.toJobEntity(doc));
             }
             currentJobs = ArchiveHelper.requireCurrentTerminalJobs(ids, currentJobs);
@@ -178,11 +140,10 @@ final class MongoArchiveOperations implements ArchiveStore {
             int archived = insertArchiveDocuments(session, currentJobs, reason, archivedBy);
             if (archived > 0) {
               // Guard the delete on terminal status: a job reset to PENDING (e.g. a dashboard
-              // retry)
-              // between findJobsForArchiving and this transaction must not be deleted, or the retry
-              // silently vanishes. Deleting fewer rows than we archived means a snapshot went
-              // stale,
-              // so roll the whole batch back and let the next retention pass re-pick the survivors.
+              // retry) between findJobIdsForArchiving and this transaction must not be deleted, or
+              // the retry silently vanishes. Deleting fewer rows than we archived means a snapshot
+              // went stale, so roll the whole batch back and let the next retention pass re-pick
+              // the survivors.
               DeleteResult deleted =
                   ctx.jobs()
                       .deleteMany(
@@ -218,7 +179,8 @@ final class MongoArchiveOperations implements ArchiveStore {
     Map<UUID, List<ExtensionArchiveJson.StateRow>> statesByJobId = extensionStates(session, jobIds);
     List<Document> docs = new ArrayList<>(jobList.size());
     for (JobEntity job : jobList) {
-      ArchivedJobEntity archive = buildArchive(job, reason, archivedBy);
+      ArchivedJobEntity archive =
+          ArchiveHelper.buildArchive(job, reason, archivedBy, clock.instant());
       archive.setId(UuidV7Factory.create());
       populateExtensionData(
           archive,
@@ -238,14 +200,15 @@ final class MongoArchiveOperations implements ArchiveStore {
   }
 
   @Override
-  public List<JobEntity> findJobsForArchiving(Instant olderThan, int limit) {
-    List<JobEntity> results = new ArrayList<>();
+  public List<UUID> findJobIdsForArchiving(Instant olderThan, int limit) {
+    List<UUID> results = new ArrayList<>();
     for (Document doc :
         ctx.jobs()
             .find(archiveCandidates(olderThan))
+            .projection(Projections.include(ID))
             .sort(ascending(TERMINATED_AT, UPDATED_AT))
             .limit(limit)) {
-      results.add(DocumentMapper.toJobEntity(doc));
+      results.add(doc.get(ID, UUID.class));
     }
     return results;
   }
@@ -321,45 +284,6 @@ final class MongoArchiveOperations implements ArchiveStore {
     return and(
         in(STATUS, MongoStoreContext.TERMINAL_STATUSES),
         or(lt(TERMINATED_AT, cutoff), and(exists(TERMINATED_AT, false), lt(UPDATED_AT, cutoff))));
-  }
-
-  private ArchivedJobEntity buildArchive(JobEntity job, String reason, String archivedBy) {
-    ArchivedJobEntity a = new ArchivedJobEntity();
-    a.setOriginalJobId(job.getId());
-    a.setFinalStatus(job.getStatus());
-    a.setJobType(job.getJobType());
-    a.setPriority(job.getPriority());
-    a.setTotalAttempts(job.getAttempts());
-    a.setMaxRetries(job.getMaxRetries());
-    a.setBackoffPolicy(job.getBackoffPolicy());
-    a.setBackoffParamMs(job.getBackoffParamMs());
-    a.setTimeoutSec(job.getTimeoutSec());
-    a.setTargetClass(job.getTargetClass());
-    a.setMethodName(job.getMethodName());
-    a.setBusinessKey(job.getBusinessKey());
-    a.setCronExpr(job.getCronExpr());
-    a.setZoneId(job.getZoneId());
-    a.setOriginalScheduledTime(job.getScheduledTime());
-    a.setOriginalCreatedAt(job.getCreatedAt());
-    a.setFirstExecutionTime(job.getExecutionStartTime());
-    a.setCompletionTime(job.getExecutionEndTime());
-    a.setTotalExecutionTimeMs(job.getExecutionDurationMs());
-    a.setQueueWaitMs(job.getQueueWaitMs());
-    a.setArchivedAt(Instant.now(clock));
-    a.setArchivedBy(archivedBy);
-    a.setArchiveReason(reason);
-    a.setJobResult(job.getJobResult());
-    a.setResultType(job.getResultType());
-    a.setFinalError(job.getLastError());
-    if (job.getPayload() != null) {
-      a.setPayloadSummary(job.getPayload().target() + "#" + job.getPayload().method());
-    }
-    a.setDependedOn(job.getDependsOn());
-    a.setSupersededBy(job.getSupersededBy());
-    if (job.getTags() != null && !job.getTags().isEmpty()) {
-      a.setTags(String.join(",", job.getTags()));
-    }
-    return a;
   }
 
   private Map<UUID, Map<String, String>> extensionProperties(

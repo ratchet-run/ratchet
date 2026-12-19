@@ -92,9 +92,8 @@ class MongoClaimExecutionAuditContractTest {
     FIXTURE.close();
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void newlyArchivedJobProvesANewerClaimThatNeverStartedAudit(boolean batch) {
+  @Test
+  void newlyArchivedJobProvesANewerClaimThatNeverStartedAudit() {
     var old = running(OWNER);
     var start = startTime();
     assertTrue(
@@ -110,16 +109,9 @@ class MongoClaimExecutionAuditContractTest {
     assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
     assertFalse(claims.hasClaimAfter(old.getId(), current.getClaimSeq()));
 
-    var terminal = store.findById(current.getId()).orElseThrow();
-    // Neither archive API can establish proof from a caller-provided sequence.
-    terminal.setClaimSeq(current.getClaimSeq() + 10);
     var archives = store.capability(ArchiveStore.class).orElseThrow();
-    if (batch) {
-      assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(terminal), "retention", "test"));
-    } else {
-      archives.archiveJob(terminal, "retention", "test");
-    }
-
+    assertEquals(
+        1, archives.archiveAndDeleteJobsBatch(List.of(current.getId()), "retention", "test"));
     assertTrue(store.findById(old.getId()).isEmpty());
     assertEquals(1, audit.countExecutionAttempts(old.getId()));
     assertTrue(claims.hasClaimAfter(old.getId(), old.getClaimSeq()));
@@ -148,7 +140,10 @@ class MongoClaimExecutionAuditContractTest {
             start.plusSeconds(1)));
     assertTrue(store.cancelJob(current.getId()));
     var terminal = store.findById(old.getId()).orElseThrow();
-    store.capability(ArchiveStore.class).orElseThrow().archiveJob(terminal, "retention", "test");
+    store
+        .capability(ArchiveStore.class)
+        .orElseThrow()
+        .archiveAndDeleteJobsBatch(List.of(terminal.getId()), "retention", "test");
 
     FIXTURE
         .database()

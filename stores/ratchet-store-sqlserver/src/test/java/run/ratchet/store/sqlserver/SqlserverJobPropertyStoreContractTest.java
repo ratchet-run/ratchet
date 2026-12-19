@@ -76,7 +76,7 @@ class SqlserverJobPropertyStoreContractTest extends AbstractJobPropertyStoreCont
     store()
         .markJobSucceeded(
             one.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
-    archiveStore().archiveJob(store().findById(one.getId()).orElseThrow(), "tck", "node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(one.getId()), "tck", "node");
     assertEquals(
         ExtensionArchiveJson.propertiesJson(Map.of(key, exact)),
         archiveStore().findArchivedJob(one.getId()).orElseThrow().getProperties());

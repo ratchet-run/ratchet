@@ -99,7 +99,10 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
                   expectedOrdinaryRead, store().findById(job.getId()).map(JobEntity::getStatus));
             }
             assertEquals(
-                2, archiveStore().archiveAndDeleteJobsBatch(batch.jobs(), "completed", "tck"));
+                2,
+                archiveStore()
+                    .archiveAndDeleteJobsBatch(
+                        batch.jobs().stream().map(JobEntity::getId).toList(), "completed", "tck"));
             moved.set(batch);
           });
     } finally {
@@ -167,7 +170,9 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
                 isReadCommitted() ? terminal.getJobResult() : initial.getJobResult(),
                 ordinaryRead.getJobResult());
             assertEquals(
-                1, archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "completed", "tck"));
+                1,
+                archiveStore()
+                    .archiveAndDeleteJobsBatch(List.of(terminal.getId()), "completed", "tck"));
           });
     } finally {
       worker.shutdownNow();
@@ -197,7 +202,10 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
                       assertEquals(
                           2,
                           archiveStore()
-                              .archiveAndDeleteJobsBatch(batch.jobs(), "completed", "tck"));
+                              .archiveAndDeleteJobsBatch(
+                                  batch.jobs().stream().map(JobEntity::getId).toList(),
+                                  "completed",
+                                  "tck"));
                       for (JobEntity job : batch.jobs()) {
                         assertTrue(store().findById(job.getId()).isEmpty());
                         assertTrue(archiveStore().findArchivedJob(job.getId()).isPresent());

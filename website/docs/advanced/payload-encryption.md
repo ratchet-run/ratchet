@@ -185,7 +185,8 @@ export RATCHET_ENCRYPTION_CURRENT_KEY="2026-09"
 New writes use the current key; existing rows keep their old key id and decrypt under the
 old key. Keep a retired key resolvable until every row written under it has been rewritten
 or deleted. A reference to a key the provider has permanently forgotten is poison data that
-no read can recover.
+no read can recover. A finished job in that state is still archived and purged on schedule,
+because [archiving](../concepts/job-lifecycle.md#archival) does not decrypt the payload.
 
 ## Failure behavior
 

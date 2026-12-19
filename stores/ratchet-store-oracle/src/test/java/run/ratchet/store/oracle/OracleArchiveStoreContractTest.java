@@ -35,7 +35,7 @@ class OracleArchiveStoreContractTest extends AbstractArchiveStoreContract {
       var id = store().create(newPendingJob()).getId();
       assertTrue(store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null));
       assertTrue(store().markJobFailedTerminal(id, "probe", 1, null));
-      archiveStore().archiveJob(store().findById(id).orElseThrow(), "audit", actor);
+      archiveStore().archiveAndDeleteJobsBatch(List.of(id), "audit", actor);
       assertEquals(actor, archiveStore().findArchivedJob(id).orElseThrow().getArchivedBy());
     }
   }

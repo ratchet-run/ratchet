@@ -87,14 +87,16 @@ class OracleJobPropertyStoreContractTest extends AbstractJobPropertyStoreContrac
   @Test
   void archivesRoundTripEmptyPropertyWithoutRestoringNullAsEmpty() {
     JobEntity single = completedWithProperties();
-    var archived = archiveStore().archiveJob(single, "test", "test-node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(single.getId()), "test", "test-node");
+    var archived = archiveStore().findArchivedJob(single.getId()).orElseThrow();
     assertEquals("{\"fixture.empty\":\"\"}", archived.getProperties());
     assertEquals(
         archived.getProperties(),
         archiveStore().findArchivedJob(single.getId()).orElseThrow().getProperties());
 
     JobEntity batch = completedWithProperties();
-    assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(batch), "test", "test-node"));
+    assertEquals(
+        1, archiveStore().archiveAndDeleteJobsBatch(List.of(batch.getId()), "test", "test-node"));
     assertTrue(store().findById(batch.getId()).isEmpty());
     assertEquals(
         archived.getProperties(),
