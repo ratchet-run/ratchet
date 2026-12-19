@@ -97,20 +97,72 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     return handleInlineLambda(serializedLambda);
   }
 
-  private static void binaryOpInt(Deque<Value> operandStack, IntBinaryOperator operation) {
+  /**
+   * Bytecode keeps boolean, char, byte and short values as ints. Returns such a value as the type
+   * that the parameter declares, or an unknown value if it does not fit. Any other value is
+   * returned unchanged.
+   */
+  static Object toParameterType(Object value, ClassDesc type) {
+    if (!type.isPrimitive()) return value;
+    int number;
+    if (value instanceof Character c) {
+      number = c;
+    } else if (value instanceof Integer || value instanceof Byte || value instanceof Short) {
+      number = ((Number) value).intValue();
+    } else {
+      return value;
+    }
+
+    return switch (type.descriptorString()) {
+      case "I" -> number;
+      case "Z" -> number == 0 || number == 1 ? number == 1 : UnknownValue.INSTANCE;
+      case "C" ->
+          number >= Character.MIN_VALUE && number <= Character.MAX_VALUE
+              ? (char) number
+              : UnknownValue.INSTANCE;
+      case "B" ->
+          number >= Byte.MIN_VALUE && number <= Byte.MAX_VALUE
+              ? (byte) number
+              : UnknownValue.INSTANCE;
+      case "S" ->
+          number >= Short.MIN_VALUE && number <= Short.MAX_VALUE
+              ? (short) number
+              : UnknownValue.INSTANCE;
+      default -> value;
+    };
+  }
+
+  private static void binaryOpInt(
+      Deque<Value> operandStack, Object[] capturedValues, IntBinaryOperator operation) {
     Object rightOperand =
-        resolveValue(popOperand(operandStack, "reading integer operand"), new Object[0]);
+        toParameterType(
+            resolveValue(popOperand(operandStack, "reading integer operand"), capturedValues),
+            ConstantDescs.CD_int);
     Object leftOperand =
-        resolveValue(popOperand(operandStack, "reading integer operand"), new Object[0]);
+        toParameterType(
+            resolveValue(popOperand(operandStack, "reading integer operand"), capturedValues),
+            ConstantDescs.CD_int);
     if (leftOperand instanceof Integer leftInt && rightOperand instanceof Integer rightInt) {
       try {
         operandStack.push(new ConstantValue(operation.applyAsInt(leftInt, rightInt)));
       } catch (ArithmeticException e) {
-        operandStack.push(UnknownValue.INSTANCE);
+        // An unknown value would go unnoticed if nothing used the result.
+        throw new IllegalArgumentException(
+            "The lambda divides by zero. Check the divisor before you submit the job.", e);
       }
     } else {
       operandStack.push(UnknownValue.INSTANCE);
     }
+  }
+
+  private static Object[] popArguments(
+      Deque<Value> stack, MethodTypeDesc type, Object[] captures, String operation) {
+    Object[] args = new Object[type.parameterCount()];
+    for (int i = args.length - 1; i >= 0; i--) {
+      Object value = resolveValue(popOperand(stack, operation), captures);
+      args[i] = toParameterType(value, type.parameterType(i));
+    }
+    return args;
   }
 
   private static void handleGenericInvoke(
@@ -119,12 +171,8 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
       Invoke method,
       Object[] capturedValues) {
     MethodTypeDesc type = MethodTypeDesc.ofDescriptor(method.descriptor());
-    Object[] resolvedArguments = new Object[type.parameterCount()];
-
-    for (int i = resolvedArguments.length - 1; i >= 0; i--) {
-      resolvedArguments[i] =
-          resolveValue(popOperand(operandStack, "reading invocation argument"), capturedValues);
-    }
+    Object[] resolvedArguments =
+        popArguments(operandStack, type, capturedValues, "reading invocation argument");
 
     Object resolvedReceiver = null;
     if (method.kind() != InvokeKind.STATIC) {
@@ -218,11 +266,11 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
       } else if (instruction instanceof Op op) {
         switch (op) {
           case UNKNOWN -> operandStack.push(UnknownValue.INSTANCE);
-          case ADD -> binaryOpInt(operandStack, Integer::sum);
-          case SUBTRACT -> binaryOpInt(operandStack, (a, b) -> a - b);
-          case MULTIPLY -> binaryOpInt(operandStack, (a, b) -> a * b);
-          case DIVIDE -> binaryOpInt(operandStack, (a, b) -> a / b);
-          case REMAINDER -> binaryOpInt(operandStack, (a, b) -> a % b);
+          case ADD -> binaryOpInt(operandStack, capturedValues, Integer::sum);
+          case SUBTRACT -> binaryOpInt(operandStack, capturedValues, (a, b) -> a - b);
+          case MULTIPLY -> binaryOpInt(operandStack, capturedValues, (a, b) -> a * b);
+          case DIVIDE -> binaryOpInt(operandStack, capturedValues, (a, b) -> a / b);
+          case REMAINDER -> binaryOpInt(operandStack, capturedValues, (a, b) -> a % b);
           case POP -> popOperand(operandStack, "executing POP");
           case DUP -> operandStack.push(peekOperand(operandStack, "executing DUP"));
           case RETURN -> {
@@ -241,9 +289,8 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
                 + opcode
                 + " (0x"
                 + Integer.toHexString(opcode)
-                + "). Lambda body uses a Java feature the analyzer has not been taught about;"
-                + " either simplify the lambda to a method reference, or extend the analyzer's"
-                + " opcode switch.");
+                + "). Compute the value before the lambda and capture it in a local variable,"
+                + " or move the logic into one public method and call that method.");
       }
     }
 
@@ -311,10 +358,8 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
   }
 
   private static void recordConstruction(Deque<Value> stack, Invoke method, Object[] captures) {
-    Object[] args = new Object[MethodTypeDesc.ofDescriptor(method.descriptor()).parameterCount()];
-    for (int i = args.length - 1; i >= 0; i--) {
-      args[i] = resolveValue(popOperand(stack, "reading constructor argument"), captures);
-    }
+    MethodTypeDesc type = MethodTypeDesc.ofDescriptor(method.descriptor());
+    Object[] args = popArguments(stack, type, captures, "reading constructor argument");
     Value receiver = popOperand(stack, "reading constructor receiver");
     if (receiver instanceof NewInstanceMarker marker && marker.desc.equals(method.owner())) {
       marker.order = NEXT_ORDER.getAndIncrement();
@@ -465,15 +510,6 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
         throw new IllegalAccessException("Constructor is inaccessible");
       }
       Object[] args = marker.arguments.stream().map(arg -> evaluate(arg, results)).toArray();
-      Class<?>[] parameterTypes = constructor.getParameterTypes();
-      args = ArgumentCoercion.coerce(parameterTypes, args);
-      for (int i = 0; i < args.length; i++) {
-        // JVM boolean/char constants use integer stack values, unlike captured boxed values.
-        if (args[i] instanceof Integer number) {
-          if (parameterTypes[i] == boolean.class) args[i] = number != 0;
-          else if (parameterTypes[i] == char.class) args[i] = (char) number.intValue();
-        }
-      }
       return constructor.newInstance(args);
     } catch (InvocationTargetException failure) {
       throw new IllegalArgumentException(
