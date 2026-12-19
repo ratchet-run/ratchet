@@ -22,7 +22,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -30,13 +29,16 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.spi.ArchivedRecurringJob;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringScanPosition;
 
 /** Quarkus clocked TCK store with the recurring-store support needed during Quarkus boot. */
 @ApplicationScoped
@@ -79,9 +81,13 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
   }
 
   @Override
-  public synchronized List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    return Collections.emptyList();
+  public synchronized RecurringClaimScan claimRecurringExecutions(
+      int limit,
+      String nodeId,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept) {
+    return new RecurringClaimScan(List.of(), List.of(), null);
   }
 
   @Override

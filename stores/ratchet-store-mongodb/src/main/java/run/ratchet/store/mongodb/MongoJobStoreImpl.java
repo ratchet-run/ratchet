@@ -96,9 +96,11 @@ import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.util.JobWriteSupport;
 
@@ -1304,17 +1306,14 @@ class MongoJobStoreImpl implements MongoJobStore {
   // ---------- RecurringJobStore delegates ----------
 
   @Override
-  public List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
+  public RecurringClaimScan claimRecurringExecutions(
+      int limit,
+      String nodeId,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept) {
     nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
-    return recurringJobs.claimDueRecurring(limit, nodeId, tagFilter);
-  }
-
-  @Override
-  public List<RecurringClaim> claimRecurringExecutions(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
-    return recurringJobs.claimRecurringExecutions(limit, nodeId, tagFilter);
+    return recurringJobs.claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept);
   }
 
   @Override

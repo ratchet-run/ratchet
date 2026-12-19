@@ -17,15 +17,13 @@ cancelRecurringJobsByBusinessKeys(Set) REQUIRED
 cancelRecurringJobsByTag(String) REQUIRED
 cancelRunningJob(UUID,Instant) REQUIRED
 capability(Class) REQUIRED inherited-default
-claimDueRecurring(int,String) REQUIRED inherited-default
-claimDueRecurring(int,String,NodeTagFilter) REQUIRED
 claimFold(UUID,Instant,Instant) REQUIRED
 claimNextBatch(int,String) REQUIRED inherited-default
 claimNextBatch(int,String,NodeTagFilter) REQUIRED
 claimNextBatchOptimized(JobExecutionType,int,String) REQUIRED inherited-default
 claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter) REQUIRED inherited-default
 claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter,ExecutionTargetFilter) REQUIRED
-claimRecurringExecutions(int,String,NodeTagFilter) REQUIRED inherited-default
+claimRecurringExecutions(int,String,NodeTagFilter,RecurringScanPosition,Predicate) REQUIRED
 cleanupOrphanedPermits(List) REQUIRED
 cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED

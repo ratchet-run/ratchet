@@ -42,8 +42,8 @@ import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.tck.store.AbstractRecurringJobStoreContract;
@@ -128,14 +128,14 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
 
   /**
    * Mongo-only TCK: per-row {@code findOneAndUpdate} stamps a {@code claim_token} + {@code
-   * claim_expires_at} lease, so two workers calling {@code claimDueRecurring} in parallel observe
-   * each due master exactly once regardless of thread interleaving. This is the stateful-claim
-   * flavor of the contract; the SQL flavor (which requires explicit transaction overlap to
-   * demonstrate {@code FOR UPDATE SKIP LOCKED}) lives in {@code
+   * claim_expires_at} lease, so two workers calling {@code claimRecurringExecutions} in parallel
+   * observe each due master exactly once regardless of thread interleaving. This is the
+   * stateful-claim flavor of the contract; the SQL flavor (which requires explicit transaction
+   * overlap to demonstrate {@code FOR UPDATE SKIP LOCKED}) lives in {@code
    * AbstractJpaRecurringClaimConcurrencyContract}.
    */
   @Test
-  void claimDueRecurring_parallelClaimersDoNotDoubleObserve() throws Exception {
+  void claimRecurringExecutions_parallelClaimersDoNotDoubleObserve() throws Exception {
     int masterCount = 8;
     Instant pastDue = Instant.now().minusSeconds(60);
     for (int i = 0; i < masterCount; i++) {
@@ -145,18 +145,20 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
 
     ExecutorService executor = Executors.newFixedThreadPool(2);
     try {
-      CompletableFuture<List<RecurringJobDefinition>> batchA =
+      CompletableFuture<List<RecurringClaim>> batchA =
           CompletableFuture.supplyAsync(
-              () -> recurringStore().claimDueRecurring(masterCount, "node-a"), executor);
-      CompletableFuture<List<RecurringJobDefinition>> batchB =
+              () -> jobFixture().claimDueMasters(masterCount, "node-a", NodeTagFilter.NONE),
+              executor);
+      CompletableFuture<List<RecurringClaim>> batchB =
           CompletableFuture.supplyAsync(
-              () -> recurringStore().claimDueRecurring(masterCount, "node-b"), executor);
+              () -> jobFixture().claimDueMasters(masterCount, "node-b", NodeTagFilter.NONE),
+              executor);
 
       List<UUID> idsA;
       List<UUID> idsB;
       try {
-        idsA = batchA.get().stream().map(RecurringJobDefinition::id).toList();
-        idsB = batchB.get().stream().map(RecurringJobDefinition::id).toList();
+        idsA = batchA.get().stream().map(claim -> claim.definition().id()).toList();
+        idsB = batchB.get().stream().map(claim -> claim.definition().id()).toList();
       } catch (ExecutionException e) {
         throw new IllegalStateException("claim threw asynchronously", e.getCause());
       }
@@ -182,9 +184,9 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60);
     recurringStore().createRecurring(definition(id, "0 * * * * ?", due), List.of());
-    var oldClaim = recurringStore().claimRecurringExecutions(1, "old", NodeTagFilter.NONE).get(0);
+    var oldClaim = jobFixture().claimDueMasters(1, "old", NodeTagFilter.NONE).get(0);
     recurringStore().releaseClaim(oldClaim);
-    var newClaim = recurringStore().claimRecurringExecutions(1, "new", NodeTagFilter.NONE).get(0);
+    var newClaim = jobFixture().claimDueMasters(1, "new", NodeTagFilter.NONE).get(0);
     recurringStore().releaseClaim(oldClaim);
     recurringStore().releaseClaim(id);
     Assertions.assertThrows(
@@ -197,7 +199,7 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
                 .commitRecurringExecutions(
                     List.of(
                         new RecurringExecutionPlan(oldClaim, List.of(), due.plusSeconds(3600)))));
-    assertTrue(recurringStore().claimRecurringExecutions(1, "third", NodeTagFilter.NONE).isEmpty());
+    assertTrue(jobFixture().claimDueMasters(1, "third", NodeTagFilter.NONE).isEmpty());
     recurringStore()
         .commitRecurringExecutions(
             List.of(new RecurringExecutionPlan(newClaim, List.of(), due.plusSeconds(3600))));

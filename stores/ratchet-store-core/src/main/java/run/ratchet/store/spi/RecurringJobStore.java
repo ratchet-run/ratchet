@@ -21,6 +21,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.JobFilter;
@@ -61,30 +62,33 @@ public interface RecurringJobStore {
   }
 
   /**
-   * Claims up to {@code limit} due recurring masters (unpaused, {@code next_fire <= now}) with row
-   * locking semantics equivalent to {@code FOR UPDATE SKIP LOCKED}. Mongo uses single-document
-   * atomicity via {@code findOneAndUpdate}. Transaction attribute: {@code REQUIRED}.
+   * Claims up to {@code limit} due masters that {@code accept} approves. Due masters are unpaused
+   * with {@code next_fire <= now}. Claim order is priority descending, next fire ascending, then id
+   * ascending.
    *
-   * @param limit maximum number of masters to claim in this batch; must be positive
+   * <p>The store decodes one master at a time. It lists failures in {@code unreadable}. It leaves
+   * unreadable and rejected masters unchanged and unclaimed. Neither counts toward the limit.
+   * Rejected masters are omitted from the result. A failure beyond one row, such as a key provider
+   * outage, fails the whole claim and must leave no lease behind.
+   *
+   * <p>The store may bound its work and stop early. It then returns a non-null {@code resumeAfter}.
+   * SQL stores hold locks equivalent to {@code FOR UPDATE SKIP LOCKED} in the caller's transaction.
+   * MongoDB uses leases with ownership tokens. The transaction attribute is {@code REQUIRED}.
+   *
+   * @param limit maximum number of masters to claim; must be positive
    * @param nodeId stable identity of the claiming node; never {@code null} or blank
    * @param tagFilter node-tag affinity filter applied during claim; never {@code null} (use {@link
    *     NodeTagFilter#NONE} to disable)
-   * @deprecated use {@link #claimRecurringExecutions}; this method discards lease ownership.
-   * @return claimed definitions, never {@code null}; may be empty when nothing is due
+   * @param resumeAfter examine only masters after this position, or start at the front if null
+   * @param accept runs at most once per master inside the claim transaction. It must not change
+   *     stored data or call the store. An exception fails the claim.
    */
-  @Deprecated
-  List<RecurringJobDefinition> claimDueRecurring(int limit, String nodeId, NodeTagFilter tagFilter);
-
-  /**
-   * Claims masters with ownership evidence. SQL locks remain held by the caller's transaction;
-   * lease-based stores override this method to return an opaque token with each master.
-   */
-  default List<RecurringClaim> claimRecurringExecutions(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    return claimDueRecurring(limit, nodeId, tagFilter).stream()
-        .map(definition -> new RecurringClaim(definition, null))
-        .toList();
-  }
+  RecurringClaimScan claimRecurringExecutions(
+      int limit,
+      String nodeId,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept);
 
   /**
    * Atomically inserts every child and advances or archives its master. Any stale claim or child
@@ -98,14 +102,6 @@ public interface RecurringJobStore {
   /** Releases only this claim; lease stores must compare the opaque token before clearing it. */
   default void releaseClaim(RecurringClaim claim) {
     releaseClaim(claim.definition().id());
-  }
-
-  /**
-   * @deprecated use {@link #claimRecurringExecutions} with {@link NodeTagFilter#NONE}.
-   */
-  @Deprecated
-  default List<RecurringJobDefinition> claimDueRecurring(int limit, String nodeId) {
-    return claimDueRecurring(limit, nodeId, NodeTagFilter.NONE);
   }
 
   /**
@@ -123,9 +119,9 @@ public interface RecurringJobStore {
   void advanceNextFire(UUID id, Instant nextFire);
 
   /**
-   * Drops the claim held by {@link #claimDueRecurring} without changing {@code next_fire}. Called
-   * by the executor when a claimed master is skipped (e.g. startup grace, malformed cron) — the row
-   * needs to become claimable again on the next cycle without being scheduled at a new time.
+   * Drops the claim held by {@link #claimRecurringExecutions} without changing {@code next_fire}.
+   * Called when the poll fails after the claim, so that the master is claimable again on the next
+   * cycle without being scheduled at a new time.
    *
    * <p>SQL stores use transaction-scoped row locks via {@code FOR UPDATE SKIP LOCKED}; the lock
    * drops at transaction commit, so the default implementation is a no-op. Stores that durably mark

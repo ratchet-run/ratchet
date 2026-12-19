@@ -135,6 +135,13 @@ When at least two cron occurrences are overdue, the recurring master's persisted
 
 The default is `catchUp(11)`, matching Ratchet's earlier bounded catch-up behavior. A single overdue occurrence is not a backlog and runs normally under all three policies. Annotation-based schedules use `misfirePolicy` plus `maxCatchUpExecutions`; the limit is ignored for `SKIP` and `FIRE_ONCE`.
 
+#### Schedules that cannot run
+
+A node skips a due schedule that it cannot read or whose cron expression, time zone or other setting is
+not valid. The other schedules still run. Ratchet logs an error that names the schedule and leaves it
+stored as it was. See
+[Recurring schedule cannot be read or cannot run](../troubleshooting/common-issues.md#recurring-schedule-cannot-be-read-or-cannot-run).
+
 #### Cron Expression Examples
 
 | Expression | Schedule |

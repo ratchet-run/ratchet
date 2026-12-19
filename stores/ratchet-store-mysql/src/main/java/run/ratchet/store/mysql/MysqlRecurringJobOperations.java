@@ -16,7 +16,6 @@
 package run.ratchet.store.mysql;
 
 import jakarta.persistence.Query;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -30,13 +29,11 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.RecurringExecutionPlan;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
-import run.ratchet.store.sql.JobClaimSqlSupport;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlRecurringJobOperations;
-import run.ratchet.store.util.RecurringJobRows;
 
 /**
  * MySQL implementation of {@link RecurringJobStore} against the dedicated {@code
@@ -100,67 +97,16 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
-  public List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    if (limit <= 0) {
-      return List.of();
-    }
-    try {
-      String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
-      String eligibility = "r.is_paused = FALSE AND r.next_fire <= NOW(3)" + tagSql;
-      List<RecurringJobDefinition> defs = new ArrayList<>();
-      Set<UUID> selectedIds = new HashSet<>();
-      int offset = 0;
-      // As with ordinary claims, range discovery must not lock gaps at REPEATABLE READ.
-      // Lock exact primary keys, recheck eligibility, and move past locked candidates.
-      for (int page = 0; page < 16 && defs.size() < limit; page++) {
-        int remaining = limit - defs.size();
-        Query candidates =
-            NativeQueries.create(
-                ctx.em(),
-                "SELECT r.id FROM scheduler_recurring_job r WHERE "
-                    + eligibility
-                    + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC LIMIT ? OFFSET ?");
-        int p = JobClaimSqlSupport.bindTagFilter(candidates, tagFilter, 1);
-        candidates.setParameter(p++, remaining);
-        candidates.setParameter(p, offset);
-        List<?> ids = candidates.getResultList();
-        if (ids.isEmpty()) break;
-        offset += ids.size();
-        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-        Query locked =
-            NativeQueries.create(
-                ctx.em(),
-                "SELECT "
-                    + SELECT_COLUMNS
-                    + " FROM scheduler_recurring_job r FORCE INDEX (PRIMARY)"
-                    + " WHERE r.id IN ("
-                    + placeholders
-                    + ") AND "
-                    + eligibility
-                    + " FOR UPDATE SKIP LOCKED");
-        List<UUID> order = new ArrayList<>();
-        p = 1;
-        for (Object id : ids) {
-          UUID uuid = MysqlJobRowMapper.uuidOrNull(id);
-          order.add(uuid);
-          locked.setParameter(p++, UuidByteArrayConverter.toBytes(uuid));
-        }
-        JobClaimSqlSupport.bindTagFilter(locked, tagFilter, p);
-        List<Object[]> rows = locked.getResultList();
-        List<RecurringJobDefinition> pageDefs =
-            rows.stream().map(MysqlRecurringJobOperations::hydrate).toList();
-        for (var definition :
-            JobClaimSqlSupport.reorderById(pageDefs, order, RecurringJobDefinition::id)) {
-          if (selectedIds.add(definition.id())) defs.add(definition);
-        }
-        if (ids.size() < remaining) break;
-      }
-      return defs;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("claim recurring (new)", e);
-    }
+  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
+    // As with ordinary claims, range discovery must not lock gaps at REPEATABLE READ.
+    // Lock exact primary keys, recheck eligibility, and move past locked candidates.
+    return discoverAndLock(
+        limit,
+        tagFilter,
+        after,
+        "r.is_paused = FALSE AND r.next_fire <= NOW(3)",
+        "LIMIT ?",
+        "FORCE INDEX (PRIMARY)");
   }
 
   @Override
@@ -266,9 +212,5 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
       deleteQ.setParameter(p++, UuidByteArrayConverter.toBytes(id));
     }
     return deleteQ.executeUpdate();
-  }
-
-  private static RecurringJobDefinition hydrate(Object[] row) {
-    return RecurringJobRows.hydrate(row);
   }
 }

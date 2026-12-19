@@ -64,10 +64,13 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
+import org.bson.BsonType;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import run.ratchet.api.JobFilter;
@@ -81,18 +84,20 @@ import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.util.JobEncryption;
+import run.ratchet.store.util.RecurringScan;
 
 /**
  * MongoDB implementation of {@link RecurringJobStore} over the dedicated {@code
  * scheduler_recurring_job} and {@code scheduler_recurring_job_archive} collections.
  *
- * <p>Single-document atomicity replaces {@code FOR UPDATE SKIP LOCKED}: claim and advance use
- * {@code findOneAndUpdate} per row. Create and cancel use transactions to keep the shared
- * business-key reservation atomic with the recurring owner document.
+ * <p>Each accepted master is leased atomically after the scan. Create and cancel use transactions
+ * to keep the shared business-key reservation atomic with the recurring owner document.
  */
 final class MongoRecurringJobOperations implements RecurringJobStore {
 
@@ -123,23 +128,16 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    return claimRecurringExecutions(limit, nodeId, tagFilter).stream()
-        .map(RecurringClaim::definition)
-        .toList();
-  }
-
-  @Override
-  public List<RecurringClaim> claimRecurringExecutions(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
+  public RecurringClaimScan claimRecurringExecutions(
+      int limit,
+      String nodeId,
+      NodeTagFilter tagFilter,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept) {
     if (limit <= 0) {
-      return List.of();
+      return new RecurringClaimScan(List.of(), List.of(), null);
     }
-    Instant now = Instant.now();
-    Date nowDate = Date.from(now);
-    Date leaseUntil = Date.from(now.plusSeconds(CLAIM_LEASE_SECONDS));
-    UUID claimToken = UUID.randomUUID();
+    Date nowDate = new Date();
     List<Bson> clauses = new ArrayList<>();
     clauses.add(eq(IS_PAUSED, false));
     clauses.add(lte(NEXT_FIRE, nowDate));
@@ -159,24 +157,98 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     }
     Bson filter = and(clauses);
     Bson sort = new Document(PRIORITY_FIELD, -1).append(NEXT_FIRE, 1).append(ID, 1);
-    Bson lease = combine(set(CLAIM_TOKEN, claimToken), set(CLAIM_EXPIRES_AT, leaseUntil));
-    FindOneAndUpdateOptions options =
-        new FindOneAndUpdateOptions().sort(sort).returnDocument(ReturnDocument.BEFORE);
-
-    // Per-row findOneAndUpdate replaces find()+iterate so two nodes can never observe the same
-    // master in the same window. The update stamps a claim_token + claim_expires_at lease on the
-    // row, hiding it from peers. The worker calls advanceNextFire (which clears the lease and
-    // sets the real next_fire) or releaseClaim (which clears the lease without changing
-    // next_fire). If the worker crashes the lease expires naturally after CLAIM_LEASE_SECONDS.
-    List<RecurringClaim> defs = new ArrayList<>();
-    for (int i = 0; i < limit; i++) {
-      Document before = ctx.recurringJobs().findOneAndUpdate(filter, lease, options);
-      if (before == null) {
-        break;
-      }
-      defs.add(new RecurringClaim(hydrate(before), claimToken));
+    Bson query = filter;
+    if (resumeAfter != null) {
+      int priority = resumeAfter.priority();
+      Date fire = Date.from(resumeAfter.nextFire());
+      query =
+          and(
+              filter,
+              // An array is sorted by one element but can match with another, so it would come back
+              // after every position. Decoding refuses it. A scan from the front reports it.
+              nor(
+                  Filters.type(PRIORITY_FIELD, BsonType.ARRAY),
+                  Filters.type(NEXT_FIRE, BsonType.ARRAY)),
+              Filters.or(
+                  lt(PRIORITY_FIELD, priority),
+                  and(eq(PRIORITY_FIELD, priority), Filters.gt(NEXT_FIRE, fire)),
+                  and(
+                      eq(PRIORITY_FIELD, priority),
+                      eq(NEXT_FIRE, fire),
+                      Filters.gt(ID, resumeAfter.id()))));
     }
-    return defs;
+
+    // Finish decoding before taking any leases so a failed scan cannot strand good masters.
+    RecurringScan scan = new RecurringScan(limit, accept);
+    int bound = (int) Math.min(Integer.MAX_VALUE, (long) limit * RecurringScan.MAX_PAGES);
+    Map<UUID, Document> originals = new HashMap<>();
+    boolean sawEveryDueMaster = true;
+    try (var cursor =
+        ctx.recurringJobs().find(query).sort(sort).limit(bound).batchSize(limit).iterator()) {
+      while (sawEveryDueMaster && cursor.hasNext()) {
+        Document doc = cursor.next();
+        UUID id = doc.get(ID, UUID.class);
+        // Read these defensively: a damaged value must not stop the scan. Decoding reports it.
+        int priority =
+            doc.get(PRIORITY_FIELD) instanceof Number value ? value.intValue() : Integer.MAX_VALUE;
+        Instant fire = doc.get(NEXT_FIRE) instanceof Date value ? value.toInstant() : Instant.EPOCH;
+        String key = doc.get(BUSINESS_KEY) instanceof String value ? value : null;
+        int count = scan.acceptedCount();
+        sawEveryDueMaster =
+            scan.examine(
+                new RecurringScanPosition(priority, fire, id),
+                key,
+                () -> {
+                  RecurringJobDefinition definition = hydrate(doc);
+                  // A damaged tag would otherwise fail the entire batch at commit.
+                  List.copyOf(doc.getList(TAGS, String.class, List.of()));
+                  return definition;
+                });
+        if (scan.acceptedCount() > count) {
+          originals.put(id, doc);
+        }
+      }
+    }
+    List<RecurringClaim> claims = new ArrayList<>();
+    FindOneAndUpdateOptions options =
+        new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE);
+    try {
+      for (RecurringJobDefinition definition : scan.accepted()) {
+        UUID token = UUID.randomUUID();
+        Date until = Date.from(Instant.now().plusSeconds(CLAIM_LEASE_SECONDS));
+        Bson lease = combine(set(CLAIM_TOKEN, token), set(CLAIM_EXPIRES_AT, until));
+        // Added before the write, because the server can take the lease and the reply can be lost.
+        RecurringClaim claim = new RecurringClaim(definition, token);
+        claims.add(claim);
+        Document before =
+            ctx.recurringJobs()
+                .findOneAndUpdate(
+                    and(
+                        filter,
+                        eq(ID, definition.id()),
+                        eq(NEXT_FIRE, Date.from(definition.nextFire()))),
+                    lease,
+                    options);
+        // Another node can hold the lease. An edit can also keep next_fire, and then a later poll
+        // has to evaluate the new definition.
+        if (before == null || !before.equals(originals.get(definition.id()))) {
+          releaseClaim(claim);
+          claims.remove(claims.size() - 1);
+        }
+      }
+      return scan.result(claims, sawEveryDueMaster);
+    } catch (RuntimeException failure) {
+      for (RecurringClaim claim : claims) {
+        try {
+          releaseClaim(claim);
+        } catch (RuntimeException cleanup) {
+          if (cleanup != failure) {
+            failure.addSuppressed(cleanup);
+          }
+        }
+      }
+      throw failure;
+    }
   }
 
   @Override
