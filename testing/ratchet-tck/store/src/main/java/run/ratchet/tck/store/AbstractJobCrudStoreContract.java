@@ -426,8 +426,7 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
         .markJobSucceeded(
             saved.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 1000L, 0L);
     var archive = archiveStore();
-    archive.archiveAndDeleteJobsBatch(
-        List.of(store().findById(saved.getId()).orElseThrow()), "tck", "tck");
+    archive.archiveAndDeleteJobsBatch(List.of(saved.getId()), "tck", "tck");
     archive.purgeArchivedJobs(Instant.now().plusSeconds(60));
     assertFalse(store().findById(saved.getId()).isPresent());
     assertEquals(

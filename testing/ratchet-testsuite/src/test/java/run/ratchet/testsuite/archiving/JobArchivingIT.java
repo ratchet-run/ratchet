@@ -134,18 +134,13 @@ class JobArchivingIT extends BaseRatchetIT {
   void archivingRun_purgesArchivesOlderThanThreeTimesRetention() throws Exception {
     JobEntity staleArchiveJob = persistFailedJob();
     JobEntity freshArchiveJob = persistFailedJob();
-    JobEntity triggerJob = persistFailedJob();
-
-    var staleArchive =
-        archiveStore.archiveJob(
-            jobCrudStore.findById(staleArchiveJob.getId()).orElseThrow(), "test-stale", "it");
-    var freshArchive =
-        archiveStore.archiveJob(
-            jobCrudStore.findById(freshArchiveJob.getId()).orElseThrow(), "test-fresh", "it");
+    archiveStore.archiveAndDeleteJobsBatch(
+        List.of(staleArchiveJob.getId(), freshArchiveJob.getId()), "test", "it");
+    var staleArchive = archiveStore.findArchivedJob(staleArchiveJob.getId()).orElseThrow();
+    var freshArchive = archiveStore.findArchivedJob(freshArchiveJob.getId()).orElseThrow();
 
     dataManipulator.setArchivedAt(staleArchive.getId(), Instant.now().minus(4, ChronoUnit.DAYS));
     dataManipulator.setArchivedAt(freshArchive.getId(), Instant.now().minus(2, ChronoUnit.DAYS));
-    dataManipulator.setJobUpdatedAt(triggerJob.getId(), Instant.now().minus(2, ChronoUnit.DAYS));
 
     archivingService.init(
         executorProvider.getScheduledExecutor(), true, 1, 100, CRON_PARSER.parse("0 0 2 * * ?"));

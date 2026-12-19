@@ -22,30 +22,10 @@ import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
-import run.ratchet.store.entity.JobEntity;
 
-/** Job archiving operations for completed/failed job history. */
+/** Archive operations for finished jobs. */
 @Incubating
 public interface ArchiveStore {
-
-  /**
-   * Archives one terminal job in the caller's store transaction.
-   *
-   * <p>Transaction attribute: {@code REQUIRED}. Implementations must insert the archive row in the
-   * same transaction as any caller-managed active-job cleanup.
-   *
-   * <p>A job whose business key is still held after a running cancel must not leave active storage.
-   * An implementation that also deletes the active job here must throw {@link
-   * RatchetTransientStoreException} for a held job and change nothing. One that leaves the delete
-   * to the caller relies on {@link JobCrudStore#delete} refusing the held job.
-   *
-   * @param job terminal job to archive; never {@code null}
-   * @param reason free-form audit reason recorded on the archive row; never {@code null}
-   * @param archivedBy identifier of the actor or component that triggered the archive (node id,
-   *     "admin", etc.); never {@code null}
-   * @return persisted archive entity; never {@code null}
-   */
-  ArchivedJobEntity archiveJob(JobEntity job, String reason, String archivedBy);
 
   /**
    * Atomically moves a batch of terminal jobs from active storage to archive storage.
@@ -59,23 +39,31 @@ public interface ArchiveStore {
    * roll back: no archive row, active-row delete, or related-data cleanup may remain for any member
    * of the batch.
    *
+   * <p>The move must not read the payload, the callbacks or the params. They can hold a value that
+   * this node cannot decrypt, and the archive does not keep them.
+   *
    * <p>A job whose business key is still held after a running cancel cannot be moved. Check the
    * holds after locking the job rows. If any member is held, throw {@link
    * RatchetTransientStoreException} and change nothing, as for a stale member.
    *
-   * <p>A non-empty call is all-or-nothing: it either returns {@code jobs.size()} or throws. After a
-   * failed call, callers may safely retry with a freshly loaded batch.
+   * <p>A non-empty call is all-or-nothing: it either returns {@code jobIds.size()} or throws. After
+   * a failed call, callers may safely retry with a freshly loaded batch.
    *
-   * @param jobs distinct terminal jobs to move; never {@code null}, may be empty (no-op when empty)
+   * @param jobIds distinct terminal job ids to move; never {@code null}, may be empty (no-op when
+   *     empty)
    * @param reason free-form audit reason recorded on each archive row; never {@code null}
    * @param archivedBy identifier of the actor or component that triggered the archive; never {@code
    *     null}
-   * @return the number of jobs moved, equal to {@code jobs.size()}
+   * @return the number of jobs moved, equal to {@code jobIds.size()}
    */
-  int archiveAndDeleteJobsBatch(List<JobEntity> jobs, String reason, String archivedBy);
+  int archiveAndDeleteJobsBatch(List<UUID> jobIds, String reason, String archivedBy);
 
   /**
-   * Finds active terminal jobs old enough to archive. Transaction attribute: {@code SUPPORTS}.
+   * Finds active terminal jobs old enough to archive, oldest first. Transaction attribute: {@code
+   * SUPPORTS}.
+   *
+   * <p>Must not read the payload, the callbacks or the params, for the same reason as {@link
+   * #archiveAndDeleteJobsBatch}.
    *
    * <p>Leaves out jobs whose business key is still held after a running cancel. Apply this filter
    * before {@code limit}, so held jobs do not crowd out archivable ones.
@@ -83,13 +71,13 @@ public interface ArchiveStore {
    * @param olderThan jobs whose last-update timestamp is strictly before this instant are
    *     candidates; never {@code null}
    * @param limit maximum number of candidates to return; must be positive
-   * @return candidate jobs, never {@code null}
+   * @return candidate job ids, never {@code null}
    */
-  List<JobEntity> findJobsForArchiving(Instant olderThan, int limit);
+  List<UUID> findJobIdsForArchiving(Instant olderThan, int limit);
 
   /**
    * Counts active terminal jobs old enough to archive. Transaction attribute: {@code SUPPORTS}.
-   * Leaves out the same held jobs as {@link #findJobsForArchiving}.
+   * Leaves out the same held jobs as {@link #findJobIdsForArchiving}.
    *
    * @param olderThan jobs whose last-update timestamp is strictly before this instant are counted;
    *     never {@code null}
@@ -98,8 +86,8 @@ public interface ArchiveStore {
   long countJobsForArchiving(Instant olderThan);
 
   /**
-   * Finds the newest archive row for an original job id, ordered by archive timestamp. Repeated
-   * calls to {@link #archiveJob} can create more than one row for the same original id.
+   * Finds the newest archive row for an original job id, ordered by archive timestamp. A second row
+   * exists only if a job was created again under the same id.
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    *

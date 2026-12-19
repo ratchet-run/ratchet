@@ -45,7 +45,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -115,13 +114,12 @@ class NodeLivenessTest {
             jobBulkStore.resetOrphanJobsBefore(
                 any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE)))
         .thenReturn(new OrphanRecovery(0, 0, 0, List.of()));
-    provider = newProvider(false, "test-node", LongUnaryOperator.identity());
+    provider = newProvider(false);
   }
 
-  private NodeLiveness newProvider(
-      boolean dynamicHeartbeatEnabled, String explicitNodeId, LongUnaryOperator retryDelayJitter) {
+  private NodeLiveness newProvider(boolean dynamicHeartbeatEnabled) {
     return new NodeLiveness(
-        () -> explicitNodeId,
+        () -> "test-node",
         nodeStore,
         jobBulkStore,
         null,
@@ -130,8 +128,7 @@ class NodeLivenessTest {
         30,
         3,
         dynamicHeartbeatEnabled,
-        clock,
-        retryDelayJitter);
+        clock);
   }
 
   @Test
@@ -441,6 +438,52 @@ class NodeLivenessTest {
   }
 
   @Test
+  void heartbeatRetriesAfterAnyOtherErrorBecauseTheNodeKeepsClaiming() {
+    var fixture = new PollerFixture(new DefaultDrainController());
+    var engine = new EngineScheduler(scheduledExecutor, fixture.poller);
+    fixture.poller.init(engine);
+    provider.init();
+    provider.startHeartbeat(engine);
+    clearInvocations(scheduledExecutor);
+    doThrow(new NoClassDefFoundError("fake"))
+        .when(nodeStore)
+        .upsertHeartbeat(any(), any(Instant.class));
+
+    runnableCaptor.getValue().run();
+
+    fixture.assertClaims(1);
+    verify(scheduledExecutor).schedule(any(Runnable.class), eq(1L), eq(TimeUnit.SECONDS));
+  }
+
+  @Test
+  void everyFailedHeartbeatIsRetriedAfterAQuarterOfTheInterval() {
+    provider =
+        new NodeLiveness(
+            () -> "test-node",
+            nodeStore,
+            jobBulkStore,
+            heartbeatCalculator,
+            10,
+            60,
+            3,
+            false,
+            clock);
+    provider.init();
+    doThrow(new RatchetTransientStoreException("store unavailable"))
+        .when(nodeStore)
+        .upsertHeartbeat(any(), any(Instant.class));
+    provider.startHeartbeat(scheduledExecutor);
+
+    runnableCaptor.getValue().run();
+    runnableCaptor.getValue().run();
+
+    ArgumentCaptor<Long> delays = ArgumentCaptor.forClass(Long.class);
+    verify(scheduledExecutor, times(3))
+        .schedule(any(Runnable.class), delays.capture(), eq(TimeUnit.SECONDS));
+    assertEquals(List.of(10L, 2L, 2L), delays.getAllValues());
+  }
+
+  @Test
   void weldShutdownFailure_doesNotRetryHeartbeat() {
     provider.init();
     provider.startHeartbeat(scheduledExecutor);
@@ -461,9 +504,9 @@ class NodeLivenessTest {
   }
 
   @Test
-  void dynamicHeartbeatFailure_retriesFromDynamicInterval() {
+  void failedDynamicHeartbeatRetriesWithoutReadingTheLoadAgain() {
     heartbeatCalculator.intervalSeconds(11L);
-    provider = newProvider(true, "test-node", LongUnaryOperator.identity());
+    provider = newProvider(true);
 
     provider.init();
     provider.startHeartbeat(scheduledExecutor);
@@ -478,31 +521,14 @@ class NodeLivenessTest {
 
     scheduledHeartbeat.run();
 
-    verify(scheduledExecutor).schedule(any(Runnable.class), eq(22L), eq(TimeUnit.SECONDS));
-  }
-
-  @Test
-  void heartbeatFailure_appliesRetryJitterAfterCapping() {
-    provider = newProvider(false, "test-node", delay -> delay + 3);
-
-    provider.init();
-    provider.startHeartbeat(scheduledExecutor);
-    Runnable scheduledHeartbeat = runnableCaptor.getValue();
-
-    clearInvocations(nodeStore, scheduledExecutor, scheduledFuture);
-    doThrow(new IllegalStateException("store unavailable"))
-        .when(nodeStore)
-        .upsertHeartbeat(any(), any(Instant.class));
-
-    scheduledHeartbeat.run();
-
-    verify(scheduledExecutor).schedule(any(Runnable.class), eq(13L), eq(TimeUnit.SECONDS));
+    verify(scheduledExecutor).schedule(any(Runnable.class), eq(1L), eq(TimeUnit.SECONDS));
+    assertEquals(1, heartbeatCalculator.calls());
   }
 
   @Test
   void dynamicHeartbeatEnabledUsesCalculatorForInitialSchedule() {
     heartbeatCalculator.intervalSeconds(13L);
-    provider = newProvider(true, "test-node", LongUnaryOperator.identity());
+    provider = newProvider(true);
 
     clearInvocations(scheduledExecutor);
 

@@ -673,7 +673,8 @@ public class RatchetOptions {
    * @param nodeId explicit node id; when {@code null} or blank an id is generated at startup
    * @param heartbeatIntervalSeconds interval at which the node reports liveness to the store
    * @param orphanGraceSeconds grace period in seconds before a missed-heartbeat node is considered
-   *     dead and its in-flight jobs become eligible for reclaim
+   *     dead and its in-flight jobs become eligible for reclaim. Must be at least three times
+   *     {@code heartbeatIntervalSeconds}.
    * @param orphanScanIntervalSeconds interval in seconds between orphan-reclaim scans
    * @param dynamicHeartbeatEnabled {@code true} to allow the heartbeat interval to adapt to
    *     observed cluster activity
@@ -695,6 +696,16 @@ public class RatchetOptions {
       int maxCrashRedeliveries) {
 
     public NodeOptions {
+      if (orphanGraceSeconds / 3 < heartbeatIntervalSeconds) {
+        throw new IllegalArgumentException(
+            "orphanGraceSeconds ("
+                + orphanGraceSeconds
+                + ") must be at least "
+                + 3 * heartbeatIntervalSeconds
+                + ", which is 3 times heartbeatIntervalSeconds ("
+                + heartbeatIntervalSeconds
+                + ")");
+      }
       if (nodeId != null && !nodeId.isBlank()) {
         nodeId = KeyRule.NODE_ID.normalize(nodeId);
       }
@@ -786,7 +797,7 @@ public class RatchetOptions {
    * @param jobArchiveEnabled {@code true} to run the job-archive job
    * @param jobArchiveCron cron expression controlling the job-archive cadence
    * @param jobRetentionDays age in days at which terminal jobs become eligible for archive
-   * @param jobArchiveBatchSize maximum number of jobs archived per archive pass
+   * @param jobArchiveBatchSize maximum number of jobs in each archive batch
    * @param logPurgeEnabled {@code true} to run the execution-log purge job
    * @param logPurgeCron cron expression controlling the log-purge cadence
    * @param logRetentionDays age in days at which execution-log rows become eligible for purge

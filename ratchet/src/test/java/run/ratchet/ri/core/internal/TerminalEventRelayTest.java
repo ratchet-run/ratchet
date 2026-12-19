@@ -34,31 +34,29 @@ import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.OutboxEventType;
-import run.ratchet.store.entity.BatchMetricsEntity;
-import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.EventOutboxStore;
 
 class TerminalEventRelayTest {
   final EventOutboxStore store = mock(EventOutboxStore.class);
   final Instant now = Instant.parse("2026-11-06T12:00:00Z");
   final Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-  final BatchStore batches = mock(BatchStore.class);
   final SingletonLeaseService leases = mock(SingletonLeaseService.class);
   final InternalEventPublisher publisher = mock(InternalEventPublisher.class);
   final RatchetOptions options =
-      RatchetOptions.builder().node(n -> n.orphanGraceSeconds(10)).build();
-  final TerminalEventRelay relay =
-      new TerminalEventRelay(store, batches, leases, publisher, options, clock);
+      RatchetOptions.builder()
+          .node(n -> n.heartbeatIntervalSeconds(3).orphanGraceSeconds(10))
+          .build();
+  final TerminalEventRelay relay = new TerminalEventRelay(store, leases, publisher, options, clock);
 
   @Test
   void heldLeaseSkipsAllReads() {
     when(leases.tryAcquire(anyString(), any())).thenReturn(Optional.empty());
     relay.relayNow();
-    verifyNoInteractions(store, batches, publisher);
+    verifyNoInteractions(store, publisher);
   }
 
   @Test
-  void appClockCutoffDurationFillPublishBeforeDeleteAndTenBatchBound() {
+  void appClockCutoffStoredDurationPublishBeforeDeleteAndTenBatchBound() {
     when(leases.tryAcquire(eq("terminalEventRelay"), any()))
         .thenReturn(Optional.of(new SingletonLease(null, "terminalEventRelay", "test-node")));
     OutboxEvent row =
@@ -72,13 +70,10 @@ class TerminalEventRelayTest {
             null,
             "dead",
             now.minusSeconds(50),
-            null,
+            123L,
             null,
             0,
             now.minusSeconds(50));
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setTotalDurationMs(123L);
-    when(batches.findBatchMetrics(row.jobId())).thenReturn(Optional.of(metrics));
     when(store.findEventsCreatedBefore(now.minusSeconds(10), 100))
         .thenReturn(List.of(OutboxEventRead.decoded(row)));
     relay.relayNow();
@@ -140,7 +135,6 @@ class TerminalEventRelayTest {
     order.verify(store).deleteEvents(List.of(malformedId, valid.eventId()));
     assertEquals(valid.eventId(), event.getValue().getEventId());
     verifyNoMoreInteractions(publisher);
-    verifyNoInteractions(batches);
     verify(store).deleteEvents(any());
   }
 

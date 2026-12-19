@@ -302,7 +302,22 @@ The next claim advances the claim sequence. A stalled worker cannot overwrite th
 
 ## Archival
 
-Completed jobs (SUCCEEDED and FAILED) are eligible for archival after a configurable retention period. The `JobArchivingService` moves old jobs from `scheduler_job` to `scheduler_job_archive`, keeping the active table lean for efficient polling. A cancelled job that still holds its business key is archived only after the hold ends (see [Cancelling a running job](execution-model.md#cancelling-a-running-job)).
+Finished jobs (`SUCCEEDED`, `FAILED` and `CANCELED`) are eligible for archival after a configurable retention period. The `JobArchivingService` moves old jobs from `scheduler_job` to `scheduler_job_archive`, keeping the active table lean for efficient polling. A cancelled job that still holds its business key is archived only after the hold ends (see [Cancelling a running job](execution-model.md#cancelling-a-running-job)).
+
+The archive does not keep the payload, and archiving does not read it. A job whose encryption key has been removed is archived like any other.
+
+Each batch of `jobArchiveBatchSize` jobs commits on its own. Every pass then purges archive rows older than three times the retention period, even when it had nothing to archive or could not archive some jobs.
+
+### When a job cannot be archived
+
+If the database rejects a batch, Ratchet moves the jobs of that batch one at a time. A job that still fails stays in the job table, and the log has one WARN line for it in each pass: `Job <id> could not be archived and stays in the job table: <reason>`. The reason is the type of the error and, for a database error, its codes. It leaves out the error message, because that can quote job data.
+
+On the SQL stores, the usual cause is a job whose tags, joined with commas, are longer than 512 characters. Remove some of its rows from `scheduler_job_tag`, or delete the job. The next pass tries the job again.
+
+A pass stops early, and the next one continues, when:
+
+- The database reports a temporary error, such as a deadlock or a lost connection.
+- Every job in a full batch is rejected. The log has an ERROR line for this. Newer jobs can stay in the job table until you fix or delete the rejected ones.
 
 ## Related
 

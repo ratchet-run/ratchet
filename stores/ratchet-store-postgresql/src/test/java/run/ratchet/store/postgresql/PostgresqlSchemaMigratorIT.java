@@ -16,7 +16,11 @@
 package run.ratchet.store.postgresql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,12 +32,17 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
+import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
@@ -142,6 +151,53 @@ class PostgresqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       s.execute("DROP SCHEMA public CASCADE");
       s.execute("CREATE SCHEMA public");
     }
+  }
+
+  @Test
+  void refusesAMigrationThatANewerNodeCommittedWhileThisNodeWaitedForTheLock() throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try (Connection newerNode = newJdbcConnection();
+        Connection olderNode = newJdbcConnection()) {
+      // A pool can be set up like this. The transaction then reads from the snapshot that it took
+      // when it asked for the lock, not from the moment it got the lock.
+      olderNode.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+      olderNode.setAutoCommit(false);
+      DataSource pool = mock(DataSource.class);
+      when(pool.getConnection()).thenReturn(olderNode);
+
+      dialect().acquireLock(newerNode);
+      var startup = executor.submit(() -> new SchemaMigrator(pool, dialect()).migrate());
+      awaitLockWaiter(newerNode);
+      executeSqlScript(
+          newerNode,
+          "INSERT INTO ratchet_schema_version (version, description, checksum)"
+              + " VALUES ('999', 'newer', 'newer')");
+      dialect().releaseLock(newerNode);
+
+      var failure = assertThrows(ExecutionException.class, () -> startup.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(SchemaMigrationException.class, failure.getCause());
+      assertTrue(failure.getCause().getMessage().contains("migration 999"));
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private static void awaitLockWaiter(Connection connection) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    try (PreparedStatement waiters =
+        connection.prepareStatement(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")) {
+      while (System.nanoTime() < deadline) {
+        try (ResultSet rows = waiters.executeQuery()) {
+          rows.next();
+          if (rows.getInt(1) > 0) return;
+        }
+        Thread.sleep(50);
+      }
+    }
+    throw new AssertionError("The older node never waited for the migration lock");
   }
 
   @Test

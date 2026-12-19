@@ -18,18 +18,26 @@ package run.ratchet.tck.store.sql;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Calendar;
+import java.util.List;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.entity.JobEntity;
 import run.ratchet.tck.store.JpaContainerFixture;
 
 /** Verifies archive date bounds against stored SQL timestamps with microsecond precision. */
@@ -56,14 +64,14 @@ public abstract class AbstractSqlArchiveCutoffTest {
         jobs.markJobSucceeded(job.getId(), null, null, STORED.minusSeconds(1), STORED, 1_000L, 0L));
     storeTimestamp("UPDATE scheduler_job SET terminated_at = ?");
     assertEquals(STORED, readTimestamp("SELECT terminated_at FROM scheduler_job"));
-    archive.archiveJob(jobs.findById(job.getId()).orElseThrow(), "date bound", "tck");
+    Instant cutoff = STORED.plusNanos(offsetNanos);
+    int eligible = archive.findJobIdsForArchiving(cutoff, 1).size();
+    long count = archive.countJobsForArchiving(cutoff);
+    archive.archiveAndDeleteJobsBatch(List.of(job.getId()), "date bound", "tck");
     storeTimestamp("UPDATE scheduler_job_archive SET archived_at = ?");
     String archiveTimestamp = "SELECT archived_at FROM scheduler_job_archive";
     assertEquals(STORED, readTimestamp(archiveTimestamp));
 
-    Instant cutoff = STORED.plusNanos(offsetNanos);
-    int eligible = archive.findJobsForArchiving(cutoff, 1).size();
-    long count = archive.countJobsForArchiving(cutoff);
     int from = archive.findArchivedJobs(null, null, cutoff, null, 1).size();
     int to = archive.findArchivedJobs(null, null, null, cutoff, 1).size();
     int purged = archive.purgeArchivedJobs(cutoff);
@@ -100,5 +108,38 @@ public abstract class AbstractSqlArchiveCutoffTest {
 
   private static Calendar utc() {
     return Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+  }
+
+  @Test
+  void oversizedTagsRollBackTheWholeBatchAndOthersStillMove() {
+    var jobs = fixture().store();
+    var archive = fixture().archiveStore();
+    // More rows than one INSERT holds. The rejected row comes last, after others were written.
+    List<JobEntity> batch =
+        IntStream.rangeClosed(0, 500)
+            .mapToObj(
+                i -> {
+                  var job = fixture().newPendingJob();
+                  job.setStatus(JobStatus.CANCELED);
+                  return job;
+                })
+            .toList();
+    jobs.bulkInsert(batch);
+    List<UUID> ids = batch.stream().map(JobEntity::getId).toList();
+    UUID bad = ids.get(500);
+    jobs.insertTags(bad, IntStream.range(0, 10).mapToObj(i -> "t".repeat(60) + "-" + i).toList());
+    Instant cutoff = Instant.now().plusSeconds(60);
+    assertEquals(Set.copyOf(ids), Set.copyOf(archive.findJobIdsForArchiving(cutoff, 1000)));
+
+    var failure =
+        assertThrows(
+            RuntimeException.class, () -> archive.archiveAndDeleteJobsBatch(ids, "test", "tck"));
+    assertFalse(failure instanceof RatchetTransientStoreException);
+    assertTrue(archive.findArchivedJobs(null, null, null, null, 1).isEmpty());
+    assertEquals(501, archive.countJobsForArchiving(cutoff));
+
+    assertEquals(500, archive.archiveAndDeleteJobsBatch(ids.subList(0, 500), "test", "tck"));
+    assertEquals(List.of(bad), archive.findJobIdsForArchiving(cutoff, 1000));
+    assertEquals(10, jobs.findById(bad).orElseThrow().getTags().size());
   }
 }

@@ -56,10 +56,10 @@ import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.micronaut.internal.tx.MicronautBatchService;
 import run.ratchet.micronaut.internal.tx.MicronautChainScheduler;
 import run.ratchet.micronaut.internal.tx.MicronautDeadLetterService;
-import run.ratchet.micronaut.internal.tx.MicronautDefaultJobArchivingService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultJobCreationService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultJobSchedulerService;
 import run.ratchet.micronaut.internal.tx.MicronautDefaultRecurringAnnotationMaintenanceService;
+import run.ratchet.micronaut.internal.tx.MicronautJobArchivePass;
 import run.ratchet.micronaut.internal.tx.MicronautJobStateManager;
 import run.ratchet.micronaut.internal.tx.MicronautJobTransaction;
 import run.ratchet.micronaut.internal.tx.MicronautPollerCycleExecutor;
@@ -75,8 +75,8 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.internal.ChainScheduler;
 import run.ratchet.ri.core.internal.DeadLetterService;
-import run.ratchet.ri.core.internal.DefaultJobArchivingService;
 import run.ratchet.ri.core.internal.DefaultRecurringAnnotationMaintenanceService;
+import run.ratchet.ri.core.internal.JobArchivePass;
 import run.ratchet.ri.core.internal.Poller;
 import run.ratchet.ri.core.internal.PollerCycleExecutor;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
@@ -94,7 +94,6 @@ class TransactionCarrierContractTest {
           Map.entry(MicronautBatchService.class, BatchService.class),
           Map.entry(MicronautChainScheduler.class, ChainScheduler.class),
           Map.entry(MicronautDeadLetterService.class, DeadLetterService.class),
-          Map.entry(MicronautDefaultJobArchivingService.class, DefaultJobArchivingService.class),
           Map.entry(MicronautDefaultJobCreationService.class, DefaultJobCreationService.class),
           Map.entry(MicronautDefaultJobSchedulerService.class, DefaultJobSchedulerService.class),
           Map.entry(
@@ -103,6 +102,7 @@ class TransactionCarrierContractTest {
           Map.entry(MicronautJobStateManager.class, JobStateManager.class),
           Map.entry(MicronautJobTransaction.class, JobTransaction.class),
           Map.entry(MicronautPollerCycleExecutor.class, PollerCycleExecutor.class),
+          Map.entry(MicronautJobArchivePass.class, JobArchivePass.class),
           Map.entry(MicronautPostExecutionHandler.class, PostExecutionHandler.class),
           Map.entry(MicronautRecurringJobExecutor.class, RecurringJobExecutor.class),
           Map.entry(MicronautWorkflowScheduler.class, WorkflowScheduler.class));
@@ -115,13 +115,13 @@ class TransactionCarrierContractTest {
           BatchService.class,
           ChainScheduler.class,
           DeadLetterService.class,
-          DefaultJobArchivingService.class,
           DefaultJobCreationService.class,
           DefaultJobSchedulerService.class,
           DefaultRecurringAnnotationMaintenanceService.class,
           JobStateManager.class,
           JobTransaction.class,
           PollerCycleExecutor.class,
+          JobArchivePass.class,
           PostExecutionHandler.class,
           RecurringJobExecutor.class,
           WorkflowScheduler.class);

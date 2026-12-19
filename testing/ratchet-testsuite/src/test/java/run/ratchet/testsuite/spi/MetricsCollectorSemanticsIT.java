@@ -33,6 +33,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.testsuite.app.BatchItemProcessor;
 import run.ratchet.testsuite.app.ConfigurableWorkJob;
 import run.ratchet.testsuite.app.FailingJob;
 import run.ratchet.testsuite.app.RecordingMetricsCollector;
@@ -66,6 +67,7 @@ class MetricsCollectorSemanticsIT extends BaseRatchetIT {
         .addClasses(
             RecordingMetricsCollector.class,
             TestMetricsCollectorAdapter.class,
+            BatchItemProcessor.class,
             ConfigurableWorkJob.class,
             FailingJob.class,
             TestJobService.class)
@@ -77,6 +79,7 @@ class MetricsCollectorSemanticsIT extends BaseRatchetIT {
   @BeforeEach
   void resetState() {
     RecordingMetricsCollector.reset();
+    BatchItemProcessor.reset();
     ConfigurableWorkJob.reset();
     FailingJob.resetCount();
   }
@@ -106,6 +109,31 @@ class MetricsCollectorSemanticsIT extends BaseRatchetIT {
               assertTrue(
                   completed.executionTimeMs() >= 50,
                   "Expected a real execution duration but got " + completed.executionTimeMs());
+            });
+  }
+
+  @Test
+  void completedMetrics_shouldCountABatchOnceWithItsWholeDuration() {
+    JobHandle handle =
+        jobService
+            .enqueueBatch("metrics-batch")
+            .forEach(List.of("a", "b"), BatchItemProcessor::processSlowly)
+            .submit();
+    JobAssertions.assertBatchSucceeded(jobCrudStore, handle, Duration.ofSeconds(30));
+
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () -> {
+              var completed =
+                  RecordingMetricsCollector.completedEvents().stream()
+                      .filter(metric -> handle.id().equals(metric.jobId()))
+                      .toList();
+              assertEquals(1, completed.size());
+              assertEquals(JobType.BATCH, completed.get(0).type());
+              assertTrue(
+                  completed.get(0).executionTimeMs() >= 50,
+                  "Expected the batch duration but got " + completed.get(0).executionTimeMs());
             });
   }
 

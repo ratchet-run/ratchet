@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -36,17 +37,16 @@ class MongoArchiveTerminalGuardIT extends BaseDocumentStoreIT {
   void retryDuringArchiveWindowIsNotDeleted() {
     JobEntity job = fail(store().save(newPendingJob()));
 
-    // Stale snapshot the retention pass would carry into the archive transaction.
-    JobEntity staleSnapshot = store().findById(job.getId()).orElseThrow();
-    assertEquals(JobStatus.FAILED, staleSnapshot.getStatus());
+    var ids = store().findJobIdsForArchiving(Instant.now().plusSeconds(60), 10);
+    assertEquals(List.of(job.getId()), ids);
+    assertEquals(JobStatus.FAILED, store().findById(job.getId()).orElseThrow().getStatus());
 
     // Dashboard retry resurrects the job before the archive transaction runs.
     assertTrue(store().resetFailedToPending(job.getId()));
 
-    // Archiving the stale FAILED snapshot must not delete the now-PENDING live job.
     assertThrows(
         RuntimeException.class,
-        () -> store().archiveAndDeleteJobsBatch(List.of(staleSnapshot), "retention", "system"));
+        () -> store().archiveAndDeleteJobsBatch(ids, "retention", "system"));
 
     JobEntity reloaded = store().findById(job.getId()).orElseThrow();
     assertEquals(JobStatus.PENDING, reloaded.getStatus(), "resurrected job must survive");

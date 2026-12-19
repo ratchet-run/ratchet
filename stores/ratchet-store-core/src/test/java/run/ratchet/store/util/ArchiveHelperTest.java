@@ -71,4 +71,17 @@ class ArchiveHelperTest {
     job.setIdempotencyKey("idem-1");
     return job;
   }
+
+  @Test
+  void summaryRequiresBothRoutingColumns() {
+    var job = terminalJobWithoutExecutionTimes();
+    assertNull(ArchiveHelper.buildArchive(job, "test", "node").getPayloadSummary());
+    job.setTargetClass("Target");
+    assertNull(ArchiveHelper.buildArchive(job, "test", "node").getPayloadSummary());
+    job.setMethodName("method");
+    assertEquals(
+        "Target#method", ArchiveHelper.buildArchive(job, "test", "node").getPayloadSummary());
+    job.setTargetClass(null);
+    assertNull(ArchiveHelper.buildArchive(job, "test", "node").getPayloadSummary());
+  }
 }
