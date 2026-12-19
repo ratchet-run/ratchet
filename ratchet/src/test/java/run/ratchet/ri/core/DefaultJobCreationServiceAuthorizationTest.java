@@ -1163,6 +1163,24 @@ class DefaultJobCreationServiceAuthorizationTest {
   }
 
   @Test
+  void recurringSubmit_nestedMissingLimitBeforeAnyWriteRollsBack() {
+    ResourceNotConfiguredException nested = new ResourceNotConfiguredException("nested");
+    doThrow(nested).when(authorizationPolicy).checkCreate(any(), any());
+    DefaultRecurringJobBuilder builder =
+        new DefaultRecurringJobBuilder(
+            "0 * * * * ?",
+            ZoneOffset.UTC,
+            DefaultJobCreationServiceAuthorizationTest::noopTask,
+            service);
+
+    IllegalStateException exception =
+        assertThrows(IllegalStateException.class, () -> service.submit(builder));
+
+    assertSame(nested, exception.getCause());
+    verifyNoInteractions(recurringJobStore);
+  }
+
+  @Test
   void submit_resourceWithALimitReadsItOnceAndKeepsTheResourceOnTheJob() {
     when(jobCrudStore.findOriginalJobIdByIdempotencyKey(anyString())).thenReturn(Optional.empty());
     when(jobCrudStore.create(any(JobEntity.class))).thenReturn(savedEntity());

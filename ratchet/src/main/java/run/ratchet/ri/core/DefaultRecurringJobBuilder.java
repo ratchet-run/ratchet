@@ -38,6 +38,7 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
   private List<String> tags = List.of();
   private String businessKey;
   private RecurringMisfirePolicy misfirePolicy = RecurringMisfirePolicy.defaults();
+  private String resourceName;
   private String executionTarget;
   private boolean encryptedPayload;
 
@@ -76,6 +77,12 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
   @Override
   public RecurringJobBuilder withMisfirePolicy(RecurringMisfirePolicy policy) {
     this.misfirePolicy = Objects.requireNonNull(policy, "policy must not be null");
+    return this;
+  }
+
+  @Override
+  public RecurringJobBuilder withResource(String resourceName) {
+    this.resourceName = KeyRule.RESOURCE_NAME.normalize(resourceName);
     return this;
   }
 
@@ -128,6 +135,10 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
 
   RecurringMisfirePolicy misfirePolicy() {
     return misfirePolicy;
+  }
+
+  String resourceName() {
+    return resourceName;
   }
 
   String executionTarget() {

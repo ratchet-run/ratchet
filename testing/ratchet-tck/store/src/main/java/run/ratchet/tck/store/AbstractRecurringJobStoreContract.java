@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -567,6 +568,30 @@ public abstract class AbstractRecurringJobStoreContract {
   }
 
   /**
+   * A fired run needs a permit of the stored resource, so an update must also be able to clear it.
+   */
+  @Test
+  void updateRecurring_replacesAndClearsTheResource() {
+    UUID id = UuidV7Factory.create();
+    recurringStore().createRecurring(definitionWithResource(id, "export"));
+    assertEquals("export", recurringStore().getRecurring(id).orElseThrow().resourceName());
+
+    assertTrue(recurringStore().updateRecurring(id, definitionWithResource(id, "report")));
+    assertEquals("report", recurringStore().getRecurring(id).orElseThrow().resourceName());
+    assertTrue(recurringStore().updateRecurring(id, definitionWithResource(id, null)));
+    assertNull(recurringStore().getRecurring(id).orElseThrow().resourceName());
+
+    assertTrue(
+        recurringStore()
+            .updateRecurringPreservingExecutionTarget(id, definitionWithResource(id, "export")));
+    assertEquals("export", recurringStore().getRecurring(id).orElseThrow().resourceName());
+    assertTrue(
+        recurringStore()
+            .updateRecurringPreservingExecutionTarget(id, definitionWithResource(id, null)));
+    assertNull(recurringStore().getRecurring(id).orElseThrow().resourceName());
+  }
+
+  /**
    * TCK 7c — two concurrent {@code createRecurring} calls with the same business key must not both
    * succeed. Stores enforce through their shared {@code scheduler_business_key_reservation}
    * structure; the contract is store-agnostic: the second create raises.
@@ -1068,6 +1093,31 @@ public abstract class AbstractRecurringJobStoreContract {
         null,
         businessKey,
         null,
+        null,
+        Instant.now(),
+        null,
+        false,
+        RecurringMisfirePolicy.defaults());
+  }
+
+  private RecurringJobDefinition definitionWithResource(UUID id, String resourceName) {
+    return new RecurringJobDefinition(
+        id,
+        "0 * * * * ?",
+        "UTC",
+        Instant.now().plusSeconds(60),
+        false,
+        null,
+        2,
+        0,
+        BackoffPolicy.NONE,
+        0,
+        0,
+        noopPayload(),
+        null,
+        null,
+        null,
+        resourceName,
         null,
         Instant.now(),
         null,

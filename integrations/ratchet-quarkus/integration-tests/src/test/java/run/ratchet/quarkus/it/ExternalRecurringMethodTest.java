@@ -52,15 +52,19 @@ class ExternalRecurringMethodTest {
                 "it-external-class",
                 "it-external-abstract",
                 "it-external-default",
-                "it-external-replaced")),
+                "it-external-replaced",
+                "it-external-resource")),
         () -> "Registered ids: " + ids);
+    assertEquals(
+        "it-external",
+        store.findRecurringByBusinessKey("it-external-resource").orElseThrow().resourceName());
 
     Awaitility.await()
         .atMost(Duration.ofSeconds(30))
         .untilAsserted(
             () ->
                 assertEquals(
-                    Set.of("class", "abstract", "default", "replacement"),
+                    Set.of("class", "abstract", "default", "replacement", "resource"),
                     ExternalJobs.executed()));
   }
 

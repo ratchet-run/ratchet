@@ -118,6 +118,11 @@ class RecurringAnnotationParserTest {
       }
 
       @Override
+      public String resource() {
+        return "";
+      }
+
+      @Override
       public String[] tags() {
         return new String[0];
       }
@@ -189,6 +194,11 @@ class RecurringAnnotationParserTest {
       @Override
       public long timeoutSeconds() {
         return 3600;
+      }
+
+      @Override
+      public String resource() {
+        return "";
       }
 
       @Override

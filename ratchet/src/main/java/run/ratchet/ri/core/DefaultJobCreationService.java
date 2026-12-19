@@ -1261,16 +1261,24 @@ public class DefaultJobCreationService
 
   /**
    * @implSpec Transaction attribute: REQUIRED. A caller transaction is joined; otherwise the
-   *     container starts one for the recurring submission.
+   *     container starts one for the recurring submission. If the declared resource has no limit,
+   *     submission throws {@link ResourceNotConfiguredException} before any write and leaves the
+   *     caller's transaction usable. If other work inside the submission throws that exception, it
+   *     is rethrown as an {@link IllegalStateException} with the original exception as its cause so
+   *     the transaction rolls back.
    */
   @Override
-  @Transactional
+  @Transactional(dontRollbackOn = ResourceNotConfiguredException.class)
   // The internal builder crosses a public interface method that must retain transaction advice.
   @SuppressWarnings("ClassEscapesDefinedScope")
   public JobHandle submit(DefaultRecurringJobBuilder builder) {
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
     try {
       return submitPrepared(builder);
+    } catch (OwnSubmissionCheckFailure own) {
+      throw ownSubmissionFailure(own);
+    } catch (ResourceNotConfiguredException nested) {
+      throw nestedLimitFailure(nested);
     } finally {
       JOB_PAYLOAD_CONVERTER.endPreparationScope();
     }
@@ -1281,6 +1289,9 @@ public class DefaultJobCreationService
       throw new UnsupportedOperationException(
           "Recurring job submission requires a store advertising the RecurringJobStore capability");
     }
+    String resourceName = builder.resourceName();
+    requireResourcePermitCapability(resourceName, "Recurring job declares resource");
+    requireResourceLimit(resourceName);
     Cron cron = RecurringScheduler.PARSER.parse(builder.cronExpr());
     cron.validate();
 
@@ -1335,7 +1346,7 @@ public class DefaultJobCreationService
             /* onSuccessPayload */ null,
             /* onFailurePayload */ null,
             builder.businessKey(),
-            /* resourceName */ null,
+            resourceName,
             builder.executionTarget(),
             base,
             callerPrincipal,

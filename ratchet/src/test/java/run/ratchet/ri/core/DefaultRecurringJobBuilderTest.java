@@ -16,6 +16,7 @@
 package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.ZoneId;
@@ -112,6 +113,34 @@ class DefaultRecurringJobBuilderTest {
     assertEquals(
         "Business key must contain only printable ASCII characters (U+0020-U+007E)",
         exception.getMessage());
+  }
+
+  @Test
+  void withResourceTrimsTheNameAndTreatsNullOrBlankAsNoResource() {
+    DefaultRecurringJobBuilder builder = newBuilder();
+    assertNull(builder.resourceName());
+
+    builder.withResource("  nightly-export ");
+    assertEquals("nightly-export", builder.resourceName());
+
+    builder.withResource(" \t");
+    assertNull(builder.resourceName());
+    builder.withResource("nightly-export").withResource(null);
+    assertNull(builder.resourceName());
+  }
+
+  @Test
+  void withResourceRejectsTheNamesThatOtherBuildersReject() {
+    DefaultRecurringJobBuilder builder = newBuilder();
+
+    assertEquals(
+        "Resource name must be at most 100 characters, got 101",
+        assertThrows(IllegalArgumentException.class, () -> builder.withResource("r".repeat(101)))
+            .getMessage());
+    assertEquals(
+        "Resource name must contain only printable ASCII characters (U+0020-U+007E)",
+        assertThrows(IllegalArgumentException.class, () -> builder.withResource("gp\u00fc"))
+            .getMessage());
   }
 
   private static DefaultRecurringJobBuilder newBuilder() {
