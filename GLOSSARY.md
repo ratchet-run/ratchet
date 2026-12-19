@@ -33,7 +33,7 @@ The outcome of an attempt whose claim was taken over or revoked before it could 
 _Avoid_: stale, orphaned (an orphan is an attempt on a node that died)
 
 **Owed write**:
-A write an attempt must still land after its outcome is decided, such as the outcome write after a transient store failure or the release of its claim. The worker retries until the write lands, the node stops, or the watchdog revokes the attempt. After revocation the timeout owner can finish it, and orphan recovery or restart handles an outcome left outstanding.
+A write an attempt must still land after its outcome is decided, such as the outcome write after a store failure or the release of its claim. The worker retries until the write lands, the claim is gone, the node stops, or the watchdog revokes the attempt. The job timeout does not end the wait for a success write. After revocation the timeout owner can finish the write, and orphan recovery or restart handles an outcome left outstanding.
 _Avoid_: pending write, deferred write
 
 **Watchdog**:

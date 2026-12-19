@@ -44,7 +44,9 @@ import static org.mockito.Mockito.when;
 import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import jakarta.json.Json;
+import jakarta.persistence.PersistenceException;
 import java.io.StringReader;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -59,23 +61,30 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import run.ratchet.api.JobContext;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.api.SerializableBiConsumer;
 import run.ratchet.api.SerializableConsumer;
 import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.JobCompletedEvent;
@@ -84,7 +93,10 @@ import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.EncryptionConfigurationException;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.BatchService;
@@ -137,6 +149,7 @@ public class ExecutorOutcomeContractTest {
   private static final ThreadLocal<Runnable> CALLBACK = new ThreadLocal<>();
   private final AtomicInteger callbacks = new AtomicInteger();
   private static final ThreadLocal<Consumer<String>> RECEIVER = new ThreadLocal<>();
+  private static final AtomicInteger FAILURE_CALLBACKS = new AtomicInteger();
   private DefaultResultPersistenceStrategy results;
   private static final ThreadLocal<Runnable> BODY = new ThreadLocal<>();
   private final ManualScheduler scheduler =
@@ -145,6 +158,7 @@ public class ExecutorOutcomeContractTest {
   private final InMemoryJobStore store = spy(new InMemoryJobStore(clock));
   private final AtomicReference<Runnable> queued = new AtomicReference<>();
   private final List<Object> events = new ArrayList<>();
+  private final InternalEventPublisher publisher = new InternalEventPublisher();
   private final ResilienceStrategy resilience = mock(ResilienceStrategy.class);
   private final MetricsCollector metrics = mock(MetricsCollector.class);
   private final RetryPolicy retries = mock(RetryPolicy.class);
@@ -170,12 +184,16 @@ public class ExecutorOutcomeContractTest {
     CALLBACK.get().run();
   }
 
+  public static void onFailure(JobContext context, Throwable failure) {
+    FAILURE_CALLBACKS.incrementAndGet();
+  }
+
   @SuppressWarnings("unchecked")
   @BeforeEach
   void setUp() throws Exception {
+    FAILURE_CALLBACKS.set(0);
     CALLBACK.set(callbacks::incrementAndGet);
     RatchetOptions options = RatchetOptions.defaults();
-    var publisher = new InternalEventPublisher();
     publisher.addListener(events::add);
     when(provider.getReleaseExecutor()).thenReturn(scheduler);
     when(provider.getScheduledExecutor()).thenReturn(scheduler);
@@ -299,6 +317,9 @@ public class ExecutorOutcomeContractTest {
             null));
     SerializableConsumer<JobContext> callback = ExecutorOutcomeContractTest::onSuccess;
     job.setOnSuccessPayload(JobPayloadFactory.fromLambda(callback));
+    SerializableBiConsumer<JobContext, Throwable> failureCallback =
+        ExecutorOutcomeContractTest::onFailure;
+    job.setOnFailurePayload(JobPayloadFactory.fromLambda(failureCallback));
     id = store.create(job).getId();
     claim = store.claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "node-a").get(0);
     BODY.set(body);
@@ -542,7 +563,7 @@ public class ExecutorOutcomeContractTest {
   }
 
   @Test
-  void minimalFallbackRetainsResultForChain() {
+  void successAfterFiveFailedWritesKeepsTheResultForTheChain() {
     submit(2, () -> {});
     UUID step = addStep(id);
     var commits = new AtomicInteger();
@@ -984,9 +1005,7 @@ public class ExecutorOutcomeContractTest {
     doAnswer(
             call -> {
               JobCompletionPlan plan = call.getArgument(0);
-              if (plan.resultJson() != null) {
-                throw new RatchetTransientStoreException("full result write unavailable");
-              }
+              if ("\"done\"".equals(plan.resultJson())) throw refusedText();
               minimalToken.set(plan.commitToken());
               call.callRealMethod();
               throw new RatchetTransientStoreException("minimal commit reply lost");
@@ -1011,12 +1030,11 @@ public class ExecutorOutcomeContractTest {
     assertNotNull(minimalToken.get());
     verify(store, times(4))
         .wasCompletionCommitted(id, JobStatus.SUCCEEDED, claim.claimSeq(), minimalToken.get());
-    verify(store, times(5)).commitCompletion(argThat(plan -> plan.resultJson() != null));
-    verify(store).commitCompletion(argThat(plan -> plan.resultJson() == null));
+    verify(store).commitCompletion(argThat(plan -> "\"done\"".equals(plan.resultJson())));
+    verify(store, times(2)).commitCompletion(any());
     var row = store.findById(id).orElseThrow();
-    assertNull(row.getJobResult());
-    assertNull(row.getResultType());
-    verify(metrics).successFinalizationStuck(id, row.getPublicJobType());
+    assertEquals(SerializedJobResult.TRUNCATED_RESULT_TYPE, row.getResultType());
+    verify(metrics, never()).successFinalizationStuck(any(), any());
     verify(metrics).successFinalizationMinimal(id, row.getPublicJobType());
     assertEquals(1, callbacks.get());
     assertOutcome(
@@ -1111,24 +1129,9 @@ public class ExecutorOutcomeContractTest {
     verify(store, times(2)).retryClaim(firstClaimRetry());
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void watchdogAndWorkerCompeteForTheSameAttempt(boolean duringBody) {
-    submit(
-        2,
-        () -> {
-          if (duringBody) scheduler.advance(Duration.ofSeconds(30));
-        });
-    if (!duringBody) {
-      doAnswer(
-              i -> {
-                scheduler.advance(Duration.ofSeconds(30));
-                return i.callRealMethod();
-              })
-          .doCallRealMethod()
-          .when(store)
-          .commitCompletion(any());
-    }
+  @Test
+  void watchdogWinsWhenTheBodyOutlivesItsTimeout() {
+    submit(2, () -> scheduler.advance(Duration.ofSeconds(30)));
     runWorker();
     scheduler.advance(Duration.ZERO);
     assertOutcome(
@@ -1140,6 +1143,51 @@ public class ExecutorOutcomeContractTest {
         JobExecutionTimedOutEvent.class,
         JobRetryingEvent.class);
     assertEquals(0, callbacks.get());
+  }
+
+  /** The timeout covers the body. A slow success write does not turn the job into a timeout. */
+  @Test
+  void workerKeepsTheAttemptWhenOnlyItsSuccessWriteOutlivesTheTimeout() {
+    submit(2, () -> {});
+    doAnswer(
+            i -> {
+              scheduler.advance(Duration.ofSeconds(30));
+              return i.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(store)
+        .commitCompletion(any());
+    runWorker();
+    scheduler.advance(Duration.ZERO);
+    assertOutcome(
+        JobStatus.SUCCEEDED,
+        0,
+        JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+        null,
+        JobStartedEvent.class,
+        JobCompletedEvent.class);
+    assertEquals(1, callbacks.get());
+  }
+
+  /**
+   * The worker already owns the timeout here. It must end the attempt, not wait for the watchdog.
+   */
+  @Test
+  void cooperativeStopWhileTheResultIsPreparedEndsTheAttempt() {
+    submit(2, () -> scheduler.advance(Duration.ofSeconds(25)));
+    doAnswer(
+            i -> {
+              JobContext.current().throwIfCancellationRequested();
+              return i.callRealMethod();
+            })
+        .when(results)
+        .serialize(any(), any());
+    runWorker();
+    // The clock has not reached the hard timeout, so only the worker can have done this.
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=PENDING attempts=1",
+        "status=%s attempts=%s".formatted(row.getStatus(), row.getAttempts()));
   }
 
   @Test
@@ -1634,6 +1682,773 @@ public class ExecutorOutcomeContractTest {
         JobStartedEvent.class,
         JobRetryingEvent.class);
     verify(store, times(1)).retryClaim(firstClaimRetry());
+  }
+
+  /**
+   * What the stores throw from a refused write, as seen on real databases. With the first two, the
+   * read that confirms the commit works and says "not committed". With the last one it fails too.
+   */
+  private enum Refusal {
+    /** A PostgreSQL restart or failover ended the session. The pool then opens a new one. */
+    POSTGRESQL_SESSION_ENDED(
+        "57P01", 0, "FATAL: terminating connection due to administrator command"),
+    SQLSERVER_READ_ONLY(
+        "S0001", 3906, "Failed to update database because the database is read-only."),
+    POSTGRESQL_READ_ONLY("25006", 0, "cannot execute UPDATE in a read-only transaction");
+
+    private final String state;
+    private final int code;
+    private final String message;
+
+    Refusal(String state, int code, String message) {
+      this.state = state;
+      this.code = code;
+      this.message = message;
+    }
+
+    RuntimeException error() {
+      return new PersistenceException(
+          "could not execute statement", new SQLException(message, state, code));
+    }
+  }
+
+  /** PostgreSQL cannot keep some JSON text, such as a null character. No later try changes that. */
+  private static RuntimeException refusedText() {
+    return new PersistenceException(
+        new SQLException("unsupported Unicode escape sequence", "22P05"));
+  }
+
+  /** Every write fails while the flag is set. */
+  private void failWritesWhile(AtomicBoolean unavailable, Refusal refusal) {
+    Answer<?> answer =
+        call -> {
+          if (unavailable.get()) throw refusal.error();
+          return call.callRealMethod();
+        };
+    doAnswer(answer).when(store).commitCompletion(any());
+    doAnswer(answer).when(store).retryClaim(any());
+    doAnswer(answer).when(store).saveExecution(any());
+    if (refusal == Refusal.POSTGRESQL_READ_ONLY) {
+      doAnswer(answer).when(store).wasCompletionCommitted(any(), any(), anyLong(), any());
+    }
+  }
+
+  private void assertSucceededAfterOneBody(AtomicInteger bodies) {
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=SUCCEEDED bodies=1 attempts=0 onSuccess=1 onFailure=0",
+        "status=%s bodies=%s attempts=%s onSuccess=%s onFailure=%s"
+            .formatted(
+                row.getStatus(),
+                bodies.get(),
+                row.getAttempts(),
+                callbacks.get(),
+                FAILURE_CALLBACKS.get()),
+        () -> "lastError=" + row.getLastError());
+  }
+
+  /** The store was away; nothing was wrong with the result, so it must be saved too. */
+  private void assertResultSaved() {
+    assertEquals("\"done\"", store.findById(id).orElseThrow().getJobResult());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Refusal.class,
+      names = {"POSTGRESQL_SESSION_ENDED", "SQLSERVER_READ_ONLY"})
+  void readOnlyStoreDoesNotFailAJobWhoseBodySucceeded(Refusal refusal) {
+    var bodies = new AtomicInteger();
+    var readOnly = new AtomicBoolean();
+    submit(
+        2,
+        () -> {
+          bodies.incrementAndGet();
+          readOnly.set(true);
+        });
+    failWritesWhile(readOnly, refusal);
+    scheduler.schedule(() -> readOnly.set(false), 10, TimeUnit.SECONDS);
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Refusal.class,
+      names = {"POSTGRESQL_SESSION_ENDED", "SQLSERVER_READ_ONLY"})
+  void storeRecoveringBeforeTheRetryWriteDoesNotRunTheBodyAgain(Refusal refusal) throws Exception {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doThrow(refusal.error()).doCallRealMethod().when(store).commitCompletion(any());
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(1));
+    for (JobClaimDto next : store.claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "node-a")) {
+      assertFalse(service.execute(next, "platform").isRejected());
+      runWorker();
+    }
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+  }
+
+  @Test
+  void readOnlyStoreThatAlsoRefusesTheConfirmReadKeepsTheSuccess() {
+    var bodies = new AtomicInteger();
+    var readOnly = new AtomicBoolean();
+    submit(
+        2,
+        () -> {
+          bodies.incrementAndGet();
+          readOnly.set(true);
+        });
+    failWritesWhile(readOnly, Refusal.POSTGRESQL_READ_ONLY);
+    scheduler.schedule(() -> readOnly.set(false), 10, TimeUnit.SECONDS);
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void successWaitingForTheStoreOutlivesTheJobTimeout(boolean transientFailure) {
+    var bodies = new AtomicInteger();
+    var readOnly = new AtomicBoolean();
+    submit(
+        2,
+        () -> {
+          bodies.incrementAndGet();
+          readOnly.set(true);
+        });
+    Answer<?> unavailable =
+        call -> {
+          if (!readOnly.get()) return call.callRealMethod();
+          throw transientFailure
+              ? new RatchetTransientStoreException("store unavailable")
+              : Refusal.POSTGRESQL_READ_ONLY.error();
+        };
+    doAnswer(unavailable).when(store).commitCompletion(any());
+    doAnswer(unavailable).when(store).retryClaim(any());
+    doAnswer(unavailable).when(store).wasCompletionCommitted(any(), any(), anyLong(), any());
+    // The job may run for 30 seconds. The store is away for longer than that.
+    scheduler.schedule(() -> readOnly.set(false), 45, TimeUnit.SECONDS);
+
+    runWorker();
+    scheduler.advance(Duration.ofMinutes(3));
+
+    assertSucceededAfterOneBody(bodies);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Refusal.class)
+  void readOnlyStoreDoesNotTakeAwayTheRetriesOfAFailedBody(Refusal refusal) {
+    var readOnly = new AtomicBoolean();
+    Instant failedAt = clock.instant();
+    submit(
+        2,
+        () -> {
+          readOnly.set(true);
+          throw new IllegalStateException("fixture failure");
+        });
+    failWritesWhile(readOnly, refusal);
+    scheduler.schedule(() -> readOnly.set(false), 10, TimeUnit.SECONDS);
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=PENDING attempts=1 onFailure=0",
+        "status=%s attempts=%s onFailure=%s"
+            .formatted(row.getStatus(), row.getAttempts(), FAILURE_CALLBACKS.get()));
+    // The wait for the store must not move the retry: one second after the body failed.
+    assertEquals(failedAt.plusSeconds(1), row.getScheduledTime());
+  }
+
+  /** The first store call of the retry can hang for a long time before it fails. */
+  @Test
+  void aSlowReadOfTheBatchDoesNotMoveTheRetry() {
+    Instant failedAt = clock.instant();
+    UUID batch = UUID.randomUUID();
+    var slow = new AtomicBoolean();
+    submit(
+        2,
+        () -> {
+          slow.set(true);
+          throw new IllegalStateException("fixture failure");
+        });
+    doAnswer(
+            call -> {
+              @SuppressWarnings("unchecked")
+              var job = (Optional<JobEntity>) call.callRealMethod();
+              job.ifPresent(
+                  child -> {
+                    child.setJobType(JobExecutionType.BATCH_CHILD);
+                    child.setDependsOn(batch);
+                  });
+              return job;
+            })
+        .when(store)
+        .findById(id);
+    doAnswer(
+            call -> {
+              if (!slow.getAndSet(false)) return JobStatus.PENDING;
+              scheduler.advance(Duration.ofSeconds(90));
+              throw Refusal.POSTGRESQL_READ_ONLY.error();
+            })
+        .when(store)
+        .getJobStatus(batch);
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    var row = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, row.getStatus());
+    assertEquals(1, row.getAttempts());
+    assertEquals(failedAt.plusSeconds(1), row.getScheduledTime());
+  }
+
+  @ParameterizedTest
+  @EnumSource(Refusal.class)
+  void readOnlyStoreDoesNotFailAJobThatNeverStarted(Refusal refusal) {
+    var bodies = new AtomicInteger();
+    var readOnly = new AtomicBoolean();
+    submit(2, bodies::incrementAndGet);
+    failWritesWhile(readOnly, refusal);
+    readOnly.set(true);
+    scheduler.schedule(() -> readOnly.set(false), 10, TimeUnit.SECONDS);
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=PENDING bodies=0 onFailure=0",
+        "status=%s bodies=%s onFailure=%s"
+            .formatted(row.getStatus(), bodies.get(), FAILURE_CALLBACKS.get()));
+  }
+
+  @Test
+  void aResultTheStoreRefusesEndsAsSuccessWithoutTheResult() {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    UUID step = addStep(id);
+    List<String> received = new ArrayList<>();
+    RECEIVER.set(received::add);
+    doAnswer(
+            call -> {
+              JobCompletionPlan plan = call.getArgument(0);
+              if (!"\"done\"".equals(plan.resultJson())) return call.callRealMethod();
+              throw refusedText();
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+    assertEquals(
+        SerializedJobResult.TRUNCATED_RESULT_TYPE,
+        store.findById(id).orElseThrow().getResultType());
+    // The step needs the value, so it fails without running instead of getting a null.
+    runStep();
+    assertEquals(List.of(), received);
+    assertEquals(JobStatus.FAILED, store.getJobStatus(step));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"session ended", "transient", "key", "error"})
+  void errorWhilePreparingTheResultDoesNotRunTheBodyAgain(String cause) {
+    var bodies = new AtomicInteger();
+    var unavailable = new AtomicInteger();
+    submit(
+        2,
+        () -> {
+          bodies.incrementAndGet();
+          unavailable.set(3);
+        });
+    Supplier<Throwable> outage =
+        switch (cause) {
+          case "session ended" -> Refusal.POSTGRESQL_SESSION_ENDED::error;
+          case "transient" -> () -> new RatchetTransientStoreException("store unavailable");
+          case "error" -> () -> new NoClassDefFoundError("driver/Message");
+          default -> () -> new KeyProviderUnavailableException("key service unavailable");
+        };
+    // The default strategy reads the job row to see whether the result must be encrypted.
+    doAnswer(
+            call -> {
+              if (unavailable.getAndUpdate(left -> Math.max(0, left - 1)) > 0) throw outage.get();
+              return call.callRealMethod();
+            })
+        .when(store)
+        .findById(id);
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+  }
+
+  @Test
+  void errorFromTheCancelCheckAfterTheBodyDoesNotRunTheBodyAgain() throws Exception {
+    var bodies = new AtomicInteger();
+    var unavailable = new AtomicBoolean();
+    submit(
+        2,
+        () -> {
+          if (bodies.incrementAndGet() == 1) unavailable.set(true);
+        });
+    doAnswer(
+            call -> {
+              if (unavailable.getAndSet(false)) throw Refusal.POSTGRESQL_SESSION_ENDED.error();
+              return call.callRealMethod();
+            })
+        .when(store)
+        .getJobStatus(any());
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(1));
+    for (JobClaimDto next : store.claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "node-a")) {
+      assertFalse(service.execute(next, "platform").isRejected());
+      runWorker();
+    }
+
+    assertSucceededAfterOneBody(bodies);
+  }
+
+  /** Every try fails before the fenced write, so the write itself never says the claim is gone. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aClaimThatEndsWhileEveryWriteFailsEndsTheWait(boolean canceled) {
+    var bodies = new AtomicInteger();
+    var writes = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              if (writes.incrementAndGet() == 8) {
+                if (canceled) assertTrue(store.cancelJob(id));
+                else takeOver();
+              }
+              // Only the test gives up. The assertion below then reports the endless wait.
+              if (writes.get() == 50) return call.callRealMethod();
+              throw new IllegalStateException("Batch not found");
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertEquals(8, writes.get());
+    assertEquals(
+        "bodies=1 onSuccess=0 onFailure=0",
+        "bodies=%s onSuccess=%s onFailure=%s"
+            .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
+    assertEquals(canceled ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(id));
+  }
+
+  private enum Undecodable {
+    FOLLOW_UP,
+    FOLLOW_UP_AFTER_AN_OUTAGE,
+    CONDITION,
+    OWN_ROW,
+    CONTINUATION_COUNTER,
+    RETRY,
+    RETRY_AFTER_AN_OUTAGE
+  }
+
+  static Stream<Arguments> undecodableData() {
+    return Arrays.stream(Undecodable.values())
+        .flatMap(
+            where ->
+                Stream.of(
+                        new KeyNotFoundException("key k1 was removed"),
+                        new PayloadDecryptionException("damaged value"),
+                        new EncryptionConfigurationException("no encryption on this node"),
+                        new IllegalArgumentException("damaged JSON"))
+                    .map(failure -> Arguments.of(where, failure)));
+  }
+
+  /** Time cannot repair the data, so a few such rows could take every worker of the node. */
+  @ParameterizedTest(name = "{0}: {1}")
+  @MethodSource("undecodableData")
+  void dataThatCannotBeDecodedDoesNotHoldTheWorker(Undecodable where, RuntimeException failure)
+      throws Exception {
+    var bodies = new AtomicInteger();
+    var reads = new AtomicInteger();
+    var keyIsBack = new AtomicBoolean();
+    Answer<Object> read =
+        call -> {
+          if (keyIsBack.get()) return call.callRealMethod();
+          // Lets a worker that waits for this data return, so that the test can end.
+          if (reads.incrementAndGet() == 20) store.cancelJob(id);
+          throw failure;
+        };
+    boolean retries = where == Undecodable.RETRY || where == Undecodable.RETRY_AFTER_AN_OUTAGE;
+    submit(
+        retries ? 2 : 0,
+        () -> {
+          bodies.incrementAndGet();
+          switch (where) {
+            case RETRY, RETRY_AFTER_AN_OUTAGE -> throw new IllegalStateException("body failed");
+            case CONTINUATION_COUNTER ->
+                JobContext.current().requestContinuation(Duration.ofSeconds(4));
+            case OWN_ROW -> doAnswer(read).when(store).findById(id);
+            default -> {}
+          }
+        });
+    addStep(id);
+    switch (where) {
+      case FOLLOW_UP -> doAnswer(read).when(store).findDependants(eq(id), anyInt(), anyInt());
+      case FOLLOW_UP_AFTER_AN_OUTAGE -> {
+        var outage = new RatchetTransientStoreException("database is away");
+        // Five quick tries and two slow ones.
+        doThrow(outage, outage, outage, outage, outage, outage, outage)
+            .doAnswer(read)
+            .when(store)
+            .findDependants(eq(id), anyInt(), anyInt());
+      }
+      case CONDITION ->
+          when(conditions.findConditionsByParentJobId(id))
+              .thenAnswer(call -> keyIsBack.get() ? List.of() : read.answer(call));
+      case CONTINUATION_COUNTER -> {
+        var state = mock(JobStateStore.class);
+        doReturn(Optional.of(state)).when(store).capability(JobStateStore.class);
+        when(state.getState(any(), anyString())).thenAnswer(read);
+      }
+      case RETRY -> doAnswer(read).when(store).retryClaim(any());
+      case RETRY_AFTER_AN_OUTAGE ->
+          doThrow(new RatchetTransientStoreException("database is away"))
+              .doAnswer(read)
+              .when(store)
+              .retryClaim(any());
+      case OWN_ROW -> {}
+    }
+
+    runWorker();
+
+    assertTrue(reads.get() <= 4, () -> "the worker waited: " + reads.get() + " reads");
+    if (where == Undecodable.RETRY) assertEquals(JobStatus.FAILED, store.getJobStatus(id));
+    // A retry write must end without the key. The follow-ups hold back the FAILED write until then.
+    if (!retries) keyIsBack.set(true);
+    scheduler.advance(Duration.ofMinutes(1));
+    keyIsBack.set(true);
+    assertEquals(JobStatus.FAILED, store.getJobStatus(id));
+    assertEquals(1, bodies.get());
+    assertEquals(0, callbacks.get());
+    assertEquals(1, FAILURE_CALLBACKS.get());
+  }
+
+  /** The write landed. Its error must not turn the job into a failed one. */
+  @Test
+  void aDecodeErrorFromACommitThatMayHaveLandedWaitsForTheConfirmation() {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              call.callRealMethod();
+              throw new KeyNotFoundException("key k1 was removed");
+            })
+        .doCallRealMethod()
+        .when(store)
+        .commitCompletion(any());
+    var away = new RatchetTransientStoreException("database is away");
+    doThrow(away, away, away, away, away, away, away, away)
+        .doCallRealMethod()
+        .when(store)
+        .wasCompletionCommitted(any(), any(), anyLong(), any());
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+  }
+
+  /** The job waits for the key service. Its claim ends in the meantime, so nobody may be told. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aClaimThatEndsWhileTheResultIsPreparedEndsTheWait(boolean canceled) {
+    var bodies = new AtomicInteger();
+    var tries = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              if (tries.incrementAndGet() == 3) {
+                if (canceled) assertTrue(store.cancelJob(id));
+                else takeOver();
+              }
+              // A worker that misses the lost claim must reach the assertions, not wait for ever.
+              if (tries.get() > 10) return call.callRealMethod();
+              throw new KeyProviderUnavailableException("key service unavailable");
+            })
+        .when(results)
+        .serialize(any(), any());
+
+    runWorker();
+
+    assertEquals(3, tries.get());
+    verify(store, never()).commitCompletion(any());
+    assertEquals(
+        "bodies=1 onSuccess=0 onFailure=0",
+        "bodies=%s onSuccess=%s onFailure=%s"
+            .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
+    assertEquals(canceled ? JobStatus.CANCELED : JobStatus.RUNNING, store.getJobStatus(id));
+  }
+
+  /** An unanswered question about a cancel must not end the attempt as taken over. */
+  @Test
+  void aCancelIsRecordedWhenItsFirstReadFails() {
+    var tries = new AtomicInteger();
+    submit(2, () -> {});
+    doAnswer(
+            call -> {
+              if (tries.incrementAndGet() == 1) assertTrue(store.cancelJob(id));
+              if (tries.get() > 10) return call.callRealMethod();
+              throw new KeyProviderUnavailableException("key service unavailable");
+            })
+        .when(results)
+        .serialize(any(), any());
+    doThrow(new RatchetTransientStoreException("database is away"))
+        .doCallRealMethod()
+        .when(store)
+        .wasCanceledUnderClaim(any(), anyLong());
+
+    runWorker();
+
+    assertEquals(2, tries.get());
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
+  }
+
+  @Test
+  void aCancelThatRefusesTheSuccessIsRecordedWhenItsFirstReadFails() {
+    submit(2, () -> {});
+    doAnswer(
+            call -> {
+              assertTrue(store.cancelJob(id));
+              return call.callRealMethod();
+            })
+        .when(results)
+        .serialize(any(), any());
+    doThrow(new RatchetTransientStoreException("database is away"))
+        .doCallRealMethod()
+        .when(store)
+        .wasCanceledUnderClaim(any(), anyLong());
+
+    runWorker();
+
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
+  }
+
+  /** A null breaks the contract of the strategy. The attempt must still get an outcome. */
+  @Test
+  void aNullFromTheResultStrategyFailsTheAttempt() {
+    submit(2, () -> {});
+    doReturn(null).when(results).serialize(any(), any());
+
+    runWorker();
+
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=PENDING attempts=1 onSuccess=0",
+        "status=%s attempts=%s onSuccess=%s"
+            .formatted(row.getStatus(), row.getAttempts(), callbacks.get()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"transient", "session ended", "transient twice, then an error"})
+  void historyErrorAfterTheSuccessWriteStillReportsSuccess(String cause) {
+    var bodies = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    var outage = new RatchetTransientStoreException("store unavailable");
+    Throwable[] failures =
+        switch (cause) {
+          case "transient" -> new Throwable[] {outage};
+          case "session ended" -> new Throwable[] {Refusal.POSTGRESQL_SESSION_ENDED.error()};
+          default -> new Throwable[] {outage, outage, new NoClassDefFoundError("driver/Message")};
+        };
+    doThrow(failures)
+        .doCallRealMethod()
+        .when(store)
+        .saveExecution(
+            argThat(
+                row ->
+                    row != null
+                        && row.getStatus() == JobExecutionEntity.ExecutionStatus.SUCCEEDED));
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    assertSucceededAfterOneBody(bodies);
+    if (failures.length == 1) {
+      assertEquals(
+          JobExecutionEntity.ExecutionStatus.SUCCEEDED,
+          store.findLatestExecution(id).orElseThrow().getStatus());
+    }
+  }
+
+  /** The success landed, but the reply was lost and the driver cannot answer the question yet. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 12})
+  void anErrorWhileConfirmingALostReplyKeepsTheSuccess(int failedReads) {
+    var bodies = new AtomicInteger();
+    var reads = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              call.callRealMethod();
+              throw new RatchetTransientStoreException("commit reply lost");
+            })
+        .doCallRealMethod()
+        .when(store)
+        .commitCompletion(any());
+    doAnswer(
+            call -> {
+              if (reads.incrementAndGet() <= failedReads) {
+                throw new NoClassDefFoundError("driver/Message");
+              }
+              return call.callRealMethod();
+            })
+        .when(store)
+        .wasCompletionCommitted(any(), any(), anyLong(), any());
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+    verify(store).commitCompletion(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"callback", "listener"})
+  void errorFromUserCodeAfterTheSuccessWriteKeepsTheSuccess(String source) {
+    var bodies = new AtomicInteger();
+    var thrown = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    if (source.equals("callback")) {
+      CALLBACK.set(
+          () -> {
+            callbacks.incrementAndGet();
+            thrown.incrementAndGet();
+            throw new IllegalStateException("callback failure");
+          });
+    } else {
+      publisher.addListener(
+          event -> {
+            if (event instanceof JobCompletedEvent) {
+              thrown.incrementAndGet();
+              throw new IllegalStateException("listener failure");
+            }
+          });
+    }
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    assertSucceededAfterOneBody(bodies);
+    assertEquals(1, thrown.get());
+  }
+
+  /** The batch row is gone, so the success write never lands. It stops once the claim is lost. */
+  @Test
+  void aSuccessWriteThatCanNeverLandStopsWhenTheClaimIsLost() {
+    var bodies = new AtomicInteger();
+    var writes = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              if (writes.incrementAndGet() < 12) throw new IllegalStateException("Batch not found");
+              if (writes.get() == 12) takeOver();
+              return call.callRealMethod();
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertEquals(12, writes.get());
+    assertEquals(
+        "bodies=1 onSuccess=0 onFailure=0",
+        "bodies=%s onSuccess=%s onFailure=%s"
+            .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
+    assertEquals("node-b", store.findById(id).orElseThrow().getPickedBy());
+  }
+
+  @Test
+  void aCancelWhileTheSuccessWriteWaitsWins() {
+    var bodies = new AtomicInteger();
+    var writes = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              if (writes.incrementAndGet() < 8) throw Refusal.SQLSERVER_READ_ONLY.error();
+              if (writes.get() == 8) assertTrue(store.cancelJob(id));
+              return call.callRealMethod();
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertEquals(8, writes.get());
+    assertEquals(JobStatus.CANCELED, store.getJobStatus(id));
+    assertEquals(
+        "bodies=1 onSuccess=0 onFailure=0",
+        "bodies=%s onSuccess=%s onFailure=%s"
+            .formatted(bodies.get(), callbacks.get(), FAILURE_CALLBACKS.get()));
+  }
+
+  /** An {@code Error}, such as a driver class that cannot be loaded, is a store failure as well. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anErrorFromTheSuccessWriteKeepsTheSuccess(boolean committed) {
+    var bodies = new AtomicInteger();
+    var writes = new AtomicInteger();
+    submit(2, bodies::incrementAndGet);
+    doAnswer(
+            call -> {
+              boolean first = writes.incrementAndGet() == 1;
+              Object result = first && !committed ? null : call.callRealMethod();
+              if (first) throw new NoClassDefFoundError("driver/Message");
+              return result;
+            })
+        .when(store)
+        .commitCompletion(any());
+
+    runWorker();
+
+    assertSucceededAfterOneBody(bodies);
+    assertResultSaved();
+  }
+
+  /** A retry delay can give a date that the column cannot hold. Waiting does not help then. */
+  @Test
+  void aRetryDateTheStoreRefusesStillFailsTheJob() {
+    submit(
+        2,
+        () -> {
+          throw new IllegalStateException("fixture failure");
+        });
+    doThrow(new PersistenceException(new SQLException("timestamp out of range", "22008")))
+        .when(store)
+        .retryClaim(any());
+
+    runWorker();
+
+    assertEquals(JobStatus.FAILED, store.getJobStatus(id));
+    assertEquals(1, FAILURE_CALLBACKS.get());
   }
 
   private ClaimRetry firstClaimRetry() {

@@ -99,7 +99,7 @@ final class AttemptContinuation {
   private @Nullable Long spendCounter(Instant start, JobStateStore store) {
     long nextCount;
     int conflicts = 0;
-    int transientFailures = 0;
+    int storeFailures = 0;
     boolean terminalRetry = false;
     boolean interrupted = Thread.interrupted();
     worker.recordInterrupt(interrupted);
@@ -112,7 +112,7 @@ final class AttemptContinuation {
           counterStoreCall = true;
           var state = store.getState(job.getId(), CONTINUATION_NAMESPACE);
           counterStoreCall = false;
-          if ((transientFailures > 0 || terminalRetry) && worker.terminalRetryRevoked()) {
+          if ((storeFailures > 0 || terminalRetry) && worker.terminalRetryRevoked()) {
             worker.discardExecution();
             return null;
           }
@@ -161,22 +161,16 @@ final class AttemptContinuation {
           }
         } catch (RuntimeException failure) {
           if (!counterStoreCall) throw failure;
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) {
-            if (worker.terminalRetryRevoked()) {
-              worker.discardExecution();
-              return null;
-            }
-            throw failure;
-          }
           boolean retryInterrupted = Thread.interrupted();
           interrupted |= retryInterrupted;
           if (worker.terminalRetryRevoked()) {
             worker.discardExecution();
             return null;
           }
+          if (AttemptCompletions.cannotDecode(failure)) throw failure;
           if (!terminalRetry
               && !retryInterrupted
-              && ++transientFailures < JobTask.TRANSIENT_STORE_TRIES) {
+              && ++storeFailures < JobTask.TRANSIENT_STORE_TRIES) {
             try {
               worker.waitForCounterRetry();
               if (worker.terminalRetryRevoked()) {
@@ -196,18 +190,16 @@ final class AttemptContinuation {
                     + " rerun",
                 job.getId());
           }
-          // Shutdown revokes without interrupting a worker past its body. Notice it after
-          // sleep ends, as in the success finalization loop.
           TerminalRetryWait wait = worker.waitForTerminalRetry(delayMs);
           interrupted |= wait.interrupted();
-          if (wait.revoked() || worker.terminalRetryRevoked()) {
+          if (wait.revoked()) {
             worker.discardExecution();
             return null;
           }
           delayMs = worker.nextTerminalRetryDelay(delayMs);
         }
       }
-      if ((transientFailures > 0 || terminalRetry) && worker.terminalRetryRevoked()) {
+      if ((storeFailures > 0 || terminalRetry) && worker.terminalRetryRevoked()) {
         worker.discardExecution();
         return null;
       }

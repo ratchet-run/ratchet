@@ -48,6 +48,7 @@ import static run.ratchet.ri.core.internal.StateFlusherMocks.mockStateFlusher;
 
 import jakarta.transaction.Transactional;
 import java.lang.reflect.Field;
+import java.sql.SQLException;
 import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Duration;
@@ -609,7 +610,7 @@ class JobTaskTransactionalTest {
   }
 
   @Test
-  void interruptedFinalizerReportsBeforeMinimalStoreWrite() {
+  void interruptedFinalizerReportsBeforeTheNextStoreWrite() {
     job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
     when(finalizer.finalizeSuccess(
             eq(job),
@@ -623,7 +624,7 @@ class JobTaskTransactionalTest {
             any()))
         .thenReturn(AttemptCompletions.Outcome.INTERRUPTED);
     List<Boolean> flags = new ArrayList<>();
-    when(finalizer.finalizeMinimalSuccess(
+    when(finalizer.retrySuccess(
             eq(job),
             any(),
             any(),
@@ -1569,17 +1570,33 @@ class JobTaskTransactionalTest {
     verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
   }
 
-  @Test
-  void nonTransientCommitReadFailureLeavesRecoveryInCharge() throws Exception {
+  @ParameterizedTest
+  @ValueSource(ints = {1, 6})
+  void unknownCommitKeepsResolvingWhileTheStoreIsReadOnly(int readOnlyReads) throws Exception {
     loseCommitAcknowledgement();
+    task.setTerminalRetryDelays(1, 2);
+    var reads = new AtomicInteger();
     when(transactions.terminalOutcome(job.getId(), 7L))
-        .thenThrow(new IllegalArgumentException("invalid outcome read"));
+        .thenAnswer(
+            inv -> {
+              int read = reads.incrementAndGet();
+              // Nobody else may act on this claim while the outcome is open.
+              assertFalse(attempt.claimTimeoutForWatchdog());
+              // Transient failures take the first five reads, so the slow loop sees this one too.
+              if (readOnlyReads > 1 && read < readOnlyReads) {
+                throw new IllegalStateException(new SQLTransientException("read unavailable"));
+              }
+              if (read <= readOnlyReads) {
+                throw new IllegalStateException(
+                    new SQLException(
+                        "cannot execute SELECT FOR UPDATE in a read-only transaction", "25006"));
+              }
+              return TerminalOutcome.COMMITTED;
+            });
     task.call();
-    verify(transactions).terminalOutcome(job.getId(), 7L);
-    verify(lifecycle, never()).retryClaim(any(), any());
-    verify(lifecycle, never()).runFollowups(any());
-    verify(lifecycle, never()).completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
-    assertEquals(ExecutionStatus.RUNNING, execution.getStatus());
+    assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
+    verify(carrier).run(any());
+    verify(lifecycle).runFollowups(completion);
   }
 
   private void loseCommitAcknowledgement() throws Exception {
