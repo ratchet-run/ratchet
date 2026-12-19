@@ -102,37 +102,26 @@ final class AttemptAdmission {
 
   void unboundPayload(JobEntity jobEntity, IllegalStateException unbound) {
     try {
-      if (worker.history().hasTrackedExecution()) {
-        JobEntity snapshot =
-            PostExecutionHandler.completionSnapshot(jobEntity, jobEntity.getStatus());
-        worker.settleTrackedTerminal(
-            () ->
-                lifecycle.moveToDlqAndHandlePermanentFailure(
-                    snapshot, unbound, worker.claimAttempts()),
-            () -> {
-              owner.recordWrite();
-              worker
-                  .history()
-                  .acceptedFailure(
-                      unbound.getClass().getName(), worker.sanitizeError(unbound), null);
-            },
-            this::unboundPayloadRejected);
-      } else {
-        if (worker.history().execution() != null)
-          worker
-              .history()
-              .terminalFailure(unbound.getClass().getName(), worker.sanitizeError(unbound));
-        if (lifecycle.moveToDlqAndHandlePermanentFailure(
-            jobEntity, unbound, worker.claimAttempts())) {
-          owner.recordWrite();
-        } else {
-          unboundPayloadRejected(TerminalDelivery.INLINE);
-        }
-      }
+      boolean tracked = worker.history().hasTrackedExecution();
+      String errorClass = unbound.getClass().getName();
+      String error = worker.sanitizeError(unbound);
+      if (!tracked) worker.history().acceptedFailure(errorClass, error, null);
+      JobEntity snapshot =
+          PostExecutionHandler.completionSnapshot(jobEntity, jobEntity.getStatus());
+      worker.settleUntilLanded(
+          () ->
+              lifecycle.moveToDlqAndHandlePermanentFailure(
+                  snapshot, unbound, worker.claimAttempts()),
+          () -> {
+            owner.recordWrite();
+            if (tracked) worker.history().acceptedFailure(errorClass, error, null);
+          },
+          this::unboundPayloadRejected);
     } catch (Throwable finalizationFailure) {
       log.errorf(
           finalizationFailure,
-          "Job %s unbound task finalization rolled back; stale-RUNNING recovery" + " will retry it",
+          "Job %s unbound task finalization failed; unless its dead-letter write landed, the job"
+              + " stays RUNNING until this node stops",
           jobEntity.getId());
     }
   }
@@ -151,7 +140,8 @@ final class AttemptAdmission {
    * retry. The entity never finished hydrating, so a lightweight claim snapshot is passed to the
    * {@link PostExecutionHandler} composite that owns the terminal transition, ordered failure/DLQ
    * event registration, and batch/workflow bookkeeping in one {@code REQUIRES_NEW} transaction. If
-   * that transaction fails, it rolls back as a unit and stale-RUNNING recovery can reclaim the job.
+   * that transaction fails, it rolls back as a unit and the write is retried in the background,
+   * because orphan recovery skips the claims of a live node.
    *
    * <p>onFailure does not run here. AbstractJobRowMapper and Mongo DocumentMapper decrypt the job
    * payload, parameters, and both callback payloads as one unit: findById fails as a whole, and no
@@ -167,16 +157,20 @@ final class AttemptAdmission {
         jobId);
     JobEntity poisonedJob = worker.poisonedJobSnapshot(jobId);
     try {
-      if (lifecycle.moveToDlqAndHandlePermanentFailure(poisonedJob, ex, worker.claimAttempts())) {
-        owner.recordWrite();
-      } else {
-        worker.markAttemptSuperseded();
-        log.infof("Job %s already left RUNNING while poison handling was in progress", jobId);
-      }
+      worker.settleUntilLanded(
+          () ->
+              lifecycle.moveToDlqAndHandlePermanentFailure(poisonedJob, ex, worker.claimAttempts()),
+          owner::recordWrite,
+          delivery -> {
+            worker.markAttemptSuperseded();
+            log.infof("Job %s already left RUNNING while poison handling was in progress", jobId);
+            if (delivery != TerminalDelivery.INLINE) worker.finishCancellationAfterTerminalMiss();
+          });
     } catch (Throwable t) {
       log.errorf(
           t,
-          "Job %s poison finalization rolled back — stale-RUNNING recovery will retry it",
+          "Job %s poison finalization failed; unless its dead-letter write landed, the job stays"
+              + " RUNNING until this node stops",
           jobId);
     }
   }

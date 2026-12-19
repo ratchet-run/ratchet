@@ -232,7 +232,8 @@ public final class SchemaMigrator {
   }
 
   /**
-   * Discovers, validates, and applies pending migration scripts in ascending version order.
+   * Applies pending migrations in ascending version order. Before running any script, it refuses a
+   * schema that records a migration this runtime does not bundle.
    *
    * @return result containing the applied and skipped scripts
    * @throws IOException if classpath resources cannot be read
@@ -254,18 +255,15 @@ public final class SchemaMigrator {
         dialect.acquireLock(lockConnection);
         Throwable migrationFailure = null;
         try {
+          if (!connection.getAutoCommit()) {
+            // Under REPEATABLE READ, the wait for the lock may have fixed this transaction's
+            // snapshot. Start a new one to read what the previous lock holder committed.
+            connection.commit();
+          }
           ensureSchemaVersionTable(connection);
+          Set<String> recordedVersions = verifyRecordedMigrations(connection, scripts);
           for (MigrationScript script : scripts) {
-            String existingChecksum = existingChecksum(connection, script.version());
-            if (existingChecksum != null) {
-              if (!existingChecksum.equals(script.checksum())) {
-                throw new SchemaMigrationException(
-                    "Checksum mismatch for Ratchet schema migration "
-                        + script.version()
-                        + " ("
-                        + script.resourceName()
-                        + ")");
-              }
+            if (recordedVersions.contains(script.version())) {
               skipped.add(script);
               continue;
             }
@@ -296,8 +294,8 @@ public final class SchemaMigrator {
    * Ratchet schema catalog for tables, columns, primary keys, and required unique indexes. A {@code
    * ratchet_schema_version} table is optional so that schemas managed by Flyway, Liquibase, or an
    * application-owned consolidated script remain supported. When that table is present, it must
-   * record every bundled migration with its exact checksum. The check does not take a migration
-   * lock, create a table, execute DDL, or write version metadata.
+   * record exactly the bundled migrations with matching checksums. The check does not take a
+   * migration lock, create a table, execute DDL, or write version metadata.
    *
    * @return result containing every recorded migration whose checksum was verified
    * @throws IOException if classpath resources cannot be read
@@ -497,57 +495,74 @@ public final class SchemaMigrator {
       return List.of();
     }
 
-    Map<String, MigrationScript> scriptsByVersion = new HashMap<>();
-    int latestVersion = scripts.get(scripts.size() - 1).numericVersion();
-    for (MigrationScript script : scripts) {
-      scriptsByVersion.put(script.version(), script);
-    }
-
-    List<MigrationScript> validated = new ArrayList<>();
-    Set<String> recordedVersions = new HashSet<>();
-    try (PreparedStatement statement =
-            connection.prepareStatement("SELECT version, checksum FROM " + VERSION_TABLE);
-        ResultSet resultSet = statement.executeQuery()) {
-      while (resultSet.next()) {
-        String version = resultSet.getString(1);
-        String checksum = resultSet.getString(2);
-        MigrationScript script = scriptsByVersion.get(version);
-        if (script == null) {
-          int numericVersion = numericVersion(version);
-          if (numericVersion > latestVersion) {
-            throw new SchemaMigrationException(
-                "Ratchet schema migration "
-                    + version
-                    + " is newer than this runtime supports (latest "
-                    + latestVersion
-                    + ")");
-          }
-          throw new SchemaMigrationException(
-              "Ratchet schema migration " + version + " is not bundled by this runtime");
-        }
-        if (checksum == null || checksum.isBlank()) {
-          throw new SchemaMigrationException(
-              "Ratchet schema migration " + version + " is already recorded without a checksum");
-        }
-        if (!checksum.equals(script.checksum())) {
-          throw new SchemaMigrationException(
-              "Checksum mismatch for Ratchet schema migration "
-                  + script.version()
-                  + " ("
-                  + script.resourceName()
-                  + ")");
-        }
-        validated.add(script);
-        recordedVersions.add(version);
-      }
-    }
+    Set<String> recordedVersions = verifyRecordedMigrations(connection, scripts);
     for (MigrationScript script : scripts) {
       if (!recordedVersions.contains(script.version())) {
         throw new SchemaMigrationException(
             "Ratchet schema is missing recorded migration " + script.version());
       }
     }
-    return validated;
+    return scripts;
+  }
+
+  /**
+   * Checks every recorded migration against the bundled scripts and returns the recorded versions.
+   * A bundled script without a row is not an error here, because {@link #migrate()} has yet to run
+   * it.
+   */
+  private Set<String> verifyRecordedMigrations(Connection connection, List<MigrationScript> scripts)
+      throws SQLException {
+    Map<String, String> recorded = new HashMap<>();
+    try (PreparedStatement statement =
+            connection.prepareStatement("SELECT version, checksum FROM " + VERSION_TABLE);
+        ResultSet resultSet = statement.executeQuery()) {
+      while (resultSet.next()) {
+        recorded.put(resultSet.getString(1), resultSet.getString(2));
+      }
+    }
+
+    Set<String> unknown = new HashSet<>(recorded.keySet());
+    for (MigrationScript script : scripts) {
+      unknown.remove(script.version());
+    }
+    if (!unknown.isEmpty()) {
+      Comparator<String> byVersion = Comparator.comparingInt(SchemaMigrator::numericVersion);
+      String highestRecorded = recorded.keySet().stream().max(byVersion).orElseThrow();
+      String highestBundled = scripts.get(scripts.size() - 1).version();
+      String reason =
+          numericVersion(highestRecorded) > numericVersion(highestBundled)
+              ? "Ratchet schema is newer than this runtime supports"
+              : "Ratchet schema records migrations that this runtime does not bundle "
+                  + unknown.stream().sorted(byVersion).toList();
+      throw new SchemaMigrationException(
+          reason
+              + ": the database records migration "
+              + highestRecorded
+              + ", and this runtime supports migrations up to "
+              + highestBundled
+              + ". Upgrade this node, or restore the database backup that matches its version.");
+    }
+
+    for (MigrationScript script : scripts) {
+      String version = script.version();
+      if (!recorded.containsKey(version)) {
+        continue;
+      }
+      String checksum = recorded.get(version);
+      if (checksum == null || checksum.isBlank()) {
+        throw new SchemaMigrationException(
+            "Ratchet schema migration " + version + " is already recorded without a checksum");
+      }
+      if (!checksum.equals(script.checksum())) {
+        throw new SchemaMigrationException(
+            "Checksum mismatch for Ratchet schema migration "
+                + version
+                + " ("
+                + script.resourceName()
+                + ")");
+      }
+    }
+    return recorded.keySet();
   }
 
   private static int numericVersion(String version) {
@@ -724,25 +739,6 @@ public final class SchemaMigrator {
   private void ensureSchemaVersionTable(Connection connection) throws SQLException {
     try (Statement statement = connection.createStatement()) {
       statement.execute(dialect.createVersionTableSql());
-    }
-  }
-
-  private String existingChecksum(Connection connection, String version) throws SQLException {
-    try (PreparedStatement statement =
-        connection.prepareStatement(
-            "SELECT checksum FROM ratchet_schema_version WHERE version = ?")) {
-      statement.setString(1, version);
-      try (ResultSet resultSet = statement.executeQuery()) {
-        if (!resultSet.next()) {
-          return null;
-        }
-        String checksum = resultSet.getString(1);
-        if (checksum == null || checksum.isBlank()) {
-          throw new SchemaMigrationException(
-              "Ratchet schema migration " + version + " is already recorded without a checksum");
-        }
-        return checksum;
-      }
     }
   }
 

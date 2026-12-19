@@ -43,7 +43,9 @@ class TerminalEventRelayTest {
   final SingletonLeaseService leases = mock(SingletonLeaseService.class);
   final InternalEventPublisher publisher = mock(InternalEventPublisher.class);
   final RatchetOptions options =
-      RatchetOptions.builder().node(n -> n.orphanGraceSeconds(10)).build();
+      RatchetOptions.builder()
+          .node(n -> n.heartbeatIntervalSeconds(3).orphanGraceSeconds(10))
+          .build();
   final TerminalEventRelay relay = new TerminalEventRelay(store, leases, publisher, options, clock);
 
   @Test

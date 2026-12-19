@@ -451,6 +451,9 @@ class JobExecutorServiceTest {
 
     verify(store).capability(ClaimExecutionAuditStore.class);
     verify(store, Mockito.times(closeBeforeRun ? 0 : 1)).findById(JOB_ID);
+    // The row is missing, so the worker tries to give its claim back.
+    verify(store, Mockito.times(closeBeforeRun ? 0 : 1))
+        .releaseClaim(eq(JOB_ID), any(), any(), eq(0), eq(7L));
     Mockito.verifyNoMoreInteractions(store);
     Mockito.verifyNoInteractions(audit, permits);
     verify(poolRegistry).pool("platform");

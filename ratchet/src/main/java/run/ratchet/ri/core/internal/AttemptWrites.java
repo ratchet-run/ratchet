@@ -183,11 +183,11 @@ class AttemptWrites {
    * entry adds nothing, and the first entry's callbacks run. A dropped write has no store result,
    * including when the watchdog revokes it. There is one entry per ended attempt whose write still
    * fails, so at most the attempts this node ended during the outage. Entries are dropped when
-   * revoked, after a non-transient store failure, or when both executors refuse. If this node stops
-   * with a drain still scheduled, its entries run no callback. Shutdown reset or orphan recovery
-   * handles unwritten rows, and orphan recovery closes their stale execution rows. The revoked
-   * check only avoids a write the timeout watchdog has taken over. Refused release tasks are
-   * resubmitted from the scheduled executor while this node runs.
+   * revoked, or if both executors refuse the task. If this node stops with a drain still scheduled,
+   * its entries run no callback. Shutdown reset or orphan recovery handles unwritten rows, and
+   * orphan recovery closes their stale execution rows. The revoked check only avoids a write the
+   * timeout watchdog has taken over. Refused release tasks are resubmitted from the scheduled
+   * executor while this node runs.
    */
   boolean handOffClaim(
       UUID jobId,
@@ -275,6 +275,18 @@ class AttemptWrites {
     return true;
   }
 
+  /**
+   * Runs a write that must be retried until it lands. Every retry here covers exceptions only, so
+   * an {@code Error} from the write is thrown as one.
+   */
+  static <T> T errorsAsExceptions(Supplier<T> write) {
+    try {
+      return write.get();
+    } catch (Error failure) {
+      throw new IllegalStateException("Store write failed with an error", failure);
+    }
+  }
+
   private Long tryItem(Key key, Pending item, RetryDrain.Entry entry) {
     long now = clock.getAsLong();
     boolean revoked = false;
@@ -305,8 +317,14 @@ class AttemptWrites {
       boolean accepted =
           item.writeOverride != null
               ? item.writeOverride.getAsBoolean()
-              : store.releaseClaim(
-                  key.jobId(), item.reason, item.scheduledTime, item.attempts, key.claimSeq());
+              : errorsAsExceptions(
+                  () ->
+                      store.releaseClaim(
+                          key.jobId(),
+                          item.reason,
+                          item.scheduledTime,
+                          item.attempts,
+                          key.claimSeq()));
       claims.finish(entry);
       if (accepted) {
         claimLog.infof(
@@ -317,17 +335,6 @@ class AttemptWrites {
         runCallback(key, item.afterRejected, "Rejected");
       }
     } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure)) {
-        claims.finish(entry);
-        runCallback(key, item.afterDropped, "Dropped");
-        claimLog.errorf(
-            failure,
-            "Job %s claim %s stays RUNNING until this node's shutdown reset or,"
-                + " after its heartbeat stops, orphan recovery",
-            key.jobId(),
-            key.claimSeq());
-        return null;
-      }
       // The first background try runs a second after hand-off. After it, tries run five
       // seconds after hand-off and then 10, 20, 40 and 60 seconds apart, with no limit.
       item.due =

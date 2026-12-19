@@ -80,14 +80,15 @@ final class AttemptRelease {
 
   void forOpenCircuit(@Nullable Runnable afterAccepted) {
     Runnable rejected =
-        () -> {
-          if (worker.jobWasCanceled()) {
-            if (attempt != null) attempt.markSuperseded();
-            worker.handleCanceledDuringExecution(worker.cancelStart());
-          } else {
-            worker.warnRejectedOwnerWrite();
-          }
-        };
+        logged(
+            () -> {
+              if (worker.jobWasCanceled()) {
+                if (attempt != null) attempt.markSuperseded();
+                worker.handleCanceledDuringExecution(worker.cancelStart());
+              } else {
+                worker.warnRejectedOwnerWrite();
+              }
+            });
     if (afterAccepted == null) {
       recordInlineRelease(rejected);
       return;
@@ -95,9 +96,24 @@ final class AttemptRelease {
     Runnable confirmed =
         () -> {
           owner.recordWrite();
-          afterAccepted.run();
+          logged(afterAccepted).run();
         };
     if (apply(rejected, confirmed, NO_CALLBACK) == ReleaseOutcome.ACCEPTED) confirmed.run();
+  }
+
+  /** The release has settled by now, so a callback that throws must not fail the job. */
+  private Runnable logged(Runnable callback) {
+    return () -> {
+      try {
+        callback.run();
+      } catch (Throwable failure) {
+        log.warnf(
+            failure,
+            "Job %s claim %s release callback failed",
+            request.jobId(),
+            request.claimSeq());
+      }
+    };
   }
 
   private boolean recordInlineRelease(Runnable rejected) {
@@ -108,30 +124,33 @@ final class AttemptRelease {
 
   ReleaseOutcome apply(Runnable onRejected, Runnable afterAccepted, Runnable afterDropped) {
     boolean accepted;
-    try {
-      worker.recordInterrupt(Thread.interrupted());
-      for (int retry = 1; ; retry++) {
-        if (retry > 1 && revoked()) return ReleaseOutcome.NOT_WRITTEN;
-        try {
-          accepted = write();
-          break;
-        } catch (RuntimeException failure) {
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-          if (retry == JobTask.TRANSIENT_STORE_TRIES) throw failure;
+    worker.recordInterrupt(Thread.interrupted());
+    for (int retry = 1; ; retry++) {
+      if (retry > 1 && revoked()) return ReleaseOutcome.NOT_WRITTEN;
+      try {
+        accepted = write();
+        break;
+      } catch (RuntimeException failure) {
+        if (retry < JobTask.TRANSIENT_STORE_TRIES) {
           try {
             worker.sleepForRelease(
                 ThreadLocalRandom.current()
                     .nextInt(
                         JobTask.TRANSIENT_BACKOFF_MIN_MS, JobTask.TRANSIENT_BACKOFF_MAX_MS + 1));
+            continue;
           } catch (InterruptedException interrupted) {
             worker.recordInterrupt(true);
-            throw failure;
           }
         }
+        if (!AttemptCompletions.isTransientStoreFailure(failure)) {
+          log.warnf(
+              failure,
+              "Job %s claim %s could not be released",
+              request.jobId(),
+              request.claimSeq());
+        }
+        return retryOrHandOff(onRejected, afterAccepted, afterDropped);
       }
-    } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-      return retryOrHandOff(onRejected, afterAccepted, afterDropped);
     }
     return inlineResult(accepted, onRejected);
   }
@@ -162,7 +181,6 @@ final class AttemptRelease {
       try {
         accepted = write();
       } catch (RuntimeException retryFailure) {
-        if (!AttemptCompletions.isTransientStoreFailure(retryFailure)) throw retryFailure;
         if (revoked()) return ReleaseOutcome.NOT_WRITTEN;
         if (handOff(afterAccepted, afterRejected, afterDropped)) return ReleaseOutcome.HANDED_OFF;
         continue;
@@ -178,13 +196,16 @@ final class AttemptRelease {
   }
 
   private boolean write() {
-    if (request.writeOverride() != null) return request.writeOverride().getAsBoolean();
-    return store.releaseClaim(
-        request.jobId(),
-        request.reason(),
-        request.scheduledTime(),
-        request.attempts(),
-        request.claimSeq());
+    return AttemptWrites.errorsAsExceptions(
+        () ->
+            request.writeOverride() != null
+                ? request.writeOverride().getAsBoolean()
+                : store.releaseClaim(
+                    request.jobId(),
+                    request.reason(),
+                    request.scheduledTime(),
+                    request.attempts(),
+                    request.claimSeq()));
   }
 
   private boolean handOff(Runnable accepted, Runnable rejected, Runnable dropped) {

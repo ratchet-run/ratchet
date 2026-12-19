@@ -257,7 +257,7 @@ Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT`
 |---|---:|---|
 | `nodeId(String)` | generated | Stable logical node id |
 | `heartbeatIntervalSeconds(long)` | `10` | Heartbeat interval |
-| `orphanGraceSeconds(long)` | `60` | Grace window before orphan recovery |
+| `orphanGraceSeconds(long)` | `60` | Grace window before orphan recovery; at least 3 times `heartbeatIntervalSeconds` |
 | `orphanScanIntervalSeconds(long)` | `300` | Orphan recovery scan cadence in seconds |
 | `orphanRecoveryLeaseTtlSeconds(long)` | `30` | Orphan scan lease lifetime in seconds |
 | `dynamicHeartbeatEnabled(boolean)` | `true` | Adjust heartbeat cadence by load |

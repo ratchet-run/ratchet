@@ -151,7 +151,7 @@ Checks whether calls to the named service are currently permitted (circuit not o
 default Duration getRetryDelay(String serviceName)
 ```
 
-Returns the recommended delay before retrying work rejected because the circuit is open. Implementations must not return `null` or a negative duration. Default implementation returns 30 seconds.
+Returns the recommended delay before retrying work rejected because the circuit is open. Implementations must not return `null` or a negative duration. Default implementation returns 30 seconds. If this method throws or returns `null`, Ratchet logs a warning and uses 30 seconds.
 
 ### Example
 

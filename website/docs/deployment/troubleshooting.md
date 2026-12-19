@@ -55,9 +55,13 @@ WHERE status = 'PENDING';
 
 ### Schema version mismatch
 
-**Symptom:** Column not found errors or constraint violations after upgrading Ratchet.
+**Symptom:** Column not found errors or constraint violations after upgrading Ratchet, or startup fails with `Ratchet schema is missing recorded migration`.
 
-**Fix:** Compare your applied schema against the latest DDL in the new version. Ratchet does not auto-migrate, so you must diff and apply changes manually or through your migration tool.
+**Fix:** The schema is older than the application. Spring Boot and Micronaut apply the bundled migrations at startup by default. Jakarta EE and Quarkus do so only with `ratchet.schema.auto-migrate=true`. If auto-migration is off, apply the new version's migrations through your migration tool. See [Auto-migration](./database-setup.md#auto-migration).
+
+**Symptom:** Startup fails with `Ratchet schema is newer than this runtime supports`.
+
+**Fix:** A newer version of Ratchet has already migrated the database. Upgrade this node, or restore the database backup that matches its version. See [Old nodes refuse a newer schema](./rolling-upgrades.md#old-nodes-refuse-a-newer-schema).
 
 ## Connection Issues
 
@@ -115,7 +119,7 @@ mongosh --eval 'rs.initiate()'
 
 **Possible causes:**
 1. **Missing `SKIP LOCKED` support:** you're on a database version that doesn't support it (MySQL < 8.0, PostgreSQL < 9.5)
-2. **Job timeout too short:** the job takes longer than its timeout, so the poller reclaims it while it's still running on another node
+2. **Job timeout too short:** the job runs past its timeout and its body ignores the interrupt. The node running it reschedules the job at the timeout, so a second run can start while the first body is still going
 3. **Clock skew:** nodes have significantly different system clocks
 
 **Fix:**
@@ -144,11 +148,11 @@ nodeStore.deleteInactiveNodesSince(Instant.now().minus(Duration.ofHours(1)));
 
 **Symptom:** Rows in `scheduler_job_queue` have `status = 'RUNNING'` and `picked_by` set to a node that's no longer alive.
 
-**Cause:** The node crashed mid-execution. The job's timeout hasn't expired yet, or there's no timeout set.
+**Cause:** The node crashed mid-execution and orphan recovery has not taken its jobs back yet. It does so once the node's heartbeat is older than `node.orphanGraceSeconds` (60 by default), and it scans every `node.orphanScanIntervalSeconds` (300 by default). The job's timeout does not matter here, because the watchdog that enforces it stopped with the node.
 
 **Fix:**
-1. **Prevent:** Always set a reasonable `withTimeout()` on jobs
-2. **Recover:** After the timeout expires, the poller will automatically reclaim the job. To force recovery:
+1. **Wait:** With the defaults, a live node returns the job to `PENDING` within about 6 minutes. Lower the two settings above to recover sooner
+2. **Recover:** To force recovery:
 
 ```sql
 UPDATE scheduler_job_queue

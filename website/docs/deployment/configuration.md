@@ -85,7 +85,7 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 | `execution.virtualExecutorJndi(name)` | _(none)_ | Adds a second managed executor as the virtual pool; absent means virtual-targeted jobs fall back to platform |
 | `execution.virtualCounterAccounting(false)` | `false` | Opt the virtual pool into counter-based backpressure instead of a bounded semaphore |
 | `node.heartbeatIntervalSeconds(10)` | `10` | Node heartbeat interval |
-| `node.orphanGraceSeconds(60)` | `60` | Grace period before reclaiming orphaned work |
+| `node.orphanGraceSeconds(60)` | `60` | Grace period before reclaiming orphaned work; at least 3 times the heartbeat interval |
 | `maintenance.jobRetentionDays(90)` | `90` | Completed-job retention before archiving |
 | `maintenance.logRetentionDays(30)` | `30` | Per-job log retention |
 | `payload.maxPayloadKb(100)` | `100` | UTF-8 serialized job payload cap in 1024-byte units, before encryption/store overhead |
