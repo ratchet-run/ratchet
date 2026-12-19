@@ -317,6 +317,29 @@ public class SubmittedCallFidelityTest {
   }
 
   @Test
+  void methodOnACapturedObjectRunsOnTheBeanWithoutTheStateOfTheObject() {
+    Mailer captured = new Mailer("acme.com");
+    beans = bean(new Mailer("bean"));
+    assertRuns("bean", value -> value, () -> captured.send());
+    assertRuns("bean", value -> value, captured::send);
+  }
+
+  @Test
+  void methodOnACapturedObjectWithoutABeanIsAcceptedAndFailsOnTheWorker() {
+    Mailer captured = new Mailer("acme.com");
+    for (SerializableCheckedRunnable task :
+        List.<SerializableCheckedRunnable>of(
+            () -> captured.send(), captured::send, new Mailer("acme.com")::send)) {
+      Outcome outcome = submitAndRun(task);
+      assertNull(outcome.refusal());
+      String message = outcome.failure().getMessage();
+      assertTrue(
+          message.contains("no usable bean of class " + Mailer.class.getName() + "."), message);
+      assertFalse(message.contains("acme.com"), message);
+    }
+  }
+
+  @Test
   void valuePassedToAnInterfaceParameterIsRefused() {
     Shape circle = new Circle(271828);
     String message = refusal(() -> named("secret-name", circle));

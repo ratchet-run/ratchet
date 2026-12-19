@@ -342,11 +342,11 @@ public class JobPayloadInvoker {
       return beanResolver.acquire(targetClass);
     } catch (Exception e) {
       throw new IllegalStateException(
-          "Cannot resolve bean for instance method "
+          "Cannot run job method "
               + payload.method()
-              + " in class "
+              + ": this node has no usable bean of class "
               + payload.target()
-              + ". Ensure the class is a managed bean or use a static method.",
+              + ". Make the class a bean, or use a static method that takes the data as arguments.",
           e);
     }
   }

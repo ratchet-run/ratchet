@@ -23,12 +23,37 @@ The lambda `() -> orderService.process(orderId)` must be serializable so Ratchet
 :::warning Method Reference Constraint
 Job tasks and workflow condition predicates must contain **exactly one method invocation** (a single method reference or method call). A lambda that returns a value must return the result of that call. A lambda with more than one call fails at submission time with `IllegalArgumentException`, and inline boolean logic fails with `IllegalStateException`. This constraint applies to task-defining interfaces and to condition interfaces used by `when()`, `whenResult()`, and `thenWhenBatch()`.
 
-Objects built inside a submission lambda are constructed by Ratchet on the submitting thread during `submit()`, before their values are stored as job arguments. If a constructor has side effects or depends on its caller (for example through `StackWalker`), call it before the lambda and capture the result. Such an object can only be an argument. A call on the object itself, such as `() -> new Mailer("example.com").send()`, is refused with `IllegalArgumentException`, because a job does not store the object its method is called on.
+Objects built inside a submission lambda are constructed by Ratchet on the submitting thread during `submit()`, before their values are stored as job arguments. If a constructor has side effects or depends on its caller (for example through `StackWalker`), call it before the lambda and capture the result. Such an object can only be an argument. A call on the object itself, such as `() -> new Mailer("example.com").send()`, is refused with `IllegalArgumentException`, because a job does not store that object. See [Instance methods run on a bean](#instance-methods-run-on-a-bean).
 
 The arguments of the call can be literals, captured variables, or `int` arithmetic on them with `+`, `-`, `*`, `/` and `%`, such as `() -> service.retry(attempt + 1)`. Ratchet computes the result once, on the submitting thread, and stores it with the job. Compute other values first and capture them in a local variable, or pass them as method reference arguments. Examples are `long` or `double` arithmetic, string concatenation, comparisons, and a change of number type such as an `int` passed to a `long` parameter. A division by zero is refused with an `IllegalArgumentException`. Automatic boxing and unboxing count as method calls, so convert between `int` and `Integer` before the lambda too.
 
 For complex logic, create a dedicated method in a CDI bean and reference it.
 :::
+
+## Instance methods run on a bean
+
+A job stores the class, the method and the arguments of the call. It does not store the object that you call the method on, or any of its fields.
+
+```java
+Mailer mailer = new Mailer("example.com");
+scheduler.enqueueNow(() -> mailer.send(orderId));
+```
+
+A worker runs this job on its own bean of the class `Mailer`. The value `"example.com"` is lost, with no error or warning. If the worker has no `Mailer` bean, the job fails when it runs and follows its retry policy. The same is true for the method reference `mailer::send`.
+
+Submission accepts the job even if the submitting application has no `Mailer` bean, because the job can run in another application that has one.
+
+Call the method on an injected bean, or use a static method, which needs no bean. In both cases, pass the state as arguments:
+
+```java
+@Inject Mailer mailer;
+
+// An injected bean
+scheduler.enqueueNow(() -> mailer.send("example.com", orderId));
+
+// A static method
+scheduler.enqueueNow(() -> Mailer.sendFrom("example.com", orderId));
+```
 
 ## SerializableCheckedRunnable
 

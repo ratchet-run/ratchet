@@ -248,6 +248,27 @@ class JobPayloadInvokerTest {
   }
 
   @Test
+  void instanceMethodWithoutABeanSaysWhatToWriteInstead() {
+    BeanResolver beanResolver = mock(BeanResolver.class);
+    IllegalStateException noBean = new IllegalStateException("no bean");
+    when(beanResolver.acquire(InvocationTarget.class)).thenThrow(noBean);
+    JobPayloadInvoker invoker = new JobPayloadInvoker(beanResolver, name -> true);
+    JobPayload payload =
+        payload(
+            InvocationTarget.class, "instanceValue", "(J)Ljava/lang/String;", false, List.of(7));
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> invoker.invoke(payload));
+
+    assertEquals(
+        "Cannot run job method instanceValue: this node has no usable bean of class "
+            + InvocationTarget.class.getName()
+            + ". Make the class a bean, or use a static method that takes the data as arguments.",
+        failure.getMessage());
+    assertSame(noBean, failure.getCause());
+  }
+
+  @Test
   void privateMethodProducesTheExistingVisibilityDiagnostic() {
     JobPayloadInvoker invoker = new JobPayloadInvoker(unusedBeanResolver(), name -> true);
     JobPayload payload = payload(InvocationTarget.class, "hidden", "()V", true, List.of());

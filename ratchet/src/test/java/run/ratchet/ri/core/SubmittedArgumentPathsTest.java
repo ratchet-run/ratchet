@@ -17,8 +17,10 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -68,7 +70,9 @@ import run.ratchet.store.spi.WorkflowConditionStore;
 class SubmittedArgumentPathsTest {
   private final JobCrudStore jobStore = mock(JobCrudStore.class);
   private final JobBulkStore bulkStore = mock(JobBulkStore.class);
+  private final BatchStore batchStore = mock(BatchStore.class);
   private final RecurringJobStore recurringStore = mock(RecurringJobStore.class);
+  private final List<UUID> canceled = new ArrayList<>();
   private ClassPolicy policy = name -> true;
   private boolean argumentResolver;
 
@@ -132,6 +136,7 @@ class SubmittedArgumentPathsTest {
               parent.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
               return Optional.of(parent);
             });
+    when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(true);
     when(recurringStore.createRecurring(any()))
         .thenAnswer(call -> call.<RecurringJobDefinition>getArgument(0).id());
   }
@@ -179,7 +184,7 @@ class SubmittedArgumentPathsTest {
   }
 
   @Test
-  void aLaterStreamItemStopsTheSubmissionLikeAnOversizedOne() {
+  void aRefusedLaterStreamItemCancelsTheBatchLikeAnyFailedSubmission() {
     ArrayList<Shape> empty = new ArrayList<>();
     ArrayList<Shape> circles = new ArrayList<>(List.of(new Circle(2)));
     assertThrows(
@@ -191,6 +196,7 @@ class SubmittedArgumentPathsTest {
                 .process(SubmittedArgumentPathsTest::drawAll)
                 .start());
     verify(bulkStore, never()).bulkInsert(any());
+    assertEquals(1, canceled.size());
   }
 
   @Test
@@ -348,7 +354,7 @@ class SubmittedArgumentPathsTest {
             mock(BatchService.class),
             jobStore,
             bulkStore,
-            mock(BatchStore.class),
+            batchStore,
             mock(TagStore.class),
             mock(WorkflowConditionStore.class),
             recurringStore,
@@ -369,6 +375,7 @@ class SubmittedArgumentPathsTest {
             new JakartaAfterCommitRegistrar(),
             null);
     service.configureArgumentResolver(() -> argumentResolver);
+    service.configureCancellation(null, canceled::add);
     return service;
   }
 

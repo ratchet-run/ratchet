@@ -151,7 +151,7 @@ submission and refuses the job if the copy fails or has the wrong type.
 | `List<Shape>` where `Shape` is an interface, or `List<? extends Order>` | A list of maps | Declare the concrete element type, such as `List<Order>` |
 | A `UUID`, enum or date for `<T> void handle(T value)` | A `String` | Declare the type of the parameter |
 | A type that the [`ClassPolicy`](#classpolicy-rejecting-deserialization) does not allow | A `SecurityException`, which submission now throws too | Allow the type |
-| `() -> new Mailer("example.com").send()` | No `Mailer`, because a job does not store the object its method is called on | Inject a bean and call the method on it, or pass the data as arguments |
+| `() -> new Mailer("example.com").send()` | No `Mailer`, because a job does not store [the object its method is called on](../api-reference/functional-interfaces.md#instance-methods-run-on-a-bean) | Inject a bean and call the method on it, or pass the data as arguments |
 
 You can pass a subclass where the method declares its superclass, but the copy has the declared type.
 With the default serializer, a `Dog` passed to `feed(Animal animal)` arrives as an `Animal` without
@@ -491,16 +491,21 @@ Ratchet requires several SPI beans to be present in the CDI container. If you se
 ### Bean resolution failures during execution
 
 ```
-SEVERE: Failed to resolve bean for instance method processData in class com.myapp.MyService
-IllegalStateException: Cannot resolve bean for instance method processData in class
-    com.myapp.MyService. Ensure the class is a managed bean or use a static method.
+IllegalStateException: Cannot run job method processData: this node has no usable bean of class
+com.myapp.MyService. Make the class a bean, or use a static method that takes the data as arguments.
 ```
 
-This means Ratchet tried to invoke an instance method but could not obtain the target bean from CDI. Ensure:
+An instance method runs on the bean of its class on the worker. The object that you used when you
+submitted the job is not stored. See
+[Instance methods run on a bean](../api-reference/functional-interfaces.md#instance-methods-run-on-a-bean).
 
-- The target class is a CDI managed bean (annotated with a scope like `@ApplicationScoped`)
-- The class is in a bean archive (visible to CDI scanning)
-- If using static methods, the lambda correctly captures a static method reference
+The cause of the exception in the log says why the bean could not be used. Check these points on the
+node that ran the job:
+
+- The class is a managed bean, for example with a scope such as `@ApplicationScoped`
+- The class is in a bean archive, so that CDI scans it
+- Exactly one bean has this class. If there are several, Ratchet cannot choose one
+- The bean's constructor and `@PostConstruct` method do not fail
 
 ### Ambiguous ClassPolicy
 
