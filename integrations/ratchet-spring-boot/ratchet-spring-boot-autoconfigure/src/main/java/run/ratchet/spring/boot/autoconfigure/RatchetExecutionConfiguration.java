@@ -38,6 +38,7 @@ import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.RecurringScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
+import run.ratchet.ri.core.SystemJobCancellation;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.AttemptRunner;
@@ -453,6 +454,8 @@ class RatchetExecutionConfiguration {
   @Bean
   @ConditionalOnMissingBean
   BatchService batchService(
+      SingletonLeaseService leases,
+      ObjectProvider<SystemJobCancellation> cancellation,
       DurableTerminalEvents durableEvents,
       JobStore store,
       MetricsCollector metrics,
@@ -487,6 +490,7 @@ class RatchetExecutionConfiguration {
             payloadSerializer,
             durableEvents);
     service.configureFold(executorProvider, foldOptions, poller, foldSanitizer);
+    service.configureSubmissionLeases(leases, id -> cancellation.getObject().cancel(id));
     return service;
   }
 

@@ -250,27 +250,15 @@ If you cancel the batch while its stream is still being read, `start()` stops re
 
 ### If the Submitting Node Dies (MongoDB) {#if-the-submitting-node-dies}
 
-If the node that calls `start()` dies while the stream is being read, the MongoDB store keeps an open batch. The items already written still run, but Ratchet does not know that no more will come. **The batch stays open, and its callbacks do not run, until someone cancels it.** Automatic recovery does not do this. The SQL stores do not have this limit, because the database rolls the submission back.
+The node that streams a batch holds a lease on it for 5 minutes and keeps renewing it while it reads the stream. If the node dies, the lease runs out. The next batch recovery scan on any node then cancels the batch, its waiting items and its callbacks. With the default scan interval of 15 minutes, this takes up to about 20 minutes. Until then, the items already written keep running.
 
-Find open batches in the MongoDB shell. An open batch has the reserved size 2147483647:
+The batch ends as `CANCELED`. Items that already ran are not undone. `thenOnBatchFailure` and the other callbacks do not run, the same as after a failed `start()`. Ratchet logs one warning with the batch id and the number of completed and failed items. To process the rest, submit a new batch, with a new idempotency key if you used one.
 
-```javascript
-db.scheduler_batch.aggregate([
-  { $match: { total_items: 2147483647, completion_processed: false } },
-  { $lookup: { from: "scheduler_job", localField: "_id", foreignField: "_id", as: "parent" } },
-  { $unwind: "$parent" },
-  { $project: { created_at: "$parent.created_at", status: "$parent.status",
-                completed_items: 1, failed_items: 1 } }
-]);
-```
+A node that is still alive can also lose its lease. If it cannot renew the lease for 5 minutes, for example because of a long pause of the process or a store outage, another node may cancel the batch. `start()` then throws an `IllegalStateException`.
 
-A batch whose stream is still being read looks the same, so first check that no node is still submitting it. Then cancel it with the `_id` from the result:
+One short moment is not covered. If the node dies after it created the batch job but before it stored the batch record, the job stays `PENDING` with no items. Cancel it yourself.
 
-```java
-scheduler.cancelJob(UUID.fromString("019b2f3c-7a41-7c55-9d0e-3f6b8a2c1d4e"));
-```
-
-Canceling also cancels the items that have not started. To process the rest, submit a new batch, with a new idempotency key if you used one.
+The SQL stores do not need a lease, because the database rolls the submission back if the node dies.
 
 ### Streaming Completion Handlers
 
@@ -375,7 +363,7 @@ Two timers keep batches moving after a crash. The general crash-recovery scan re
 
 The `BatchRecoveryTimer` handles a different failure mode. A batch can finish all of its children, yet the parent's completion flag is never set because the marking transaction was lost to a crash, network partition, or rollback. The timer scans every 15 minutes for these stuck-but-complete batches, sets the completion flag, and fires the parent's completion handlers and any conditional branches.
 
-The parent job tracks progress based on child status counts, so when orphaned children are recovered and re-executed, progress catches up, and the recovery timer closes out batches whose completion was never recorded. The timer leaves a batch alone while its submission is still adding items. One case needs a person: with the MongoDB store, a batch whose submitting node died stays open until you [cancel it](#if-the-submitting-node-dies).
+The parent job tracks progress based on child status counts, so when orphaned children are recovered and re-executed, progress catches up, and the recovery timer closes out batches whose completion was never recorded. With the MongoDB store, the timer also [cancels a streaming batch whose submitting node died](#if-the-submitting-node-dies). It leaves a batch alone while its submission is still adding items.
 
 ## Related
 

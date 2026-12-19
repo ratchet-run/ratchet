@@ -264,7 +264,7 @@ public interface ReducingStreamingBatchBuilder<T extends Serializable, R> {
 
   /**
    * Attaches a batch-level progress hook invoked during job execution with batch metrics. The total
-   * is {@link BatchContext#UNKNOWN_TOTAL} while submission is still adding items.
+   * is {@link BatchContext#UNKNOWN_TOTAL} until submission stores the final size.
    *
    * @param hook receives a {@link BatchContext} with batch execution progress
    * @return this builder
