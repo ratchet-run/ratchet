@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -69,6 +70,7 @@ import run.ratchet.ri.core.internal.RecurringFireTime;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.payload.ResultArgument;
+import run.ratchet.ri.payload.StoredArguments;
 import run.ratchet.ri.security.CallerPrincipalProvider;
 import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.ri.security.JobPayloadInputValidator;
@@ -80,6 +82,7 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.spi.PreExecutionArgResolver;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.BusinessKeyReservationConflictException;
@@ -116,6 +119,7 @@ import run.ratchet.store.util.PayloadEncryptor;
 public class DefaultJobCreationService
     implements JobSubmitter, BatchSubmitter, StreamingBatchSubmitter, RecurringJobSubmitter {
 
+  private BooleanSupplier argumentResolverAvailable = () -> false;
   private PartitionService partitionService;
   private WorkflowScheduler workflowScheduler;
   private Predicate<UUID> cancelJob;
@@ -130,6 +134,15 @@ public class DefaultJobCreationService
   @Inject
   public void configurePartitions(PartitionService service) {
     this.partitionService = service;
+  }
+
+  /**
+   * Tells submission whether a {@link PreExecutionArgResolver} may repair a job's arguments before
+   * a worker restores them. Submission asks each time, because looking the resolver up earlier
+   * could create a cycle when it uses the scheduler.
+   */
+  public void configureArgumentResolver(BooleanSupplier available) {
+    this.argumentResolverAvailable = available;
   }
 
   private static final Logger log = Logger.getLogger(DefaultJobCreationService.class);
@@ -203,6 +216,7 @@ public class DefaultJobCreationService
       Instance<SignalStore> signalStore,
       Instance<ResourcePermitStore> resourcePermitStore,
       Instance<TransactionalCompletionStore> transactionalCompletionStore,
+      Instance<PreExecutionArgResolver> argResolver,
       WorkflowScheduler workflows,
       Instance<DefaultJobSchedulerService> scheduler,
       JobWakeupService wakeupService,
@@ -246,6 +260,7 @@ public class DefaultJobCreationService
         errorSanitizer,
         conflictResolutionTransaction);
     this.transactionalCompletionAvailable = transactionalCompletionStore.isResolvable();
+    configureArgumentResolver(argResolver::isResolvable);
     configureCancellation(workflows, id -> scheduler.get().cancelJobAsSystem(id));
   }
 
@@ -683,7 +698,7 @@ public class DefaultJobCreationService
             .map(child -> validateRunnable(JobPayloadFactory.requireTaskArguments(child.payload())))
             .toList();
     JobPayload progressPayload =
-        builder.progressHook() == null ? null : runtimePayload(builder.progressHook());
+        builder.progressHook() == null ? null : progressPayload(builder.progressHook());
     List<BranchPayloads> branches =
         prepareWorkflowBranches(
             builder.workflowBranches(),
@@ -886,7 +901,7 @@ public class DefaultJobCreationService
     batch.setCompletedItems(0);
     batch.setFailedItems(0);
     if (builder.progressHook() != null)
-      batch.setProgressHook(runtimePayload(builder.progressHook()));
+      batch.setProgressHook(progressPayload(builder.progressHook()));
     requireBulkStore();
     List<JobEntity> children = new ArrayList<>();
     for (var row : rows) {
@@ -1076,7 +1091,7 @@ public class DefaultJobCreationService
             builder.workflowBranches(),
             builder.reducer() == null ? null : builder.reducer().successBranch());
     JobPayload progressPayload =
-        builder.batchProgressHook() == null ? null : runtimePayload(builder.batchProgressHook());
+        builder.batchProgressHook() == null ? null : progressPayload(builder.batchProgressHook());
     var iterator = builder.stream().iterator();
     List<T> firstItems = builder.newChunk();
     JobPayload firstPayload = null;
@@ -1548,7 +1563,7 @@ public class DefaultJobCreationService
     parent.setStatus(JobStatus.PENDING);
     parent.setPriority(JobPriority.NORMAL);
     parent.setScheduledTime(effective().instant());
-    parent.setPayload(validate(JobPayloadFactory.noop()));
+    parent.setPayload(validate(JobPayloadFactory.noop(), false));
     parent.setIdempotencyKey(
         idempotencyKey != null ? idempotencyKey : UUID.randomUUID().toString());
     stampCallerPrincipal(parent, callerPrincipal);
@@ -1743,10 +1758,10 @@ public class DefaultJobCreationService
       Serializable expression = branch.condition().expression();
       JobPayload condition =
           expression instanceof JobInvocation invocation
-              ? validate(JobPayloadFactory.fromInvocation(invocation))
+              ? validate(JobPayloadFactory.fromInvocation(invocation), true)
               : expression instanceof SerializablePredicate<?>
                       || expression instanceof SerializableFunction<?, ?>
-                  ? validate(JobPayloadFactory.deferredConditionPayload(expression))
+                  ? validate(JobPayloadFactory.deferredConditionPayload(expression), true)
                   : null;
       prepared.add(new BranchPayloads(branch, task, condition));
     }
@@ -1905,7 +1920,13 @@ public class DefaultJobCreationService
   }
 
   private JobPayload runtimePayload(Serializable callback) {
-    return validate(resolvePayload(callback));
+    return validate(resolvePayload(callback), true);
+  }
+
+  private JobPayload progressPayload(Serializable hook) {
+    JobPayload payload = resolvePayload(hook);
+    // Hooks without runtime slots receive the stored arguments directly.
+    return validate(payload, payload.runtimeArgIndexes() != null);
   }
 
   private JobPayload resolvePayload(Serializable callback) {
@@ -1925,7 +1946,7 @@ public class DefaultJobCreationService
   }
 
   private JobPayload validateRunnable(JobPayload payload) {
-    JobPayload validated = validate(payload);
+    JobPayload validated = validate(payload, !argumentResolverAvailable.getAsBoolean());
     try {
       payloadInvoker.validateTransactionalSubmission(validated, transactionalCompletionAvailable);
       return validated;
@@ -1935,7 +1956,7 @@ public class DefaultJobCreationService
     }
   }
 
-  private JobPayload validate(JobPayload payload) {
+  private JobPayload validate(JobPayload payload, boolean restored) {
     // Persist-time ClassPolicy gate: mirrors WorkflowConditionEvaluator and JobSecurityValidator
     // at execution time. Closes the TOCTOU window between persistence and execution — a malicious
     // lambda's target class is rejected before reaching the database, not after a worker dequeues
@@ -1956,6 +1977,14 @@ public class DefaultJobCreationService
     }
     payload = JobPayloadFactory.evaluateArguments(payload);
     payloadValidator.validateAtCreation(payload);
+    if (restored && classPolicy != null) {
+      try {
+        StoredArguments.requireRestorable(payload, classPolicy);
+      } catch (RuntimeException failure) {
+        JOB_PAYLOAD_CONVERTER.discardPreparedSerialization(payload);
+        throw failure;
+      }
+    }
     return payload;
   }
 

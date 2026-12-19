@@ -133,9 +133,44 @@ If submission fails while analyzing or serializing a lambda, check the exception
 - In a native image, the class containing the lambda needs serialization metadata and, for inline
   lambdas, its class resource. See [Quarkus native builds](../deployment/quarkus.md#native-image).
 
-Argument-type policy is checked when the worker reconstructs the payload for execution. A rejected
-argument type raises `SecurityException`; allowlisting that type fixes the execution-time rejection,
-not a submission-time serialization error.
+### Argument refused at submission
+
+```
+IllegalArgumentException: Argument 1 of com.myapp.Drawings.draw (com.myapp.Shape) cannot be read
+back from storage (jakarta.json.bind.JsonbException). Declare a concrete class that the
+PayloadSerializer can restore, or pass simple values such as an id.
+```
+
+A worker does not receive your object. It receives a copy that the payload serializer builds from
+the stored JSON and the parameter type that the method declares. Ratchet makes this copy once during
+submission and refuses the job if the copy fails or has the wrong type.
+
+| What you submit | What a worker would get | What to do |
+|-----------------|-------------------------|------------|
+| A value for an interface or abstract parameter, or a class that the serializer cannot create | An error | Declare a concrete class that the serializer can restore, or pass an id |
+| `List<Shape>` where `Shape` is an interface, or `List<? extends Order>` | A list of maps | Declare the concrete element type, such as `List<Order>` |
+| A `UUID`, enum or date for `<T> void handle(T value)` | A `String` | Declare the type of the parameter |
+| A type that the [`ClassPolicy`](#classpolicy-rejecting-deserialization) does not allow | A `SecurityException`, which submission now throws too | Allow the type |
+| `() -> new Mailer("example.com").send()` | No `Mailer`, because a job does not store [the object its method is called on](../api-reference/functional-interfaces.md#instance-methods-run-on-a-bean) | Inject a bean and call the method on it, or pass the data as arguments |
+
+You can pass a subclass where the method declares its superclass, but the copy has the declared type.
+With the default serializer, a `Dog` passed to `feed(Animal animal)` arrives as an `Animal` without
+the fields that only `Dog` has. Declare `Dog` if the job needs them.
+
+Because of this check, the constructors, setters, JSON-B adapters and deserializers of your argument
+types also run during submission, on the submitting thread and in its transaction. Keep them free of
+side effects.
+
+The check uses the serializer and the class policy of the application that submits the job. If your
+workers run in another application, give both the same configuration. Ratchet does not check the
+arguments of the task itself when a
+[`PreExecutionArgResolver`](../api-reference/spi-interfaces.md#preexecutionargresolver) is
+registered, because the resolver can replace them.
+
+The check does not find every wrong type. Strings, booleans and most numbers are not checked, so an
+`Integer` for a type variable that your class sets to `Integer` still arrives as a `BigDecimal`. The
+elements of a `List<T>` with an open type variable and of generic arrays such as `List<Order>[]` are
+not checked either. Declare concrete types where the exact type matters.
 
 ### Record fails to deserialize on JDK 17
 
@@ -495,16 +530,21 @@ Ratchet requires several SPI beans to be present in the CDI container. If you se
 ### Bean resolution failures during execution
 
 ```
-SEVERE: Failed to resolve bean for instance method processData in class com.myapp.MyService
-IllegalStateException: Cannot resolve bean for instance method processData in class
-    com.myapp.MyService. Ensure the class is a managed bean or use a static method.
+IllegalStateException: Cannot run job method processData: this node has no usable bean of class
+com.myapp.MyService. Make the class a bean, or use a static method that takes the data as arguments.
 ```
 
-This means Ratchet tried to invoke an instance method but could not obtain the target bean from CDI. Ensure:
+An instance method runs on the bean of its class on the worker. The object that you used when you
+submitted the job is not stored. See
+[Instance methods run on a bean](../api-reference/functional-interfaces.md#instance-methods-run-on-a-bean).
 
-- The target class is a CDI managed bean (annotated with a scope like `@ApplicationScoped`)
-- The class is in a bean archive (visible to CDI scanning)
-- If using static methods, the lambda correctly captures a static method reference
+The cause of the exception in the log says why the bean could not be used. Check these points on the
+node that ran the job:
+
+- The class is a managed bean, for example with a scope such as `@ApplicationScoped`
+- The class is in a bean archive, so that CDI scans it
+- Exactly one bean has this class. If there are several, Ratchet cannot choose one
+- The bean's constructor and `@PostConstruct` method do not fail
 
 ### Ambiguous ClassPolicy
 
