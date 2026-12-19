@@ -990,8 +990,9 @@ public class DefaultJobCreationService
   @SuppressWarnings("ClassEscapesDefinedScope")
   public <T extends Serializable> JobHandle submit(DefaultStreamingBatchBuilder<T> builder) {
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
-    try {
-      return submitPrepared(builder);
+    // Closed after the clean-up of a failed submission, so recovery does not run beside it.
+    try (StreamingSubmission submission = new StreamingSubmission()) {
+      return submitPrepared(builder, submission);
     } catch (OwnSubmissionCheckFailure own) {
       throw ownSubmissionFailure(own);
     } catch (DuplicateBusinessKeyException | DuplicateIdempotencyKeyException nested) {
@@ -1004,8 +1005,7 @@ public class DefaultJobCreationService
   }
 
   private <T extends Serializable> JobHandle submitPrepared(
-      DefaultStreamingBatchBuilder<T> builder) {
-    StreamingSubmission submission = new StreamingSubmission();
+      DefaultStreamingBatchBuilder<T> builder, StreamingSubmission submission) {
     // start() owns the caller's stream and closes it on every path, including a failed check, a
     // duplicate key and a failed insert. A null stream (fromStream() never called) is skipped. If
     // the submit failed, a close() failure is added to it as suppressed; after a normal return, a
@@ -1031,10 +1031,18 @@ public class DefaultJobCreationService
     }
   }
 
-  private static final class StreamingSubmission {
+  private static final class StreamingSubmission implements AutoCloseable {
     // A duplicate returns an existing handle. Only a parent we created belongs to this submission.
     private JobEntity parent;
+    private SubmissionLease lease;
     private boolean sealing;
+
+    @Override
+    public void close() {
+      if (lease != null) {
+        lease.close();
+      }
+    }
   }
 
   private <T extends Serializable> JobHandle submitStream(
@@ -1091,6 +1099,9 @@ public class DefaultJobCreationService
     }
     UUID parentId = savedParent.getId();
     submission.parent = savedParent;
+    if (!submissionWritesRollBackTogether()) {
+      submission.lease = batchService.leaseSubmission(parentId);
+    }
 
     int totalItems = 0;
     int chunksInserted = 0;
@@ -1128,12 +1139,12 @@ public class DefaultJobCreationService
         if (parentCanceled(parentId)) {
           break;
         }
-        if (chunk.size() >= BatchEntity.OPEN_TOTAL_ITEMS - totalItems) {
+        if (chunk.size() >= BatchEntity.ABANDONED_TOTAL_ITEMS - totalItems) {
           throw new IllegalStateException(
               "Streaming batch "
                   + parentId
                   + " exceeds the limit of "
-                  + (BatchEntity.OPEN_TOTAL_ITEMS - 1)
+                  + (BatchEntity.ABANDONED_TOTAL_ITEMS - 1)
                   + " items");
         }
         totalItems +=
@@ -1154,6 +1165,16 @@ public class DefaultJobCreationService
 
     submission.sealing = true;
     if (!batchStore.updateBatchTotalItems(parentId, totalItems)) {
+      if (batchStore
+          .findBatchById(parentId)
+          .filter(b -> b.getTotalItems() == BatchEntity.ABANDONED_TOTAL_ITEMS)
+          .isPresent()) {
+        throw new IllegalStateException(
+            "Recovery canceled streaming batch "
+                + parentId
+                + " because its submission had not renewed its lease in time (5 minutes). Submit"
+                + " the items that did not run as a new batch.");
+      }
       throw new IllegalStateException(
           "Could not store the size of streaming batch " + parentId + ": it is no longer open");
     }

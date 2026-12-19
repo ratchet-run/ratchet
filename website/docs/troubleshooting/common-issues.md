@@ -90,8 +90,7 @@ Verify the datasource is working by checking for connection errors in your serve
 
 Ratchet uses bytecode analysis to turn the task you submit into a stored payload. The task must
 contain **exactly one method invocation** — a method reference, or a lambda whose body is a single
-method call. Multi-statement lambdas and inline logic fail at submission with
-`IllegalArgumentException`:
+method call. A lambda with more than one call fails at submission with `IllegalArgumentException`:
 
 ```java
 // This works - method reference
@@ -104,6 +103,10 @@ scheduler.enqueue(() -> myService.processData());
 String name = "test";
 scheduler.enqueue(() -> myService.processData(name));
 
+// This works - int arithmetic is computed once, when you submit the job
+int attempt = 1;
+scheduler.enqueue(() -> myService.retry(attempt + 1));
+
 // This fails - more than one invocation
 scheduler.enqueue(() -> {
   myService.prepare();
@@ -112,6 +115,10 @@ scheduler.enqueue(() -> {
 ```
 
 For complex logic, put it in a method on a CDI bean and submit that method instead.
+
+`Lambda analysis does not support opcode ...` means that the lambda computes something Ratchet cannot
+evaluate, such as `long` arithmetic, string concatenation or a comparison. Compute the value before
+the lambda and capture it in a local variable.
 
 Captured arguments are persisted as JSON, not JDK-serialized, so they must be JSON-representable —
 strings, numbers, and booleans round-trip as themselves, and your own types are serialized and

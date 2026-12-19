@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -235,5 +236,59 @@ class SingletonLeaseServiceTest {
   void tryAcquire_rejectsNonPositiveTtl() {
     assertThrows(
         IllegalArgumentException.class, () -> service.tryAcquire("jobArchiver", Duration.ZERO));
+  }
+
+  @Test
+  void uniqueLeasesConflictOnTheSameNodeAndCanReacquireAfterExpiry() {
+    var locks = new MemoryLock();
+    var leases = new SingletonLeaseService(locks, nodeIdentityProvider);
+    when(nodeIdentityProvider.getNodeId()).thenReturn("node");
+    Duration ttl = Duration.ofMinutes(5);
+    var lease = leases.tryAcquireUnique("batch", ttl).orElseThrow();
+    assertTrue(leases.tryAcquireUnique("batch", ttl).isEmpty());
+    locks.owner = null;
+    assertTrue(lease.reacquire(ttl));
+    assertEquals(lease.ownerNode(), locks.owner);
+    locks.owner = "other";
+    assertFalse(lease.reacquire(ttl));
+    lease.close();
+    locks.owner = null;
+    assertFalse(lease.reacquire(ttl));
+  }
+
+  @Test
+  void uniqueOwnersKeepTheUuidAndWholeCharacters() {
+    for (String node : new String[] {"x".repeat(64), "x".repeat(26) + "🚀"}) {
+      when(nodeIdentityProvider.getNodeId()).thenReturn(node);
+      String owner =
+          new SingletonLeaseService(new MemoryLock(), nodeIdentityProvider)
+              .tryAcquireUnique("batch", Duration.ofMinutes(5))
+              .orElseThrow()
+              .ownerNode();
+      String suffix = owner.substring(owner.length() - 36);
+      assertEquals(
+          "x".repeat(node.length() == 64 ? 27 : 26) + "-" + UUID.fromString(suffix), owner);
+    }
+  }
+
+  private static final class MemoryLock implements LockStore {
+    private String owner;
+
+    @Override
+    public boolean tryLock(String name, Duration ttl, String nodeId) {
+      if (owner != null && !owner.equals(nodeId)) return false;
+      owner = nodeId;
+      return true;
+    }
+
+    @Override
+    public void unlock(String name, String nodeId) {
+      if (nodeId.equals(owner)) owner = null;
+    }
+
+    @Override
+    public boolean renewLock(String name, Duration ttl, String nodeId) {
+      return nodeId.equals(owner);
+    }
   }
 }

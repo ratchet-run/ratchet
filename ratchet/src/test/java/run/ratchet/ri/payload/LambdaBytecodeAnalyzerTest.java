@@ -515,7 +515,7 @@ class LambdaBytecodeAnalyzerTest {
   }
 
   @Test
-  void divideByZeroLeavesAnUnresolvedArgument() {
+  void divideByZeroIsRefused() {
     var body =
         new LambdaBody(
             true,
@@ -525,12 +525,13 @@ class LambdaBytecodeAnalyzerTest {
                 Op.DIVIDE,
                 new Invoke("Target", "accept", "(I)V", InvokeKind.STATIC),
                 Op.RETURN));
-    var step = LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]).last();
     var failure =
         assertThrows(
-            IllegalArgumentException.class, () -> LambdaBytecodeAnalyzer.requireResolved(step));
-    assertTrue(
-        failure.getMessage().contains("argument 1 (int) of Target.accept cannot be determined"));
+            IllegalArgumentException.class,
+            () -> LambdaBytecodeAnalyzer.simulate(body, "()V", new Object[0]));
+    assertEquals(
+        "The lambda divides by zero. Check the divisor before you submit the job.",
+        failure.getMessage());
   }
 
   @Test

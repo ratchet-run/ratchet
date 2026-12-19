@@ -47,6 +47,7 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.JobAuthorizationException;
+import run.ratchet.ri.core.BatchService;
 import run.ratchet.ri.core.JobExecutorService;
 import run.ratchet.ri.core.PartitionService;
 import run.ratchet.ri.core.RatchetRuntime;
@@ -72,6 +73,7 @@ import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.PartitionStore;
 
@@ -152,6 +154,36 @@ class RatchetEngineWiringTest {
               context.getBean(PartitionService.class).sweep();
               verify(custom, never()).cancelJob(parentId);
               verify(store).cancelRunningJob(parentId, null);
+            });
+  }
+
+  @Test
+  void deadStreamingSubmissionIsLeasedAndCanceledWithoutCallingCustomScheduler() {
+    JobSchedulerService custom = mock(JobSchedulerService.class);
+    JobStore store = mock(JobStore.class);
+    BatchStore batches = mock(BatchStore.class);
+    LockStore locks = mock(LockStore.class);
+    when(store.capability(BatchStore.class)).thenReturn(Optional.of(batches));
+    when(store.capability(LockStore.class)).thenReturn(Optional.of(locks));
+    JobEntity parent = new JobEntity();
+    parent.setId(UUID.randomUUID());
+    parent.setStatus(JobStatus.RUNNING);
+    BatchEntity batch = new BatchEntity();
+    batch.setTotalItems(BatchEntity.OPEN_TOTAL_ITEMS);
+    when(store.findById(parent.getId())).thenReturn(Optional.of(parent));
+    when(store.cancelRunningJob(parent.getId(), null)).thenReturn(true);
+    when(batches.findBatchById(parent.getId())).thenReturn(Optional.of(batch));
+    when(batches.findUnsealedBatchIds(null, 100)).thenReturn(List.of(parent.getId()));
+    when(batches.closeOpenBatch(parent.getId())).thenReturn(true);
+    when(locks.tryLock(eq("batch-submit-" + parent.getId()), any(), any())).thenReturn(true);
+    runner(store)
+        .withBean(JobSchedulerService.class, () -> custom)
+        .run(
+            context -> {
+              assertThat(context).hasNotFailed();
+              assertThat(context.getBean(BatchService.class).recoverStuckBatches()).isEqualTo(1);
+              verify(store).cancelRunningJob(parent.getId(), null);
+              verifyNoInteractions(custom);
             });
   }
 

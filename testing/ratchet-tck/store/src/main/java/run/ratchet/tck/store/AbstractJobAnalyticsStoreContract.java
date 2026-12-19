@@ -335,6 +335,7 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     Instant since = Instant.now().minusSeconds(60);
     persistBatch(persist(newBatchParentJob()).getId(), 4);
     persistBatch(persist(newBatchParentJob()).getId(), BatchEntity.OPEN_TOTAL_ITEMS);
+    persistBatch(persist(newBatchParentJob()).getId(), BatchEntity.ABANDONED_TOTAL_ITEMS);
 
     assertEquals(4.0, analyticsStore().getAverageBatchSize(since));
   }

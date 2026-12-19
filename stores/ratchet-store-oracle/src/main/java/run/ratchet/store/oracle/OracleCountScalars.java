@@ -103,10 +103,10 @@ final class OracleCountScalars extends SqlCountScalars {
         JOIN scheduler_job c ON c.job_id = b.batch_id
         LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
         WHERE COALESCE(q.updated_at, c.terminated_at) >= ?
-          AND b.total_items <> ?
+          AND b.total_items < ?
         """;
     return doubleByNativeOrZero(
-        sql, OracleTimestamps.microTimestamp(since), BatchEntity.OPEN_TOTAL_ITEMS);
+        sql, OracleTimestamps.microTimestamp(since), BatchEntity.ABANDONED_TOTAL_ITEMS);
   }
 
   @Override

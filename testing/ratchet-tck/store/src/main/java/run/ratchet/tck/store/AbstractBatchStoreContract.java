@@ -884,4 +884,14 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     metrics.setStartedAt(Instant.now());
     return metrics;
   }
+
+  @Test
+  void abandonedBatch_cannotBeSealedOrCompleted() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, BatchEntity.ABANDONED_TOTAL_ITEMS);
+    assertTrue(batchStore().findBatchById(id).orElseThrow().isOpen());
+    assertFalse(batchStore().updateBatchTotalItems(id, 0));
+    assertFalse(batchStore().markBatchCompleteIfReady(id));
+    assertFalse(batchStore().findRecoverableBatchIds(10).contains(id));
+  }
 }
