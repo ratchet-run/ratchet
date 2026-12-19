@@ -47,7 +47,7 @@ public final class SqlTerminalJobRows {
            NULL AS signal_key, NULL AS signal_timeout, NULL AS signal_payload, NULL AS signal_payload_type,
            NULL AS signal_outcome, NULL AS signal_rejection_reason, NULL AS signal_delivered_at,
            NULL AS signal_delivered_by, NULL AS signal_delivery_id, c.encrypted_payload,
-           NULL AS claim_seq, c.row_version, c.execution_target
+           NULL AS claim_seq, c.row_version, c.execution_target, NULL AS target_missing_since
       FROM scheduler_job c%s
       WHERE c.job_id IN (%s) AND c.terminal_status IS NOT NULL
       ORDER BY c.job_id%s

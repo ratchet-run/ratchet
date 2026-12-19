@@ -130,6 +130,7 @@ final class SqlserverJobQueryOperations extends SqlJobQueryOperations {
       NULL,
       0,
       NULL,
+      NULL,
       NULL\
       """;
 

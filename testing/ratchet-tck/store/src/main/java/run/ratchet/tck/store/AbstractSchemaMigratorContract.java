@@ -537,6 +537,34 @@ public abstract class AbstractSchemaMigratorContract {
   }
 
   @Test
+  void targetMissingSinceMigrationIsIdempotentOnRepeat() throws Exception {
+    resetDatabase();
+    String version = appliedVersion(newMigrator().migrate(), "target_missing_since");
+    try (Connection connection = newJdbcConnection()) {
+      var metadata = connection.getMetaData();
+      boolean upper = metadata.storesUpperCaseIdentifiers();
+      try (ResultSet columns =
+          metadata.getColumns(
+              connection.getCatalog(),
+              connection.getSchema(),
+              upper ? "SCHEDULER_JOB_QUEUE" : "scheduler_job_queue",
+              upper ? "TARGET_MISSING_SINCE" : "target_missing_since")) {
+        assertTrue(columns.next(), "target_missing_since must exist after migration");
+        assertEquals(1, columns.getInt("NULLABLE"), "target_missing_since must be nullable");
+      }
+      try (var statement =
+          connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+        statement.setString(1, version);
+        statement.executeUpdate();
+      }
+    }
+    var repeated = newMigrator().migrate();
+    assertEquals(
+        List.of(version),
+        repeated.applied().stream().map(SchemaMigrator.MigrationScript::version).toList());
+  }
+
+  @Test
   void jobRowVersionMigrationIsIdempotentOnRepeat() throws Exception {
     resetDatabase();
     String version = appliedVersion(newMigrator().migrate(), "job_row_version");

@@ -35,6 +35,7 @@ final class MongoFieldNames {
   static final String EXECUTION_TARGET = "execution_target";
   static final String LAST_ERROR = "last_error";
   static final String CRASH_COUNT = "crash_count";
+  static final String TARGET_MISSING_SINCE = "target_missing_since";
   static final String CANCELED_CLAIM_SEQ = "canceled_claim_seq";
   static final String COMPLETION_TOKEN = "completion_token";
   static final String COMPLETION_PROOF_FENCE = "completion_proof_fence";

@@ -27,6 +27,7 @@ claimRecurringExecutions(int,String,NodeTagFilter,RecurringScanPosition,Predicat
 cleanupOrphanedPermits(List) REQUIRED
 cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED
+clearMissingTarget(UUID,long) REQUIRED
 closeBatch(UUID) REQUIRED
 closeCanceledExecutionsForNode(String,Instant,int) REQUIRES_NEW
 closeStaleExecutions(Instant,int) REQUIRED
@@ -166,6 +167,7 @@ releaseBusinessKeyHolds(List,Instant) REQUIRES_NEW
 releaseClaim(RecurringClaim) REQUIRED inherited-default
 releaseClaim(UUID) REQUIRED inherited-default
 releaseClaim(UUID,String,Instant,int,long) REQUIRED
+releaseClaimForMissingTarget(UUID,String,Instant,int,long,Instant) REQUIRED
 releaseClaimWithFailedExecution(FailedExecution,String,Instant,int,long) REQUIRED
 releaseClaimWithSucceededExecution(SucceededExecution,Instant,int,long) REQUIRED
 releasePermit(String,UUID,long) REQUIRED

@@ -147,31 +147,41 @@ To fix it, replace the compact constructor with an explicit canonical constructo
 record on JDK 17, or run on JDK 21.0.6 or later. The explicit constructor needs no extra
 annotations.
 
-### Target class not found at execution time
+### Job class or method not found on this node
+
+**Symptom:** A job goes back to `PENDING` every 30 to 40 seconds and its attempt count does not change.
+The node that claimed it logs a warning with one of these reasons:
 
 ```
-SEVERE: Job 12345 target class not found: com.myapp.jobs.OldService
+Class com.myapp.jobs.NewService cannot be loaded: com.myapp.jobs.NewService
+Method processData with descriptor (Ljava/lang/String;)V not found in class com.myapp.jobs.NewService
 ```
 
 This happens when:
-- The class was renamed or removed after the job was enqueued
-- A hot-redeploy changed the classloader and stale jobs reference the old classloader
-- The class is in a module/WAR that is not visible to Ratchet's classloader
+- A rolling deployment is in progress and an old node claimed a job that only the new version has
+- The class or method was renamed or removed, or the method's parameters or return type changed, after the job was submitted
+- The class is in a module or WAR that Ratchet's class loader cannot see
 
-**Solution:** For redeployment scenarios, either drain the queue before redeploying or ensure class names remain stable across versions.
+Ratchet gives the job back so that a node with the code can run it. It stops doing that after one hour, or
+after the time you set with
+[`ratchet.execution.missing-target-grace-seconds`](../deployment/configuration-reference.md#missing-job-code).
+With `0` it does not wait at all.
+The job then fails with the same reason and goes to the dead-letter queue. The warning appears at most once every ten
+minutes for the same class or method on each node.
 
-### Method not found or not public
+**Solution:** During a deployment, wait for the new nodes or see
+[Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If the class was
+renamed or removed, deploy a version that has it and retry the job with `retryJob`, or cancel the job.
+
+### Method is not public
 
 ```
-SEVERE: Job 12345 target method not found: processData with descriptor (Ljava/lang/String;)V
+SecurityException: Only public methods can be scheduled as jobs.
 ```
 
-Ratchet requires the target method to be `public`. If the method is `private`, `protected`, or package-private, you will see:
+The target method is `private`, `protected` or package-private. The job fails at once, on every node.
 
-```
-Method processData in class com.myapp.MyService is private
-    — only public methods can be scheduled as jobs. Change the method visibility to public.
-```
+**Solution:** Make the method `public` and retry the job.
 
 ## ClassPolicy rejecting deserialization
 
