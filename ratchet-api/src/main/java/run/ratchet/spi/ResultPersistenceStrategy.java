@@ -40,8 +40,9 @@ public interface ResultPersistenceStrategy {
    * @return serialized representation; never {@code null}
    * @throws RatchetTransientStoreException if a store that this strategy needs is away. Ratchet
    *     then calls the strategy again without running the job body again, until the strategy
-   *     answers, the claim of the job is gone, the job reaches its hard timeout or the node stops.
-   *     It does the same when the encryption key service is away, or when the job was encrypted by
+   *     answers, the claim of the job is gone or the node stops. The hard timeout does not stop
+   *     these calls, unless the job had already timed out when the body returned. Ratchet also
+   *     repeats the call when the encryption key service is away, or when the job was encrypted by
    *     a newer version of Ratchet that this node cannot read. Any other exception fails the
    *     attempt. For a {@code @TransactionalJob}, every exception rolls the transaction back, and
    *     the body can run again.
