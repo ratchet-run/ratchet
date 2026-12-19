@@ -33,6 +33,6 @@ import run.ratchet.ri.security.PackagePrefixClassPolicy;
 public class ItClassPolicy extends PackagePrefixClassPolicy {
 
   public ItClassPolicy() {
-    super(Set.of("run.ratchet.quarkus.it", "run.ratchet.tck.api"));
+    super(Set.of("run.ratchet.quarkus.it", "run.ratchet.tck.api", "example.recurring"));
   }
 }

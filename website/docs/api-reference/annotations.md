@@ -40,7 +40,7 @@ Marks a method for cron-scheduled recurring execution. Annotated methods are aut
 |---|---|---|---|---|
 | `cron` | `String` | -- | **Yes** | Quartz cron expression (6-7 fields) |
 | `zone` | `String` | `"UTC"` | No | Timezone for cron evaluation. Must be a valid `ZoneId`. |
-| `id` | `String` | `""` | No | Stable recurring-job business key. If empty, defaults to fully qualified class + method name. After trimming, it must contain at most 255 printable ASCII characters. This is not the persisted UUIDv7 job ID. |
+| `id` | `String` | `""` | No | Business key unique within the application. Defaults to the fully qualified class name and method name. Give overloads distinct explicit ids. After trimming, it must contain at most 255 printable ASCII characters. This is not the persisted UUIDv7 job ID. |
 | `name` | `String` | `""` | No | Human-readable name for logs and monitoring. Defaults to method name. |
 | `enabled` | `boolean` | `true` | No | Whether the job is registered at startup. |
 | `priority` | `int` | `5` | No | Priority on a 1-10 scale. Mapped to `JobPriority` (see [mapping](./job-options#priority-in-recurring)). |
@@ -72,8 +72,18 @@ second minute hour day-of-month month day-of-week [year]
 
 - Must be `public`
 - Must have **no parameters** or a single [`JobContext`](./job-context) parameter
-- Must be in a CDI-managed bean (e.g., `@ApplicationScoped`)
+- Must be in a managed bean (e.g., `@ApplicationScoped`)
 - Return type is ignored
+
+### Recurring ids and annotation placement
+
+Each enabled method needs a unique id in the application. Give overloaded methods distinct explicit ids. If two enabled methods share an id, startup fails and the error names both methods. Methods with `enabled = false` do not count.
+
+The default id starts with the bean class, so a method inherited from a superclass gets the name of the subclass. If a bean replaces its superclass bean, for example with `@Primary` or `@Alternative`, Ratchet registers only the methods of the replacement.
+
+You can put `@Recurring` on a method in the bean class, a superclass or an interface. The nearest class annotation wins over any interface annotation. A child interface takes precedence over its parent. If two unrelated interfaces give the same method different values, startup fails unless you put `@Recurring` on the class method.
+
+These rules apply on Jakarta EE, Quarkus, Spring Boot and Micronaut.
 
 ### Examples
 
@@ -135,8 +145,8 @@ public class MaintenanceService {
 
 ### Lifecycle
 
-1. At application startup, Ratchet scans CDI beans for `@Recurring` methods.
-2. For each annotated method, a recurring job definition is registered using the `id` as the business key.
+1. At application startup, Ratchet scans managed beans for `@Recurring` methods.
+2. Ratchet registers each enabled method using its `id` as the business key. If a method is not valid, for example because its cron expression cannot be parsed, Ratchet logs the error, skips the method and keeps any schedule already stored under that id.
 3. The scheduler creates individual job instances at each scheduled execution time, applying the persisted misfire policy when at least two occurrences are overdue.
 4. If a job with the same business key is already active (PENDING/RUNNING), it is replaced.
 

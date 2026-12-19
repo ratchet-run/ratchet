@@ -26,10 +26,11 @@ import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle;
 /**
  * CDI fires multiple observers of the same event in ascending {@code @Priority} order. On
  * build-time-CDI runtimes (Quarkus), {@code RatchetRuntimeStart} must preserve the same effective
- * startup order as plain Jakarta EE: install encryption before the poller can claim encrypted jobs,
- * run lifecycle {@code beforeStart} hooks before any store-writing startup work, and register
- * {@code @Recurring} jobs after the schema is initialized. This test fails loudly if a future edit
- * changes one of the three priorities without updating the others.
+ * startup order as plain Jakarta EE: check {@code @Recurring} ids before anything starts, install
+ * encryption before the poller can claim encrypted jobs, run lifecycle {@code beforeStart} hooks
+ * before any store-writing startup work, and register {@code @Recurring} jobs after the schema is
+ * initialized. This test fails loudly if a future edit changes one of the four priorities without
+ * updating the others.
  */
 class RatchetRuntimeStartObserverOrderingTest {
 
@@ -54,9 +55,25 @@ class RatchetRuntimeStartObserverOrderingTest {
             + " (lower @Priority value = fires first)");
   }
 
+  @Test
+  void recurringIdsAreCheckedBeforeTheEngineCanClaimJobs() throws NoSuchMethodException {
+    assertTrue(
+        priorityOf(RecurringJobProcessor.class, "validateOnRuntimeStart")
+            < priorityOf(EncryptionInstaller.class, "onRuntimeStart"));
+    // Plain Jakarta EE starts on @Initialized(ApplicationScoped.class) instead.
+    assertTrue(
+        priorityOf(RecurringJobProcessor.class, "validateOnStartup", Object.class)
+            < priorityOf(EncryptionInstaller.class, "onStartup", Object.class));
+  }
+
   private static int priorityOf(Class<?> declaringClass, String methodName)
       throws NoSuchMethodException {
-    Method method = declaringClass.getDeclaredMethod(methodName, RatchetRuntimeStart.class);
+    return priorityOf(declaringClass, methodName, RatchetRuntimeStart.class);
+  }
+
+  private static int priorityOf(Class<?> declaringClass, String methodName, Class<?> eventType)
+      throws NoSuchMethodException {
+    Method method = declaringClass.getDeclaredMethod(methodName, eventType);
     for (Parameter parameter : method.getParameters()) {
       Priority priority = parameter.getAnnotation(Priority.class);
       if (priority != null) {
