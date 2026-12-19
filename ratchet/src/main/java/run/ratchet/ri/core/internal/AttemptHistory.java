@@ -310,7 +310,7 @@ final class AttemptHistory {
       if (currentExecution != null && currentExecution.getStatus() != ExecutionStatus.CANCELED) {
         if (!tracked()) {
           currentExecution.markCanceled();
-          saveCanceledExecution(currentExecution);
+          saveFinishedExecution(currentExecution);
         } else {
           finishClaimCancellation(currentExecution, endTime);
         }
@@ -366,24 +366,24 @@ final class AttemptHistory {
     }
   }
 
-  private void saveCanceledExecution(JobExecutionEntity currentExecution) {
+  private void saveFinishedExecution(JobExecutionEntity currentExecution) {
     var services = start.services();
     var jobId = currentExecution.getJobId();
     Runnable save = () -> services.observer.saveExecution(currentExecution);
     try {
       save.run();
-    } catch (RuntimeException failure) {
-      log.warnf(failure, "Job %s could not save its canceled execution; retrying", jobId);
+    } catch (RuntimeException | Error failure) {
+      log.warnf(failure, "Job %s could not save its execution history; retrying", jobId);
       try {
         save.run();
-      } catch (RuntimeException retryFailure) {
+      } catch (RuntimeException | Error retryFailure) {
         if (services.writes != null && AttemptCompletions.isTransientStoreFailure(retryFailure)) {
           retryHistory(currentExecution);
           return;
         }
         log.errorf(
             retryFailure,
-            "Job %s could not save its canceled execution; its history keeps the earlier status",
+            "Job %s could not save its execution history; the row keeps the earlier status",
             jobId);
       }
     }
@@ -437,7 +437,6 @@ final class AttemptHistory {
   }
 
   void succeed() {
-    var services = start.services();
     finishLock.lock();
     try {
       var execution = execution();
@@ -445,7 +444,7 @@ final class AttemptHistory {
       if (execution == null || execution.getStatus() != ExecutionStatus.RUNNING) return;
       if (uncertainFailureId != null && uncertainFailureId.equals(execution.getId())) return;
       execution.markSucceeded();
-      services.observer.saveExecution(execution);
+      saveFinishedExecution(execution);
     } finally {
       finishLock.unlock();
     }
@@ -531,12 +530,12 @@ final class AttemptHistory {
           try {
             if (execution.getStatus() != ExecutionStatus.RUNNING) {
               try {
-                services.observer.saveExecution(execution);
+                AttemptWrites.errorsAsExceptions(() -> services.observer.saveExecution(execution));
               } catch (RuntimeException saveFailure) {
                 if (AttemptCompletions.isTransientStoreFailure(saveFailure)) throw saveFailure;
                 log.warnf(
                     saveFailure,
-                    "Job %s could not save deferred execution failure; stopping retry",
+                    "Job %s could not save deferred execution history; stopping retry",
                     execution.getJobId());
               }
             }

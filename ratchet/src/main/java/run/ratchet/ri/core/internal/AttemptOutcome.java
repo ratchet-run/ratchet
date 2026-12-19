@@ -241,28 +241,38 @@ final class AttemptOutcome {
     }
   }
 
-  // The worker retains the write's identity and its deferred notifications through full and minimal
-  // retries.
+  // The worker retains the write's identity and its deferred notifications through all retries.
   private UnconfirmedCompletion uncertain;
   private Outcome originalOutcome;
-  private RuntimeException retriedFailure;
+  private boolean resultRefused;
 
-  private Outcome write(AttemptCompletions writes, Success success, boolean fallback) {
+  boolean successUnconfirmed() {
+    return uncertain != null;
+  }
+
+  private Outcome write(AttemptCompletions writes, Success success) {
     if (uncertain != null) {
       boolean committed = uncertain.confirm();
       uncertain = null;
       if (committed) return originalOutcome;
     }
-    // A key or envelope failure says nothing about the store, so the result is still worth saving.
-    boolean minimal =
-        fallback && !isKeyFailure(retriedFailure) && !writes.requiresResult(success.job());
+    // The database refused the value itself, so the result gives way to a marker for one write.
+    // Any other failure says nothing about the result and goes back to the full write.
+    boolean minimal = resultRefused;
+    resultRefused = false;
     Outcome onSuccess = minimal ? Outcome.COMPLETED_MINIMAL : Outcome.COMPLETED_FULL;
     try {
-      boolean committed = minimal ? writes.writeMinimal(success) : writes.writeFull(success);
+      boolean committed =
+          AttemptWrites.errorsAsExceptions(
+              () -> minimal ? writes.writeMinimal(success) : writes.writeFull(success));
       return committed ? onSuccess : Outcome.TERMINAL_SKIPPED;
     } catch (UnconfirmedCompletion failure) {
       originalOutcome = onSuccess;
       uncertain = failure;
+      throw failure;
+    } catch (RuntimeException failure) {
+      resultRefused =
+          !minimal && success.resultJson() != null && AttemptCompletions.refusesValue(failure);
       throw failure;
     }
   }
@@ -484,7 +494,9 @@ final class AttemptOutcome {
     }
   }
 
-  private static boolean isKeyFailure(@Nullable Throwable failure) {
+  /** The store or the key service is away. The same call can work later. */
+  static boolean mayPassLater(Throwable failure) {
+    if (AttemptCompletions.isTransientStoreFailure(failure)) return true;
     var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
     for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
       if (cause instanceof KeyProviderUnavailableException
@@ -493,24 +505,44 @@ final class AttemptOutcome {
     return false;
   }
 
-  private static boolean retryableSuccessFailure(RuntimeException failure) {
-    return AttemptCompletions.isTransientStoreFailure(failure) || isKeyFailure(failure);
+  private Outcome writeSuccess(AttemptCompletions writes, Success success) {
+    Outcome outcome = write(writes, success);
+    if (outcome == Outcome.COMPLETED_MINIMAL) {
+      writes.observer.recordSuccessFinalizationMinimal(success.job());
+      SUCCESS_LOG.warnf("Job %s persisted minimal success", success.job().getId());
+    }
+    return outcome;
+  }
+
+  private void reportStuck(AttemptCompletions writes, JobEntity job, RuntimeException failure) {
+    writes.observer.recordSuccessFinalizationStuck(job);
+    SUCCESS_LOG.errorf(
+        failure, "Job %s succeeded but success finalization is stuck: %s", job.getId(), failure);
+  }
+
+  /** A write that may have landed still waits for its confirmation. */
+  private boolean cannotSaveSuccess(JobEntity job, RuntimeException failure) {
+    if (uncertain != null || !AttemptCompletions.cannotDecode(failure)) return false;
+    SUCCESS_LOG.errorf(
+        "Job %s succeeded, but its success cannot be saved because stored data of the job or of a"
+            + " follow-up cannot be decoded; handling it as a failure: %s",
+        job.getId(), failure);
+    return true;
   }
 
   Outcome completeSuccess(AttemptCompletions writes, Success success) {
     JobEntity job = success.job();
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        return write(writes, success, false);
+        return writeSuccess(writes, success);
       } catch (RuntimeException e) {
-        if (!retryableSuccessFailure(e)) throw e;
-        retriedFailure = e;
+        if (cannotSaveSuccess(job, e)) throw e;
         if (uncertain == null && this.attempt != null && this.attempt.isRevoked()) {
           return Outcome.STUCK;
         }
         writes.observer.recordSuccessFinalizationRetry(job);
         if (attempt == MAX_ATTEMPTS) {
-          SUCCESS_LOG.warnf("Job %s exhausted success finalization retries: %s", job.getId(), e);
+          reportStuck(writes, job, e);
           break;
         }
 
@@ -523,25 +555,19 @@ final class AttemptOutcome {
       }
     }
 
-    return completeMinimal(writes, success, true);
+    return Outcome.STUCK;
   }
 
-  Outcome completeMinimal(AttemptCompletions writes, Success success, boolean reportStuck) {
+  Outcome retrySuccess(AttemptCompletions writes, Success success, boolean reportStuck) {
     JobEntity job = success.job();
     try {
-      Outcome outcome = write(writes, success, true);
-      if (outcome == Outcome.COMPLETED_MINIMAL) {
-        writes.observer.recordSuccessFinalizationMinimal(job);
-        SUCCESS_LOG.warnf("Job %s persisted minimal success", job.getId());
-      }
-      return outcome;
-    } catch (RuntimeException e) {
-      if (!retryableSuccessFailure(e)) throw e;
-      retriedFailure = e;
+      return writeSuccess(writes, success);
+    } catch (RuntimeException failure) {
+      if (cannotSaveSuccess(job, failure)) throw failure;
       if (reportStuck) {
-        writes.observer.recordSuccessFinalizationStuck(job);
-        SUCCESS_LOG.errorf(
-            e, "Job %s succeeded but success finalization is stuck: %s", job.getId(), e);
+        reportStuck(writes, job, failure);
+      } else {
+        SUCCESS_LOG.warnf("Job %s success finalization still failing: %s", job.getId(), failure);
       }
       return Outcome.STUCK;
     }

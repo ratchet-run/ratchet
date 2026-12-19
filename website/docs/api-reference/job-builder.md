@@ -89,7 +89,7 @@ scheduler.enqueue(() -> paymentService.charge(amount))
 JobBuilder withTimeout(Duration timeout)
 ```
 
-Sets the maximum execution duration. Jobs exceeding this limit are forcibly terminated and marked as failed. This setting also applies to the job's chain steps and workflow branches.
+Sets the maximum execution duration of the job body. Jobs exceeding this limit are forcibly terminated and marked as failed. The limit does not cover the [wait for the success write](../concepts/execution-model.md#when-the-success-write-has-to-wait) after the body returns. This setting also applies to the job's chain steps and workflow branches.
 
 **Parameters:**
 - `timeout` -- the maximum execution duration. `Duration.ZERO` clears the timeout, so the job uses `ratchet.timeout.default-sla-seconds`.
