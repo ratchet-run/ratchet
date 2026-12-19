@@ -124,24 +124,26 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
   }
 
   @Override
-  public synchronized UUID createRecurring(RecurringJobDefinition definition) {
+  public synchronized UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
     putRecurring(definition);
+    recurringTags.put(definition.id(), new HashSet<>(tags));
     return definition.id();
   }
 
   @Override
-  public synchronized boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, false);
+  public synchronized boolean updateRecurring(
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, false);
   }
 
   @Override
   public synchronized boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, true);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, true);
   }
 
   private boolean updateRecurring(
-      UUID id, RecurringJobDefinition definition, boolean preserveTarget) {
+      UUID id, RecurringJobDefinition definition, List<String> tags, boolean preserveTarget) {
     RecurringJobDefinition existing = recurringJobs.get(id);
     if (existing == null) {
       return false;
@@ -174,7 +176,19 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
                 definition.encryptedPayload(),
                 definition.misfirePolicy())
             : definition);
+    recurringTags.put(id, new HashSet<>(tags));
     return true;
+  }
+
+  @Override
+  public synchronized Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
+    RecurringJobDefinition existing = recurringJobs.get(id);
+    if (existing != null && existing.sameTemplate(expected)) {
+      recurringTags.put(id, new HashSet<>(tags));
+    }
+    return Optional.ofNullable(existing);
   }
 
   @Override

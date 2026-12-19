@@ -137,7 +137,7 @@ class SubmittedArgumentPathsTest {
               return Optional.of(parent);
             });
     when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(true);
-    when(recurringStore.createRecurring(any()))
+    when(recurringStore.createRecurring(any(), any()))
         .thenAnswer(call -> call.<RecurringJobDefinition>getArgument(0).id());
   }
 
@@ -152,7 +152,7 @@ class SubmittedArgumentPathsTest {
 
     verify(jobStore, never()).create(any());
     verify(bulkStore, never()).bulkInsert(any());
-    verify(recurringStore, never()).createRecurring(any());
+    verify(recurringStore, never()).createRecurring(any(), any());
   }
 
   @Test

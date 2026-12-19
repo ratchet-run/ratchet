@@ -671,7 +671,7 @@ class DefaultJobCreationServiceAuthorizationTest {
 
   @Test
   void checkCreate_calledForRecurringJob() {
-    when(recurringJobStore.createRecurring(any())).thenAnswer(inv -> UUID.randomUUID());
+    when(recurringJobStore.createRecurring(any(), any())).thenAnswer(inv -> UUID.randomUUID());
 
     DefaultRecurringJobBuilder builder =
         new DefaultRecurringJobBuilder(

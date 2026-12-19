@@ -233,7 +233,7 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
             true,
             RecurringMisfirePolicy.defaults());
 
-    recurringStore().createRecurring(master);
+    recurringStore().createRecurring(master, List.of());
     RecurringJobDefinition reloaded = recurringStore().getRecurring(id).orElseThrow();
 
     // 1. Transparent round-trip: the template args survive encrypt + decrypt.

@@ -15,8 +15,16 @@
  */
 package run.ratchet.store.mysql;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.tck.store.AbstractJpaRecurringClaimConcurrencyContract;
 import run.ratchet.tck.store.JpaContainerFixture;
@@ -25,6 +33,42 @@ class MysqlRecurringClaimConcurrencyContractTest
     extends AbstractJpaRecurringClaimConcurrencyContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+
+  /**
+   * At REPEATABLE READ, deleting tags that do not exist locks a gap that both nodes insert into.
+   */
+  @Test
+  void nodesThatTagDifferentSchedulesTogetherDoNotDeadlock() throws Exception {
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      for (int round = 0; round < 60; round++) {
+        var barrier = new CyclicBarrier(2);
+        List<Future<?>> nodes = new ArrayList<>();
+        for (int node = 0; node < 2; node++) {
+          var master =
+              definition(UuidV7Factory.create(), "0 * * * * ?", Instant.now().plusSeconds(60));
+          recurringStore().createRecurring(master, List.of());
+          nodes.add(
+              executor.submit(
+                  () -> {
+                    barrier.await(15, TimeUnit.SECONDS);
+                    // The fixture retries a deadlock unless the caller owns the transaction.
+                    fixture.runInTransaction(
+                        () ->
+                            recurringStore()
+                                .updateRecurring(
+                                    master.id(), master, List.of("billing", "reports")));
+                    return null;
+                  }));
+        }
+        for (var node : nodes) {
+          node.get(15, TimeUnit.SECONDS);
+        }
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 
   @Override
   protected JpaContainerFixture fixture() {

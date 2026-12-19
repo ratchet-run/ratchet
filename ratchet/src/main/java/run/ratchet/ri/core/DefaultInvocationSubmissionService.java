@@ -76,7 +76,7 @@ public class DefaultInvocationSubmissionService implements InvocationSubmissionS
     Objects.requireNonNull(zone, "zone must not be null");
     Objects.requireNonNull(invocation, "invocation must not be null");
     return new DefaultRecurringJobBuilder(
-        cron, zone, new InvocationAdapter(invocation), jobCreationService);
+        cron, zone, new InvocationAdapter(invocation), jobCreationService, true);
   }
 
   @Override

@@ -16,16 +16,25 @@
 package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
+import jakarta.persistence.Persistence;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.JobFilter;
+import run.ratchet.api.RatchetOptions;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -45,7 +54,7 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     UUID unrelated = UUID.randomUUID();
     Instant future = Instant.now().plusSeconds(60);
     for (UUID id : List.of(legacy, canonical, unrelated)) {
-      recurringStore().createRecurring(definition(id, "0 * * * * ?", future));
+      recurringStore().createRecurring(definition(id, "0 * * * * ?", future), List.of());
     }
     tagStore().insertTags(legacy, List.of(" İŞ ", "İŞ"));
     tagStore().insertTags(canonical, List.of("i\u0307ş"));
@@ -62,10 +71,48 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     assertTrue(recurringStore().getRecurring(unrelated).isPresent());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void identicalUpdateStillReplacesTheTags(boolean useAffectedRows) {
+    UUID id = UUID.randomUUID();
+    var master = definition(id, "0 * * * * ?", Instant.parse("2027-01-01T00:00:00Z"));
+    recurringStore().createRecurring(master, List.of("old"));
+    var props = new HashMap<String, Object>(fixture.jpaProperties());
+    props.put(
+        "jakarta.persistence.jdbc.url",
+        MysqlTestFixture.jdbcUrl() + "&useAffectedRows=" + useAffectedRows);
+    props.put("jakarta.persistence.jdbc.user", MysqlTestFixture.username());
+    props.put("jakarta.persistence.jdbc.password", MysqlTestFixture.password());
+    try (var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", props);
+        var em = emf.createEntityManager()) {
+      var store =
+          MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), mock(MetricsCollector.class));
+      var tx = em.getTransaction();
+      tx.begin();
+      try {
+        assertTrue(store.updateRecurring(id, master, List.of("billing")));
+        assertTrue(
+            store.updateRecurringPreservingExecutionTarget(
+                id, master, List.of("billing", "reports")));
+        assertFalse(store.updateRecurring(UUID.randomUUID(), master, List.of()));
+        tx.commit();
+      } finally {
+        if (tx.isActive()) {
+          tx.rollback();
+        }
+      }
+    }
+    for (String tag : List.of("billing", "reports")) {
+      assertEquals(1, recurringStore().countRecurring(JobFilter.builder().tags(tag).build()));
+    }
+    assertEquals(0, recurringStore().countRecurring(JobFilter.builder().tags("old").build()));
+  }
+
   @Test
   void rejectedArchiveKeepsTheMasterLive() throws SQLException {
     var id = UUID.randomUUID();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
     try (var connection = fixture.openConnection();
         var stmt = connection.createStatement()) {
       stmt.execute(
@@ -86,8 +133,8 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     var first = UUID.randomUUID();
     var second = UUID.randomUUID();
     var fire = Instant.now().plusSeconds(60);
-    recurringStore().createRecurring(definition(first, "0 * * * * ?", fire));
-    recurringStore().createRecurring(definition(second, "0 * * * * ?", fire));
+    recurringStore().createRecurring(definition(first, "0 * * * * ?", fire), List.of());
+    recurringStore().createRecurring(definition(second, "0 * * * * ?", fire), List.of());
     assertTrue(recurringStore().cancelRecurringAndArchive(first, ArchiveReason.CANCELED));
     try (var connection = fixture.openConnection();
         var stmt = connection.createStatement()) {
@@ -117,11 +164,11 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
   void existingArchiveOfTheSameMasterIsPreserved() {
     var id = UUID.randomUUID();
     var fire = Instant.now().plusSeconds(60);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", fire));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", fire), List.of());
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.EXHAUSTED));
     var first = recurringStore().findArchivedRecurring(id).orElseThrow();
 
-    recurringStore().createRecurring(definition(id, "0 0 * * * ?", fire));
+    recurringStore().createRecurring(definition(id, "0 0 * * * ?", fire), List.of());
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
     assertTrue(recurringStore().getRecurring(id).isEmpty());
     assertEquals(first, recurringStore().findArchivedRecurring(id).orElseThrow());

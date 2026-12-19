@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
@@ -36,20 +37,22 @@ class InMemoryRecurringJobStoreTest {
     var id = UUID.randomUUID();
     String originalCron = "0 0 * * * ?";
     String updatedCron = "0 15 * * * ?";
-    store.createRecurring(definition(id, originalCron, ExecutorTargets.VIRTUAL));
+    store.createRecurring(definition(id, originalCron, ExecutorTargets.VIRTUAL), List.of());
 
     var readBeforeReplacement = store.findRecurringByBusinessKey("billing").orElseThrow();
     var updatedFields = definition(id, updatedCron, readBeforeReplacement.executionTarget());
-    assertTrue(store.updateRecurring(id, definition(id, originalCron, ExecutorTargets.PLATFORM)));
+    assertTrue(
+        store.updateRecurring(
+            id, definition(id, originalCron, ExecutorTargets.PLATFORM), List.of()));
 
-    assertTrue(store.updateRecurringPreservingExecutionTarget(id, updatedFields));
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, updatedFields, List.of()));
     var persisted = store.findRecurringByBusinessKey("billing").orElseThrow();
     assertEquals(id, persisted.id());
     assertEquals(updatedCron, persisted.cronExpr());
     assertEquals(ExecutorTargets.PLATFORM, persisted.executionTarget());
 
-    assertTrue(store.updateRecurring(id, definition(id, originalCron, null)));
-    assertTrue(store.updateRecurringPreservingExecutionTarget(id, updatedFields));
+    assertTrue(store.updateRecurring(id, definition(id, originalCron, null), List.of()));
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, updatedFields, List.of()));
     assertNull(store.getRecurring(id).orElseThrow().executionTarget());
   }
 
@@ -58,7 +61,8 @@ class InMemoryRecurringJobStoreTest {
     var store = new InMemoryJobStore(Clock.systemUTC());
     var id = UUID.randomUUID();
     assertFalse(
-        store.updateRecurringPreservingExecutionTarget(id, definition(id, "0 0 * * * ?", null)));
+        store.updateRecurringPreservingExecutionTarget(
+            id, definition(id, "0 0 * * * ?", null), List.of()));
     assertTrue(store.getRecurring(id).isEmpty());
   }
 

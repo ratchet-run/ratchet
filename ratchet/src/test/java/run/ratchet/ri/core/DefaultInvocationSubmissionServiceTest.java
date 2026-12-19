@@ -703,7 +703,7 @@ class DefaultInvocationSubmissionServiceTest {
         .when(jobCrudStore.create(any(JobEntity.class)))
         .thenAnswer(DefaultInvocationSubmissionServiceTest::persist);
     lenient()
-        .when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class)))
+        .when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class), any()))
         .thenAnswer(invocation -> invocation.<RecurringJobDefinition>getArgument(0).id());
   }
 
@@ -773,7 +773,7 @@ class DefaultInvocationSubmissionServiceTest {
 
     ArgumentCaptor<RecurringJobDefinition> captor =
         ArgumentCaptor.forClass(RecurringJobDefinition.class);
-    verify(recurringJobStore).createRecurring(captor.capture());
+    verify(recurringJobStore).createRecurring(captor.capture(), any());
     assertEquals(TARGET, captor.getValue().payload().target());
     assertEquals("sendInvoice", captor.getValue().payload().method());
     assertEquals("(Ljava/lang/String;)V", captor.getValue().payload().methodDescriptor());
