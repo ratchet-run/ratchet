@@ -297,9 +297,9 @@ public class DeadLetterService {
   /**
    * Runs one scheduled purge tick.
    *
-   * <p><b>Transaction attribute:</b> {@code REQUIRED} when invoked through a CDI proxy. Scheduled
-   * executor callbacks invoke this instance directly, so this method does not rely on the
-   * interceptor boundary for correctness.
+   * <p><b>Transaction attribute:</b> {@code REQUIRED} when the container intercepts the call. Weld
+   * also intercepts the scheduled executor callback, but not every container has to, so this method
+   * does not rely on the interceptor boundary for correctness.
    */
   void run() {
     try {
@@ -313,7 +313,8 @@ public class DeadLetterService {
    * Deletes expired DLQ rows when this node holds the purge lease.
    *
    * <p><b>Transaction attribute:</b> {@code REQUIRED} when invoked through a CDI proxy. The
-   * scheduled callback path is direct and treats purge failures as logged background-task failures.
+   * scheduled tick calls this method from {@link #run}. Purge failures are logged as
+   * background-task failures.
    */
   void purge() {
     try {

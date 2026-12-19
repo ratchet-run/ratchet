@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -63,22 +64,21 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Test
-  void archiveJob_usesConfiguredClockForArchivedAt() {
+  void archiveBatch_usesConfiguredClockForArchivedAt() {
     var job = persist(newPendingJob());
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
     store().markJobSucceeded(job.getId(), null, null, ARCHIVE_NOW, ARCHIVE_NOW, 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
 
-    var archived =
-        fixture
-            .archiveOperations(Clock.fixed(ARCHIVE_NOW, ZoneOffset.UTC))
-            .archiveJob(completed, "test", "tck");
-
+    fixture
+        .archiveOperations(Clock.fixed(ARCHIVE_NOW, ZoneOffset.UTC))
+        .archiveAndDeleteJobsBatch(List.of(completed.getId()), "test", "tck");
+    var archived = archiveStore().findArchivedJob(completed.getId()).orElseThrow();
     assertEquals(ARCHIVE_NOW, archived.getArchivedAt());
   }
 
   @Test
-  void findJobsForArchiving_usesTerminatedAtInsteadOfUpdatedAt() {
+  void findJobIdsForArchiving_usesTerminatedAtInsteadOfUpdatedAt() {
     var job = persist(newPendingJob());
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
     store()
@@ -94,7 +94,7 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
                 set("updated_at", DocumentMapper.toDate(ARCHIVE_NOW.minusSeconds(3600))),
                 set("terminated_at", DocumentMapper.toDate(ARCHIVE_NOW))));
 
-    var candidates = archiveStore().findJobsForArchiving(ARCHIVE_NOW.minusSeconds(1800), 10);
+    var candidates = archiveStore().findJobIdsForArchiving(ARCHIVE_NOW.minusSeconds(1800), 10);
 
     assertTrue(
         candidates.isEmpty(),

@@ -392,18 +392,17 @@ class OracleTransientExceptionTranslationTest {
   }
 
   @Test
-  void archiveJobTranslatesTransientReadFailure() {
+  void archiveBatchTranslatesTransientReadFailure() {
     OracleStoreContext ctx = throwingContext("getResultList");
     OracleJobRowMapper mapper = new OracleJobRowMapper();
     OracleTagOperations tags = new OracleTagOperations(ctx);
     SqlJobReadOperations reads = OracleSqlDialectProvider.reads(ctx, mapper, tags);
     SqlJobCrudOperations jobs = new SqlJobCrudOperations(reads, null, null, null, tags);
     OracleArchiveOperations archives = new OracleArchiveOperations(ctx, mapper, tags, jobs);
-    JobEntity job = new JobEntity();
-    job.setId(JOB_ID);
 
     assertThrows(
-        RatchetTransientStoreException.class, () -> archives.archiveJob(job, "ttl", "node-1"));
+        RatchetTransientStoreException.class,
+        () -> archives.archiveAndDeleteJobsBatch(List.of(JOB_ID), "ttl", "node-1"));
   }
 
   @Test

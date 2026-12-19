@@ -214,10 +214,7 @@ class QuarkusCompletionRecoveryTest {
         .atMost(Duration.ofSeconds(20))
         .until(() -> jobs.findById(first.id()).orElseThrow().getStatus() == JobStatus.SUCCEEDED);
     if (archiveFirst) {
-      assertEquals(
-          1,
-          archive.archiveAndDeleteJobsBatch(
-              List.of(jobs.findById(first.id()).orElseThrow()), "it", "it"));
+      assertEquals(1, archive.archiveAndDeleteJobsBatch(List.of(first.id()), "it", "it"));
       assertEquals(1, archive.purgeArchivedJobs(Instant.now().plusSeconds(60)));
     } else {
       assertEquals(1, bulk.deleteJobsByIds(List.of(first.id())));

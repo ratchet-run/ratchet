@@ -125,13 +125,13 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     Instant cutoff = now.plusSeconds(3600);
     long before = archiveStore().countJobsForArchiving(cutoff);
     assertTrue(
-        archiveStore().findJobsForArchiving(cutoff, 100).stream()
-            .noneMatch(j -> j.getId().equals(child.getId())));
+        archiveStore().findJobIdsForArchiving(cutoff, 100).stream()
+            .noneMatch(child.getId()::equals));
     batchStore().closeBatch(parent.getId());
     assertEquals(before + 1, archiveStore().countJobsForArchiving(cutoff));
     assertTrue(
-        archiveStore().findJobsForArchiving(cutoff, 100).stream()
-            .anyMatch(j -> j.getId().equals(child.getId())));
+        archiveStore().findJobIdsForArchiving(cutoff, 100).stream()
+            .anyMatch(child.getId()::equals));
   }
 
   /** Verifies strict fold ownership against the physical timestamp on a stock SQL fixture. */

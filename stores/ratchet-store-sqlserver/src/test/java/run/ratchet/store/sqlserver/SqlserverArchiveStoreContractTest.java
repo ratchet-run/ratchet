@@ -17,8 +17,9 @@ package run.ratchet.store.sqlserver;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
@@ -48,7 +49,7 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
     fixture.cleanupStore();
   }
 
-  @org.junit.jupiter.api.Test
+  @Test
   void archiveBatchSpansParameterLimitAndDefaultBatchSize() {
     for (int size : List.of(63, 64, 1000, 2101)) {
       cleanupStore();
@@ -61,7 +62,7 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
       store().bulkInsert(jobs);
       var ids = jobs.stream().map(JobEntity::getId).toList();
       Assertions.assertEquals(
-          size, archiveStore().archiveAndDeleteJobsBatch(jobs, "parameter-boundary", "tck"));
+          size, archiveStore().archiveAndDeleteJobsBatch(ids, "parameter-boundary", "tck"));
       for (int start = 0; start < ids.size(); start += 1000) {
         Assertions.assertTrue(
             store().findByIds(ids.subList(start, Math.min(start + 1000, ids.size()))).isEmpty());
@@ -71,39 +72,41 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
     }
   }
 
-  @org.junit.jupiter.api.Test
-  void laterOuterChunkFailureRollsBackAlreadyArchivedAndDeletedPrefix() {
+  @Test
+  void laterDeleteFailureRollsBackAlreadyArchivedAndDeletedPrefix() {
     var jobs = new ArrayList<JobEntity>();
     for (int i = 0; i < 1001; i++) {
       var job = newPendingJob();
-      if (i < 1000) job.setStatus(JobStatus.SUCCEEDED);
+      job.setStatus(JobStatus.SUCCEEDED);
       jobs.add(job);
     }
     store().bulkInsert(jobs);
-    var prefixDeleted = new AtomicBoolean();
+    var ids = jobs.stream().map(JobEntity::getId).toList();
+    var prefixDeleted = new AtomicInteger();
     fixture.observeNativeQueries(
         (sql, event) -> {
           if (event.completed()
               && event.operation().equals("executeUpdate")
               && sql.startsWith("DELETE FROM scheduler_job WHERE job_id IN")) {
-            Assertions.assertEquals(1000, ((Number) event.result()).intValue());
-            prefixDeleted.set(true);
+            if (prefixDeleted.get() == 1000)
+              throw new IllegalStateException("Injected failure after deleting the prefix");
+            Assertions.assertEquals(500, ((Number) event.result()).intValue());
+            prefixDeleted.addAndGet(500);
           }
         });
     try {
       Assertions.assertThrows(
           RuntimeException.class,
-          () -> archiveStore().archiveAndDeleteJobsBatch(jobs, "later-chunk-failure", "tck"));
+          () -> archiveStore().archiveAndDeleteJobsBatch(ids, "later-chunk-failure", "tck"));
     } finally {
       fixture.observeNativeQueries((sql, event) -> {});
     }
-    Assertions.assertTrue(
-        prefixDeleted.get(), "first outer chunk must actually delete before injected failure");
+    Assertions.assertEquals(1000, prefixDeleted.get());
     Assertions.assertEquals(
         1000,
         store().findByIds(jobs.subList(0, 1000).stream().map(JobEntity::getId).toList()).size());
     Assertions.assertEquals(
-        JobStatus.PENDING, store().findById(jobs.get(1000).getId()).orElseThrow().getStatus());
+        JobStatus.SUCCEEDED, store().findById(jobs.get(1000).getId()).orElseThrow().getStatus());
     Assertions.assertTrue(archiveStore().findArchivedJobs(null, null, null, null, 1100).isEmpty());
   }
 }

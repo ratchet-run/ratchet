@@ -768,12 +768,22 @@ A store advertises each of these by implementing the interface; the engine probe
 | `EventOutboxStore` | Durable terminal delivery | `findEventsCreatedBefore()`, `deleteEvents()` (at most 500 IDs); insert `JobCompletionPlan.outboxEvents()` atomically only when completion wins |
 | `TransactionalCompletionStore` | Completion and checkpoint units in an existing SQL transaction | `terminalOutcome()`, `requireJoinedTransaction()`, `writeClaimState()`, and current planning reads (SQL stores only) |
 | `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()`, `releaseLeaseFromInactiveNode()` |
-| `ArchiveStore` | Job archiving | `archiveJob()`, `findArchivedJobs()` |
+| `ArchiveStore` | Job archiving | `archiveAndDeleteJobsBatch()`, `findArchivedJobs()` |
 | `JobQueryStore` | Read-only admin/query projections and tag lookups | `searchJobs()`, `countJobs()`, `findJobIdsByTag()` |
 | `JobAnalyticsStore` | Aggregate counts, rates, and percentiles | `countJobsByStatus()`, `getQueueWaitTimePercentile()` |
 | `JobAuditStore` | Execution history and per-job logs | `saveExecution()`, `findExecutionsByJobId()`, `appendLog()` |
 | `JobPropertyStore` | Indexed plaintext extension metadata | `putProperty()`, `getProperty()`, `getPropertiesByPrefix()` |
 | `JobStateStore` | Mutable per-job, per-namespace JSON state with version CAS | `getState()`, `initState()`, `updateState()`, `VersionedState` |
+
+### Archiving finished jobs
+
+`ArchiveStore` moves finished jobs in two steps. `findJobIdsForArchiving` selects ids, then `archiveAndDeleteJobsBatch` moves them in one transaction.
+
+- Neither step may decode the payload, the callbacks or the params. They can hold a value that this node cannot decrypt, and the archive does not keep them. Build the payload summary from the target class and method name.
+- Throw `RatchetTransientStoreException` only for an error that a later try can get past. The engine stops the pass on it. After any other error it moves the jobs of the batch one at a time and leaves the rejected ones in place.
+- `jobArchiveBatchSize` has no upper limit. If the database limits the parameters in a statement, split the statement and keep the parts in the one transaction.
+
+`AbstractArchiveStoreContract` checks these rules.
 
 ### Saves and the job version
 
@@ -824,7 +834,7 @@ For a job that has a business key and is not created in a terminal state, `JobCr
 
 - `JobCrudStore.delete` of a held job throws `IllegalStateException` and writes nothing.
 - `JobBulkStore.deleteJobsByIds` skips held jobs and returns the number of jobs it deleted.
-- `ArchiveStore.findJobsForArchiving` and `countJobsForArchiving` leave held jobs out. `archiveAndDeleteJobsBatch` throws `RatchetTransientStoreException` and changes nothing when a member is held. An `archiveJob` that also deletes the active job must do the same.
+- `ArchiveStore.findJobIdsForArchiving` and `countJobsForArchiving` leave held jobs out. `archiveAndDeleteJobsBatch` throws `RatchetTransientStoreException` and changes nothing when a member is held.
 - `JobBatchStatusStore.cancelJobsByTag` deletes the reservations of only the jobs that the call cancels.
 
 Make each check in the delete's own transaction, after locking the job's queue row and then its job row. That is the order `cancelRunningJob` locks them in, so a cancel and a delete of the same job cannot both win. `AbstractActiveBusinessKeyContract` checks these rules.

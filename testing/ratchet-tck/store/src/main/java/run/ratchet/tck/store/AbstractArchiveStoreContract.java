@@ -22,14 +22,24 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.spi.EncryptionKey;
+import run.ratchet.spi.KeyProvider;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobPayload;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /** Base contract tests for {@code ArchiveStore}. */
 public abstract class AbstractArchiveStoreContract implements JobStoreContractFixture {
@@ -59,15 +69,15 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
       assertTrue(store().markJobFailedTerminal(job.getId(), "partition failure", 1, null));
     }
     Instant cutoff = Instant.now().plusSeconds(60);
-    var candidates = archiveStore().findJobsForArchiving(cutoff, 100);
-    assertEquals(List.of(branch.getId()), candidates.stream().map(JobEntity::getId).toList());
+    var candidates = archiveStore().findJobIdsForArchiving(cutoff, 100);
+    assertEquals(List.of(branch.getId()), candidates);
     assertEquals(candidates.size(), archiveStore().countJobsForArchiving(cutoff));
     assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(candidates, "partition-test", "tck"));
     assertEquals(0, store().deleteDlqOlderThan(cutoff));
     assertTrue(store().findById(write.parent().getId()).isPresent());
     assertTrue(store().findById(child.getId()).isPresent());
     assertTrue(partitionStore().markSealed(write.set().getSetId(), 1));
-    candidates = archiveStore().findJobsForArchiving(cutoff, 100);
+    candidates = archiveStore().findJobIdsForArchiving(cutoff, 100);
     assertEquals(2, candidates.size());
     assertEquals(2, archiveStore().countJobsForArchiving(cutoff));
     assertEquals(2, store().deleteDlqOlderThan(cutoff));
@@ -78,7 +88,7 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void archiveJob_createsArchiveRecord() {
+  void archiveBatch_createsArchiveRecord() {
     var job = persist(newPendingJob());
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
     // Fixed instants avoid wall-clock resolution hazards on fast CI machines where two
@@ -88,9 +98,10 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
             job.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
 
-    var archived = archiveStore().archiveJob(completed, "test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "test", "tck");
+    var archived = archiveStore().findArchivedJob(completed.getId()).orElseThrow();
 
-    assertNotNull(archived, "archiveJob should return a non-null archived entity");
+    assertNotNull(archived, "The archive should contain the moved row");
     assertEquals(
         completed.getId(),
         archived.getOriginalJobId(),
@@ -105,7 +116,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     var first = completeJob(persist(newPendingJob()));
     UUID originalId = first.getId();
 
-    assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(first), "lookup-test", "tck"));
+    assertEquals(
+        1, archives.archiveAndDeleteJobsBatch(List.of(first.getId()), "lookup-test", "tck"));
     var older = archives.findArchivedJob(originalId).orElseThrow();
     assertEquals(JobStatus.SUCCEEDED, older.getFinalStatus());
     waitPast(older.getArchivedAt());
@@ -114,7 +126,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     var again = newPendingJob();
     again.setId(originalId);
     var second = failJob(store().create(again));
-    assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(second), "lookup-test", "tck"));
+    assertEquals(
+        1, archives.archiveAndDeleteJobsBatch(List.of(second.getId()), "lookup-test", "tck"));
     var newer = archives.findArchivedJob(originalId).orElseThrow();
     assertEquals(
         JobStatus.FAILED,
@@ -126,7 +139,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     waitPast(newer.getArchivedAt());
 
     // Another job's row is now the newest overall, so the lookup must still filter by id.
-    assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(other), "lookup-test", "tck"));
+    assertEquals(
+        1, archives.archiveAndDeleteJobsBatch(List.of(other.getId()), "lookup-test", "tck"));
     assertEquals(newer.getId(), archives.findArchivedJob(originalId).orElseThrow().getId());
     var otherRow = archives.findArchivedJob(other.getId()).orElseThrow();
     assertEquals(other.getId(), otherRow.getOriginalJobId());
@@ -154,7 +168,7 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
         .markJobSucceeded(
             job.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
-    archiveStore().archiveJob(completed, "test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "test", "tck");
 
     var results =
         archiveStore().findArchivedJobs(completed.getPayload().target(), null, null, null, 10);
@@ -171,7 +185,9 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     var job1 = completeJob(persist(newPendingJob()));
     var job2 = completeJob(persist(newPendingJob()));
 
-    int count = archiveStore().archiveAndDeleteJobsBatch(List.of(job1, job2), "batch-test", "tck");
+    int count =
+        archiveStore()
+            .archiveAndDeleteJobsBatch(List.of(job1.getId(), job2.getId()), "batch-test", "tck");
 
     assertEquals(2, count, "archiveAndDeleteJobsBatch should move both jobs");
     assertTrue(store().findById(job1.getId()).isEmpty(), "first active job should be deleted");
@@ -190,7 +206,7 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
         () ->
             archiveStore()
                 .archiveAndDeleteJobsBatch(
-                    List.of(terminal, staleSnapshot), "stale-batch-test", "tck"));
+                    List.of(terminal.getId(), staleSnapshot.getId()), "stale-batch-test", "tck"));
 
     assertTrue(store().findById(terminal.getId()).isPresent(), "terminal job should roll back");
     assertEquals(
@@ -206,7 +222,9 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     int retriedCount =
         archiveStore()
             .archiveAndDeleteJobsBatch(
-                List.of(refreshedTerminal, completedRetry), "retry-batch-test", "tck");
+                List.of(refreshedTerminal.getId(), completedRetry.getId()),
+                "retry-batch-test",
+                "tck");
 
     assertEquals(2, retriedCount, "a fresh retry should move the whole batch once");
     assertTrue(store().findById(terminal.getId()).isEmpty(), "retried terminal job should move");
@@ -229,7 +247,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     extensions.putProperty(job.getId(), "ratchet-tck.archive", "preserved");
     var terminal = completeJob(job);
 
-    archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "extension-batch-test", "tck");
+    archiveStore()
+        .archiveAndDeleteJobsBatch(List.of(terminal.getId()), "extension-batch-test", "tck");
 
     var archived =
         archiveStore().findArchivedJobs(null, terminal.getBusinessKey(), null, null, 10).get(0);
@@ -252,7 +271,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     extensions.initState(job.getId(), "ratchet-tck", "{\"step\":1}");
     var terminal = completeJob(job);
 
-    archiveStore().archiveAndDeleteJobsBatch(List.of(terminal), "extension-batch-test", "tck");
+    archiveStore()
+        .archiveAndDeleteJobsBatch(List.of(terminal.getId()), "extension-batch-test", "tck");
 
     var archived =
         archiveStore().findArchivedJobs(null, terminal.getBusinessKey(), null, null, 10).get(0);
@@ -266,10 +286,10 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void findJobsForArchiving_excludesRecentJobs() {
+  void findJobIdsForArchiving_excludesRecentJobs() {
     persist(newPendingJob());
 
-    var candidates = archiveStore().findJobsForArchiving(Instant.now().minusSeconds(3600), 10);
+    var candidates = archiveStore().findJobIdsForArchiving(Instant.now().minusSeconds(3600), 10);
 
     assertTrue(
         candidates.isEmpty(),
@@ -282,16 +302,17 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
 
     Instant cutoff = Instant.now().minusSeconds(3600);
     long count = archiveStore().countJobsForArchiving(cutoff);
-    var candidates = archiveStore().findJobsForArchiving(cutoff, 100);
+    var candidates = archiveStore().findJobIdsForArchiving(cutoff, 100);
 
     assertEquals(
-        count, candidates.size(), "countJobsForArchiving and findJobsForArchiving should agree");
+        count, candidates.size(), "countJobsForArchiving and findJobIdsForArchiving should agree");
   }
 
   @Test
   void purgeArchivedJobs_removesOldArchives() {
     var job = completeJob(persist(newPendingJob()));
-    var archived = archiveStore().archiveJob(job, "purge-test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(job.getId()), "purge-test", "tck");
+    var archived = archiveStore().findArchivedJob(job.getId()).orElseThrow();
 
     int purged = archiveStore().purgeArchivedJobs(archived.getArchivedAt().plusMillis(1));
 
@@ -303,12 +324,12 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     var job1 = newPendingJob();
     job1.setBusinessKey("bk-archive-1");
     job1 = completeJob(persist(job1));
-    archiveStore().archiveJob(job1, "test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(job1.getId()), "test", "tck");
 
     var job2 = newPendingJob();
     job2.setBusinessKey("bk-archive-2");
     job2 = completeJob(persist(job2));
-    archiveStore().archiveJob(job2, "test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(job2.getId()), "test", "tck");
 
     var results = archiveStore().findArchivedJobs(null, "bk-archive-1", null, null, 10);
 
@@ -342,19 +363,163 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void archiveJob_preservesLargeMultibyteFinalError() {
+  void archiveBatch_preservesLargeMultibyteFinalError() {
     var job = persist(newPendingJob());
     String error = largeFailureText();
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
     assertTrue(store().markJobFailedTerminal(job.getId(), error, 1, null));
     var failed = store().findById(job.getId()).orElseThrow();
     assertEquals(error, failed.getLastError());
-    archiveStore().archiveJob(failed, "test", "tck");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(failed.getId()), "test", "tck");
     var archived =
         archiveStore().findArchivedJobs(failed.getPayload().target(), null, null, null, 10).stream()
             .filter(row -> row.getOriginalJobId().equals(job.getId()))
             .findFirst()
             .orElseThrow();
     assertEquals(error, archived.getFinalError());
+  }
+
+  @Test
+  void missingKeyDoesNotBlockSelectionOrMove() {
+    try {
+      var engine = new RecordingEngine();
+      EncryptionHolder.install(
+          List.of(engine), RecordingEngine.ALGORITHM_ID, new SingleKeyProvider(), false);
+      var job = newPendingJob();
+      job.setEncryptedPayload(true);
+      job.setPayload(protectedPayload("job-secret"));
+      job.setParams(Map.of("account", "param-secret"));
+      job.setOnSuccessPayload(protectedPayload("success-secret"));
+      job.setOnFailurePayload(protectedPayload("failure-secret"));
+      UUID id = completeJob(persist(job)).getId();
+      for (String value :
+          List.of("job-secret", "param-secret", "success-secret", "failure-secret")) {
+        assertTrue(engine.encryptedPlaintexts.stream().anyMatch(text -> text.contains(value)));
+      }
+      EncryptionHolder.install(
+          List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, new RemovedKey(), false);
+      var ids = archiveStore().findJobIdsForArchiving(Instant.now().plusSeconds(60), 10);
+      assertEquals(List.of(id), ids);
+      assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+      var row = archiveStore().findArchivedJob(id).orElseThrow();
+      assertEquals("com.example.Svc", row.getTargetClass());
+      assertEquals("charge", row.getMethodName());
+      assertEquals("com.example.Svc#charge", row.getPayloadSummary());
+      assertTrue(store().findById(id).isEmpty());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  private static JobPayload protectedPayload(String value) {
+    return new JobPayload(
+        "com.example.Svc", "charge", "(Ljava/lang/String;)V", true, List.of(value), null);
+  }
+
+  private static final class RemovedKey implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new PayloadDecryptionException("Removed key");
+    }
+  }
+
+  @Test
+  void findJobIdsForArchiving_returnsOldestFirstUpToLimit() throws InterruptedException {
+    List<UUID> oldestFirst = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      oldestFirst.add(completeJob(persist(newPendingJob())).getId());
+      waitPast(Instant.now());
+    }
+    Instant cutoff = Instant.now().plusSeconds(60);
+
+    assertEquals(oldestFirst.subList(0, 2), archiveStore().findJobIdsForArchiving(cutoff, 2));
+    assertEquals(oldestFirst, archiveStore().findJobIdsForArchiving(cutoff, 10));
+  }
+
+  @Test
+  void movesLargeBatchInOneCall() {
+    var jobs =
+        IntStream.range(0, 2200)
+            .mapToObj(
+                i -> {
+                  var job = newPendingJob();
+                  job.setStatus(JobStatus.SUCCEEDED);
+                  return job;
+                })
+            .toList();
+    store().bulkInsert(jobs);
+    var ids = jobs.stream().map(JobEntity::getId).toList();
+    assertEquals(2200, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+    assertTrue(store().findByIds(ids).isEmpty());
+    assertEquals(2200, archiveStore().findArchivedJobs(null, null, null, null, 2200).size());
+  }
+
+  @Test
+  void preservesTerminalColumns() {
+    for (JobStatus status : List.of(JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELED)) {
+      var job = newPendingJob("archive-tag");
+      job.setCronExpr("0 0 2 * * ?");
+      job.setBusinessKey("archive-" + status);
+      UUID id = persist(job).getId();
+      if (status == JobStatus.CANCELED) {
+        assertTrue(store().cancelJob(id));
+      } else {
+        assertTrue(store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null));
+        if (status == JobStatus.FAILED)
+          assertTrue(store().markJobFailedTerminal(id, "boom", 2, null));
+        else
+          assertTrue(
+              store()
+                  .markJobSucceeded(
+                      id,
+                      "42",
+                      "java.lang.Long",
+                      Instant.EPOCH,
+                      Instant.EPOCH.plusSeconds(1),
+                      1000L,
+                      50L));
+      }
+      var before = store().findById(id).orElseThrow();
+      assertEquals(status, before.getStatus());
+      assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(id), "test", "tck"));
+      var row = archiveStore().findArchivedJob(id).orElseThrow();
+      assertNotNull(row.getId());
+      assertNotNull(row.getArchivedAt());
+      assertEquals("test", row.getArchiveReason());
+      assertEquals("tck", row.getArchivedBy());
+      assertEquals(before.getTargetClass() + "#" + before.getMethodName(), row.getPayloadSummary());
+      assertEquals(List.of("archive-tag"), before.getTags());
+      assertEquals(String.join(",", before.getTags()), row.getTags());
+      assertEquals(before.getId(), row.getOriginalJobId());
+      assertEquals(before.getStatus(), row.getFinalStatus());
+      assertEquals(before.getJobType(), row.getJobType());
+      assertEquals(before.getPriority(), row.getPriority());
+      assertEquals(before.getAttempts(), row.getTotalAttempts());
+      assertEquals(before.getMaxRetries(), row.getMaxRetries());
+      assertEquals(before.getBackoffPolicy(), row.getBackoffPolicy());
+      assertEquals(before.getBackoffParamMs(), row.getBackoffParamMs());
+      assertEquals(before.getTimeoutSec(), row.getTimeoutSec());
+      assertEquals(before.getTargetClass(), row.getTargetClass());
+      assertEquals(before.getMethodName(), row.getMethodName());
+      assertEquals(before.getBusinessKey(), row.getBusinessKey());
+      assertEquals(before.getCronExpr(), row.getCronExpr());
+      assertEquals(before.getZoneId(), row.getZoneId());
+      assertEquals(before.getScheduledTime(), row.getOriginalScheduledTime());
+      assertEquals(before.getCreatedAt(), row.getOriginalCreatedAt());
+      assertEquals(before.getExecutionStartTime(), row.getFirstExecutionTime());
+      assertEquals(before.getExecutionEndTime(), row.getCompletionTime());
+      assertEquals(before.getExecutionDurationMs(), row.getTotalExecutionTimeMs());
+      assertEquals(before.getQueueWaitMs(), row.getQueueWaitMs());
+      assertEquals(before.getJobResult(), row.getJobResult());
+      assertEquals(before.getResultType(), row.getResultType());
+      assertEquals(before.getLastError(), row.getFinalError());
+      assertEquals(before.getDependsOn(), row.getDependedOn());
+      assertEquals(before.getSupersededBy(), row.getSupersededBy());
+    }
   }
 }

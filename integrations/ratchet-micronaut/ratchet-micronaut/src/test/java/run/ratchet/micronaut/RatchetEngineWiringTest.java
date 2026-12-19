@@ -80,6 +80,7 @@ import run.ratchet.ri.core.internal.DynamicHeartbeatCalculator;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.ExecutionTargetRouter;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
+import run.ratchet.ri.core.internal.JobArchivePass;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobStateFlusher;
@@ -152,6 +153,15 @@ class RatchetEngineWiringTest {
       ScheduledThreadPoolExecutor pool = (ScheduledThreadPoolExecutor) scheduler.get(executor);
       assertEquals(4, context.getBean(RatchetOptions.class).execution().releaseThreads());
       assertEquals(4, pool.getCorePoolSize());
+    }
+  }
+
+  @Test
+  void archivingCanBeTriggeredThroughTheBean() throws Exception {
+    // Transaction advice rejects a method that returns a Future, so this bean must not carry it.
+    try (var context = TestContexts.engine(Map.of())) {
+      context.start();
+      context.getBean(JobArchivingService.class).triggerArchiving().get(10, TimeUnit.SECONDS);
     }
   }
 
@@ -498,6 +508,7 @@ class RatchetEngineWiringTest {
           Map.entry("executionTargetRouter", ExecutionTargetRouter.class),
           Map.entry("preExecutionValidator", PreExecutionValidator.class),
           Map.entry("pollerCycleExecutor", PollerCycleExecutor.class),
+          Map.entry("jobArchivePass", JobArchivePass.class),
           Map.entry("recurringMethodInvoker", RecurringMethodInvoker.class),
           Map.entry("defaultJobExecutorService", JobExecutorService.class),
           Map.entry("poller", Poller.class),
