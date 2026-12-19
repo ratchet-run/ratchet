@@ -607,7 +607,8 @@ public class BatchService {
     parent.setExecutionStartTime(nowTs);
     parent.setExecutionEndTime(nowTs);
     parent.setExecutionDurationMs(0L);
-    parent.setQueueWaitMs(0L);
+    // The parent never waits for a worker. A zero would lower the queue wait percentile.
+    parent.setQueueWaitMs(null);
     if (!succeeded) {
       parent.setAttempts(0);
       parent.setLastError(

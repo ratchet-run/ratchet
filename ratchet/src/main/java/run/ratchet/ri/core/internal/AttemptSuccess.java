@@ -82,7 +82,7 @@ final class AttemptSuccess {
       Instant start,
       Instant endTime,
       long executionMs,
-      long queueMs,
+      @Nullable Long queueMs,
       SerializedJobResult result,
       @Nullable Integer claimAttempts) {
     String resultJson = result.json();
@@ -191,7 +191,7 @@ final class AttemptSuccess {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs) {
+      @Nullable Long queueWaitMs) {
     return lifecycle.completeSuccessInCurrentTransaction(
         job, resultJson, resultType, start, end, durationMs, queueWaitMs, worker.claimAttempts());
   }

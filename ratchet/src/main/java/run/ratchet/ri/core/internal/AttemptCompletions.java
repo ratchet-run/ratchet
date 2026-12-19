@@ -88,7 +88,7 @@ public class AttemptCompletions {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts,
       AttemptOutcome pending) {
     return pending.completeSuccess(
@@ -105,7 +105,7 @@ public class AttemptCompletions {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts,
       AttemptOutcome pending) {
     return retrySuccess(
@@ -128,7 +128,7 @@ public class AttemptCompletions {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       boolean reportStuck,
       @Nullable Integer expectedAttempts,
       AttemptOutcome pending) {
@@ -146,7 +146,7 @@ public class AttemptCompletions {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts) {}
 
   boolean writeFull(Success success) {

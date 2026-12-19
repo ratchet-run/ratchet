@@ -785,6 +785,14 @@ A store advertises each of these by implementing the interface; the engine probe
 
 `AbstractArchiveStoreContract` checks these rules.
 
+### Queue wait percentile
+
+`JobAnalyticsStore.getQueueWaitTimePercentile(percentile, since)` covers the jobs that succeeded at or after `since`. Ratchet calls it with a window of one hour each time it reads the queue health, so make sure that an index on the status and the finish time supports it.
+
+- Return a wait that a job recorded. Do not interpolate between two values.
+- Leave out jobs without a recorded wait. Do not count them as zero.
+- Return 0 when no job in the window has a recorded wait.
+
 ### Saves and the job version
 
 `JobCrudStore.save()` is an optimistic write. The version it must check is the job version, the value `JobEntity.getVersion()` returns. If the entity's job version differs from the stored one, `save()` throws `RatchetOptimisticLockException` and writes nothing, even when every field it would write matches the stored job.
