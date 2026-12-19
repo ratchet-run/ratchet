@@ -442,7 +442,7 @@ public class BatchChunkFailureEvent extends AbstractJobSchedulerEvent {
 | `getChunkSize()` | `int` | Number of items in the failed chunk |
 | `getFailureReason()` | `String` | Failure description from the underlying store exception |
 
-This is a best-effort, pre-rollback diagnostic. Streaming submission runs in one transaction, so a chunk failure rolls back the batch parent and every previously inserted chunk with it; the event fires before that rollback and may reference a batch parent id (`getJobId()`) that never commits. Treat it as an operational signal of the failed submission, not as a pointer to durable rows.
+This is a best-effort diagnostic, sent before the failed submission is cleaned up. With the SQL stores, streaming submission runs in one transaction, so a chunk failure rolls back the batch parent and every previously inserted chunk with it, and the event may reference a batch parent id (`getJobId()`) that never commits. With the MongoDB store, the chunks already written stay, and Ratchet cancels the batch. Treat the event as an operational signal of the failed submission, not as a pointer to durable rows.
 
 ## Chain event types {#chainevent-types}
 

@@ -31,6 +31,13 @@ import run.ratchet.store.entity.JobEntity;
 /**
  * Batch lifecycle, progress tracking, and metrics operations.
  *
+ * <p>A batch saved with {@link BatchEntity#OPEN_TOTAL_ITEMS} is open. Children may finish before it
+ * is sealed. The caller never adds that many children, so the counters cannot reach the total:
+ * {@link #markBatchCompleteIfReady} returns false for an open batch and {@link
+ * #findRecoverableBatchIds} skips it. Sealing does not complete the batch. If all children have
+ * finished, sealing makes it ready, so the caller must check for completion after sealing. A
+ * submission that fails partway cancels the parent without sealing.
+ *
  * <p>Metrics rows are keyed by the batch parent job id. Increment methods are atomic and are no-ops
  * when the metrics row does not exist. Finalization is idempotent: the first call records {@code
  * completedAt}, derives total duration from {@code startedAt}, and derives overhead as {@code
@@ -142,12 +149,12 @@ public interface BatchStore {
   List<BatchEntity> findBatchesByIds(List<UUID> batchIds);
 
   /**
-   * Updates the total expected child count for a batch parent.
+   * Seals an open batch exactly once by setting its final size in one conditional write.
    *
    * @param batchId batch parent id
-   * @param totalItems final expected child count
-   * @return {@code true} when the batch was found and updated, {@code false} when no batch exists
-   *     for {@code batchId}
+   * @param totalItems exact child count below {@link BatchEntity#OPEN_TOTAL_ITEMS}
+   * @return {@code true} when this call sealed the batch, {@code false} if it is missing or not
+   *     open
    *     <p>Transaction attribute: {@code REQUIRED}.
    */
   boolean updateBatchTotalItems(UUID batchId, int totalItems);

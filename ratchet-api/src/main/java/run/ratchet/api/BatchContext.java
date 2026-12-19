@@ -21,7 +21,8 @@ import java.util.UUID;
  * Immutable snapshot of batch execution progress, passed to progress hooks and workflow conditions.
  *
  * @param batchId UUIDv7 id of the batch parent job
- * @param totalItems total child jobs in the batch
+ * @param totalItems total child jobs, or {@link #UNKNOWN_TOTAL} while a streaming submission is
+ *     still adding items
  * @param completedItems successfully completed child jobs
  * @param failedItems failed child jobs
  * @see BatchBuilder#onProgress(SerializableConsumer)
@@ -29,18 +30,33 @@ import java.util.UUID;
  */
 public record BatchContext(UUID batchId, int totalItems, int completedItems, int failedItems) {
 
+  /** The value of {@link #totalItems()} while a streaming submission is still adding items. */
+  public static final int UNKNOWN_TOTAL = -1;
+
   /**
-   * @return true if all items have been processed (completed + failed >= total)
+   * @return false while a streaming submission is still adding items, true from then on
    */
-  public boolean isComplete() {
-    return (completedItems + failedItems) >= totalItems;
+  public boolean isTotalKnown() {
+    return totalItems != UNKNOWN_TOTAL;
   }
 
   /**
-   * @return completion percentage (0–100); returns 100 for an empty batch
+   * @return true if all items have been processed (completed + failed >= total); false while the
+   *     total is unknown
+   */
+  public boolean isComplete() {
+    return isTotalKnown() && (completedItems + failedItems) >= totalItems;
+  }
+
+  /**
+   * @return completion percentage (0–100); returns 100 for an empty batch and 0 while the total is
+   *     unknown
    */
   public int percentDone() {
-    return totalItems == 0 ? 100 : (completedItems * 100) / totalItems;
+    if (!isTotalKnown()) {
+      return 0;
+    }
+    return totalItems == 0 ? 100 : (int) (completedItems * 100L / totalItems);
   }
 
   /**

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -682,6 +683,7 @@ class DefaultInvocationSubmissionServiceTest {
 
   @BeforeEach
   void setUp() {
+    lenient().when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(true);
     lenient()
         .when(jobCrudStore.findByIdLatest(any()))
         .thenAnswer(

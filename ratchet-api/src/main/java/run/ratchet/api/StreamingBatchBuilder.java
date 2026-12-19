@@ -133,7 +133,8 @@ public interface StreamingBatchBuilder<T extends Serializable> {
   StreamingBatchBuilder<T> onProgress(Consumer<StreamingBatchContext> hook);
 
   /**
-   * Attaches a batch-level progress hook invoked during job execution with batch metrics.
+   * Attaches a batch-level progress hook invoked during job execution with batch metrics. The total
+   * is {@link BatchContext#UNKNOWN_TOTAL} while submission is still adding items.
    *
    * @param hook receives a {@link BatchContext} with batch execution progress
    */
@@ -259,6 +260,11 @@ public interface StreamingBatchBuilder<T extends Serializable> {
    * Submits the configured streaming batch for execution.
    *
    * <p>The stream is closed before this method returns or throws.
+   *
+   * <p>If this method throws after it created the batch, a store whose writes join the transaction
+   * rolls the batch back. Any other store cancels it, unless every item was written and has already
+   * finished. If the batch is cancelled while the stream is being read, this method stops reading
+   * and returns the handle of the cancelled batch.
    *
    * @return a {@link JobHandle} for the submitted batch job; never {@code null}
    * @throws RatchetTransientStoreException if the backing store is temporarily unavailable while

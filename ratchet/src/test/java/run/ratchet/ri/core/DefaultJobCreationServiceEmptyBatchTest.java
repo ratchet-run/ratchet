@@ -17,7 +17,9 @@ package run.ratchet.ri.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -68,6 +70,7 @@ class DefaultJobCreationServiceEmptyBatchTest {
 
   @BeforeEach
   void setUp() {
+    lenient().when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(true);
     service =
         new DefaultJobCreationService(
             batchService,
