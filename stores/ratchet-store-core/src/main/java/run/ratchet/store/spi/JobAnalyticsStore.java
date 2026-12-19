@@ -164,7 +164,7 @@ public interface JobAnalyticsStore {
 
   /**
    * Returns the average number of child items for batches updated since the cutoff. Batches that
-   * are still open are left out, because their size is not known.
+   * are still open or were abandoned are left out, because their size is not known.
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    */

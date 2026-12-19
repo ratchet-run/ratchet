@@ -33,6 +33,7 @@ import run.ratchet.micronaut.internal.RatchetTransactionBoundary;
 import run.ratchet.micronaut.internal.RatchetTransactionOperations;
 import run.ratchet.micronaut.internal.tx.MicronautBatchService;
 import run.ratchet.micronaut.internal.tx.MicronautDeadLetterService;
+import run.ratchet.micronaut.internal.tx.MicronautDefaultJobSchedulerService;
 import run.ratchet.micronaut.internal.tx.MicronautJobStateManager;
 import run.ratchet.micronaut.internal.tx.MicronautJobTransaction;
 import run.ratchet.micronaut.internal.tx.MicronautPollerCycleExecutor;
@@ -500,6 +501,8 @@ class RatchetExecutionConfiguration {
   @RatchetTransactionBoundary
   @Transactional
   MicronautBatchService batchService(
+      SingletonLeaseService leases,
+      BeanProvider<MicronautDefaultJobSchedulerService> scheduler,
       DurableTerminalEvents durableEvents,
       JobStore store,
       MetricsCollector metrics,
@@ -534,6 +537,7 @@ class RatchetExecutionConfiguration {
             payloadSerializer,
             durableEvents);
     service.configureFold(executorProvider, foldOptions, poller, foldSanitizer);
+    service.configureSubmissionLeases(leases, id -> scheduler.get().cancelJobAsSystem(id));
     return service;
   }
 

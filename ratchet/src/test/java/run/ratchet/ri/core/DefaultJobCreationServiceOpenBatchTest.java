@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -38,9 +40,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
@@ -53,6 +59,7 @@ import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.LockStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -202,6 +209,7 @@ class DefaultJobCreationServiceOpenBatchTest {
             IllegalStateException.class, () -> service.submit(batchOf(failingAfter(2, broken)))));
     verifyNoInteractions(cancellation);
     assertEquals(0, broken.getSuppressed().length);
+    verify(batchService, never()).leaseSubmission(any());
   }
 
   @Test
@@ -322,6 +330,7 @@ class DefaultJobCreationServiceOpenBatchTest {
     assertSame(broken, assertThrows(IllegalStateException.class, () -> service.submit(builder)));
 
     verifyNoInteractions(cancellation, batchStore);
+    verify(batchService, never()).leaseSubmission(any());
   }
 
   @Test
@@ -368,5 +377,80 @@ class DefaultJobCreationServiceOpenBatchTest {
   @SuppressWarnings("unchecked")
   private static <E extends Throwable> void sneak(Throwable failure) throws E {
     throw (E) failure;
+  }
+
+  private LockStore leaseTheSubmission() {
+    LockStore locks = mock(LockStore.class);
+    ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+    doReturn(mock(ScheduledFuture.class))
+        .when(executor)
+        .scheduleWithFixedDelay(any(), anyLong(), anyLong(), any());
+    var lease = new SubmissionLease(batchId, new SingletonLease(locks, "lease", "owner"), executor);
+    when(batchService.leaseSubmission(batchId)).thenReturn(lease);
+    return locks;
+  }
+
+  @Test
+  void leaseCoversTheBatchRowThroughTheSeal() {
+    LockStore locks = leaseTheSubmission();
+    service.submit(batchOf(Stream.of("a")));
+    var order = inOrder(store, batchService, batchStore, locks);
+    order.verify(store).create(any());
+    order.verify(batchService).leaseSubmission(batchId);
+    order.verify(batchStore).saveBatch(any());
+    order.verify(batchStore).updateBatchTotalItems(batchId, 1);
+    order.verify(locks).unlock("lease", "owner");
+  }
+
+  @Test
+  void leaseClosesAfterCleanupAndCannotHideTheStreamFailure() {
+    LockStore locks = leaseTheSubmission();
+    doThrow(new IllegalStateException("close")).when(locks).unlock(any(), any());
+    var broken = new IllegalStateException("source");
+    assertSame(
+        broken,
+        assertThrows(
+            IllegalStateException.class, () -> service.submit(batchOf(failingAfter(2, broken)))));
+    var order = inOrder(cancellation, locks);
+    order.verify(cancellation).cancel(batchId);
+    order.verify(locks).unlock("lease", "owner");
+  }
+
+  @Test
+  void outOfMemoryStillReleasesTheLease() {
+    LockStore locks = leaseTheSubmission();
+    var failure = new OutOfMemoryError();
+    assertSame(
+        failure,
+        assertThrows(
+            OutOfMemoryError.class, () -> service.submit(batchOf(failingAfter(2, failure)))));
+    verify(locks).unlock("lease", "owner");
+  }
+
+  @Test
+  void unavailableLeaseCancelsTheParentBeforeSavingTheBatch() {
+    when(batchService.leaseSubmission(batchId)).thenThrow(new IllegalStateException("busy"));
+    assertThrows(IllegalStateException.class, () -> service.submit(batchOf(Stream.of("a"))));
+    verify(cancellation).cancel(batchId);
+    verify(batchStore, never()).saveBatch(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void abandonedSubmissionCancelsLateWritesWhetherOrNotRecoveryCanceledTheParent(boolean canceled) {
+    when(batchStore.updateBatchTotalItems(eq(batchId), anyInt())).thenReturn(false);
+    when(batchStore.findBatchById(batchId))
+        .thenReturn(Optional.of(counted(BatchEntity.ABANDONED_TOTAL_ITEMS, 1, 0)));
+    when(cancellation.cancel(batchId)).thenReturn(!canceled);
+    if (canceled)
+      when(store.getJobStatus(batchId)).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
+    var error =
+        assertThrows(
+            IllegalStateException.class, () -> service.submit(batchOf(Stream.of("a", "b", "c"))));
+    assertTrue(error.getMessage().contains("5 minutes"));
+    assertTrue(error.getMessage().contains("as a new batch"));
+    verify(cancellation).cancel(batchId);
+    if (canceled)
+      verify(batchService).cancelBatch(argThat(parent -> batchId.equals(parent.getId())));
   }
 }

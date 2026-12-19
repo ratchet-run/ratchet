@@ -16,12 +16,15 @@
 package run.ratchet.store.mongodb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractBatchStoreContract;
@@ -67,5 +70,51 @@ class MongoBatchStoreContractTest extends AbstractBatchStoreContract {
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  private UUID openBatch() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, BatchEntity.OPEN_TOTAL_ITEMS);
+    return id;
+  }
+
+  @Test
+  void closingPreventsSealingAndLeavesCancellationToRecovery() {
+    var id = openBatch();
+    assertTrue(batchStore().closeOpenBatch(id));
+    assertFalse(batchStore().closeOpenBatch(id));
+    assertFalse(batchStore().updateBatchTotalItems(id, 3));
+    var batch = batchStore().findBatchById(id).orElseThrow();
+    assertEquals(BatchEntity.ABANDONED_TOTAL_ITEMS, batch.getTotalItems());
+    assertFalse(batch.getCompletionProcessed());
+  }
+
+  @Test
+  void sealingPreventsClosing() {
+    var id = openBatch();
+    assertTrue(batchStore().updateBatchTotalItems(id, 3));
+    assertFalse(batchStore().closeOpenBatch(id));
+    assertEquals(3, batchStore().findBatchById(id).orElseThrow().getTotalItems());
+  }
+
+  @Test
+  void finderPagesThroughUnsealedBatchesWithLiveParents() {
+    var pending = openBatch();
+    var paused = openBatch();
+    assertTrue(store().compareAndSwapStatus(paused, JobStatus.PENDING, JobStatus.PAUSED, null));
+    assertTrue(batchStore().closeOpenBatch(paused));
+    assertTrue(batchStore().updateBatchTotalItems(openBatch(), 3));
+    assertTrue(store().cancelJob(openBatch()));
+    batchStore().closeBatch(openBatch());
+
+    var expected =
+        List.of(pending, paused).stream()
+            .sorted((a, b) -> a.toString().compareTo(b.toString()))
+            .toList();
+    assertEquals(expected, batchStore().findUnsealedBatchIds(null, 10));
+    assertEquals(List.of(), batchStore().findUnsealedBatchIds(null, 0));
+    assertEquals(List.of(expected.get(0)), batchStore().findUnsealedBatchIds(null, 1));
+    assertEquals(List.of(expected.get(1)), batchStore().findUnsealedBatchIds(expected.get(0), 1));
+    assertEquals(List.of(), batchStore().findUnsealedBatchIds(expected.get(1), 1));
   }
 }

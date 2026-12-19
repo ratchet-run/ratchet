@@ -674,7 +674,7 @@ final class MongoJobCrudOperations {
         List.of(
             new Document(
                 "$match",
-                new Document(TOTAL_ITEMS, new Document("$ne", BatchEntity.OPEN_TOTAL_ITEMS))),
+                new Document(TOTAL_ITEMS, new Document("$lt", BatchEntity.ABANDONED_TOTAL_ITEMS))),
             new Document(
                 "$lookup",
                 new Document("from", "scheduler_job")
