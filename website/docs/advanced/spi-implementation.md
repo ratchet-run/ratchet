@@ -766,7 +766,7 @@ A store advertises each of these by implementing the interface; the engine probe
 | `SignalStore` | Signal-waiting jobs | `deliverSignalById()`, `deliverSignalByKey()`, `findTimedOutSignalJobs()` |
 | `ResourcePermitStore` | Resource permits and their waiting line | `tryAcquirePermit()`, `releasePermit()`, `wakeWaiters()` |
 | `EventOutboxStore` | Durable terminal delivery | `findEventsCreatedBefore()`, `deleteEvents()` (at most 500 IDs); insert `JobCompletionPlan.outboxEvents()` atomically only when completion wins |
-| `TransactionalCompletionStore` | Completion and checkpoint units in an existing SQL transaction | `terminalOutcome()`, `requireJoinedTransaction()`, `writeClaimState()`, and current planning reads (SQL stores only) |
+| `TransactionalCompletionStore` | Transactional completion, checkpoints and claim recovery | `settleClaim()`, `terminalOutcome()`, `requireJoinedTransaction()`, `writeClaimState()`, and current planning reads (SQL stores only) |
 | `LockStore` | Distributed locks | `tryLock()`, `unlock()`, `renewLock()`, `releaseLeaseFromInactiveNode()` |
 | `ArchiveStore` | Job archiving | `archiveAndDeleteJobsBatch()`, `findArchivedJobs()` |
 | `JobQueryStore` | Read-only admin/query projections and tag lookups | `searchJobs()`, `countJobs()`, `findJobIdsByTag()` |
@@ -967,6 +967,21 @@ and shutdown resets keep it too. Both `resetFailedToPending` methods clear it.
 `AbstractTransactionalCompletionStoreContract` checks these rules, including the lock hold, a
 concurrent cancel, and a stale snapshot. Its fixture hooks run owner transactions, find lock
 waits, count statements and raise the isolation level.
+
+### Recovering a claim after a lost commit reply
+
+With `TransactionalCompletionStore`, the engine starts a transaction for each batch.
+`claimNextBatchOptimized` must join that transaction so the engine can record claims before commit.
+The engine calls `requireJoinedTransaction()` first. If that fails, it logs one warning and claims
+without this recovery.
+
+For a claim that was never dispatched, `settleClaim()` runs in a new transaction
+(`REQUIRES_NEW`). Lock the queue row without waiting and use the latest committed state.
+
+- Return `BUSY` if the row is locked. The claim may still be committing. Try again later.
+- For a `RUNNING` job with the same node and sequence, reset it to `PENDING`, keep the
+  sequence, increment the version and count no crash. Return `RELEASED`.
+- Otherwise return `NOT_HELD` without changing anything, including when the job is missing.
 
 ### Claim-owned resource permits
 
@@ -1329,7 +1344,7 @@ The TCK includes abstract contracts for each store sub-interface:
 | `AbstractJobBulkStoreContract` | Bulk recovery, stale job detection |
 | `AbstractBatchStoreContract` | Batch progress tracking |
 | `AbstractEventOutboxStoreContract` | Atomic completion rows, cutoff reads, bounded idempotent deletion |
-| `AbstractTransactionalCompletionStoreContract` | Claim-specific outcome resolution, success claim copy, current planning reads, and claim state writes in the caller's transaction (SQL stores) |
+| `AbstractTransactionalCompletionStoreContract` | `settleClaim()`, claim-specific outcome resolution, success claim copy, current planning reads, and claim state writes in the caller's transaction (SQL stores) |
 | `AbstractLockStoreContract` | Lock acquire, release, expiry |
 | `AbstractNodeStoreContract` | Node registration, heartbeat, dead node detection |
 | `AbstractArchiveStoreContract` | Job archiving and retrieval |

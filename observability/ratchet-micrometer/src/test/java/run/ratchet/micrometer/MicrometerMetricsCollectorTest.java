@@ -463,6 +463,20 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void storeOperationKeepsBusyClaimSettlementDistinct() {
+    var registry = new SimpleMeterRegistry();
+    new MicrometerMetricsCollector(registry)
+        .storeOperation("mysql", "settle_claim", "busy", 1_000L);
+    assertEquals(
+        1L,
+        registry
+            .get("ratchet.store.operation")
+            .tags("store", "mysql", "operation", "settle_claim", "outcome", "busy")
+            .timer()
+            .count());
+  }
+
+  @Test
   void storeOperationKeepsKnownRetryOutcomesDistinct() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

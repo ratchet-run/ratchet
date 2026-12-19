@@ -68,6 +68,8 @@ LIMIT :batchSize;
 
 Each polling cycle assigns disjoint claims through the database. Every claim advances a sequence that fences completion and retry writes from older executions. Recovery can overlap job bodies, so delivery remains at least once and external side effects need idempotency.
 
+With a SQL store, a node can lose the reply to a claim's commit and not know which jobs it claimed. The node then puts those jobs back in the queue, usually within seconds. They had not started, so this does not count as a crash.
+
 ### Optimized Claiming
 
 Ratchet provides two claim paths:

@@ -99,6 +99,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
 /** Internal execution wiring imported by the engine auto-configuration. */
@@ -380,6 +381,7 @@ class RatchetExecutionConfiguration {
   @ConditionalOnMissingBean
   Poller poller(
       JobStore store,
+      JobTransaction jobTransaction,
       JobExecutionCoordinator coordinator,
       NodeIdentityProvider node,
       PoolRegistry pools,
@@ -394,6 +396,8 @@ class RatchetExecutionConfiguration {
       JobTimeoutHandler timeout) {
     return new Poller(
         store,
+        jobTransaction,
+        store.capability(TransactionalCompletionStore.class).orElse(null),
         coordinator,
         node,
         pools,

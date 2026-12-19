@@ -136,7 +136,7 @@ A **store** is the persistence backend that holds jobs, execution history, locks
 | `ArchiveStore` | Moving completed jobs to archive |
 | `NodeStore` | Cluster node heartbeats |
 | `EventOutboxStore` | Durable terminal event snapshots and bounded deletion (optional; durable mode also requires `LockStore`) |
-| `TransactionalCompletionStore` | Resolves an uncertain commit in a new transaction, and reads current rows for completion planning inside the caller's transaction (optional; SQL stores only) |
+| `TransactionalCompletionStore` | Resolves uncertain claim and completion commits and reads current rows for completion planning in the caller's transaction (optional, SQL stores only) |
 | `LockStore` | Distributed advisory locks |
 
 You choose a store implementation as a Maven dependency:

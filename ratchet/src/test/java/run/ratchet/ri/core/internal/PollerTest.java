@@ -34,6 +34,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Handler;
 import java.util.logging.Logger;
@@ -54,6 +55,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.DefaultPollingStrategyProvider;
 import run.ratchet.ri.core.DrainController;
+import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.resilience.CircuitBreaker;
 import run.ratchet.ri.resilience.CircuitBreakerConfiguration;
@@ -63,8 +65,10 @@ import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PollingDelayStrategy;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
 
 @ExtendWith(MockitoExtension.class)
 class PollerTest {
@@ -552,6 +556,8 @@ class PollerTest {
     poller =
         new Poller(
             jobClaimStore,
+            new JobTransaction(),
+            null,
             jobExecutionCoordinator,
             nodeIdProvider,
             poolRegistry,
@@ -612,9 +618,101 @@ class PollerTest {
     assertEquals(4_000L, nextDelay);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void settlesBeforeDrainOrCapacityCheck(boolean draining) {
+    var completion = Mockito.mock(TransactionalCompletionStore.class);
+    loseReplyOn(1, completion);
+    var job = claim(1, JobExecutionType.SINGLE, "job");
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenReturn(List.of(job));
+    poller.tick();
+    if (draining) when(drainController.isDraining()).thenReturn(true);
+    else when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE)).thenReturn(Map.of());
+    when(completion.settleClaim(job.id(), "node-1", job.claimSeq()))
+        .thenReturn(ClaimSettlement.RELEASED);
+    poller.tick();
+    verify(completion).settleClaim(job.id(), "node-1", job.claimSeq());
+    Mockito.verifyNoInteractions(jobExecutionCoordinator);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void dispatchesOnlyCommittedBudgetAndKeepsClaimingDuringSettlement(boolean busy) {
+    var completion = Mockito.mock(TransactionalCompletionStore.class);
+    loseReplyOn(2, completion);
+    var first = claim(1, JobExecutionType.SINGLE, "first");
+    var second = claim(2, JobExecutionType.BATCH_CHILD, "second");
+    var next = claim(3, JobExecutionType.SINGLE, "next");
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.BATCH_CHILD))
+        .thenReturn(platformCapacity(1));
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenReturn(List.of(first))
+        .thenReturn(List.of(second))
+        .thenReturn(List.of(next))
+        .thenReturn(List.of());
+    when(completion.settleClaim(second.id(), "node-1", second.claimSeq()))
+        .thenReturn(
+            busy ? ClaimSettlement.BUSY : ClaimSettlement.RELEASED, ClaimSettlement.RELEASED);
+    poller.tick();
+    verify(jobExecutionCoordinator).submit(first);
+    verify(jobExecutionCoordinator, never()).submit(second);
+    poller.tick();
+    verify(completion).settleClaim(second.id(), "node-1", second.claimSeq());
+    verify(jobExecutionCoordinator).submit(next);
+    poller.tick();
+    verify(completion, times(busy ? 2 : 1)).settleClaim(second.id(), "node-1", second.claimSeq());
+    verify(completion, never()).settleClaim(first.id(), "node-1", first.claimSeq());
+  }
+
+  @Test
+  void failedSubmitAlreadyTransferredClaimToCoordinator() {
+    var completion = Mockito.mock(TransactionalCompletionStore.class);
+    poller = newPoller(true, new JobTransaction(), completion);
+    poller.init(null);
+    var job = claim(1, JobExecutionType.SINGLE, "job");
+    when(poolRegistry.availableCapacitiesByPool(JobExecutionType.SINGLE))
+        .thenReturn(platformCapacity(1));
+    when(jobClaimStore.claimNextBatchOptimized(any(), anyInt(), anyString(), any(), any()))
+        .thenReturn(List.of(job))
+        .thenReturn(List.of());
+    Mockito.doThrow(new IllegalStateException("submit")).when(jobExecutionCoordinator).submit(job);
+    poller.tick();
+    poller.tick();
+    verify(jobExecutionCoordinator).retainUnsubmittedClaim(job);
+    verify(completion, never()).settleClaim(any(), anyString(), Mockito.anyLong());
+  }
+
+  private void loseReplyOn(int batch, TransactionalCompletionStore completion) {
+    var transaction =
+        new JobTransaction() {
+          private int count;
+
+          @Override
+          public <T> T run(Callable<T> work) throws Exception {
+            T result = super.run(work);
+            if (++count == batch) throw new IllegalStateException("commit reply lost");
+            return result;
+          }
+        };
+    poller = newPoller(true, transaction, completion);
+    poller.init(null);
+  }
+
   private Poller newPoller(boolean breakerEnabled) {
+    return newPoller(breakerEnabled, new JobTransaction(), null);
+  }
+
+  private Poller newPoller(
+      boolean breakerEnabled, JobTransaction transaction, TransactionalCompletionStore completion) {
     return new Poller(
         jobClaimStore,
+        transaction,
+        completion,
         jobExecutionCoordinator,
         nodeIdProvider,
         poolRegistry,

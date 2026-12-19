@@ -195,6 +195,7 @@ scheduleJobRetry(UUID,String,Instant,int,Long) REQUIRED
 sealPartitions(UUID,int,List) REQUIRED
 searchJobs(JobFilter,int,int) REQUIRED
 searchRecurring(JobFilter,int,int) REQUIRED
+settleClaim(UUID,String,long) REQUIRES_NEW
 sweepUnownedPermits(String,UUID,int,Predicate) REQUIRES_NEW
 terminalOutcome(UUID,long) REQUIRES_NEW
 transitionFromPaused(UUID,JobStatus) REQUIRED

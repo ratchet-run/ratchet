@@ -25,10 +25,12 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.CircuitBreakerProfile;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.CircuitBreakerOpenException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.DrainController;
+import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.resilience.CircuitBreaker;
 import run.ratchet.ri.resilience.CircuitBreakerRegistry;
@@ -41,6 +43,7 @@ import run.ratchet.spi.PollingStrategyProvider;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobClaimStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
 
 /**
  * Claims pending jobs from the store in batches and submits them to {@link
@@ -63,7 +66,7 @@ public class Poller {
   private final AtomicBoolean running = new AtomicBoolean();
 
   private final JobTimeoutHandler timeoutHandler;
-  private final JobClaimStore jobClaimStore;
+  private final JobClaimer claimer;
   private final JobExecutionCoordinator jobExecutionCoordinator;
   private final NodeIdentityProvider nodeIdProvider;
   private final PoolRegistry poolRegistry;
@@ -85,7 +88,7 @@ public class Poller {
 
   protected Poller() {
     this.timeoutHandler = null;
-    this.jobClaimStore = null;
+    this.claimer = null;
     this.jobExecutionCoordinator = null;
     this.nodeIdProvider = null;
     this.poolRegistry = null;
@@ -105,6 +108,8 @@ public class Poller {
 
   public Poller(
       JobClaimStore jobClaimStore,
+      JobTransaction jobTransaction,
+      @Nullable TransactionalCompletionStore completionStore,
       JobExecutionCoordinator jobExecutionCoordinator,
       NodeIdentityProvider nodeIdProvider,
       PoolRegistry poolRegistry,
@@ -120,6 +125,8 @@ public class Poller {
       JobTimeoutHandler timeoutHandler) {
     this(
         jobClaimStore,
+        jobTransaction,
+        completionStore,
         jobExecutionCoordinator,
         nodeIdProvider,
         poolRegistry,
@@ -138,6 +145,8 @@ public class Poller {
 
   Poller(
       JobClaimStore jobClaimStore,
+      JobTransaction jobTransaction,
+      @Nullable TransactionalCompletionStore completionStore,
       JobExecutionCoordinator jobExecutionCoordinator,
       NodeIdentityProvider nodeIdProvider,
       PoolRegistry poolRegistry,
@@ -153,7 +162,7 @@ public class Poller {
       JobTimeoutHandler timeoutHandler,
       LongSupplier clockMillis) {
     this.timeoutHandler = timeoutHandler;
-    this.jobClaimStore = jobClaimStore;
+    this.claimer = new JobClaimer(jobClaimStore, jobTransaction, completionStore);
     this.jobExecutionCoordinator = jobExecutionCoordinator;
     this.nodeIdProvider = nodeIdProvider;
     this.poolRegistry = poolRegistry;
@@ -273,6 +282,7 @@ public class Poller {
   private void handleJobsFound(List<JobClaimDto> claims, int jobCount) {
     for (JobClaimDto claim : claims) {
       try {
+        claimer.dispatching(claim);
         jobExecutionCoordinator.submit(claim);
       } catch (RuntimeException | Error failure) {
         if (!stopOnOutOfMemory(failure)) {
@@ -298,6 +308,10 @@ public class Poller {
   }
 
   private long pollOnce() {
+    String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId());
+    claimer.settle(nodeId);
+    // Claims skip locked BUSY rows. If one unlocks and we claim it again, the new entry
+    // replaces the old one.
     if (drainController.isDraining()) {
       log.debug("Poller skipping due to drain mode");
       return strategy.getCurrentDelay();
@@ -311,7 +325,7 @@ public class Poller {
 
     List<JobClaimDto> claims = new ArrayList<>();
     try {
-      if (!claimingStopped.get()) claimJobsWithCircuitBreaker(claims);
+      if (!claimingStopped.get()) claimJobsWithCircuitBreaker(claims, nodeId);
     } catch (RatchetTransientStoreException e) {
       if (stopOnOutOfMemory(e)) return 5000;
       publishClaimBreakerState();
@@ -358,18 +372,16 @@ public class Poller {
     return false;
   }
 
-  private List<JobClaimDto> claimJobsByTypeBudget(List<JobClaimDto> claims) {
+  private List<JobClaimDto> claimJobsByTypeBudget(List<JobClaimDto> claims, String nodeId) {
     NodeTagFilter tagFilter =
         tagAffinityProvider != null ? tagAffinityProvider.tagFilter() : NodeTagFilter.NONE;
-    String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId());
     for (JobExecutionType jobType : POLLER_EXECUTABLE_TYPES) {
       for (ExecutionTargetClaimPlanner.PoolClaimBudget budget : claimPlanner.budgets(jobType)) {
         int claimLimit = computeClaimLimit(budget.availableCapacity());
         try {
           if (claimingStopped.get()) return claims;
           List<JobClaimDto> claimed =
-              jobClaimStore.claimNextBatchOptimized(
-                  jobType, claimLimit, nodeId, tagFilter, budget.executionTargetFilter());
+              claimer.claim(jobType, claimLimit, nodeId, tagFilter, budget.executionTargetFilter());
           claims.addAll(claimed);
           if (metricsCollector != null && !claimed.isEmpty()) {
             metricsCollector.jobsClaimed(jobType.name(), claimed.size());
@@ -387,12 +399,12 @@ public class Poller {
     return claims;
   }
 
-  private List<JobClaimDto> claimJobsWithCircuitBreaker(List<JobClaimDto> claims) {
+  private List<JobClaimDto> claimJobsWithCircuitBreaker(List<JobClaimDto> claims, String nodeId) {
     if (!claimCircuitBreakerEnabled || claimCircuitBreaker == null) {
-      return claimJobsByTypeBudget(claims);
+      return claimJobsByTypeBudget(claims, nodeId);
     }
     try {
-      return claimCircuitBreaker.execute(() -> claimJobsByTypeBudget(claims));
+      return claimCircuitBreaker.execute(() -> claimJobsByTypeBudget(claims, nodeId));
     } catch (Exception e) {
       if (e instanceof RatchetTransientStoreException transientStoreException) {
         throw transientStoreException;
