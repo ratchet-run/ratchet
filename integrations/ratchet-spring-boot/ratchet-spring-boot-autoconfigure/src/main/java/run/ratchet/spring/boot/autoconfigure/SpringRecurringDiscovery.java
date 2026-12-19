@@ -15,20 +15,16 @@
  */
 package run.ratchet.spring.boot.autoconfigure;
 
-import java.lang.reflect.Method;
 import java.time.Clock;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
-import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.util.ReflectionUtils;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
+import run.ratchet.ri.cdi.RecurringMethods;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
@@ -74,7 +70,6 @@ public final class SpringRecurringDiscovery {
 
   public void register() {
     var types = discover();
-    types.forEach(this::validateExposedMethods);
     var processor =
         new RecurringJobProcessor(
             submissions,
@@ -87,7 +82,11 @@ public final class SpringRecurringDiscovery {
             types,
             clock,
             store.capability(RecurringJobStore.class).orElse(null),
-            SpringRecurringDiscovery::recurringMethods);
+            type ->
+                SpringBeanResolver.targetType(
+                    beanFactory, SpringBeanResolver.selectBeanName(beanFactory, type)));
+    processor.validateDeclarations();
+    types.forEach(this::validateExposedMethods);
     if (!processor.registerRecurringJobs())
       throw new IllegalStateException(
           "Ratchet recurring registration did not complete; workers have not started");
@@ -97,7 +96,7 @@ public final class SpringRecurringDiscovery {
     String name = SpringBeanResolver.selectBeanName(beanFactory, type);
     Object singleton = beanFactory.getSingleton(name);
     if (singleton == null || singleton instanceof FactoryBean<?>) return;
-    recurringMethods(type)
+    RecurringMethods.find(type)
         .forEach(
             (method, recurring) -> {
               if (!recurring.enabled()) return;
@@ -117,18 +116,10 @@ public final class SpringRecurringDiscovery {
       if (name.startsWith("scopedTarget.")) continue;
       Class<?> type = SpringBeanResolver.targetType(beanFactory, name);
       if (type == null || type.getName().startsWith("org.springframework.")) continue;
-      if (recurringMethods(type).values().stream().anyMatch(Recurring::enabled)) types.add(type);
+      if (RecurringMethods.find(type).values().stream().anyMatch(Recurring::enabled)) {
+        types.add(type);
+      }
     }
     return Set.copyOf(types);
-  }
-
-  static Map<Method, Recurring> recurringMethods(Class<?> type) {
-    Map<Method, Recurring> methods = new LinkedHashMap<>();
-    for (Method method :
-        ReflectionUtils.getUniqueDeclaredMethods(type, ReflectionUtils.USER_DECLARED_METHODS)) {
-      Recurring annotation = AnnotatedElementUtils.findMergedAnnotation(method, Recurring.class);
-      if (annotation != null) methods.put(method, annotation);
-    }
-    return methods;
   }
 }
