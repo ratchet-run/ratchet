@@ -1375,8 +1375,9 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
-    return recurringJobs.replaceRecurringTags(id, tags);
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    return recurringJobs.replaceRecurringTags(expected, tags);
   }
 
   @Override

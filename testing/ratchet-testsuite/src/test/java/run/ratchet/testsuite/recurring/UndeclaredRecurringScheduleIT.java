@@ -80,7 +80,9 @@ class UndeclaredRecurringScheduleIT extends BaseRatchetIT {
   void onlyAnnotationsThatTheApplicationDeclaresFire() {
     Instant overdue = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     UUID otherVersion = yearlySchedule("other-version");
-    recurringJobStore.replaceRecurringTags(otherVersion, List.of(RecurringJobStore.ANNOTATION_TAG));
+    recurringJobStore.replaceRecurringTags(
+        recurringJobStore.getRecurring(otherVersion).orElseThrow(),
+        List.of(RecurringJobStore.ANNOTATION_TAG));
     recurringJobStore.advanceNextFire(otherVersion, overdue);
 
     await()

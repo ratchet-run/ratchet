@@ -224,6 +224,33 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   @Test
+  void tagRetryPreservesTargetSetByAnotherRegistration() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id = registration(service, options).submit().id();
+    store.beforeTagReplacement = () -> registration(service, options).virtual().submit();
+
+    registration(service, options).withTags(List.of("billing")).submit();
+
+    assertEquals(ExecutorTargets.VIRTUAL, store.onlyDefinition().executionTarget());
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+  }
+
+  @Test
+  void requestedTargetChangeReplacesStoredTargetAndTags() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id = registration(service, options).virtual().submit().id();
+
+    registration(service, options).platform().withTags(List.of("billing")).submit();
+
+    assertEquals(ExecutorTargets.PLATFORM, store.onlyDefinition().executionTarget());
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+  }
+
+  @Test
   void definitionReplacedByAnotherNodeAfterLookupIsWrittenWithTheTags() {
     var store = new FakeRecurringJobStore();
     var service = newService(store, new MutableClock(START));
@@ -672,14 +699,15 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
 
     @Override
     public synchronized Optional<RecurringJobDefinition> replaceRecurringTags(
-        UUID id, List<String> tags) {
+        RecurringJobDefinition expected, List<String> tags) {
+      UUID id = expected.id();
       if (beforeTagReplacement != null) {
         Runnable otherNode = beforeTagReplacement;
         beforeTagReplacement = null;
         otherNode.run();
       }
       Optional<RecurringJobDefinition> existing = getRecurring(id);
-      if (existing.isPresent()) {
+      if (existing.filter(expected::sameTemplate).isPresent()) {
         tagReplacements++;
         tagsById.put(id, Set.copyOf(tags));
       }

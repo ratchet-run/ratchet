@@ -82,7 +82,7 @@ class InMemoryRecurringJobStoreTest {
     assertEquals(Optional.empty(), store.findEarliestRecurringNextFire(Set.of("other")));
     assertEquals(Optional.of(NEXT_FIRE), store.findEarliestRecurringNextFire(Set.of("billing")));
 
-    store.replaceRecurringTags(id, List.of());
+    store.replaceRecurringTags(store.getRecurring(id).orElseThrow(), List.of());
     assertEquals(Set.of(), store.findRecurringAnnotationKeys());
     assertEquals(Optional.of(NEXT_FIRE), store.findEarliestRecurringNextFire(Set.of()));
   }

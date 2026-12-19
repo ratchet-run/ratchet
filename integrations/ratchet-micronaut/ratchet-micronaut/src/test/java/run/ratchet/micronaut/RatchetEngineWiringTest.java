@@ -19,12 +19,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -123,6 +126,7 @@ import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.NodeTagAffinityProvider;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.PollingStrategyProvider;
+import run.ratchet.spi.PreExecutionArgResolver;
 import run.ratchet.spi.ResilienceStrategy;
 import run.ratchet.spi.ResultPersistenceStrategy;
 import run.ratchet.spi.RetryPolicy;
@@ -322,6 +326,53 @@ class RatchetEngineWiringTest {
       assertTrue(
           plan.getValue().errorMessage().contains("Continuation limit 250 reached"),
           plan.getValue().errorMessage());
+    }
+  }
+
+  public interface Shape {}
+
+  public record Circle(double radius) implements Shape {}
+
+  public static class DrawingJob {
+    public static void draw(Shape shape) {}
+  }
+
+  @Factory
+  @Requires(property = "test.argument-resolver")
+  static class SchedulerBackedResolver {
+    @Singleton
+    PreExecutionArgResolver argumentResolver(JobSchedulerService scheduler) {
+      return (jobId, invocation) -> invocation;
+    }
+  }
+
+  @Test
+  void submissionLeavesArgumentsToAResolverThatUsesTheScheduler() {
+    Circle circle = new Circle(2);
+    for (boolean resolver : new boolean[] {false, true}) {
+      JobStore store = mock(JobStore.class);
+      when(store.create(any())).thenAnswer(call -> call.getArgument(0));
+      Map<String, Object> properties = new HashMap<>();
+      properties.put("ratchet.allowed-packages", "run.ratchet.micronaut");
+      if (resolver) properties.put("test.argument-resolver", true);
+      try (var context = TestContexts.core(properties)) {
+        context.registerSingleton(JobStore.class, store);
+        context.registerSingleton(RatchetRuntime.class, mock(RatchetRuntime.class));
+        context.start();
+        assertEquals(resolver, context.containsBean(PreExecutionArgResolver.class));
+        var scheduler = context.getBean(JobSchedulerService.class);
+        if (resolver) {
+          scheduler.enqueueNow(() -> DrawingJob.draw(circle));
+          verify(store).create(any());
+        } else {
+          var failure =
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> scheduler.enqueueNow(() -> DrawingJob.draw(circle)));
+          assertTrue(failure.getMessage().contains("Argument 1"), failure.getMessage());
+          verify(store, never()).create(any());
+        }
+      }
     }
   }
 

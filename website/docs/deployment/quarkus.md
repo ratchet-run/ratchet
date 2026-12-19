@@ -270,9 +270,11 @@ scheduler.enqueueNow(() -> shipping.dispatch(orderId));
 
 Captured values are persisted with the job, so they must be JSON-representable. Strings, numbers,
 and booleans round-trip as themselves; your own records and classes are serialized and rebuilt by
-JSON-B, so they need the usual JSON-B shape and must be permitted by the class allowlist. A bound
-method reference on an unmanaged object, `new Report(id)::send`, is not supported — the receiver's
-state has nowhere to live in the persisted job. Capture the values in a lambda instead.
+JSON-B, so they need the usual JSON-B shape and must be permitted by the class allowlist.
+
+The object you call the method on is not persisted. With `new Report(id)::send`, the job runs on the
+`Report` bean without `id`, and fails if there is no such bean. Pass `id` as an argument instead. See
+[Instance methods run on a bean](../api-reference/functional-interfaces.md#instance-methods-run-on-a-bean).
 
 ## MongoDB flavor
 

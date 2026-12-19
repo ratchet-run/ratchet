@@ -139,7 +139,9 @@ class CronScheduleIT extends BaseRatchetIT {
   @Test
   void scheduleTakenOverFromAnAnnotation_shouldSurviveTheStartupCleanup() {
     JobHandle handle = submitTagged("reports");
-    recurringJobStore.replaceRecurringTags(handle.id(), List.of(RecurringJobStore.ANNOTATION_TAG));
+    recurringJobStore.replaceRecurringTags(
+        recurringJobStore.getRecurring(handle.id()).orElseThrow(),
+        List.of(RecurringJobStore.ANNOTATION_TAG));
 
     submitTagged("reports");
 
