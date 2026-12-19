@@ -275,7 +275,8 @@ that time and then logs one more error that says there are others.
 
 | The error names | Meaning | What to do |
 |---|---|---|
-| `KeyNotFoundException` or `PayloadDecryptionException` | The key of the stored arguments was removed, or the stored value is damaged | Make the old key available again. See [Key rotation](../advanced/payload-encryption.md#key-rotation) |
+| `KeyNotFoundException` | The key of the stored arguments was removed | Make the old key available again. See [Key rotation](../advanced/payload-encryption.md#key-rotation) |
+| `PayloadDecryptionException` | The key was found, but the value cannot be decrypted. The key is the wrong one, the encryption engine that wrote the value is not installed, or the value is damaged | Check that the key provider returns the original key and that the engine is installed. If both are right, the value is damaged: cancel the schedule and create it again |
 | `UnsupportedEnvelopeVersionException` | A newer Ratchet version wrote the schedule | Upgrade this node. Do not cancel the schedule, because upgraded nodes can run it |
 | `EncryptionConfigurationException` | The schedule is encrypted and this node has no encryption configured | Configure the same encryption on every node |
 | `IllegalArgumentException` or another class, "cannot read it" | The stored row has a value that this version does not know, or its JSON is damaged | Upgrade the node if a newer version wrote the row. Otherwise, cancel the schedule and create it again |

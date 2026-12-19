@@ -56,6 +56,16 @@ class RecurringScanTest {
     assertEquals(second, scan.result(List.of(), false).resumeAfter());
   }
 
+  /** A page whose rows are all locked by others examines nothing, but it still takes time. */
+  @Test
+  void timeRunsOutWithoutAnExaminedMaster() {
+    AtomicLong clock = new AtomicLong();
+    RecurringScan scan = new RecurringScan(2, master -> true, clock::get);
+    assertTrue(scan.mayContinue());
+    clock.set(TimeUnit.SECONDS.toNanos(5));
+    assertFalse(scan.mayContinue());
+  }
+
   /** An edit between two pages can put a master that was already accepted on the next page. */
   @Test
   void aMasterThatComesBackIsNotAcceptedTwice() {

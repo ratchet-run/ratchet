@@ -70,6 +70,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import org.bson.BsonType;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import run.ratchet.api.JobFilter;
@@ -163,6 +164,11 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
       query =
           and(
               filter,
+              // An array is sorted by one element but can match with another, so it would come back
+              // after every position. Decoding refuses it. A scan from the front reports it.
+              nor(
+                  Filters.type(PRIORITY_FIELD, BsonType.ARRAY),
+                  Filters.type(NEXT_FIRE, BsonType.ARRAY)),
               Filters.or(
                   lt(PRIORITY_FIELD, priority),
                   and(eq(PRIORITY_FIELD, priority), Filters.gt(NEXT_FIRE, fire)),
@@ -182,14 +188,15 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
       while (sawEveryDueMaster && cursor.hasNext()) {
         Document doc = cursor.next();
         UUID id = doc.get(ID, UUID.class);
-        // Read these two defensively: a damaged value must not stop the scan. Decoding reports it.
+        // Read these defensively: a damaged value must not stop the scan. Decoding reports it.
         int priority =
             doc.get(PRIORITY_FIELD) instanceof Number value ? value.intValue() : Integer.MAX_VALUE;
+        Instant fire = doc.get(NEXT_FIRE) instanceof Date value ? value.toInstant() : Instant.EPOCH;
         String key = doc.get(BUSINESS_KEY) instanceof String value ? value : null;
         int count = scan.acceptedCount();
         sawEveryDueMaster =
             scan.examine(
-                new RecurringScanPosition(priority, doc.getDate(NEXT_FIRE).toInstant(), id),
+                new RecurringScanPosition(priority, fire, id),
                 key,
                 () -> {
                   RecurringJobDefinition definition = hydrate(doc);

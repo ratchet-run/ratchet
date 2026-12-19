@@ -100,7 +100,8 @@ public final class RecurringScan {
     return mayContinue();
   }
 
-  private boolean mayContinue() {
+  /** Whether the limits of this scan allow another page or another master. */
+  public boolean mayContinue() {
     return accepted.size() < limit
         && examined.size() < (long) limit * MAX_PAGES
         && nanoTime.getAsLong() - start < TIME_BUDGET_NANOS;

@@ -177,7 +177,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     try {
       RecurringScan scan = new RecurringScan(limit, accept);
       RecurringScanPosition after = resumeAfter;
-      for (int page = 0; page < RecurringScan.MAX_PAGES; page++) {
+      for (int page = 0; page < RecurringScan.MAX_PAGES && scan.mayContinue(); page++) {
         DuePage due = lockDue(limit, tagFilter, after);
         for (int i = 0; i < due.rows().size(); i++) {
           Object[] row = due.rows().get(i);
@@ -193,7 +193,8 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
           return result(scan, true);
         }
       }
-      // Discovery can advance even when every candidate on the final page was locked.
+      // Discovery can advance even when every candidate on a page was locked, so check the time
+      // before each page and continue from the last position.
       RecurringClaimScan result = result(scan, false);
       return new RecurringClaimScan(result.claims(), result.unreadable(), after);
     } catch (RuntimeException e) {

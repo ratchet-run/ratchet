@@ -23,18 +23,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.mongodb.client.MongoCollection;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.UnreadableRecurringJob;
+import run.ratchet.store.util.RecurringScan;
 import run.ratchet.tck.store.AbstractUnreadableRecurringScheduleContract;
 
 class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringScheduleContract {
@@ -105,6 +110,36 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
         recurringStore().claimRecurringExecutions(20, "n", NodeTagFilter.NONE, null, d -> true);
     assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
     assertEquals(good, scan.claims().get(0).definition().id());
+  }
+
+  /** MongoDB sorts an array by one of its elements, so it would come back on every scan. */
+  @ParameterizedTest
+  @MethodSource
+  void aScanGoesPastSchedulesWhoseOrderIsDamaged(String field, List<Object> value) {
+    Set<UUID> bad = new HashSet<>();
+    for (int i = 0; i < RecurringScan.MAX_PAGES; i++) {
+      UUID id = create(null, 4);
+      schedules().updateOne(eq("_id", id), set(field, value));
+      bad.add(id);
+    }
+    UUID good = create(null, 2);
+
+    var first =
+        recurringStore().claimRecurringExecutions(1, "n", NodeTagFilter.NONE, null, d -> true);
+    assertEquals(List.of(), first.claims());
+    assertEquals(
+        bad,
+        first.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+
+    var second =
+        recurringStore()
+            .claimRecurringExecutions(1, "n", NodeTagFilter.NONE, first.resumeAfter(), d -> true);
+    assertEquals(good, second.claims().get(0).definition().id());
+  }
+
+  static Stream<Arguments> aScanGoesPastSchedulesWhoseOrderIsDamaged() {
+    return Stream.of(
+        Arguments.of("priority", List.of(17)), Arguments.of("next_fire", List.of(new Date(0))));
   }
 
   private static MongoCollection<Document> schedules() {
