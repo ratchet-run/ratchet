@@ -47,6 +47,10 @@ public final class SqlOperationAssembly {
         new SqlJobCrudOperations(reads, new SqlJobCountOperations(counts), deletes, writes, tags);
   }
 
+  public AbstractSqlStoreContext context() {
+    return context;
+  }
+
   public SqlDialectCodec codec() {
     return codec;
   }

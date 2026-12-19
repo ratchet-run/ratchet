@@ -33,6 +33,7 @@ import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
+import com.mongodb.MongoQueryException;
 import com.mongodb.MongoSocketException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteConcernException;
@@ -314,6 +315,28 @@ class MongoExceptionTranslationTest {
     var thrown =
         assertThrows(
             RatchetTransientStoreException.class, () -> crud.currentClaim(UUID.randomUUID()));
+
+    assertSame(failure, thrown.getCause());
+  }
+
+  @Test
+  void theStatusReadBeforeTheBodyReportsAServerThatIsNoLongerPrimary() {
+    var failure =
+        new MongoQueryException(
+            new BsonDocument("ok", new BsonInt32(0)).append("code", new BsonInt32(13436)),
+            new ServerAddress());
+    MongoCollection<Document> jobs =
+        mongoCollection(
+            (proxy, method, args) -> {
+              if (method.getName().startsWith("withRead")) return proxy;
+              if ("find".equals(method.getName())) throw failure;
+              return defaultValue(method);
+            });
+    var crud = new MongoJobCrudOperations(contextWithJobs(jobs));
+
+    var thrown =
+        assertThrows(
+            RatchetTransientStoreException.class, () -> crud.getJobStatus(UUID.randomUUID()));
 
     assertSame(failure, thrown.getCause());
   }
@@ -769,6 +792,40 @@ class MongoExceptionTranslationTest {
     assertEquals(0, fixture.releases);
   }
 
+  @Test
+  void aBatchWhoseEveryClaimWasRefusedReportsTheRefusal() {
+    ClaimWriteFixture fixture = new ClaimWriteFixture();
+    fixture.bulkFailure = blockedClaims(0);
+
+    var thrown = assertThrows(RatchetTransientStoreException.class, fixture::claim);
+
+    assertSame(fixture.bulkFailure, thrown.getCause());
+    assertEquals(0, fixture.readBacks);
+  }
+
+  @Test
+  void aBatchThatClaimedOneJobBeforeTheRefusalKeepsIt() {
+    ClaimWriteFixture fixture = new ClaimWriteFixture();
+    fixture.bulkFailure = blockedClaims(1);
+    var claimed = testJob();
+    claimed.setId(fixture.id);
+    claimed.setStatus(JobStatus.RUNNING);
+    fixture.claimed = List.of(DocumentMapper.toDocument(claimed));
+
+    assertEquals(List.of(fixture.id), fixture.claim().stream().map(JobEntity::getId).toList());
+
+    assertEquals(0, fixture.releases);
+  }
+
+  private static MongoBulkWriteException blockedClaims(int claimed) {
+    return new MongoBulkWriteException(
+        BulkWriteResult.acknowledged(0, claimed, 0, claimed, List.of(), List.of()),
+        List.of(new BulkWriteError(371, "User writes blocked", new BsonDocument(), claimed)),
+        null,
+        new ServerAddress(),
+        new HashSet<>());
+  }
+
   private static MongoWriteConcernException pickupFailure() {
     return new MongoWriteConcernException(
         new WriteConcernError(64, "WriteConcernFailed", "majority timeout", new BsonDocument()),
@@ -814,6 +871,7 @@ class MongoExceptionTranslationTest {
     BsonDocument pickupUpdate;
     BsonDocument releaseFilter;
     BsonDocument releaseUpdate;
+    List<Document> claimed = List.of();
     int readBacks;
     int releases;
     final MongoCollection<Document> jobs =
@@ -882,7 +940,7 @@ class MongoExceptionTranslationTest {
                     yield retryDocuments(List.of(new Document(ID, id).append("version", 7)));
                   }
                   readBacks++;
-                  yield findIterable(cursor(List.of(), new AtomicBoolean()));
+                  yield findIterable(cursor(claimed, new AtomicBoolean()));
                 }
                 default -> defaultValue(method);
               };

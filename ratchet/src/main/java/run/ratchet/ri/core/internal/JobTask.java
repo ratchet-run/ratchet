@@ -553,6 +553,23 @@ public class JobTask implements Callable<Void> {
             observabilityFacade.recordJobStart(jobEntity);
           }
         } catch (Throwable executionRecordError) {
+          // The body has not started, so an unavailable store must not cost an attempt. A watchdog
+          // that owns the timeout ends the job itself; a release here could hide that timeout.
+          if (AttemptCompletions.isTransientStoreFailure(executionRecordError)
+              && (attempt == null || attempt.holdTimeoutForWorker())) {
+            log.warnf(
+                executionRecordError,
+                "Job %s could not record its start; giving it back without charging an attempt",
+                jobId);
+            runFreshFinalization(
+                () ->
+                    releaseWithoutCharge(
+                        jobId,
+                        sanitizeError(executionRecordError),
+                        effective().instant().plus(UNSTARTED_BACKOFF),
+                        executionRecordError));
+            return null;
+          }
           // The execution-history write is durable state, not a metric. When it fails before the
           // payload runs, fail the job through normal failure handling so it reaches a terminal
           // state (or a policy-driven retry) instead of stranding in RUNNING until this node stops.
@@ -1258,17 +1275,27 @@ public class JobTask implements Callable<Void> {
       newScheduledTime = now.plus(UNSTARTED_BACKOFF);
     }
 
+    releaseWithoutCharge(
+        jobEntity.getId(),
+        "Circuit breaker OPEN for service: " + serviceName,
+        newScheduledTime,
+        rejection);
+  }
+
+  /** A start row whose reply was lost is closed together with the release. */
+  private void releaseWithoutCharge(
+      UUID jobId, String reason, Instant scheduled, Throwable failure) {
     var release =
         history()
-            .circuitRelease(
-                jobEntity.getId(),
-                "Circuit breaker OPEN for service: " + serviceName,
-                newScheduledTime,
+            .noChargeRelease(
+                jobId,
+                reason,
+                scheduled,
                 claimAttempts,
                 expectedClaimSeq(),
-                rejection.getClass().getName(),
-                () -> sanitizeError(rejection));
-    claimRelease(release.request()).forOpenCircuit(release.accepted());
+                failure.getClass().getName(),
+                () -> sanitizeError(failure));
+    claimRelease(release.request()).withoutCharge(release.accepted());
   }
 
   boolean wasJobCanceledDuringExecution() {

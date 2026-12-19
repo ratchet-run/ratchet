@@ -9395,7 +9395,7 @@ class JobTaskTest {
     "false,false,DELAYED", "true,false,DELAYED", "false,true,DELAYED", "true,true,DELAYED",
     "true,false,REPLACED", "true,true,REPLACED"
   })
-  void exhaustedAuditStartRepliesSettleOnlyTheExactExistingRow(
+  void failedAuditStartSettlesOnlyTheExactExistingRow(
       boolean startCommitted, boolean retry, AuditSettlement settlement) throws Exception {
     boolean delayed = settlement != AuditSettlement.INLINE;
     boolean replaced = settlement == AuditSettlement.REPLACED;
@@ -9407,7 +9407,9 @@ class JobTaskTest {
     lenient()
         .when(jobStore.capability(ClaimExecutionAuditStore.class))
         .thenReturn(Optional.of(audit));
-    var replyFailure = new RatchetTransientStoreException("start reply unavailable");
+    // Not recognized as transient, so the failure path decides and charges the attempt.
+    var replyFailure = new IllegalStateException("start reply lost");
+    var outage = new RatchetTransientStoreException("store unavailable");
     var liveClaim = new AtomicLong(7L);
     var durableExecution = new AtomicReference<UUID>();
     var savedFailure = new AtomicReference<FailedExecution>();
@@ -9424,7 +9426,7 @@ class JobTaskTest {
       var write = when(lifecycleFacade.retryClaim(eq(jobStore), retryRequest(7L, 0)));
       if (delayed) {
         // Exhaust both the worker write and the inline retry.
-        write = write.thenThrow(replyFailure).thenThrow(replyFailure);
+        write = write.thenThrow(outage).thenThrow(outage);
       }
       write.thenAnswer(
           call -> {
@@ -9445,7 +9447,7 @@ class JobTaskTest {
         write =
             write.thenThrow(
                 new AttemptOutcome.UnconfirmedCompletion(
-                    "terminal reply unavailable", replyFailure, () -> false));
+                    "terminal reply unavailable", outage, () -> false));
       }
       write.thenAnswer(call -> call.<JobEntity>getArgument(0).getClaimSeq() == liveClaim.get());
       lenient()
@@ -9472,10 +9474,9 @@ class JobTaskTest {
     }
     Assertions.assertFalse(bodyRan.get());
     var ids = ArgumentCaptor.forClass(UUID.class);
-    verify(audit, times(JobTask.TRANSIENT_STORE_TRIES))
+    verify(audit)
         .beginClaimExecution(
             ids.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
-    Assertions.assertEquals(1, ids.getAllValues().stream().distinct().count());
     verify(observabilityFacade, never()).recordJobStart(any());
     verify(observabilityFacade, never()).saveExecution(any());
     verify(observabilityFacade, times(retry && !replaced ? 1 : 0))
@@ -13202,13 +13203,120 @@ class JobTaskTest {
   }
 
   private ClaimExecutionAuditStore trackHistory() {
+    return trackHistory(call -> true);
+  }
+
+  private ClaimExecutionAuditStore trackHistory(Answer<Boolean> start) {
     var audit = mock(ClaimExecutionAuditStore.class);
     lenient()
         .when(jobStore.capability(ClaimExecutionAuditStore.class))
         .thenReturn(Optional.of(audit));
     when(audit.beginClaimExecution(any(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW)))
-        .thenReturn(true);
+        .thenAnswer(start);
     return audit;
+  }
+
+  @ParameterizedTest(name = "trackedHistory={0}")
+  @ValueSource(booleans = {false, true})
+  void transientHistoryStartFailureGivesTheClaimBackUncharged(boolean trackedHistory)
+      throws Exception {
+    AtomicBoolean bodyRan = new AtomicBoolean();
+    continuationScenario(() -> bodyRan.set(true), 2);
+    var failure = new RatchetTransientStoreException("the database is read-only");
+    String error = failure.getClass().getName();
+    Instant due = FIXED_NOW.plusSeconds(30);
+    Answer<Boolean> refused =
+        call -> {
+          throw failure;
+        };
+    var audit = trackedHistory ? trackHistory(refused) : null;
+    if (trackedHistory) {
+      when(audit.releaseClaimWithFailedExecution(any(), any(), any(), anyInt(), anyLong()))
+          .thenReturn(true);
+    } else {
+      when(observabilityFacade.startExecution(any(UUID.class), anyInt(), anyString()))
+          .thenThrow(failure);
+      when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong())).thenReturn(true);
+    }
+
+    jobTask.call();
+
+    Assertions.assertFalse(bodyRan.get());
+    if (trackedHistory) {
+      // The refusal could be a lost reply, so an existing row is closed with the release.
+      var ids = ArgumentCaptor.forClass(UUID.class);
+      verify(audit, times(JobTask.TRANSIENT_STORE_TRIES))
+          .beginClaimExecution(
+              ids.capture(), eq(JOB_UUID), eq(7L), eq("node-1"), eq(1), eq(FIXED_NOW));
+      Assertions.assertEquals(1, ids.getAllValues().stream().distinct().count());
+      var history = ArgumentCaptor.forClass(FailedExecution.class);
+      verify(audit)
+          .releaseClaimWithFailedExecution(history.capture(), eq(error), eq(due), eq(0), eq(7L));
+      assertExistingClaimFailure(history.getValue(), ids.getValue());
+      Assertions.assertEquals(error, history.getValue().errorClass());
+      verifyNoMoreInteractions(audit);
+    } else {
+      verify(jobStore).releaseClaim(JOB_UUID, error, due, 0, 7L);
+    }
+    verifyNoChargedOutcome();
+    verify(observabilityFacade, never()).recordJobFailure(any(), any(), anyInt());
+    verify(observabilityFacade, never()).publishEvent(any());
+  }
+
+  @Test
+  void interruptedHistoryStartGivesTheClaimBackUnchargedAndRestoresTheInterrupt() throws Exception {
+    continuationScenario(() -> {}, 2);
+    var audit =
+        trackHistory(
+            call -> {
+              Thread.currentThread().interrupt();
+              throw new RatchetTransientStoreException("the database is read-only");
+            });
+    AtomicBoolean interruptedWrite = new AtomicBoolean();
+    when(audit.releaseClaimWithFailedExecution(any(), any(), any(), anyInt(), anyLong()))
+        .thenAnswer(
+            call -> {
+              interruptedWrite.set(Thread.currentThread().isInterrupted());
+              return true;
+            });
+
+    try {
+      jobTask.call();
+      Assertions.assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+
+    verify(audit)
+        .releaseClaimWithFailedExecution(
+            any(), any(), eq(FIXED_NOW.plusSeconds(30)), eq(0), eq(7L));
+    Assertions.assertFalse(interruptedWrite.get());
+    verifyNoChargedOutcome();
+  }
+
+  @ParameterizedTest(name = "shutdown={0}")
+  @ValueSource(booleans = {false, true})
+  void historyStartFailureReleasesNothingAfterTheWatchdogOrShutdownTookTheJob(boolean shutdown)
+      throws Exception {
+    var scenario = continuationScenario(() -> {}, 2);
+    var gate = new FinalizationAdmission();
+    scenario.attempt().bindFinalizationAdmission(gate);
+    var audit =
+        trackHistory(
+            call -> {
+              if (shutdown) gate.close();
+              else scenario.attempt().claimTimeoutForWatchdog();
+              throw new RatchetTransientStoreException("the database is read-only");
+            });
+
+    jobTask.call();
+
+    // The watchdog writes the timeout, and a release that lands first would hide it. Shutdown
+    // resets the claims of the node itself.
+    verify(audit, never())
+        .releaseClaimWithFailedExecution(any(), any(), any(), anyInt(), anyLong());
+    verify(jobStore, never()).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    verifyNoChargedOutcome();
   }
 
   @ParameterizedTest(name = "trackedHistory={0}")

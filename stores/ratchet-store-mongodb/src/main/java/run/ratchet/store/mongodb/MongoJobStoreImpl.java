@@ -424,6 +424,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
+    return ctx.reportingTransientFailures(
+        "check completion", () -> checkCompletion(jobId, status, claimSeq, commitToken));
+  }
+
+  private boolean checkCompletion(UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
     var claim = and(eq(ID, jobId), eq(CLAIM_SEQ, claimSeq));
     var committed = and(eq(STATUS, status.name()), eq(COMPLETION_TOKEN, commitToken));
     var majorityJobs =

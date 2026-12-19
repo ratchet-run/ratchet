@@ -70,6 +70,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.jboss.logging.MDC;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,6 +78,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import run.ratchet.api.CircuitBreakerProtected;
@@ -904,13 +906,22 @@ class JobTaskTransactionalTest {
     CALLBACK.get().run();
   }
 
-  @Test
-  void transientCompletionRetriesBodyAndTransactionWithoutSpendingJobAttempt() throws Exception {
+  private static Stream<RuntimeException> transientCompletionFailures() {
+    return Stream.of(
+        new IllegalStateException(new SQLTransientException("deadlock")),
+        // What the stores throw when the database is read-only.
+        new RatchetTransientStoreException("the database is read-only"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("transientCompletionFailures")
+  void transientCompletionRetriesBodyAndTransactionWithoutSpendingJobAttempt(
+      RuntimeException refused) throws Exception {
     AtomicInteger bodies = new AtomicInteger();
     BODY.set(() -> bodies.incrementAndGet());
     when(lifecycle.completeSuccessInCurrentTransaction(
             eq(job), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new IllegalStateException(new SQLTransientException("deadlock")))
+        .thenThrow(refused)
         .thenReturn(completion);
     var scheduler = new ManualScheduler(NOW);
     task.setRetrySleeper(scheduler::sleep);

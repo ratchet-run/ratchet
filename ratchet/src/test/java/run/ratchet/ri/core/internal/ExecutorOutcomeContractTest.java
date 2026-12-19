@@ -1933,6 +1933,42 @@ public class ExecutorOutcomeContractTest {
             .formatted(row.getStatus(), bodies.get(), FAILURE_CALLBACKS.get()));
   }
 
+  /** The stores report a refused write as transient, so a start that fails costs no attempt. */
+  @Test
+  void aStartRefusedByAReadOnlyStoreIsNotChargedAndRunsLater() throws Exception {
+    var bodies = new AtomicInteger();
+    var readOnly = new AtomicBoolean(true);
+    submit(2, bodies::incrementAndGet);
+    Answer<?> answer =
+        call -> {
+          if (readOnly.get()) {
+            throw new RatchetTransientStoreException(
+                "the database is read-only", Refusal.SQLSERVER_READ_ONLY.error());
+          }
+          return call.callRealMethod();
+        };
+    doAnswer(answer).when(store).saveExecution(any());
+    doAnswer(answer).when(store).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+    doAnswer(answer).when(store).retryClaim(any());
+    scheduler.schedule(() -> readOnly.set(false), 10, TimeUnit.SECONDS);
+
+    runWorker();
+    scheduler.advance(Duration.ofSeconds(25));
+
+    var row = store.findById(id).orElseThrow();
+    assertEquals(
+        "status=PENDING bodies=0 attempts=0 onFailure=0",
+        "status=%s bodies=%s attempts=%s onFailure=%s"
+            .formatted(row.getStatus(), bodies.get(), row.getAttempts(), FAILURE_CALLBACKS.get()));
+
+    scheduler.advance(Duration.ofSeconds(30));
+    var next = store.claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "node-a");
+    assertEquals(1, next.size());
+    assertFalse(service.execute(next.get(0), "platform").isRejected());
+    runWorker();
+    assertSucceededAfterOneBody(bodies);
+  }
+
   @Test
   void aResultTheStoreRefusesEndsAsSuccessWithoutTheResult() {
     var bodies = new AtomicInteger();

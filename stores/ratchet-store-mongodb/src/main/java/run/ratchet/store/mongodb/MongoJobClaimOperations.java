@@ -323,6 +323,9 @@ final class MongoJobClaimOperations {
             for (BulkWriteError err : e.getWriteErrors()) {
               log.warnf("Bulk claim error at index %d: %s", err.getIndex(), err.getMessage());
             }
+            if (matched == 0 && ctx.constraintDetector().isTransientConnectionFailure(e)) {
+              throw e;
+            }
           }
 
           if (matched == 0) {

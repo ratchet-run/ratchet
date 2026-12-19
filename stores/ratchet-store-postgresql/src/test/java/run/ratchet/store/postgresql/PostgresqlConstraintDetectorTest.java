@@ -36,6 +36,8 @@ import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientException;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -246,6 +248,17 @@ class PostgresqlConstraintDetectorTest {
     Exception wrapped = new RuntimeException("jpa", new SQLTransientException("transient"));
 
     assertTrue(detector.isTransientConnectionFailure(wrapped));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "25006, true, cannot execute UPDATE in a read-only transaction",
+    "53100, false, could not extend file: No space left on device"
+  })
+  void detectsAReadOnlyDatabase(String sqlState, boolean transientFailure, String message) {
+    Exception wrapped = new RuntimeException("jpa", new SQLException(message, sqlState));
+
+    assertEquals(transientFailure, detector.isTransientConnectionFailure(wrapped));
   }
 
   @Test

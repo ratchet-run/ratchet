@@ -85,7 +85,8 @@ public enum ConformanceLevel {
           + " optional contracts apply only to stores that advertise the capability: archival,"
           + " distributed locks, resource permits, indexed properties, and — for SQL stores —"
           + " schema conformance, schema migration, JPA recurring-claim concurrency, and JTA"
-          + " transaction boundaries.",
+          + " transaction boundaries. The read-only database contract applies to stores whose test"
+          + " database can be made read-only and writable again.",
       List.of(
           "AbstractJobBulkStoreContract",
           "AbstractActiveBusinessKeyContract",
@@ -102,7 +103,8 @@ public enum ConformanceLevel {
           "AbstractSchemaMigratorContract",
           "AbstractJpaNativeClearContract",
           "AbstractJpaRecurringClaimConcurrencyContract",
-          "AbstractJobStoreTransactionBoundaryContract"));
+          "AbstractJobStoreTransactionBoundaryContract",
+          "AbstractReadOnlyDatabaseContract"));
 
   private static final Map<String, ConformanceLevel> BY_CONTRACT = buildIndex();
 

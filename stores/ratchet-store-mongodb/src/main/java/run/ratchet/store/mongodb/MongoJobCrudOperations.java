@@ -164,9 +164,13 @@ final class MongoJobCrudOperations {
   }
 
   JobEntity create(JobEntity job) {
-    try (ClientSession session = ctx.startSession()) {
-      return session.withTransaction(() -> create(session, job), TRANSACTION_OPTIONS);
-    }
+    return ctx.reportingTransientFailures(
+        "create job",
+        () -> {
+          try (ClientSession session = ctx.startSession()) {
+            return session.withTransaction(() -> create(session, job), TRANSACTION_OPTIONS);
+          }
+        });
   }
 
   JobEntity create(ClientSession session, JobEntity job) {
@@ -389,6 +393,10 @@ final class MongoJobCrudOperations {
   }
 
   JobStatus getJobStatus(UUID id) {
+    return ctx.reportingTransientFailures("get job status", () -> readJobStatus(id));
+  }
+
+  private JobStatus readJobStatus(UUID id) {
     // Read the primary even when the client prefers secondaries: callers act on this status
     // (a cancelled batch parent stops its children), so a lagging secondary must not answer.
     Document doc =

@@ -36,6 +36,8 @@ import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientException;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -229,6 +231,22 @@ class SqlserverConstraintDetectorTest {
     Exception wrapped = new RuntimeException("jpa", new SQLTransientException("transient"));
 
     assertTrue(detector.isTransientConnectionFailure(wrapped));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "3906, true, Failed to update database because the database is read-only.",
+    "976, true, The target database is participating in an availability group",
+    "978, false, The target database is in an availability group and is currently accessible for",
+    "983, true, Unable to access availability database because the replica is not PRIMARY",
+    "3908, false, Could not run BEGIN TRANSACTION because the database is in bypass recovery mode",
+    "9002, false, The transaction log for database is full",
+    "942, false, Database cannot be opened because it is offline"
+  })
+  void detectsADatabaseThatRefusesWrites(int errorCode, boolean transientFailure, String message) {
+    Exception wrapped = new RuntimeException("jpa", new SQLException(message, "S0001", errorCode));
+
+    assertEquals(transientFailure, detector.isTransientConnectionFailure(wrapped));
   }
 
   @Test

@@ -1339,6 +1339,7 @@ The TCK includes abstract contracts for each store sub-interface:
 | `AbstractWorkflowConditionStoreContract` | Workflow condition evaluation |
 | `AbstractResourcePermitStoreContract` | Permit acquire and release, waiting order, park and wake-up |
 | `AbstractDualWriteInvariantContract` | Cross-store invariants for dual hot/cold write paths |
+| `AbstractReadOnlyDatabaseContract` | Writes refused by a [read-only database](../concepts/persistence.md#read-only-databases) are reported as `RatchetTransientStoreException` and succeed later. Needs a test database that can be made read-only and writable again |
 
 Run every required contract and every conditional contract that applies to the store. The generated
 report must have no failed or missing required contract before the store earns the "Ratchet Store
