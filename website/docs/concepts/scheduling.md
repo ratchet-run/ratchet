@@ -129,7 +129,7 @@ A node fires the `@Recurring` schedules that its own code declares, and only aft
 
 Schedules from the programmatic API can fire on every node. Both kinds create ordinary jobs, and any node can claim such a job. A node that does not have the class gives the job back, see [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If two versions declare the same id with different settings, the node that registered last decides the settings.
 
-If Ratchet cannot store the schedule of one method at startup, it logs an error and fires the others. It tries again after half a second, and after ten attempts every 60 seconds. Where Ratchet has no managed scheduled executor, it does not try again, and you have to restart the node.
+If Ratchet cannot store the schedule of a method at startup, the result depends on the platform. On Jakarta EE and Quarkus, the node logs an error and fires its other schedules. It tries again after half a second, and after ten attempts every 60 seconds. On Spring Boot and Micronaut, and where Ratchet has no managed scheduled executor, the application does not start.
 
 #### Removing an `@Recurring` method
 

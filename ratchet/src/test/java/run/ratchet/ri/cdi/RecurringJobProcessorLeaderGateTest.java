@@ -16,7 +16,6 @@
 package run.ratchet.ri.cdi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -294,7 +293,7 @@ class RecurringJobProcessorLeaderGateTest {
             new RecurringRegistrationState(),
             CLEANUP_ON);
 
-    assertFalse(processor.registerRecurringJobs());
+    assertThrows(IllegalStateException.class, processor::registerRecurringJobs);
 
     verify(recurringJobBuilder).submit();
     verify(maintenance, never()).cancelOrphanedRecurringAnnotationJobs(any(), any());

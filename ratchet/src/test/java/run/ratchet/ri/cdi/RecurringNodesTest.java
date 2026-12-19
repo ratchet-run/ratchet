@@ -13,10 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.ri.core.internal;
+package run.ratchet.ri.cdi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -65,12 +66,16 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
-import run.ratchet.ri.cdi.RecurringJobProcessor;
-import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.SingletonLease;
+import run.ratchet.ri.core.internal.DefaultRecurringScheduler;
+import run.ratchet.ri.core.internal.ExecutionObserver;
+import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
+import run.ratchet.ri.core.internal.RecurringRegistrationState;
+import run.ratchet.ri.core.internal.SingletonLeaseService;
 import run.ratchet.ri.payload.JobPayloadFactory;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationSubmissionService;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobBulkStore;
@@ -229,6 +234,27 @@ class RecurringNodesTest {
     assertFalse(shared.timesFired("added").isEmpty(), "registration is tried again later");
   }
 
+  /** Spring Boot and Micronaut register like this, and do not start after a failure. */
+  @Test
+  void registrationWithoutRetriesReportsEveryFailureAfterTryingAllMethods() {
+    shared.failingKeys.addAll(Set.of("daily", "added"));
+    var node = new Node("node", Daily.class, Added.class, Working.class);
+
+    var thrown =
+        assertThrows(IllegalStateException.class, () -> node.processor.registerRecurringJobs());
+
+    assertEquals("Failed to register @Recurring jobs", thrown.getMessage());
+    assertEquals("store unavailable", thrown.getCause().getMessage());
+    assertEquals(1, thrown.getSuppressed().length);
+    assertEquals("store unavailable", thrown.getSuppressed()[0].getMessage());
+    assertEquals(3, shared.submissions);
+    assertEquals(Set.of("working"), node.state.firableKeys());
+
+    shared.failingKeys.clear();
+    assertTrue(node.processor.registerRecurringJobs());
+    assertEquals(Set.of("daily", "added", "working"), node.state.firableKeys());
+  }
+
   @Test
   void stoppedNodeGivesUpItsRegistration() {
     shared.failingKeys.add("daily");
@@ -305,6 +331,9 @@ class RecurringNodesTest {
               time,
               shared.store,
               Function.identity());
+      var executors = mock(ExecutorProvider.class);
+      when(executors.getScheduledExecutor()).thenReturn(threads);
+      RecurringJobProcessorDeferredStartTest.inject(processor, "executorProvider", executors);
       scheduler =
           new DefaultRecurringScheduler(
               shared.store,
@@ -324,7 +353,7 @@ class RecurringNodesTest {
     }
 
     void start() {
-      processor.startRegistration(threads);
+      processor.onRuntimeStart(new RatchetRuntimeStart());
       scheduler.init(threads);
     }
   }
@@ -609,6 +638,11 @@ class RecurringNodesTest {
 
   static class Added {
     @Recurring(id = "added", cron = CRON)
+    public void run() {}
+  }
+
+  static class Working {
+    @Recurring(id = "working", cron = CRON)
     public void run() {}
   }
 

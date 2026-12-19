@@ -21,7 +21,6 @@ import io.micronaut.inject.ProxyBeanDefinition;
 import java.time.Clock;
 import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.concurrent.ScheduledExecutorService;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
@@ -70,11 +69,7 @@ public final class MicronautRecurringDiscovery {
     this.clock = clock;
   }
 
-  /**
-   * Fails for a declaration that can never work. A method that cannot be stored now is tried again
-   * on {@code scheduler} and does not fire until then.
-   */
-  public void register(ScheduledExecutorService scheduler) {
+  public void register() {
     var types = discover();
     var processor =
         new RecurringJobProcessor(
@@ -91,7 +86,9 @@ public final class MicronautRecurringDiscovery {
             type -> targetType(beanFactory.getBeanDefinition(type)));
     processor.validateDeclarations();
     types.forEach(this::validateExposedMethods);
-    processor.startRegistration(scheduler);
+    if (!processor.registerRecurringJobs())
+      throw new IllegalStateException(
+          "Ratchet recurring registration did not complete; workers have not started");
   }
 
   private void validateExposedMethods(Class<?> type) {

@@ -23,7 +23,6 @@ import static org.mockito.Mockito.*;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.util.UUID;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.junit.jupiter.api.Test;
@@ -112,7 +111,7 @@ class SpringRecurringDiscoveryTest {
               new RecurringRegistrationState(),
               RatchetOptions.defaults(),
               Clock.systemUTC());
-      discovery.register(mock(ScheduledExecutorService.class));
+      discovery.register();
       verify(builder, times(3)).submit();
       assertThat(created).hasValue(0);
       invoker.invoke(Task.class.getName(), "run", false);
@@ -144,7 +143,7 @@ class SpringRecurringDiscoveryTest {
       context.refresh();
       assertThat(Proxy.isProxyClass(context.getBeanFactory().getSingleton("unexposed").getClass()))
           .isTrue();
-      assertThatThrownBy(() -> discovery(context).register(mock(ScheduledExecutorService.class)))
+      assertThatThrownBy(() -> discovery(context).register())
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("cannot invoke @Recurring method through its Spring proxy")
           .hasCauseInstanceOf(NoSuchMethodException.class);
@@ -164,7 +163,7 @@ class SpringRecurringDiscoveryTest {
       context.refresh();
       var discovery = discovery(context);
       assertThat(discovery.discover()).containsExactly(UnexposedTask.class);
-      discovery.register(mock(ScheduledExecutorService.class));
+      discovery.register();
       assertThat(UnexposedTask.created).hasValue(0);
       assertThat(context.getBeanFactory().getSingleton("unexposed")).isNull();
     }
@@ -183,7 +182,7 @@ class SpringRecurringDiscoveryTest {
       context.refresh();
       var discovery = discovery(context);
       assertThat(discovery.discover()).containsExactly(UnexposedTask.class);
-      discovery.register(mock(ScheduledExecutorService.class));
+      discovery.register();
     }
   }
 
@@ -213,7 +212,7 @@ class SpringRecurringDiscoveryTest {
     try (var context = new AnnotationConfigApplicationContext()) {
       context.registerBean(Overloads.class);
       context.refresh();
-      assertThatThrownBy(() -> discovery(context).register(mock(ScheduledExecutorService.class)))
+      assertThatThrownBy(() -> discovery(context).register())
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("Duplicate @Recurring id")
           .hasMessageContaining(Overloads.class.getName() + ".run()")
@@ -228,7 +227,7 @@ class SpringRecurringDiscoveryTest {
       context.registerBean(Base.class);
       context.registerBean(Replacement.class);
       context.refresh();
-      assertThatThrownBy(() -> discovery(context).register(mock(ScheduledExecutorService.class)))
+      assertThatThrownBy(() -> discovery(context).register())
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("Duplicate @Recurring id 'shared'")
           .hasMessageContaining(Base.class.getName() + ".run()")
@@ -247,7 +246,7 @@ class SpringRecurringDiscoveryTest {
           definition -> definition.setPrimary(true));
       context.refresh();
       var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
-      discovery(context, builder).register(mock(ScheduledExecutorService.class));
+      discovery(context, builder).register();
       verify(builder).withBusinessKey("shared");
       verify(builder).withBusinessKey(Replacement.class.getName() + ".inherited");
       verify(builder, times(2)).submit();
@@ -255,27 +254,18 @@ class SpringRecurringDiscoveryTest {
   }
 
   @Test
-  void methodThatCannotBeStoredDoesNotStopTheOthersOrTheApplication() {
+  void startFailsWhenAScheduleCannotBeStored() {
     try (var context = new AnnotationConfigApplicationContext()) {
       context.registerBean(Base.class);
       context.refresh();
-      var submissions = mock(InvocationSubmissionService.class);
-      when(submissions.scheduleRecurringInvocation(anyString(), any(), any()))
-          .thenAnswer(
-              call -> {
-                var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
-                when(builder.withBusinessKey("shared"))
-                    .thenThrow(new IllegalStateException("store unavailable"));
-                when(builder.submit()).thenReturn((JobHandle) UUID::randomUUID);
-                return builder;
-              });
-      var state = new RecurringRegistrationState();
-      var scheduler = mock(ScheduledExecutorService.class);
+      var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+      var failure = new IllegalStateException("store unavailable");
+      when(builder.withBusinessKey("shared")).thenThrow(failure);
 
-      discovery(context, submissions, state).register(scheduler);
-
-      assertThat(state.firableKeys()).containsExactly(Base.class.getName() + ".inherited");
-      verify(scheduler).schedule(any(Runnable.class), anyLong(), any());
+      assertThatThrownBy(() -> discovery(context, builder).register())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("Failed to register @Recurring jobs")
+          .hasCause(failure);
     }
   }
 
@@ -304,13 +294,6 @@ class SpringRecurringDiscoveryTest {
     var submissions = mock(InvocationSubmissionService.class);
     when(submissions.scheduleRecurringInvocation(anyString(), any(), any())).thenReturn(builder);
     when(builder.submit()).thenReturn((JobHandle) UUID::randomUUID);
-    return discovery(context, submissions, new RecurringRegistrationState());
-  }
-
-  private static SpringRecurringDiscovery discovery(
-      AnnotationConfigApplicationContext context,
-      InvocationSubmissionService submissions,
-      RecurringRegistrationState state) {
     return new SpringRecurringDiscovery(
         context.getBeanFactory(),
         submissions,
@@ -318,7 +301,7 @@ class SpringRecurringDiscoveryTest {
         mock(RecurringAnnotationMaintenanceService.class),
         new RecurringMethodInvoker(new SpringBeanResolver(context.getBeanFactory()), name -> true),
         mock(StartupCoordinator.class),
-        state,
+        new RecurringRegistrationState(),
         RatchetOptions.defaults(),
         Clock.systemUTC());
   }

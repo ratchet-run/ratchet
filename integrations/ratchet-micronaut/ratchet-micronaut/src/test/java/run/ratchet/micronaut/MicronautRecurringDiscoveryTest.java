@@ -28,7 +28,6 @@ import java.time.Clock;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobContext;
@@ -135,7 +134,7 @@ class MicronautRecurringDiscoveryTest {
               RatchetOptions.defaults(),
               Clock.systemUTC());
       assertEquals(Set.of(Task.class, DirectTask.class, DefaultTask.class), discovery.discover());
-      discovery.register(mock(ScheduledExecutorService.class));
+      discovery.register();
       verify(builder, times(3)).submit();
       assertEquals(0, created.get());
       invoker.invoke(Task.class.getName(), "run", false);
@@ -247,29 +246,18 @@ class MicronautRecurringDiscoveryTest {
   }
 
   @Test
-  void methodThatCannotBeStoredDoesNotStopTheOthersOrTheApplication() {
+  void startFailsWhenAScheduleCannotBeStored() {
     var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
-    when(builder.withBusinessKey("shared"))
-        .thenThrow(new IllegalStateException("store unavailable"));
-    var state = new RecurringRegistrationState();
-    var scheduler = mock(ScheduledExecutorService.class);
+    var failure = new IllegalStateException("store unavailable");
+    when(builder.withBusinessKey("shared")).thenThrow(failure);
 
-    register("replacement", builder, state, scheduler);
+    var thrown = assertThrows(IllegalStateException.class, () -> register("replacement", builder));
 
-    assertEquals(Set.of(Replacement.class.getName() + ".inherited"), state.firableKeys());
-    verify(scheduler).schedule(any(Runnable.class), anyLong(), any());
+    assertEquals("Failed to register @Recurring jobs", thrown.getMessage());
+    assertSame(failure, thrown.getCause());
   }
 
   private static void register(String scenario, RecurringJobBuilder builder) {
-    register(
-        scenario, builder, new RecurringRegistrationState(), mock(ScheduledExecutorService.class));
-  }
-
-  private static void register(
-      String scenario,
-      RecurringJobBuilder builder,
-      RecurringRegistrationState state,
-      ScheduledExecutorService scheduler) {
     try (var context =
         TestContexts.core(Map.of("ratchet.enabled", false, "test.recurring", scenario))) {
       context.start();
@@ -283,10 +271,10 @@ class MicronautRecurringDiscoveryTest {
               mock(RecurringAnnotationMaintenanceService.class),
               new RecurringMethodInvoker(new MicronautBeanResolver(context), name -> true),
               mock(StartupCoordinator.class),
-              state,
+              new RecurringRegistrationState(),
               RatchetOptions.defaults(),
               Clock.systemUTC())
-          .register(scheduler);
+          .register();
     }
   }
 }

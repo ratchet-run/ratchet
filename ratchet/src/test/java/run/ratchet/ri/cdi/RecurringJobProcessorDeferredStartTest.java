@@ -18,6 +18,7 @@ package run.ratchet.ri.cdi;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -564,21 +565,37 @@ class RecurringJobProcessorDeferredStartTest {
   }
 
   @Test
-  void failedInlineRegistrationIsReportedEvenWhenAnOldMasterExists() throws Exception {
+  void failedInlineRegistrationStopsTheStartEvenWhenAnOldMasterExists() throws Exception {
     var f = new CleanupFixture(false);
     Set<Bean<?>> recurringBeans = Set.of(beanFor(RecurringBean.class));
     when(f.beans.getBeans(any(), any())).thenReturn(recurringBeans);
-    when(f.submission.scheduleRecurringInvocation(any(), any(), any()))
-        .thenThrow(new IllegalArgumentException("invalid invocation descriptor"));
+    var failure = new IllegalArgumentException("invalid invocation descriptor");
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenThrow(failure);
     var store = mock(RecurringJobStore.class);
     when(store.findRecurringByBusinessKey("leader-gate-job"))
         .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
     injectResolvableRecurringStore(f.processor, store);
 
-    assertDoesNotThrow(f::start);
+    var thrown = assertThrows(IllegalStateException.class, f::start);
+
+    assertEquals(failure, thrown.getCause());
+    assertEquals(Set.of(), f.state.firableKeys());
+    verifyNoInteractions(f.maintenance);
+  }
+
+  @Test
+  void inlineRegistrationThatIsNotConfirmedIsReported() throws Exception {
+    var f = new CleanupFixture(false);
+    Set<Bean<?>> recurringBeans = Set.of(beanFor(RecurringBean.class));
+    when(f.beans.getBeans(any(), any())).thenReturn(recurringBeans);
+    var builder = mockRecurringJobBuilder();
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenReturn(builder);
+    injectResolvableRecurringStore(f.processor, mock(RecurringJobStore.class));
+
+    f.start();
 
     assertEquals(Set.of(), f.state.firableKeys());
-    assertLogged(Level.SEVERE, "does not fire");
+    assertLogged(Level.SEVERE, "leader-gate-job");
     verifyNoInteractions(f.maintenance);
   }
 
@@ -623,11 +640,14 @@ class RecurringJobProcessorDeferredStartTest {
     inject(processor, "recurringJobStoreInstance", instance);
   }
 
-  private static void inject(RecurringJobProcessor processor, String fieldName, Object value)
-      throws Exception {
-    Field field = RecurringJobProcessor.class.getDeclaredField(fieldName);
-    field.setAccessible(true);
-    field.set(processor, value);
+  static void inject(RecurringJobProcessor processor, String fieldName, Object value) {
+    try {
+      Field field = RecurringJobProcessor.class.getDeclaredField(fieldName);
+      field.setAccessible(true);
+      field.set(processor, value);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
   }
 
   static class OtherBean {

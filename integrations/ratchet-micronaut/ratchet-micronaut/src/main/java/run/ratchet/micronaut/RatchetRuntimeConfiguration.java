@@ -377,11 +377,11 @@ class RatchetRuntimeConfiguration {
             cluster,
             hooks::acquire,
             hooks::release,
-            () ->
-                discovery.register(
-                    Objects.requireNonNull(
-                        executor.getScheduledExecutor(),
-                        "Ratchet scheduled executor must not be null")));
+            () -> {
+              Objects.requireNonNull(
+                  executor.getScheduledExecutor(), "Ratchet scheduled executor must not be null");
+              discovery.register();
+            });
     runtime.setShutdownTimeout(properties.getShutdownTimeout());
     return runtime;
   }

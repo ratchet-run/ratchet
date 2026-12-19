@@ -310,7 +310,7 @@ the schedule at startup. Look for these log messages of `RecurringJobProcessor`:
 | Log message | Meaning | What to do |
 |---|---|---|
 | INFO, the store holds `@Recurring` schedules that this node's code does not declare or has disabled | The method was removed, disabled or given another id, or the schedule belongs to another version or application | Nothing, if another node declares it. Otherwise cancel it as shown below |
-| ERROR, this node does not fire the `@Recurring` schedules, because registration failed | The store refused the schedule or was not reachable at startup. An error before it has the cause | Remove the cause. The message says whether Ratchet tries again every 60 seconds or you have to restart the node |
+| ERROR, this node does not fire the `@Recurring` schedules, because registration failed | The store refused the schedule or was not reachable at startup. An error before it has the cause | Remove the cause. The message says whether Ratchet tries again every 60 seconds or you have to restart the node. Spring Boot and Micronaut applications do not start in this case |
 | ERROR, invalid cron expression, invalid time zone or skipped method | The annotation or the method is not valid | Correct it and deploy again |
 
 ```java

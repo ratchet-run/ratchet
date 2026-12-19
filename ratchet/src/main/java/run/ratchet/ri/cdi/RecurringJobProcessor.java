@@ -432,15 +432,6 @@ public class RecurringJobProcessor {
     }
   }
 
-  /**
-   * Registers the methods now, on the calling thread. What does not succeed is tried again on
-   * {@code scheduler} until the recurring scheduler stops. One broken method does not hold up the
-   * others.
-   */
-  public void startRegistration(ScheduledExecutorService scheduler) {
-    attemptDeferredRegistration(scheduler, 1);
-  }
-
   private synchronized void attemptDeferredRegistration(
       ScheduledExecutorService scheduler, int attempt) {
     if (stopped()) return;
@@ -517,7 +508,10 @@ public class RecurringJobProcessor {
    * annotation changes.
    *
    * @return {@code true} once every valid method is registered and cleanup has completed or been
-   *     skipped, so the caller can stop retrying
+   *     skipped, so the caller can stop retrying; {@code false} if the store does not confirm a
+   *     method although there was no error
+   * @throws IllegalStateException if methods could not be registered, after all were tried; the
+   *     first failure is the cause and the others are suppressed
    */
   public synchronized boolean registerRecurringJobs() {
     if (cleanupCutoff == null) {
@@ -535,6 +529,7 @@ public class RecurringJobProcessor {
             snapshot.stream().map(this::prepareRecurringMethod).flatMap(Optional::stream).toList();
       }
       registrationAttempts++;
+      IllegalStateException registrationFailure = null;
       for (RecurringMethodRegistration registration : registrations) {
         String key = registration.jobId();
         if (registeredKeys.contains(key)) continue;
@@ -550,11 +545,18 @@ public class RecurringJobProcessor {
               "@Recurring registration error: %s.%s",
               registration.beanClass().getName(),
               registration.methodName());
+          if (registrationFailure == null) {
+            registrationFailure =
+                new IllegalStateException("Failed to register @Recurring jobs", e);
+          } else {
+            registrationFailure.addSuppressed(e);
+          }
         }
       }
       if (registrationState != null) {
         registrationState.publish(Set.copyOf(registeredKeys));
       }
+      if (registrationFailure != null) throw registrationFailure;
       if (registeredKeys.size() < registrations.size()) return false;
 
       registrationComplete = true;
