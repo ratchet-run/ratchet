@@ -5,6 +5,37 @@ description: Coordinated upgrade and rollback procedures for Ratchet, including 
 
 # Upgrading
 
+## Old nodes refuse a newer schema
+
+SQL stores record each migration they apply in the `ratchet_schema_version` table. At startup a
+node compares that table with the migrations in its own version of Ratchet. If the table holds a
+migration the node does not have, the node refuses to start, and it runs no migration script. The
+error names the highest migration recorded in the database and the highest one the node supports.
+There is no setting that turns this off.
+
+Once a newer migration is recorded, an old node cannot restart. That includes a node that crashes or is
+rescheduled partway through a rolling deployment. Upgrade the node instead.
+
+You also cannot roll back only the application. Restore the database backup from before the
+upgrade together with the old version, as described in
+[Rolling back to 0.5.0](#rolling-back-to-0-5-0). Do not delete rows from `ratchet_schema_version`
+to get past the error.
+
+Two releases with the same migrations, such as 0.6.0 and 0.6.1, can start against the same
+database, so this check does not block an upgrade or rollback between them.
+
+The check runs only at startup. It does not stop an old node that is already running when a new
+node migrates the schema, so stop the old nodes first when a release asks you to.
+
+The check does not protect you in the cases below. Keep old nodes stopped yourself when:
+
+- you use MongoDB
+- Jakarta EE or Quarkus runs with `ratchet.schema.auto-migrate=false`, their default
+- your own migration tool manages the schema, so `ratchet_schema_version` is missing, empty or does
+  not list what the tool applied
+- the old node runs Ratchet 0.6.1 or earlier, unless it is on Spring Boot or Micronaut with
+  `ratchet.schema.auto-migrate=false`
+
 ## Upgrade from 0.5.0 to 0.6.0
 
 **Schedule downtime for every store, including MongoDB.** A 0.5.0 worker can still be executing
@@ -201,6 +232,12 @@ script can record this marker for an empty store. It requires the Java initializ
 populated store that holds tags.
 
 [tag-report]: ../concepts/persistence.md#preview-the-tag-migration
+
+### Check the orphan grace period in 0.7.0
+
+Ratchet no longer starts if `ratchet.node.orphan-grace-seconds` is less than three times
+`ratchet.node.heartbeat-interval-seconds`. The defaults, 60 and 10, are fine. If you set either
+one, check both before you upgrade.
 
 ### Migrate stored job tags
 

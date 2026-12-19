@@ -715,6 +715,45 @@ class JobStateFlusherTest {
   }
 
   @Test
+  void errorSubmittingFlushDoesNotStopLaterFlushes() {
+    WriterFixture pending = writer();
+    var attempts = new AtomicInteger();
+    flusher.start(
+        executor,
+        () -> {
+          if (attempts.getAndIncrement() == 0) throw new NoClassDefFoundError("fake");
+          return Runnable::run;
+        });
+    now.set(1_000_000_000L);
+
+    scheduled.get(0).run();
+    flusher.retryRejectedSchedule();
+    assertEquals(2, scheduled.size());
+    scheduled.get(1).run();
+    verifyWritten(pending);
+    assertFalse(flusher.scheduleFailed());
+  }
+
+  @Test
+  void errorSchedulingFlushIsRetriedWithoutAnotherReport() {
+    WriterFixture pending = writer();
+    doThrow(new NoClassDefFoundError("fake"))
+        .doAnswer(
+            call -> {
+              scheduled.add(call.getArgument(0));
+              return handle;
+            })
+        .when(executor)
+        .schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+    flusher.start(executor, () -> Runnable::run);
+    flusher.retryRejectedSchedule();
+    assertEquals(1, scheduled.size());
+    now.set(1_000_000_000L);
+    scheduled.get(0).run();
+    verifyWritten(pending);
+  }
+
+  @Test
   void failingWriteSupplierCanBeRetriedByMarkDirty() {
     WriterFixture fixture = writer();
     AtomicLong calls = new AtomicLong();

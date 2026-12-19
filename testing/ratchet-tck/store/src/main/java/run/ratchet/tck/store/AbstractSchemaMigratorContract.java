@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -41,6 +42,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import run.ratchet.store.migration.SchemaMigrationDialect;
@@ -337,6 +339,93 @@ public abstract class AbstractSchemaMigratorContract {
     assertEquals(0, second.appliedCount());
     assertEquals(first.appliedCount(), second.skippedCount());
     assertSchemaVersionRowsMatch(second.skipped());
+  }
+
+  @Test
+  void refusesANewerSchemaBeforeRunningAPendingMigration() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    migrator.migrate();
+    String supported = lastVersion(migrator);
+    try (Connection connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      // Put back the column that V009 drops, so that running V009 again would be visible.
+      statement.executeUpdate("ALTER TABLE scheduler_node ADD node_info VARCHAR(10)");
+      statement.executeUpdate("DELETE FROM ratchet_schema_version WHERE version = '009'");
+    }
+    recordUnbundledVersion("999");
+
+    for (Executable startup : List.<Executable>of(migrator::migrate, migrator::validate)) {
+      var failure = assertThrows(SchemaMigrationException.class, startup);
+      assertTrue(
+          failure.getMessage().contains("newer than this runtime supports"), failure::getMessage);
+      assertTrue(failure.getMessage().contains("migration 999"), failure::getMessage);
+      assertTrue(
+          failure.getMessage().contains("migrations up to " + supported), failure::getMessage);
+    }
+    assertTrue(nodeInfoColumnExists(), "V009 must not run against a newer schema");
+    assertTrue(schemaVersionRows().stream().noneMatch(row -> row.version().equals("009")));
+
+    // The pending script still runs once the ledger matches this version again.
+    forgetVersion("999");
+    assertEquals(List.of("009"), versions(migrator.migrate().applied()));
+    assertFalse(nodeInfoColumnExists(), "V009 should run once the schema is no longer newer");
+  }
+
+  @Test
+  void refusesAnUnbundledMigrationBelowTheHighestBundledOne() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    migrator.migrate();
+    recordUnbundledVersion("000");
+
+    for (Executable startup : List.<Executable>of(migrator::migrate, migrator::validate)) {
+      var failure = assertThrows(SchemaMigrationException.class, startup);
+      assertTrue(failure.getMessage().contains("does not bundle [000]"), failure::getMessage);
+    }
+  }
+
+  @Test
+  void upgradesASchemaThatIsMissingOnlyTheLatestMigration() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    migrator.migrate();
+    String latest = lastVersion(migrator);
+    forgetVersion(latest);
+
+    var upgrade = migrator.migrate();
+
+    assertEquals(List.of(latest), versions(upgrade.applied()));
+    assertSchemaVersionRowsMatch(migrator.discoverMigrations());
+  }
+
+  private static String lastVersion(SchemaMigrator migrator) throws IOException {
+    var scripts = migrator.discoverMigrations();
+    return scripts.get(scripts.size() - 1).version();
+  }
+
+  private static List<String> versions(List<SchemaMigrator.MigrationScript> scripts) {
+    return scripts.stream().map(SchemaMigrator.MigrationScript::version).toList();
+  }
+
+  private void recordUnbundledVersion(String version) throws SQLException {
+    try (Connection connection = newJdbcConnection();
+        var insert =
+            connection.prepareStatement(
+                "INSERT INTO ratchet_schema_version (version, description, checksum)"
+                    + " VALUES (?, 'not bundled', 'not-bundled')")) {
+      insert.setString(1, version);
+      insert.executeUpdate();
+    }
+  }
+
+  private void forgetVersion(String version) throws SQLException {
+    try (Connection connection = newJdbcConnection();
+        var delete =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      delete.setString(1, version);
+      assertEquals(1, delete.executeUpdate());
+    }
   }
 
   @Test

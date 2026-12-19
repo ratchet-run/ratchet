@@ -32,7 +32,7 @@ public final class ProcessScenarios {
     options.put("ratchet.poller.max-delay-ms", 200);
     options.put("ratchet.poller.deep-idle-delay-ms", 200);
     options.put("ratchet.node.heartbeat-interval-seconds", 1);
-    options.put("ratchet.node.orphan-grace-seconds", 2);
+    options.put("ratchet.node.orphan-grace-seconds", 3);
     options.put("ratchet.node.orphan-scan-interval-seconds", 1);
     options.put("ratchet.node.dynamic-heartbeat-enabled", false);
     options.put("ratchet.recurring.poll-ms", 100);

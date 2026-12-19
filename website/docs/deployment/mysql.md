@@ -41,14 +41,15 @@ Direct store calls use the exact tag supplied by the caller.
 ## Tag guard cutover
 
 V026 creates and seeds a MySQL-only table used to coordinate tag writes with terminal job
-archiving. Stop scheduled archiving and direct archive calls while old and new Ratchet writers
-coexist. Apply the migration, replace all writers, then resume archiving. Keep archiving stopped
-during any direct SQL maintenance of the tag table. The consolidated schema includes the same
-table and seed for new databases.
+archiving. Older Ratchet versions do not use this table, so do not run old and new writers
+together. Stop every old writer, scheduled archiving and direct archive calls, apply the
+migration, start the new writers, then resume archiving. Keep archiving stopped during any direct
+SQL maintenance of the tag table. The consolidated schema includes the same table and seed for new
+databases.
 
-The migration does not rewrite job or tag data. A binary rollback can retain the table, but
-older Ratchet schema validation rejects the newer recorded migration. Check the deployment's
-schema validation mode as part of the rollback plan.
+The migration does not rewrite job or tag data, but you cannot roll back only the application.
+Restore the database backup with the matching version, as described in
+[Old nodes refuse a newer schema](./rolling-upgrades.md#old-nodes-refuse-a-newer-schema).
 
 ## Schema Setup
 

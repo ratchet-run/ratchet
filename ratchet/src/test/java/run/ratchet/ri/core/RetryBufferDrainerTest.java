@@ -213,6 +213,29 @@ class RetryBufferDrainerTest {
     }
   }
 
+  @Test
+  void drainKeepsTheWholeBatchAfterAnErrorOtherThanMemory() {
+    var type = JobExecutionType.SINGLE;
+    var first = bufferedClaim(1);
+    var second = bufferedClaim(2);
+    retryBufferManager = spy(new RetryBufferManager(null, null, null, null));
+    for (var claim : List.of(first, second)) {
+      assertTrue(retryBufferManager.forceOffer(claim.toClaimDto()));
+    }
+    Runnable task = startAndCaptureTask();
+    when(poolRegistry.availableCapacitiesByPool(type)).thenReturn(platformCapacity(2));
+    when(poolRegistry.availableCapacity(type, ExecutorTargets.PLATFORM)).thenReturn(2);
+    when(poolRegistry.canAcceptWork(type, ExecutorTargets.PLATFORM)).thenReturn(true);
+    doThrow(new NoClassDefFoundError("fake"))
+        .when(jobSubmissionService)
+        .submitBuffered(first.toClaimDto());
+
+    Assertions.assertThrows(NoClassDefFoundError.class, task::run);
+
+    Assertions.assertEquals(
+        List.of(first, second), List.copyOf(retryBufferManager.getBuffer(type)));
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void drainPropagatesRestoreOomAfterEarlierFailure(boolean submitFails) {
