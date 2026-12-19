@@ -1827,15 +1827,22 @@ public class JobTask implements Callable<Void> {
     }
   }
 
-  /** Finishes this attempt as canceled or superseded when its claim is gone. */
+  /**
+   * Finishes this attempt as canceled or superseded when its claim is gone. Returns false while the
+   * store cannot say which of the two it was, so the caller asks again.
+   */
   boolean claimEnded() {
+    Miss miss;
     try {
       if (AttemptWrites.errorsAsExceptions(() -> attempt.isCurrent(jobStore))) return false;
+      miss =
+          AttemptWrites.errorsAsExceptions(
+              () -> AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq()));
     } catch (RuntimeException failure) {
       log.debugf(failure, "Job %s claim could not be checked", job.getId());
       return false;
     }
-    if (jobWasCanceled()) handleCanceledDuringExecution(cancelStart());
+    if (miss == Miss.CANCELED) handleCanceledDuringExecution(cancelStart());
     else handleSupersededSuccess();
     return true;
   }
