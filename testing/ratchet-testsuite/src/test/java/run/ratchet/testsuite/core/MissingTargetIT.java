@@ -100,6 +100,7 @@ class MissingTargetIT extends BaseRatchetIT {
     // The server's class loader adds its own text after this.
     String reason = "java.lang.SecurityException: Class " + ADDED_LATER + " cannot be loaded: ";
     assertTrue(failed.getLastError().startsWith(reason), failed.getLastError());
+    assertNull(failed.getQueueWaitMs(), "the body never started");
 
     assertTrue(scheduler.retryJob(id));
     assertTrue(awaitHandedBack(id).getTargetMissingSince().isAfter(first));

@@ -141,7 +141,7 @@ getOldestPendingJobTime() REQUIRED
 getPermitRetryDelay(String) REQUIRED
 getPropertiesByPrefix(UUID,String) REQUIRED
 getProperty(UUID,String) REQUIRED
-getQueueWaitTimePercentile(double) REQUIRED
+getQueueWaitTimePercentile(double,Instant) REQUIRED
 getRecurring(UUID) REQUIRED
 getRetryRateStats(Instant) REQUIRED
 getState(UUID,String) REQUIRED

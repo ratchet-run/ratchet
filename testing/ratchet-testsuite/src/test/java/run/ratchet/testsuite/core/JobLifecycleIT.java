@@ -21,12 +21,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobHandle;
+import run.ratchet.api.JobQueryService;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.testsuite.app.SimpleJob;
 import run.ratchet.testsuite.app.TestJobService;
@@ -40,6 +43,8 @@ class JobLifecycleIT extends BaseRatchetIT {
   @Inject private TestJobService jobService;
 
   @Inject private JobCrudStore jobCrudStore;
+
+  @Inject private JobQueryService jobQueryService;
 
   @Deployment
   public static WebArchive createDeployment() {
@@ -75,6 +80,20 @@ class JobLifecycleIT extends BaseRatchetIT {
     assertNotNull(handle);
     JobAssertions.assertJobCompleted(jobCrudStore, handle);
     assertEquals(1, SimpleJob.getInvocationCount());
+  }
+
+  @Test
+  void queueWaitStartsWhenTheJobWasDue() {
+    JobHandle handle = jobService.schedule(Duration.ofMinutes(5), SimpleJob::execute).submit();
+    JobEntity job = jobCrudStore.findById(handle.id()).orElseThrow();
+    job.setScheduledTime(Instant.now().minusSeconds(3600));
+    jobCrudStore.save(job);
+
+    JobAssertions.assertJobCompleted(jobCrudStore, handle);
+
+    long queueWaitMs = jobCrudStore.findById(handle.id()).orElseThrow().getQueueWaitMs();
+    assertTrue(queueWaitMs >= 3_600_000L, "due an hour ago, but waited " + queueWaitMs + " ms");
+    assertEquals(queueWaitMs, jobQueryService.getQueueHealth().p95QueueWaitMs());
   }
 
   @Test

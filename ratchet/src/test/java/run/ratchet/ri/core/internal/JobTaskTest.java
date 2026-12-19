@@ -381,6 +381,55 @@ class JobTaskTest {
   }
 
   @Test
+  void queueWaitStartsWhenTheJobWasDue() throws Exception {
+    Assertions.assertEquals(
+        3_600_000L,
+        queueWaitOf(FIXED_NOW.minusSeconds(3600), null),
+        "a job due an hour ago and claimed 5 ms ago");
+  }
+
+  @Test
+  void queueWaitOfASignalJobStartsWhenTheSignalArrived() throws Exception {
+    Assertions.assertEquals(
+        2_000L, queueWaitOf(FIXED_NOW.minusSeconds(86_400), FIXED_NOW.minusSeconds(2)));
+  }
+
+  @Test
+  void queueWaitOfARetriedSignalJobStartsWhenTheRetryWasDue() throws Exception {
+    Assertions.assertEquals(
+        2_000L, queueWaitOf(FIXED_NOW.minusSeconds(2), FIXED_NOW.minusSeconds(86_400)));
+  }
+
+  @Test
+  void queueWaitIsNotNegativeWhenClocksDiffer() throws Exception {
+    Assertions.assertEquals(0L, queueWaitOf(FIXED_NOW.plusSeconds(2), null));
+  }
+
+  @Test
+  void queueWaitIsUnknownWithoutADueTime() throws Exception {
+    Assertions.assertNull(queueWaitOf(null, null));
+  }
+
+  /** Runs a job that was claimed 5 ms ago and returns the queue wait it stores. */
+  private Long queueWaitOf(Instant scheduledTime, Instant signalDeliveredAt) throws Exception {
+    var scenario = hydratedClaimScenario(() -> {});
+    scenario.job().setScheduledTime(scheduledTime);
+    scenario.job().setSignalDeliveredAt(signalDeliveredAt);
+    scenario.job().setPickedAt(FIXED_NOW.minusMillis(5));
+    when(scenario.results().serialize(any(), any())).thenReturn(SerializedJobResult.empty());
+    ArgumentCaptor<Long> queueWait = ArgumentCaptor.forClass(Long.class);
+    when(lifecycleFacade.completeSuccess(
+            eq(scenario.job()), any(), any(), any(), any(), anyLong(), queueWait.capture(), eq(2)))
+        .thenReturn(true);
+
+    jobTask.call();
+
+    Assertions.assertEquals(
+        queueWait.getValue(), scenario.job().getQueueWaitMs(), "the success callback sees it too");
+    return queueWait.getValue();
+  }
+
+  @Test
   void minimalSuccessUsesClaimAttemptsAfterHydrationCharge() throws Exception {
     var scenario = hydratedClaimScenario(() -> {});
     when(scenario.results().serialize(any(), any())).thenReturn(SerializedJobResult.empty());
@@ -8865,6 +8914,7 @@ class JobTaskTest {
     job.setId(JOB_UUID);
     job.setJobType(JobExecutionType.SINGLE);
     job.setPriority(JobPriority.NORMAL);
+    job.setScheduledTime(Instant.EPOCH);
     job.setMaxRetries(3);
     job.setPayload(
         new JobPayload(

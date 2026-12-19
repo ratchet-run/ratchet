@@ -369,8 +369,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return crud.getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return crud.getQueueWaitTimePercentile(percentile, since);
   }
 
   // Test seam: installs a hook the claim pipeline runs between candidate selection and the claim

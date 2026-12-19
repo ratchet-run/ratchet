@@ -51,7 +51,7 @@ public abstract class SqlCountScalars {
 
   protected abstract double getAverageBatchSize(Instant since);
 
-  protected abstract long getQueueWaitTimePercentile(double percentile);
+  protected abstract long getQueueWaitTimePercentile(double percentile, Instant since);
 
   /**
    * Executes a trusted, package-local SQL scalar query, returning {@code 0.0} for a SQL NULL.

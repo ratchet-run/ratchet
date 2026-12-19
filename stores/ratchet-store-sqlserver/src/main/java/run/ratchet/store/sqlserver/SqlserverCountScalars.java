@@ -93,7 +93,7 @@ final class SqlserverCountScalars extends SqlCountScalars {
   }
 
   @Override
-  protected long getQueueWaitTimePercentile(double percentile) {
+  protected long getQueueWaitTimePercentile(double percentile, Instant since) {
     if (Double.isNaN(percentile) || percentile < 0.0 || percentile > 1.0) {
       throw new IllegalArgumentException("percentile must be in [0.0, 1.0], got: " + percentile);
     }
@@ -107,10 +107,14 @@ final class SqlserverCountScalars extends SqlCountScalars {
           SELECT PERCENTILE_DISC(?) WITHIN GROUP (ORDER BY queue_wait_ms) OVER () AS p
           FROM scheduler_job WHERE queue_wait_ms IS NOT NULL
             AND terminal_status = 'SUCCEEDED'
+            AND terminated_at >= ?
         ) t
         """;
     Object result =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, percentile).getSingleResult();
+        NativeQueries.create(ctx.em(), sql)
+            .setParameter(1, percentile)
+            .setParameter(2, Timestamp.from(since))
+            .getSingleResult();
     return result == null ? 0L : ((Number) result).longValue();
   }
 }

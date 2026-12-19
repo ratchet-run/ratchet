@@ -323,7 +323,7 @@ public class PostExecutionHandler {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts) {
     return inCompletionTransaction(
         () -> {
@@ -341,7 +341,7 @@ public class PostExecutionHandler {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts) {
     if (!JobTransaction.active()) {
       throw new IllegalStateException("Job completion requires an active JobTransaction carrier");
@@ -390,7 +390,7 @@ public class PostExecutionHandler {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs) {
+      @Nullable Long queueWaitMs) {
     JobEntity completed = completionSnapshot(source, JobStatus.SUCCEEDED);
     completed.setJobResult(resultJson);
     completed.setResultType(resultType);
@@ -408,7 +408,7 @@ public class PostExecutionHandler {
       Instant start,
       Instant end,
       long durationMs,
-      long queueWaitMs,
+      @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts) {
     return completeSuccess(
         source, null, null, start, end, durationMs, queueWaitMs, expectedAttempts);

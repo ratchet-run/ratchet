@@ -84,8 +84,8 @@ public interface JobTerminalStore {
    * @param end execution end instant captured by the worker; never {@code null}
    * @param durationMs total execution duration in ms (typically {@code end - start}), or {@code
    *     null} when the worker did not record it
-   * @param queueWaitMs queue-wait latency in ms (scheduled-time → claim-time), or {@code null} when
-   *     the store cannot compute it
+   * @param queueWaitMs time from when the job was last due to the start of its run, in ms, or
+   *     {@code null} when the due time is not known
    * @return {@code true} when the live row transitioned to SUCCEEDED, {@code false} when no
    *     matching RUNNING row was found
    * @throws RatchetTransientStoreException if the backing store cannot complete the transition

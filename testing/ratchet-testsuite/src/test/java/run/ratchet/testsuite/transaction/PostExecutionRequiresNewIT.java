@@ -98,7 +98,7 @@ class PostExecutionRequiresNewIT extends BaseRatchetIT {
     utx.begin();
     try {
       Instant now = Instant.now();
-      assertTrue(postExecutionHandler.completeSuccess(child, null, null, now, now, 0, 0, null));
+      assertTrue(postExecutionHandler.completeSuccess(child, null, null, now, now, 0, 0L, null));
     } finally {
       utx.rollback();
     }

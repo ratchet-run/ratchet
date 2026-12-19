@@ -263,19 +263,25 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
   void getQueueWaitTimePercentile_outOfRange_throws() {
     // Every store rejects NaN and out-of-[0,1] percentiles identically rather than clamping or
     // forwarding the value to the backend.
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> analyticsStore().getQueueWaitTimePercentile(Double.NaN));
-    assertThrows(
-        IllegalArgumentException.class, () -> analyticsStore().getQueueWaitTimePercentile(-0.1));
-    assertThrows(
-        IllegalArgumentException.class, () -> analyticsStore().getQueueWaitTimePercentile(1.5));
+    for (double percentile : new double[] {Double.NaN, -0.1, 1.5}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> analyticsStore().getQueueWaitTimePercentile(percentile, Instant.EPOCH));
+    }
   }
 
   @Test
   void getQueueWaitTimePercentile_noData_returnsZero() {
     assertEquals(
-        0L, analyticsStore().getQueueWaitTimePercentile(0.95), "no succeeded jobs yields 0");
+        0L,
+        analyticsStore().getQueueWaitTimePercentile(0.95, Instant.EPOCH),
+        "no succeeded jobs yields 0");
+
+    persistSucceededJobWithQueueWait(40L);
+    assertEquals(
+        0L,
+        analyticsStore().getQueueWaitTimePercentile(0.95, Instant.now().plusSeconds(3600)),
+        "an empty window yields 0");
   }
 
   @Test
@@ -284,18 +290,57 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     // (PERCENTILE_DISC)
     // returns an actually-observed value, identical on every store. The p50 assertion is the
     // discriminator: discrete returns 20, an interpolated percentile would return 25.
+    Instant since = Instant.now().minusSeconds(60);
     for (long queueWaitMs : new long[] {10L, 20L, 30L, 40L}) {
       persistSucceededJobWithQueueWait(queueWaitMs);
     }
 
     assertEquals(
-        10L, analyticsStore().getQueueWaitTimePercentile(0.0), "p0 is the minimum observation");
+        10L,
+        analyticsStore().getQueueWaitTimePercentile(0.0, since),
+        "p0 is the minimum observation");
     assertEquals(
         20L,
-        analyticsStore().getQueueWaitTimePercentile(0.5),
+        analyticsStore().getQueueWaitTimePercentile(0.5, since),
         "discrete p50 returns an observed value (20), not the interpolated 25");
     assertEquals(
-        40L, analyticsStore().getQueueWaitTimePercentile(1.0), "p100 is the maximum observation");
+        40L,
+        analyticsStore().getQueueWaitTimePercentile(1.0, since),
+        "p100 is the maximum observation");
+  }
+
+  @Test
+  void getQueueWaitTimePercentile_leavesOutJobsThatSucceededBeforeTheWindow()
+      throws InterruptedException {
+    JobEntity earlier = persistSucceededJobWithQueueWait(60_000L);
+    // The store stamps the finish time, so leave a gap that every timestamp precision can show.
+    Thread.sleep(50);
+    JobEntity recent = persistSucceededJobWithQueueWait(10L);
+
+    assertEquals(
+        10L,
+        analyticsStore().getQueueWaitTimePercentile(1.0, recent.getUpdatedAt()),
+        "only the job that succeeded in the window");
+    assertEquals(
+        60_000L,
+        analyticsStore().getQueueWaitTimePercentile(1.0, earlier.getUpdatedAt()),
+        "the window includes its first moment");
+  }
+
+  @Test
+  void getQueueWaitTimePercentile_leavesOutJobsWithoutARecordedWait() {
+    Instant since = Instant.now().minusSeconds(60);
+    persistSucceededJobWithQueueWait(null);
+    persistSucceededJobWithQueueWait(null);
+    assertEquals(
+        0L, analyticsStore().getQueueWaitTimePercentile(0.95, since), "no recorded wait yields 0");
+
+    persistSucceededJobWithQueueWait(40L);
+    assertEquals(
+        40L,
+        analyticsStore().getQueueWaitTimePercentile(0.0, since),
+        "a missing wait does not count as 0");
+    assertEquals(40L, analyticsStore().getQueueWaitTimePercentile(1.0, since));
   }
 
   @Test
@@ -340,10 +385,13 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     assertEquals(4.0, analyticsStore().getAverageBatchSize(since));
   }
 
-  private void persistSucceededJobWithQueueWait(long queueWaitMs) {
+  private JobEntity persistSucceededJobWithQueueWait(Long queueWaitMs) {
     var saved = persist(newPendingJob());
     store().compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
     store()
         .markJobSucceeded(saved.getId(), null, null, Instant.now(), Instant.now(), 0L, queueWaitMs);
+    JobEntity succeeded = store().findById(saved.getId()).orElseThrow();
+    assertEquals(queueWaitMs, succeeded.getQueueWaitMs());
+    return succeeded;
   }
 }
