@@ -162,7 +162,10 @@ This happens when:
 - The class or method was renamed or removed, or the method's parameters or return type changed, after the job was submitted
 - The class is in a module or WAR that Ratchet's class loader cannot see
 
-Ratchet gives the job back so that a node with the code can run it. After one hour it stops doing that.
+Ratchet gives the job back so that a node with the code can run it. It stops doing that after one hour, or
+after the time you set with
+[`ratchet.execution.missing-target-grace-seconds`](../deployment/configuration-reference.md#missing-job-code).
+With `0` it does not wait at all.
 The job then fails with the same reason and goes to the dead-letter queue. The warning appears at most once every ten
 minutes for the same class or method on each node.
 

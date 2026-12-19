@@ -52,8 +52,9 @@ class until no stored job uses it.
 
 The stored time is a new nullable column, `scheduler_job_queue.target_missing_since`. It is added by
 `V031__target_missing_since.sql` on MySQL, V025 on PostgreSQL, V027 on Oracle and V028 on SQL Server.
-The column starts empty and has no index, so existing rows are not rewritten. MongoDB needs no
-migration. A custom store must implement `JobRetryStore.releaseClaimForMissingTarget` and
+Adding it does not rewrite existing rows on the tables that Ratchet creates. If you changed the
+MySQL table to `ROW_FORMAT=COMPRESSED`, MySQL rebuilds the whole table instead, so plan the time and
+the disk space for that. MongoDB needs no migration. A custom store must implement `JobRetryStore.releaseClaimForMissingTarget` and
 `JobRetryStore.clearMissingTarget`; see
 [Release a claim whose code is missing](../advanced/spi-implementation.md#release-a-claim-whose-code-is-missing).
 
