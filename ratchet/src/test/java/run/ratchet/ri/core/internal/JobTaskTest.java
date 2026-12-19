@@ -383,10 +383,11 @@ class JobTaskTest {
   @Test
   void minimalSuccessUsesClaimAttemptsAfterHydrationCharge() throws Exception {
     var scenario = hydratedClaimScenario(() -> {});
-    when(scenario.results().serialize(any(), any())).thenReturn(SerializedJobResult.empty());
+    when(scenario.results().serialize(any(), any()))
+        .thenReturn(new SerializedJobResult("\"text\"", "java.lang.String"));
     when(lifecycleFacade.completeSuccess(
             eq(scenario.job()), any(), any(), any(), any(), anyLong(), anyLong(), eq(2)))
-        .thenThrow(new RatchetTransientStoreException("busy"));
+        .thenThrow(new IllegalStateException(new SQLException("refused text", "22P05")));
     when(lifecycleFacade.completeSuccessMinimal(
             eq(scenario.job()), any(), any(), anyLong(), anyLong(), eq(2)))
         .thenReturn(false);
@@ -1675,12 +1676,32 @@ class JobTaskTest {
   }
 
   @Test
-  void nonTransientDeferredRescheduleSwitchesToForcedFailure() throws Exception {
+  void deferredRescheduleOutlastsAnyStoreFailure() throws Exception {
     retryTransitionScenario();
     deferReschedule();
     jobTask.call();
     when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenThrow(new RuntimeException("non-transient reschedule"));
+        .thenThrow(new RuntimeException("read-only store"))
+        .thenThrow(new NoClassDefFoundError("driver/Message"))
+        .thenReturn(ClaimRetryResult.SCHEDULED);
+
+    runOutcomeRetry();
+    runOutcomeRetry();
+    runOutcomeRetry();
+
+    // The request never changes: the same attempt count, time and claim.
+    verify(jobStore, times(5)).retryClaim(retryRequest(7L, 2));
+    assertNoForcedFailure();
+    verify(observabilityFacade).publishEvent(any(JobRetryingEvent.class));
+    Assertions.assertTrue(outcomePending.isEmpty());
+  }
+
+  @Test
+  void deferredRescheduleWithARefusedValueIsForcedToFail() throws Exception {
+    retryTransitionScenario();
+    deferReschedule();
+    jobTask.call();
+    when(jobStore.retryClaim(retryRequest(7L, 2))).thenThrow(refusedValue());
     when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(2)))
         .thenReturn(true);
 
@@ -1894,9 +1915,9 @@ class JobTaskTest {
   }
 
   @Test
-  void nonTransientRescheduleStillForcesFailure() throws Exception {
+  void rescheduleWithARefusedValueStillForcesFailure() throws Exception {
     var scenario = retryTransitionScenario();
-    when(jobStore.retryClaim(retryRequest(7L, 2))).thenThrow(new IllegalStateException("write"));
+    when(jobStore.retryClaim(retryRequest(7L, 2))).thenThrow(refusedValue());
     when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 2))
         .thenReturn(true);
     jobTask.call();
@@ -2355,7 +2376,7 @@ class JobTaskTest {
           .thenAnswer(
               invocation -> {
                 race.status().set(JobStatus.PENDING);
-                throw new IllegalStateException("retry committed then threw");
+                throw refusedValue();
               });
     } else {
       when(validationFacade.shouldNotRetry(failure)).thenThrow(new IllegalStateException("policy"));
@@ -2512,6 +2533,11 @@ class JobTaskTest {
     Assertions.assertEquals(failure.getClass().getName(), scenario.execution().getErrorClass());
   }
 
+  /** A value that the column cannot hold. No later try changes that. */
+  private static RuntimeException refusedValue() {
+    return new IllegalStateException(new SQLException("timestamp out of range", "22008"));
+  }
+
   @Test
   void failedAtomicRetryKeepsTheOriginalTerminalFence() throws Exception {
     RuntimeException failure = new IllegalStateException("body");
@@ -2522,8 +2548,7 @@ class JobTaskTest {
             });
     when(retryPolicy.shouldRetry(3, failure)).thenReturn(true);
     when(retryPolicy.getDelay(3)).thenReturn(Duration.ZERO);
-    when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenThrow(new IllegalStateException("unknown retry outcome"));
+    when(jobStore.retryClaim(retryRequest(7L, 2))).thenThrow(refusedValue());
     when(lifecycleFacade.completeFailure(scenario.job(), JobStatus.RUNNING, false, 2))
         .thenReturn(true);
 
@@ -2545,8 +2570,7 @@ class JobTaskTest {
             });
     when(retryPolicy.shouldRetry(3, failure)).thenReturn(true);
     when(retryPolicy.getDelay(3)).thenReturn(Duration.ZERO);
-    when(jobStore.retryClaim(retryRequest(7L, 2)))
-        .thenThrow(new IllegalStateException("unknown retry outcome"));
+    when(jobStore.retryClaim(retryRequest(7L, 2))).thenThrow(refusedValue());
     AtomicInteger calls = new AtomicInteger();
     AtomicReference<Boolean> watchdogClaimed = new AtomicReference<>();
     when(errorSanitizer.sanitize(failure))
@@ -3811,17 +3835,30 @@ class JobTaskTest {
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
   }
 
+  /** The body is done. An unknown store failure cannot turn it into a failed body. */
   @Test
   @Timeout(5)
-  void counterExceptionUsesFailureHandling() throws Exception {
-    var scenario = continuationScenario(() -> JobContext.current().requestContinuation(), 1000);
+  void counterExceptionIsRetriedBecauseTheBodyAlreadySucceeded() throws Exception {
+    AtomicInteger bodies = new AtomicInteger();
+    var scenario =
+        continuationScenario(
+            () -> {
+              bodies.incrementAndGet();
+              JobContext.current().requestContinuation();
+            },
+            1000);
+    jobTask.setTerminalRetryDelays(1, 2);
+    var refused = new IllegalStateException("read-only store");
     when(scenario.store().initState(eq(JOB_UUID), eq(CONTINUATION_NS), anyString(), eq(7L)))
-        .thenThrow(new IllegalStateException("counter unavailable"));
+        .thenThrow(refused, refused, refused, refused, refused, refused)
+        .thenReturn(StateWriteResult.UPDATED);
+    when(jobStore.releaseClaim(JOB_UUID, null, FIXED_NOW, 0, 7L)).thenReturn(true);
     jobTask.call();
-    verify(lifecycleFacade)
-        .completeFailure(
-            argThat(job -> job.getAttempts() == 1), eq(JobStatus.RUNNING), eq(false), eq(0));
+    Assertions.assertEquals(1, bodies.get());
+    Assertions.assertEquals(JobStatus.PENDING, scenario.job().getStatus());
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    verify(lifecycleFacade, never())
+        .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
   }
 
   @Test
@@ -8204,8 +8241,7 @@ class JobTaskTest {
 
   @Test
   @SuppressWarnings("unchecked")
-  void handleSuccess_fallsBackToMinimalSuccessAfterTransientFinalizationExhaustion()
-      throws Exception {
+  void handleSuccess_stuckFinalizationWithoutAttemptReturnsAfterTheQuickTries() throws Exception {
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
@@ -8222,9 +8258,6 @@ class JobTaskTest {
             anyLong(),
             nullable(Integer.class)))
         .thenThrow(new RatchetTransientStoreException("deadlock"));
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenReturn(true);
 
     jobTask.call();
 
@@ -8238,52 +8271,7 @@ class JobTaskTest {
             anyLong(),
             anyLong(),
             nullable(Integer.class));
-    verify(lifecycleFacade)
-        .completeSuccessMinimal(
-            any(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
-    verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
-    verify(observabilityFacade, times(5)).recordSuccessFinalizationRetry(job);
-    verify(observabilityFacade).recordSuccessFinalizationMinimal(job);
-    verify(observabilityFacade, never()).recordSuccessFinalizationStuck(any());
-    verify(observabilityFacade, never()).publishEvent(any(JobCompletedEvent.class));
-  }
-
-  @Test
-  @SuppressWarnings("unchecked")
-  void handleSuccess_stuckFinalizationWithoutAttemptReturnsWithoutMinimalRetry() throws Exception {
-    JobEntity job = createTestJob();
-    initJobTaskWithDefaultStubs(job);
-    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
-    when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
-    when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
-        .thenAnswer(inv -> ((Callable<?>) inv.getArgument(2)).call());
-    when(lifecycleFacade.completeSuccess(
-            any(JobEntity.class),
-            any(),
-            any(),
-            any(),
-            any(),
-            anyLong(),
-            anyLong(),
-            nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("deadlock"));
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("deadlock"));
-
-    jobTask.call();
-
-    verify(lifecycleFacade, times(5))
-        .completeSuccess(
-            any(JobEntity.class),
-            any(),
-            any(),
-            any(),
-            any(),
-            anyLong(),
-            anyLong(),
-            nullable(Integer.class));
-    verify(lifecycleFacade)
+    verify(lifecycleFacade, never())
         .completeSuccessMinimal(
             any(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
@@ -8298,22 +8286,24 @@ class JobTaskTest {
     var scenario = continuationScenario(bodies::incrementAndGet, 1000);
     when(scenario.results().serialize(any(), any())).thenReturn(SerializedJobResult.empty());
     jobTask.setTerminalRetryDelays(1, 2);
-    when(lifecycleFacade.completeSuccess(
-            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("busy"));
+    lenient()
+        .when(jobStore.currentClaim(JOB_UUID))
+        .thenReturn(Optional.of(new ClaimState(JobStatus.RUNNING, 7L, 2)));
     return scenario;
   }
 
   @Test
   void handleSuccess_stuckFinalizationDoesNotMoveSuccessfulJobToFailurePath() throws Exception {
     AtomicInteger bodies = new AtomicInteger();
+    AtomicInteger writes = new AtomicInteger();
     var scenario = stuckSuccessScenario(bodies);
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenReturn(true);
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+        .thenAnswer(
+            inv -> {
+              if (writes.incrementAndGet() <= 8) throw new RatchetTransientStoreException("busy");
+              return true;
+            });
 
     jobTask.call();
 
@@ -8322,12 +8312,11 @@ class JobTaskTest {
     Assertions.assertEquals(ExecutionStatus.SUCCEEDED, scenario.execution().getStatus());
     Assertions.assertNull(scenario.job().getJobResult());
     Assertions.assertNull(scenario.job().getResultType());
-    verify(lifecycleFacade, times(4))
-        .completeSuccessMinimal(any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+    Assertions.assertEquals(9, writes.get());
     verify(observabilityFacade).recordJobSuccess(eq(scenario.job()), anyLong());
     verify(observabilityFacade).saveExecution(scenario.execution());
     verify(observabilityFacade).recordSuccessFinalizationStuck(scenario.job());
-    verify(observabilityFacade).recordSuccessFinalizationMinimal(scenario.job());
+    verify(observabilityFacade, never()).recordSuccessFinalizationMinimal(any());
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
@@ -8338,13 +8327,13 @@ class JobTaskTest {
     AtomicInteger bodies = new AtomicInteger();
     var scenario = stuckSuccessScenario(bodies);
     AtomicInteger writes = new AtomicInteger();
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenAnswer(
             inv -> {
               int write = writes.incrementAndGet();
-              if (write == 2) Thread.currentThread().interrupt();
-              if (write <= 2) throw new RatchetTransientStoreException("busy");
+              if (write == 7) Thread.currentThread().interrupt();
+              if (write <= 7) throw new RatchetTransientStoreException("busy");
               return true;
             });
 
@@ -8356,7 +8345,7 @@ class JobTaskTest {
     }
 
     Assertions.assertEquals(1, bodies.get());
-    Assertions.assertEquals(3, writes.get());
+    Assertions.assertEquals(8, writes.get());
     Assertions.assertEquals(ExecutionStatus.SUCCEEDED, scenario.execution().getStatus());
     verify(observabilityFacade).recordJobSuccess(eq(scenario.job()), anyLong());
     verify(observabilityFacade).saveExecution(scenario.execution());
@@ -8368,11 +8357,15 @@ class JobTaskTest {
   @Test
   void handleSuccess_stuckThenTerminalSkippedDiscardsExecution() throws Exception {
     AtomicInteger bodies = new AtomicInteger();
+    AtomicInteger writes = new AtomicInteger();
     var scenario = stuckSuccessScenario(bodies);
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenReturn(false);
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+        .thenAnswer(
+            inv -> {
+              if (writes.incrementAndGet() <= 6) throw new RatchetTransientStoreException("busy");
+              return false;
+            });
 
     jobTask.call();
 
@@ -8391,22 +8384,21 @@ class JobTaskTest {
     AtomicInteger bodies = new AtomicInteger();
     var scenario = stuckSuccessScenario(bodies);
     AtomicInteger writes = new AtomicInteger();
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenAnswer(
             inv -> {
               int write = writes.incrementAndGet();
-              if (write == 2) {
+              if (write == 7) {
                 scenario.attempt().markSuperseded();
               }
-              if (write <= 2) throw new RatchetTransientStoreException("busy");
-              return false;
+              throw new RatchetTransientStoreException("busy");
             });
 
     jobTask.call();
 
     Assertions.assertEquals(1, bodies.get());
-    Assertions.assertEquals(3, writes.get());
+    Assertions.assertEquals(7, writes.get());
     Assertions.assertTrue(scenario.attempt().isSuperseded());
     Assertions.assertFalse(scenario.attempt().isRevoked());
     Assertions.assertEquals(ExecutionStatus.FAILED, scenario.execution().getStatus());
@@ -8428,11 +8420,11 @@ class JobTaskTest {
     AtomicInteger writes = new AtomicInteger();
     AtomicBoolean interruptedAfterReturn = new AtomicBoolean();
     AtomicReference<Throwable> workerFailure = new AtomicReference<>();
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenAnswer(
             inv -> {
-              if (writes.incrementAndGet() == 2) {
+              if (writes.incrementAndGet() == 7) {
                 slowWrite.countDown();
                 try {
                   Assertions.assertTrue(shutdown.await(5, TimeUnit.SECONDS));
@@ -8480,6 +8472,27 @@ class JobTaskTest {
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
+  }
+
+  /** Shutdown revokes a worker past its body without interrupting its sleep. */
+  @Test
+  void handleSuccess_revokedDuringTheSleepWritesNothingMore() throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    var scenario = stuckSuccessScenario(new AtomicInteger());
+    when(lifecycleFacade.completeSuccess(
+            any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
+        .thenAnswer(
+            inv -> {
+              writes.incrementAndGet();
+              throw new RatchetTransientStoreException("busy");
+            });
+    jobTask.setTerminalRetrySleeper(delay -> scenario.attempt().revoke());
+
+    jobTask.call();
+
+    Assertions.assertEquals(5, writes.get());
+    Assertions.assertEquals(ExecutionStatus.RUNNING, scenario.execution().getStatus());
+    verify(observabilityFacade, never()).recordJobSuccess(any(), anyLong());
   }
 
   @Test
@@ -12165,9 +12178,9 @@ class JobTaskTest {
 
   @Test
   void cancelFoundWhileSuccessFinalizationIsStuck_endsTheExecutionCanceled() throws Exception {
-    // The body returned in time, but its success write is stuck on a store blip. The watchdog
-    // revokes the attempt, a cancel commits, and the watchdog reads CANCELED. The worker stops
-    // retrying without an outcome, so the execution ends CANCELED.
+    // The body returned in time, but its success write is stuck on a store blip. A cancel commits.
+    // The timeout passes and leaves the attempt to the worker. Its next write misses the claim, so
+    // the execution ends CANCELED.
     JobTimeoutHandler handler = realTimeoutHandler();
     jobTask = newJobTaskWithTimeoutHandler(handler);
     JobEntity job = cancelScenario(true);
@@ -12176,20 +12189,16 @@ class JobTaskTest {
     jobTask.attach(attempt);
     jobTask.setTerminalRetryDelays(1, 2);
     succeedBody();
+    CountDownLatch stuck = new CountDownLatch(1);
     when(lifecycleFacade.completeSuccess(
             any(), any(), any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
-        .thenThrow(new RatchetTransientStoreException("busy"));
-    CountDownLatch stuck = new CountDownLatch(1);
-    when(lifecycleFacade.completeSuccessMinimal(
-            any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class)))
         .thenAnswer(
             invocation -> {
               stuck.countDown();
+              if (race.status().get() == JobStatus.CANCELED) return false;
               throw new RatchetTransientStoreException("busy");
             });
     recordSaves(race, status -> {});
-    when(jobStore.findById(JOB_UUID))
-        .thenAnswer(invocation -> Optional.of(storedRow(race.status().get())));
     ExecutorService worker = Executors.newSingleThreadExecutor();
     try {
       Future<Void> workerRun = worker.submit(jobTask);
@@ -12203,6 +12212,7 @@ class JobTaskTest {
       worker.shutdownNow();
     }
 
+    Assertions.assertFalse(attempt.isRevoked());
     Assertions.assertEquals(List.of(ExecutionStatus.CANCELED), race.saved());
     verify(observabilityFacade).recordJobCancellation(job);
     verify(observabilityFacade, never()).recordJobSuccess(any(), anyLong());
@@ -12272,7 +12282,7 @@ class JobTaskTest {
               watchdogClaimed.set(attempt.claimTimeoutForWatchdog());
               race.cancel();
               Thread.currentThread().interrupt();
-              throw new IllegalStateException("retry rolled back");
+              throw refusedValue();
             });
     when(lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, 0)).thenReturn(false);
     recordSaves(race, status -> {});
@@ -12353,16 +12363,16 @@ class JobTaskTest {
             invocation -> {
               race.status().set(JobStatus.PENDING);
               throw new IllegalStateException("committed then threw");
-            });
-    // All forced writes miss because the uncertain write already ended this claim.
-    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), anyInt()))
-        .thenReturn(false);
+            })
+        // The repeated write misses because the uncertain write already ended this claim.
+        .thenReturn(ClaimRetryResult.SUPERSEDED);
 
     jobTask.call();
 
     Assertions.assertEquals(JobStatus.PENDING, race.status().get());
     race.cancel();
-    Assertions.assertTrue(scenario.attempt().isTimeoutHandedBack());
+    // The claim is over, so the watchdog has nothing to finish.
+    Assertions.assertFalse(scenario.attempt().isTimeoutHandedBack());
     runWatchdog(realTimeoutHandler(), scenario.attempt(), new FutureTask<>(() -> null));
     Assertions.assertEquals(ExecutionStatus.FAILED, scenario.execution().getStatus());
     Assertions.assertFalse(race.saved().contains(ExecutionStatus.CANCELED));
@@ -12417,7 +12427,8 @@ class JobTaskTest {
               // A rollback leaves this claim RUNNING, so the following cancel ends this attempt.
               race.cancel();
               throw new IllegalStateException("retry rolled back");
-            });
+            })
+        .thenReturn(ClaimRetryResult.CANCELED_UNDER_CLAIM);
     jobTask.call();
     Assertions.assertEquals(ExecutionStatus.CANCELED, scenario.execution().getStatus());
     verify(observabilityFacade).recordJobCancellation(scenario.job());
@@ -12467,7 +12478,7 @@ class JobTaskTest {
         .thenAnswer(
             invocation -> {
               race.cancel();
-              throw new IllegalStateException("retry rolled back");
+              throw refusedValue();
             });
     when(lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, 0)).thenReturn(false);
     when(jobStore.wasCanceledUnderClaim(JOB_UUID, 7L))
@@ -12510,7 +12521,7 @@ class JobTaskTest {
               watchdogClaimed.set(claimed);
               Assertions.assertFalse(claimed);
               race.cancel();
-              throw new IllegalStateException("retry rolled back");
+              throw refusedValue();
             });
     when(lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, 0)).thenReturn(false);
     AtomicInteger cancelReads = new AtomicInteger();

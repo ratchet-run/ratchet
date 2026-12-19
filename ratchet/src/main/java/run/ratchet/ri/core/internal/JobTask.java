@@ -20,6 +20,8 @@ import java.io.Serializable;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -655,6 +657,10 @@ public class JobTask implements Callable<Void> {
 
         runFreshFinalization(
             () -> {
+              // The timeout covers the body, not the wait for the success write.
+              if (attempt != null && (continuation == null || continuation.delay() == null)) {
+                attempt.holdTimeoutForWorker();
+              }
               flushStateQuietly();
               successes().bodyReturned(start, jobResult, continuation);
             });
@@ -846,8 +852,9 @@ public class JobTask implements Callable<Void> {
    * stalled. After any other load failure (a missing row, a store error) the caller gives the claim
    * back without charging an attempt.
    */
-  private static boolean isPoison(Throwable t) {
-    for (Throwable c = t; c != null; c = c.getCause()) {
+  static boolean isPoison(Throwable t) {
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable c = t; c != null && visited.add(c); c = c.getCause()) {
       if (c instanceof PayloadDecryptionException || c instanceof KeyNotFoundException) {
         return true;
       }
@@ -1750,9 +1757,9 @@ public class JobTask implements Callable<Void> {
     } catch (InterruptedException sleepInterrupted) {
       interrupted = true;
       workerInterrupted = true;
-      if (terminalRetryRevoked()) return new TerminalRetryWait(true, true);
     }
-    return new TerminalRetryWait(interrupted, false);
+    // Shutdown revokes a worker past its body without interrupting it. Look again after the sleep.
+    return new TerminalRetryWait(interrupted, terminalRetryRevoked());
   }
 
   long nextTerminalRetryDelay(long delayMs) {
@@ -1793,9 +1800,61 @@ public class JobTask implements Callable<Void> {
     long queueMs =
         job.getPickedAt() != null ? Duration.between(job.getPickedAt(), start).toMillis() : 0;
 
-    SerializedJobResult serializedResult =
-        resultPersistenceStrategy.serialize(job.getId(), jobResult);
+    SerializedJobResult serializedResult = serializeResult(jobResult);
+    if (serializedResult == null) return;
     success.returned(start, endTime, executionMs, queueMs, serializedResult, claimAttempts);
+  }
+
+  /**
+   * Waits for a store or key service that is away. A value that cannot be serialized still throws.
+   * Returns null when the attempt no longer owns the job.
+   */
+  private @Nullable SerializedJobResult serializeResult(Object jobResult) {
+    long delay = terminalRetryBaseDelay();
+    int failures = 0;
+    while (true) {
+      try {
+        return Objects.requireNonNull(
+            resultPersistenceStrategy.serialize(job.getId(), jobResult),
+            "The result persistence strategy returned null");
+      } catch (RuntimeException failure) {
+        if (attempt == null || !AttemptOutcome.mayPassLater(failure)) throw failure;
+        log.warnf("Job %s result serialization will retry: %s", job.getId(), failure);
+        if (++failures == 2) observabilityFacade.recordSuccessFinalizationStuck(job);
+        if (waitForTerminalRetry(delay).revoked() || claimEnded()) return null;
+        delay = nextTerminalRetryDelay(delay);
+      }
+    }
+  }
+
+  /**
+   * Finishes this attempt as canceled or superseded when its claim is gone. Returns false while the
+   * store cannot say which of the two it was, so the caller asks again.
+   */
+  boolean claimEnded() {
+    try {
+      if (AttemptWrites.errorsAsExceptions(() -> attempt.isCurrent(jobStore))) return false;
+    } catch (RuntimeException failure) {
+      log.debugf(failure, "Job %s claim could not be checked", job.getId());
+      return false;
+    }
+    return finishLostClaim();
+  }
+
+  /** Does the same for a claim that is known to be gone. */
+  boolean finishLostClaim() {
+    Miss miss;
+    try {
+      miss =
+          AttemptWrites.errorsAsExceptions(
+              () -> AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq()));
+    } catch (RuntimeException failure) {
+      log.debugf(failure, "Job %s claim could not be checked", job.getId());
+      return false;
+    }
+    if (miss == Miss.CANCELED) handleCanceledDuringExecution(cancelStart());
+    else handleSupersededSuccess();
+    return true;
   }
 
   void publishOrdinarySuccess(

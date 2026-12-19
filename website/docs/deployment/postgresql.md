@@ -368,6 +368,8 @@ SELECT pg_reload_conf();
 
 Use Patroni or pg_auto_failover for automatic failover. Ratchet reconnects automatically when the connection pool detects a new primary.
 
+During a failover, pooled connections can still point at the old primary after it became read-only. Jobs whose body finished in that time keep their result and retry the success write until the database accepts it. A `@TransactionalJob` rolls back instead and follows its retry policy. See [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait). Set a maximum connection lifetime in the pool so that it replaces these connections.
+
 ## See also
 
 - [MySQL Deployment](/deployment/mysql)

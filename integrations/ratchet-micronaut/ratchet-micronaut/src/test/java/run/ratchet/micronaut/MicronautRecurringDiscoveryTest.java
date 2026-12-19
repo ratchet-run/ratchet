@@ -257,6 +257,28 @@ class MicronautRecurringDiscoveryTest {
     assertSame(failure, thrown.getCause());
   }
 
+  public static class ResourceTask {
+    @Recurring(cron = "0 * * * * ?", resource = "nightly-export")
+    public void run() {}
+  }
+
+  @Factory
+  @Requires(property = "test.recurring", value = "resource")
+  static class ResourceFactory {
+    @Singleton
+    ResourceTask resourceTask() {
+      return new ResourceTask();
+    }
+  }
+
+  @Test
+  void registrationPassesTheResourceOfTheAnnotation() {
+    var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+    register("resource", builder);
+    verify(builder).withResource("nightly-export");
+    verify(builder).submit();
+  }
+
   private static void register(String scenario, RecurringJobBuilder builder) {
     try (var context =
         TestContexts.core(Map.of("ratchet.enabled", false, "test.recurring", scenario))) {

@@ -191,6 +191,36 @@ occurrence only. A job submitted or rescheduled after that first occurrence skip
 local time, including when re-enabled by cancelling and submitting again. Use UTC when every nominal
 occurrence matters more than local wall-clock behavior.
 
+#### Overlapping runs
+
+Ratchet creates a new job each time a schedule fires. It does not check whether the previous run has finished. If a run takes longer than the time between two fire times, two or more runs of the schedule can execute at the same time, on one node or on several. Catch-up runs after downtime can also overlap.
+
+To keep the runs of a schedule from executing at the same time, give the schedule a resource with a limit of 1. Set the limit in a [start-up hook](../deployment/performance-tuning.md#configure-resource-limits), because it must exist before Ratchet registers the schedule:
+
+```java
+// In SchedulerLifecycleHook.beforeStart()
+scheduler.setResourceLimit(ResourceLimit.of("stock-export", 1));
+```
+
+```java
+@Recurring(cron = "0 */5 * * * ?", resource = "stock-export")
+public void exportStock() { ... }
+```
+
+With the programmatic API, call `withResource("stock-export")`. Use a name that no other job uses. All jobs that name the same resource share its limit.
+
+A limit of 1 suits work that must run for every fire time, one run after another. It has these limits:
+
+- Runs queue up. Each run that finds the resource in use waits for it. Nothing limits how many runs wait. If runs keep taking longer than the time between fire times, the queue keeps growing.
+- The order is not guaranteed. Waiting runs usually start in the order in which they became due, but a later run can start first.
+- A retry wait does not hold the permit. A run gives its permit back when an attempt ends. If the attempt failed, another run can start before the retry.
+- A stuck run blocks the others. The permit stays in use until the method returns. The job timeout interrupts a stuck method, but a method that ignores the interrupt keeps the permit.
+- Recovery can still cause an overlap. If a node stops sending heartbeats, Ratchet frees its permits. If that node is still running the method, another run can start. Make external side effects idempotent.
+
+If the limit does not exist when Ratchet registers an `@Recurring` method, the registration fails. Spring Boot and Micronaut applications then do not start. Jakarta EE servers and Quarkus log the error and keep trying, every 60 seconds after the first ten attempts. Until one attempt succeeds, a new schedule is not stored, a stored one keeps its old settings, and this node does not fire it. The same happens if the name is not valid or the store does not support resource limits.
+
+If you change or remove the resource, the stored schedule is updated at the next registration. Runs that already exist keep the resource they were created with.
+
 ## The `enqueue` vs `schedule` vs `recurring` API
 
 | Method | Delay | Recurring | Returns |
@@ -334,6 +364,8 @@ scheduler.enqueue(() -> paymentService.charge(paymentId))
 A submit that names a resource with no limit throws `ResourceNotConfiguredException` and writes nothing. See [Configure resource limits](../deployment/performance-tuning.md#configure-resource-limits).
 
 When a job with a resource runs, it asks the `ResourcePermitService` for a permit. If the resource is full, the job joins the resource's waiting line and is rescheduled without using a retry. This is distinct from retry logic: the job isn't failing, it's waiting for capacity. A wait is not recorded as an attempt, so it writes no execution row and publishes no `JobStartedEvent`. Waiting jobs get free permits in order of priority, then of waiting time. A released permit makes the next waiter due at once and sends a wake-up hint. Other nodes get the hint only when a `ClusterCoordinator` is configured; without one they find the job at their next poll. A waiter whose job row another transaction holds is skipped, and a wake-up that fails is left to the orphan-recovery sweep or the waiter's own re-check. See [Resource Permit](./execution-model.md#step-details) for the limits of that order.
+
+Recurring schedules accept a resource too, and each run then needs a permit. See [Overlapping runs](#overlapping-runs).
 
 Batch builders can apply a resource to every child with `withResource`. The resource permit count caps how many children run at once without lowering pool-wide concurrency. All jobs using that resource share the same permits. The parent, progress hooks, and workflow branches do not acquire them.
 

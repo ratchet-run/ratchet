@@ -178,10 +178,8 @@ class RatchetExecutionConfiguration {
   @Bean(destroyMethod = "")
   @ConditionalOnMissingBean
   AttemptCompletions jobSuccessFinalizer(
-      PostExecutionHandler lifecycle, ExecutionObserver observer, JobStore store) {
-    AttemptCompletions finalizer = new AttemptCompletions(lifecycle, observer);
-    finalizer.configureBatchStore(store.capability(BatchStore.class).orElse(null));
-    return finalizer;
+      PostExecutionHandler lifecycle, ExecutionObserver observer) {
+    return new AttemptCompletions(lifecycle, observer);
   }
 
   @Bean(destroyMethod = "")

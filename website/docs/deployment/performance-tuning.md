@@ -257,7 +257,7 @@ Ratchet supports resource-level concurrency control through the `scheduler_resou
 
 ### Configure resource limits
 
-Set each limit with `JobSchedulerService.setResourceLimit`. A job or batch that names a resource with no limit fails at `submit()` with `ResourceNotConfiguredException`, so set limits at start-up, before any code submits jobs. A `SchedulerLifecycleHook` is a good place. Its `beforeStart` runs after schema migration and before the poller starts. In Spring Boot and Micronaut, register the hook as a bean.
+Set each limit with `JobSchedulerService.setResourceLimit`. A job, batch or recurring job that names a resource with no limit fails at `submit()` with `ResourceNotConfiguredException`, so set limits at start-up, before any code submits jobs. A `SchedulerLifecycleHook` is a good place. Its `beforeStart` runs after schema migration, before the poller starts and before `@Recurring` methods are registered. In Spring Boot and Micronaut, register the hook as a bean.
 
 ```java
 @ApplicationScoped
@@ -294,6 +294,8 @@ scheduler.enqueue(() -> callExternalApi())
     .withResource("external-api")
     .submit();
 ```
+
+Recurring jobs name a resource with `@Recurring(resource = "...")` or `RecurringJobBuilder.withResource`. With a limit of 1, the runs of a schedule do not execute at the same time. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs).
 
 When all permits for a resource are in use, jobs that need it wait in line in `scheduler_resource_waiter`. A released permit makes the next waiter due at once and sends the cluster wake-up hint. `retry_delay_ms` sets when a waiting job becomes due again if no wake-up reaches it: one retry delay after it parked. A due job still has to be claimed by a polling node and find a free permit, so it can start later than that. The delay also sets how long the job keeps its place in the line: `retry_delay_ms` plus the larger of `retry_delay_ms` and 10 seconds. A short delay means more claims that find the resource still full. With a long one, a waiter whose wake-up was lost does not become due until one retry delay after it parked, unless an orphan-recovery sweep wakes it first. One sweep covers up to 64 resources, so with more waiting resources than that it can take several sweeps. See [Resource Permit](../concepts/execution-model.md#step-details) for the order waiters are served in and its limits.
 

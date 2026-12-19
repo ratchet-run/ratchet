@@ -20,15 +20,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.util.Optional;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.ResourceLimit;
 import run.ratchet.ri.core.RecurringScheduler;
+import run.ratchet.spi.SchedulerLifecycleHook;
+import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.testsuite.app.TestCleanupStrategy;
 import run.ratchet.testsuite.app.TestJobService;
@@ -43,6 +50,8 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 class RecurringAnnotationIT extends BaseRatchetIT {
 
   private static final String RECURRING_SCHEDULER_LEASE = "recurringScheduler";
+  private static final String RESOURCE = "annotated-res";
+  private static final String RESOURCE_JOB_ID = "test-annotation-resource";
 
   @Inject private RecurringJobStore recurringJobStore;
 
@@ -57,7 +66,11 @@ class RecurringAnnotationIT extends BaseRatchetIT {
 
     return RatchetArchiveBuilder.create()
         .addRatchetDependencies(profile, dbType)
-        .addClasses(TestRecurringJobs.class, TestJobService.class)
+        .addClasses(
+            TestRecurringJobs.class,
+            TestJobService.class,
+            ResourceRecurringJob.class,
+            ResourceLimitHook.class)
         .addStoreInfrastructure()
         .addBeansXml()
         .build();
@@ -93,6 +106,34 @@ class RecurringAnnotationIT extends BaseRatchetIT {
     assertEquals(TestRecurringJobs.EVERY_FIVE_SECONDS_JOB_ID, def.businessKey());
     assertNotNull(def.nextFire());
     assertEquals(RecurringMisfirePolicy.defaults(), def.misfirePolicy());
+
+    // Hooks run before registration, so the limit is there when the annotation needs it. Cleanup
+    // after a test removes the registered schedules, so this is not a test of its own.
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .untilAsserted(
+            () ->
+                assertEquals(
+                    Optional.of(RESOURCE),
+                    recurringJobStore
+                        .findRecurringByBusinessKey(RESOURCE_JOB_ID)
+                        .map(RecurringJobDefinition::resourceName)));
+  }
+
+  @ApplicationScoped
+  public static class ResourceRecurringJob {
+    @Recurring(id = RESOURCE_JOB_ID, cron = "0 0 0 1 1 ?", resource = RESOURCE)
+    public void yearly() {}
+  }
+
+  @ApplicationScoped
+  public static class ResourceLimitHook implements SchedulerLifecycleHook {
+    @Inject JobSchedulerService scheduler;
+
+    @Override
+    public void beforeStart() {
+      scheduler.setResourceLimit(ResourceLimit.of(RESOURCE, 1));
+    }
   }
 
   @Override

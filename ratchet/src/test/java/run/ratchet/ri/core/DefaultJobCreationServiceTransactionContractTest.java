@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import jakarta.transaction.Transactional;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobBuilder;
@@ -50,26 +51,25 @@ class DefaultJobCreationServiceTransactionContractTest {
   void submitsThatCanNameAResourceKeepTheCallerTransactionOnAMissingLimit()
       throws NoSuchMethodException {
     // The limit is read before any write, so a missing one must leave the caller's transaction
-    // usable. Recurring jobs cannot name a resource.
-    List<Method> submitMethods =
-        List.of(
-            DefaultJobCreationService.class.getMethod("submit", JobBuilder.class),
-            DefaultJobCreationService.class.getMethod("submit", DefaultBatchBuilder.class),
-            DefaultJobCreationService.class.getMethod(
-                "submit", DefaultStreamingBatchBuilder.class));
+    // usable.
+    Map<Class<?>, Set<Class<?>>> keepsTheTransaction =
+        Map.of(
+            JobBuilder.class,
+            Set.of(
+                DuplicateBusinessKeyException.class,
+                DuplicateIdempotencyKeyException.class,
+                ResourceNotConfiguredException.class),
+            DefaultBatchBuilder.class,
+            Set.of(DuplicateIdempotencyKeyException.class, ResourceNotConfiguredException.class),
+            DefaultStreamingBatchBuilder.class,
+            Set.of(DuplicateIdempotencyKeyException.class, ResourceNotConfiguredException.class),
+            DefaultRecurringJobBuilder.class,
+            Set.of(ResourceNotConfiguredException.class));
 
-    for (Method method : submitMethods) {
+    for (var expected : keepsTheTransaction.entrySet()) {
+      Method method = DefaultJobCreationService.class.getMethod("submit", expected.getKey());
       Transactional transactional = method.getAnnotation(Transactional.class);
-      assertEquals(
-          method.getParameterTypes()[0] == JobBuilder.class
-              ? Set.of(
-                  DuplicateBusinessKeyException.class,
-                  DuplicateIdempotencyKeyException.class,
-                  ResourceNotConfiguredException.class)
-              : Set.of(
-                  DuplicateIdempotencyKeyException.class, ResourceNotConfiguredException.class),
-          Set.of(transactional.dontRollbackOn()),
-          method.toString());
+      assertEquals(expected.getValue(), Set.of(transactional.dontRollbackOn()), method.toString());
     }
   }
 
