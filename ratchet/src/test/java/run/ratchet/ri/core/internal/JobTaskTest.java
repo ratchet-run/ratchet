@@ -10144,6 +10144,41 @@ class JobTaskTest {
     Assertions.assertFalse(outcome.isTimeoutHandedBack());
   }
 
+  @ParameterizedTest
+  @ValueSource(classes = {NoClassDefFoundError.class, OutOfMemoryError.class})
+  void errorsDoNotEndTheRetriesOfAWriteThatMustLand(Class<? extends Error> type) throws Exception {
+    var outcome = new AttemptOutcome();
+    var drain = mock(AttemptWrites.class);
+    when(drain.deferGuardedOutcome(eq("dead-letter write"), any()))
+        .thenReturn(ReleaseRetries.Result.LIVE_REFUSED, ReleaseRetries.Result.ACCEPTED);
+    Error failure = type.getConstructor(String.class).newInstance("store");
+    var writes = new AtomicInteger();
+    var accepted = new AtomicInteger();
+
+    // The first write and the inline retry both fail, and then the drain takes the write.
+    var settlement =
+        outcome.settleUntilLanded(
+            "dead-letter write",
+            drain,
+            () -> {
+              if (writes.incrementAndGet() < 4) throw failure;
+              return true;
+            },
+            delivery -> accepted.incrementAndGet(),
+            delivery -> Assertions.fail("the write was not rejected"));
+
+    Assertions.assertEquals(AttemptOutcome.TerminalSettlement.PENDING, settlement);
+    var handoff = ArgumentCaptor.forClass(Runnable.class);
+    verify(drain, times(2)).deferGuardedOutcome(eq("dead-letter write"), handoff.capture());
+    // The drain retries an exception, but it drops a write that throws an Error.
+    var retryable =
+        Assertions.assertThrows(IllegalStateException.class, () -> handoff.getValue().run());
+    Assertions.assertSame(failure, retryable.getCause());
+    handoff.getValue().run();
+    Assertions.assertEquals(4, writes.get());
+    Assertions.assertEquals(1, accepted.get());
+  }
+
   @Test
   void refusedTerminalRecoveryTransfersTheSameProofWhenTheDrainAccepts() {
     var outcome = new AttemptOutcome();
@@ -13028,6 +13063,7 @@ class JobTaskTest {
   @Test
   void memoryErrorWhileLoadingIsReportedEvenWhenTheReleaseFails() {
     bindClaimedRow();
+    useBackgroundRetries();
     var memory = new OutOfMemoryError("heap");
     when(jobStore.findById(JOB_UUID)).thenThrow(memory);
     when(jobStore.releaseClaim(any(), any(), any(), anyInt(), anyLong()))
@@ -13036,12 +13072,17 @@ class JobTaskTest {
     Assertions.assertSame(
         memory, Assertions.assertThrows(OutOfMemoryError.class, () -> jobTask.call()));
 
-    verifyClaimGivenBackUncharged(OutOfMemoryError.class.getName());
+    verify(jobStore, times(JobTask.TRANSIENT_STORE_TRIES))
+        .releaseClaim(JOB_UUID, OutOfMemoryError.class.getName(), FIXED_NOW.plusSeconds(30), 2, 7L);
+    Assertions.assertEquals(1, outcomePending.size(), "The release is retried in the background");
+    verifyNoChargedOutcome();
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(classes = {IllegalStateException.class, NoClassDefFoundError.class})
   @Timeout(10)
-  void claimIsGivenBackInTheBackgroundWhenTheStoreRejectsEveryRelease() throws Exception {
+  void claimIsGivenBackInTheBackgroundWhenTheStoreRejectsEveryRelease(
+      Class<? extends Throwable> failure) throws Exception {
     bindClaimedRow();
     useBackgroundRetries();
     when(jobStore.findById(JOB_UUID)).thenThrow(new RatchetTransientStoreException("down"));
@@ -13051,7 +13092,7 @@ class JobTaskTest {
             invocation -> {
               // Three quick tries on the worker and two background tries fail.
               if (releases.incrementAndGet() <= JobTask.TRANSIENT_STORE_TRIES + 2) {
-                throw new IllegalStateException("read-only database");
+                throw failure.getConstructor(String.class).newInstance("store write failed");
               }
               return true;
             });
