@@ -232,6 +232,7 @@ DDL, not a datasource.
 | `scheduledExecutorJndi(String)` | `java:comp/DefaultManagedScheduledExecutorService` | Managed scheduled executor used for timers and maintenance |
 | `threadFactoryJndi(String)` | `java:comp/DefaultManagedThreadFactory` | Managed thread factory used by release retries and coordinator adapters |
 | `releaseThreads(int)` | `2` | Release pool threads, at least 1; `ratchet.worker.release-threads` / `RATCHET_WORKER_RELEASE_THREADS`. Also runs hard-timeout writes and state flushes; each thread can hold a database connection |
+| `missingTargetGraceSeconds(long)` | `3600` | How long a job waits for a node that has its class, method or callback; `0` turns the wait off; `ratchet.execution.missing-target-grace-seconds` / `RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS`. See [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes) |
 | `virtualExecutorJndi(String)` | _(none)_ | Adds a second managed executor as the virtual pool; absent means virtual-targeted jobs fall back to platform |
 | `virtualCounterAccounting(boolean)` | `false` | Opt the virtual pool into counter-based backpressure instead of a bounded semaphore |
 | `queueSize(int)` | `100` | Reserved for custom executor implementations |

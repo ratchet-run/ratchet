@@ -747,7 +747,7 @@ Ratchet ships MySQL, PostgreSQL, Oracle, SQL Server, and MongoDB implementations
 | `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `delete()` |
 | `JobClaimStore` | Atomic job claiming for execution, and the current claim of a job | `claimNextBatch()`, `claimNextBatchOptimized()`, `currentClaim()` |
 | `JobTerminalStore` | Terminal success, failure, and cancellation transitions | `markJobSucceeded()`, `markJobFailedTerminal()`, `cancelJob()` |
-| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `incrementRetryAttempt()` |
+| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
 | `JobPauseStore` | Pause and resume transitions | `transitionToPaused()`, `transitionFromPausedAtomic()` |
 | `JobBatchStatusStore` | Non-terminal status, pickup, and orphan operations | `updateJobStatus()`, `compareAndSwapStatus()`, `resetRunningJobs()` |
 | `JobBulkStore` | Bulk operations | `bulkInsert()`, `resetOrphanJobs()`, `closeStaleExecutions()`, `deleteDlqOlderThan()` |
@@ -783,12 +783,12 @@ A live write that changes a field `save()` writes back must advance the job vers
 
 - claims, `tryPickUpJob`, and the orphan, startup and shutdown resets
 - `updateJobStatus` and `compareAndSwapStatus` to a live status, and the pause and resume transitions
-- `incrementRetryAttempt`, `scheduleJobRetry` and `releaseClaim`, including a retried or released batch child that goes back to `PAUSED`
+- `incrementRetryAttempt`, `scheduleJobRetry`, `releaseClaim` and `releaseClaimForMissingTarget`, including a retried or released batch child that goes back to `PAUSED`
 - permit parking in `tryAcquirePermit`, and `wakeWaiters`
 - signal delivery, and batch pause and resume
 - a `save()` that changes a scheduling or status field and leaves the job live
 
-A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState` or a job state row, leaves the version alone.
+A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState`, `clearMissingTarget` or a job state row, leaves the version alone.
 
 A write that ends a live job or makes a terminal job live again, such as a terminal transition or `resetFailedToPending`, must also make older entities stale. It can do this through the job version, through the stored terminal status, or through a second version that every save also increments. A store with a second version checks both.
 
@@ -918,6 +918,21 @@ clear `picked_by`/`picked_at`, and add one to the job version. For batch childre
 releasing into PAUSED with paused-from PENDING when the parent is PAUSED. The entire operation
 uses one REQUIRED transaction. The background drainer's revoked check only avoids a write;
 the attempt-count and claim-sequence fences enforce ownership.
+
+### Release a claim whose code is missing
+
+`JobRetryStore.releaseClaimForMissingTarget(id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince)`
+follows every rule of `releaseClaim`. In the same write, it stores `missingSince` on the job if the job
+has no such time yet. A time that is already there stays. The engine passes a value that it read from
+`getDatabaseTime()`, so store it as given.
+
+`JobRetryStore.clearMissingTarget(id, claimSeq)` removes the stored time. Require RUNNING status and a
+matching `claim_seq`, and return false on a miss. Change nothing else, including the job version and
+the update time, because the engine calls it just before the job's body runs.
+
+The stored time belongs to the store. Return it as `JobEntity.getTargetMissingSince()`, and keep it when
+`save()` writes an entity with another value. Claims, retries, other releases and the orphan, startup
+and shutdown resets keep it too. Both `resetFailedToPending` methods clear it.
 
 ### Claim state in the caller's transaction
 

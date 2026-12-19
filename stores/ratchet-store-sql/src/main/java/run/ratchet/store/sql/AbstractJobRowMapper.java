@@ -42,7 +42,7 @@ import run.ratchet.store.util.RowValues;
  */
 public abstract class AbstractJobRowMapper {
 
-  public static final int HYDRATION_COL_COUNT = 56;
+  public static final int HYDRATION_COL_COUNT = 57;
   public static final int IDX_Q_STATUS = 34;
 
   protected static final int IDX_JOB_ID = 0;
@@ -102,6 +102,7 @@ public abstract class AbstractJobRowMapper {
   protected static final int IDX_Q_CLAIM_SEQ = 53;
   protected static final int IDX_ROW_VERSION = 54;
   protected static final int IDX_EXECUTION_TARGET = 55;
+  protected static final int IDX_Q_TARGET_MISSING_SINCE = 56;
 
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
   private static final JsonMapConverter JSON_MAP_CONVERTER = new JsonMapConverter();
@@ -236,6 +237,7 @@ public abstract class AbstractJobRowMapper {
       j.setAttempts(requiredNumber(row, IDX_Q_ATTEMPTS, "q.attempts").intValue());
       j.restorePickedBy((String) row[IDX_Q_PICKED_BY]);
       j.setPickedAt(RowValues.instantOrNull(row[IDX_Q_PICKED_AT]));
+      j.setTargetMissingSince(RowValues.instantOrNull(row[IDX_Q_TARGET_MISSING_SINCE]));
       // The claim writes only the queue row, so a running attempt's start is its claim time.
       if (resolved == JobStatus.RUNNING && j.getPickedAt() != null) {
         j.setExecutionStartTime(j.getPickedAt());

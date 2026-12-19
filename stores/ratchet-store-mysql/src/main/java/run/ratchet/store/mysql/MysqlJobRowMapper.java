@@ -55,7 +55,7 @@ final class MysqlJobRowMapper extends AbstractJobRowMapper {
           q.signal_key, q.signal_timeout, q.signal_payload, q.signal_payload_type,
           q.signal_outcome, q.signal_rejection_reason, q.signal_delivered_at,
           q.signal_delivered_by, q.signal_delivery_id, c.encrypted_payload, q.claim_seq, c.row_version,
-          c.execution_target\
+          c.execution_target, q.target_missing_since\
           """;
   // Terminal rows have no queue row. Keep its slots null for the existing terminal mapper.
   static final String TERMINAL_HYDRATION_SELECT =
@@ -63,7 +63,7 @@ final class MysqlJobRowMapper extends AbstractJobRowMapper {
           + """
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-          c.encrypted_payload, NULL, c.row_version, c.execution_target
+          c.encrypted_payload, NULL, c.row_version, c.execution_target, NULL
           """;
 
   static final int HYDRATION_COL_COUNT = AbstractJobRowMapper.HYDRATION_COL_COUNT;

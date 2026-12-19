@@ -200,6 +200,7 @@ CREATE TABLE scheduler_job_queue
 (
     claim_seq BIGINT NOT NULL CONSTRAINT df_scheduler_job_queue_claim_seq DEFAULT 0,
     crash_count INT NOT NULL CONSTRAINT df_scheduler_job_queue_crash_count DEFAULT 0,
+    target_missing_since DATETIME2(6) NULL,
     job_id                  BINARY(16) NOT NULL,
     status                  VARCHAR(16)      NOT NULL DEFAULT 'PENDING',
     job_type                VARCHAR(20)      NOT NULL,

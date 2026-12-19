@@ -14,7 +14,7 @@ Ratchet provides a `MetricsCollector` SPI that receives callbacks during the job
 
 | Area | Callbacks |
 |------|-----------|
-| Job execution | `jobStarted`, `jobCompleted`, `jobFailed` |
+| Job execution | `jobStarted`, `jobCompleted`, `jobFailed`, `jobTargetMissing` |
 | Success finalization | `successFinalizationRetried`, `successFinalizationMinimal`, `successFinalizationStuck` |
 | Claim and admission | `claimTransientFailure`, `jobsClaimed`, `gateRejected` |
 | Wakeups and routing | `localWakeup`, `executionTargetFallback`, `clusterWakeupPublished`, `clusterWakeupReceived` |
@@ -84,6 +84,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
+| `ratchet.jobs.target_missing` | Counter | `type` | Jobs given back because this node does not have their class, method or callback |
 | `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal terminal-success write |
 | `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
@@ -305,6 +306,7 @@ Use the metrics to set up alerts for common operational issues:
 | `ratchet.poller.breaker.state` remains `2` | Investigate store availability and claim latency |
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
 | `ratchet.encryption.envelope.version_skew` persists after a rollout | Find and upgrade the lagging node |
+| `ratchet.jobs.target_missing` rises after a rollout | Find the node with the old application version, or the job whose class was removed |
 
 ## Best practices
 

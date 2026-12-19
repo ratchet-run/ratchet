@@ -49,6 +49,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, grouped by bounded exception family |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts |
+| `ratchet.jobs.target_missing` | Counter | `type` | Jobs given back because this node does not have their class, method or callback |
 | `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal success write |
 | `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
@@ -278,6 +279,7 @@ after its live `scheduler_job_queue` row is removed.
 | `ratchet.poller.breaker.state` remains `2` | **Critical** | Investigate claim-path store failures |
 | `ratchet.encryption.integrity.violations` > 0 | **Critical** | Investigate a downgrade, lagging writer, or encryption bug |
 | `ratchet.encryption.envelope.version_skew` persists after rollout | **Warning** | Find and upgrade the lagging node |
+| `ratchet.jobs.target_missing` rises after rollout | **Warning** | Find the node with the old application version, or the job whose class was removed |
 
 ## See also
 

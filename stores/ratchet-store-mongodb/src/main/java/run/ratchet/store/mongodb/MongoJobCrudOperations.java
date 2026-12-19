@@ -65,6 +65,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.SCHEDULED_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TARGET_MISSING_SINCE;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
@@ -224,6 +225,7 @@ final class MongoJobCrudOperations {
                           new Document(CRASH_COUNT, 1)
                               .append(CLAIM_SEQ, 1)
                               .append(CLAIM_TOKEN, 1)
+                              .append(TARGET_MISSING_SINCE, 1)
                               .append(STATUS, 1)
                               .append(CANCELED_CLAIM_SEQ, 1)
                               .append(COMPLETION_TOKEN, 1)
@@ -239,6 +241,13 @@ final class MongoJobCrudOperations {
                       : ((Number) current.getOrDefault(CLAIM_SEQ, 0L)).longValue());
               if (current != null && current.containsKey(CLAIM_TOKEN)) {
                 doc.put(CLAIM_TOKEN, current.get(CLAIM_TOKEN));
+              }
+              // A retried transaction reuses this document, and clearing the time does not change
+              // the version, so drop a time that an earlier try copied.
+              if (current != null && current.containsKey(TARGET_MISSING_SINCE)) {
+                doc.put(TARGET_MISSING_SINCE, current.get(TARGET_MISSING_SINCE));
+              } else {
+                doc.remove(TARGET_MISSING_SINCE);
               }
               if (job.getStatus() == JobStatus.CANCELED) {
                 if (current != null && "RUNNING".equals(current.getString(STATUS))) {

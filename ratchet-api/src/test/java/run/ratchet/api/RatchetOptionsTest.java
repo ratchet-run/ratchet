@@ -103,7 +103,8 @@ class RatchetOptionsTest {
                   defaults.virtualCounterAccounting(),
                   defaults.checkpointFlushIntervalMs(),
                   defaults.progressFlushIntervalMs(),
-                  defaults.maxContinuations()));
+                  defaults.maxContinuations(),
+                  defaults.missingTargetGraceSeconds()));
     }
   }
 
@@ -627,7 +628,8 @@ class RatchetOptionsTest {
             false,
             1000L,
             10000L,
-            1000);
+            1000,
+            3600L);
     RatchetOptions.CircuitBreakerProfileOptions profile =
         new RatchetOptions.CircuitBreakerProfileOptions(40.0f, 10, 5000L, 2, 3);
     RatchetOptions.CircuitBreakerOptions circuitBreaker =

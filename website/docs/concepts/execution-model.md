@@ -174,6 +174,10 @@ For efficiency, the Poller passes lightweight `JobClaimDto` objects (containing 
     <small>Re-reads status and exits cleanly if the job was canceled after claim.</small>
   </div>
   <div class="docs-diagram-step" role="listitem">
+    <strong>Check that the code exists</strong>
+    <small>Gives the job back if this node does not have its class, method or callback.</small>
+  </div>
+  <div class="docs-diagram-step" role="listitem">
     <strong>Check circuit breaker</strong>
     <small>Asks `ResilienceStrategy` whether the target service is available.</small>
   </div>
@@ -217,11 +221,19 @@ The `JobMdcContext` sets up SLF4J/JUL MDC entries (job ID, node ID) so all log o
 
 Before doing any work, the task re-reads the job's status from the database. If the job was canceled between claim and execution, results are discarded and the execution ends cleanly.
 
-**5. Circuit Breaker Gate**
+**5. Missing Code**
+
+A node can claim a job whose code it does not have, for example an old node during a rolling deployment. Before it uses anything else, the task looks up the job's class and method, and the class and method of its `onSuccess` and `onFailure` callbacks. For a recurring job it looks up the scheduled bean and its method. It asks the `ClassPolicy` first and loads the class without running its static initializers.
+
+If something is missing, the task gives the job back. The job is due again after 30 to 40 seconds, with no attempt charged and with the first time its code was missing stored on the job. The node logs a warning for the same code at most once every ten minutes and counts each hand-back in `ratchet.jobs.target_missing`. Once `ratchet.execution.missing-target-grace-seconds` (default 3600) has passed since that first time, the task stops giving the job back. The job then fails in step 8. If a recurring job's bean or method is missing, the run fails in step 10 and follows its retry policy. If only a callback is missing, the body runs and the callback fails on its own.
+
+Ratchet clears the stored time just before the body starts, and when a failed job is retried with `retryJob`. A class that the policy refuses, a method that is not public and a class that fails to link are not missing, so this step lets them through and they fail as before. See [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes).
+
+**6. Circuit Breaker Gate**
 
 The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades, failed batch checks, a job row that cannot be loaded, and a transient store failure before the permit step; children of a paused batch remain PAUSED until resume.
 
-**6. Resource Permit**
+**7. Resource Permit**
 
 If the job names a resource, the `ResourcePermitService` asks the store for a permit. The job gets one when a slot is still free after the live waiters ahead of it are counted: with three free slots and one waiter ahead, it gets a permit. Otherwise the store parks the job in the same transaction. The job goes back to PENDING (PAUSED if its batch is paused), due again after the resource's `retry_delay_ms`, and it gets a row in `scheduler_resource_waiter`. Parking is not a failure and uses no retry. While the job waits, its `last_error` reads `Waiting for resource: <name>`.
 
@@ -242,21 +254,21 @@ A permit belongs to the attempt's claim. An attempt whose job is no longer RUNNI
 
 **Recording the attempt**
 
-Steps 4 to 6 run before the attempt is recorded. When all three pass, the task records the job-start metric, writes the attempt's row in `scheduler_job_execution`, publishes `JobStartedEvent` and opens the tracing span. A job that stops at one of these steps records none of them. A job that waits a long time for a permit, or for an open circuit breaker, adds no rows to its execution history and publishes no start events. An attempt that fails at these steps, for example because its resource is not configured, has no execution row either; the job's `last_error` holds the error.
+Steps 4 to 7 run before the attempt is recorded. When all four pass, the task records the job-start metric, writes the attempt's row in `scheduler_job_execution`, publishes `JobStartedEvent` and opens the tracing span. A job that stops at one of these steps records none of them. A job that waits a long time for a permit, or for an open circuit breaker, adds no rows to its execution history and publishes no start events. An attempt that fails at these steps, for example because its resource is not configured, has no execution row either; the job's `last_error` holds the error.
 
-**7. Security Validation**
+**8. Security Validation**
 
 The `PreExecutionValidator` invokes the `ClassPolicy` SPI to verify the target class is allowed. The default `PackagePrefixClassPolicy` is deny-all until you provide an `@Alternative` bean with your application's package prefixes, and `RatchetProducer` fails deployment by default so this misconfiguration is caught at startup.
 
-**8. Bean Resolution**
+**9. Bean Resolution**
 
 For instance methods, the `BeanResolver` SPI locates the CDI bean for the target class. For static methods, no bean is needed. Method resolution uses JVM method descriptors to match the exact method signature, with results cached in a `ConcurrentHashMap`.
 
-**9. Execution**
+**10. Execution**
 
 The actual method invocation happens through `ResilienceStrategy.execute()`, which wraps the call in circuit breaker protection. The method is invoked reflectively with the deserialized arguments.
 
-**10. Result Handling**
+**11. Result Handling**
 
 On **success:**
 - Execution timing is recorded
