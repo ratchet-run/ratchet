@@ -65,12 +65,9 @@ final class AttemptSuccess {
 
   private boolean finishIfCanceled(Instant start) {
     try {
-      if (!worker.wasJobCanceledDuringExecution()) return false;
+      if (!AttemptWrites.errorsAsExceptions(worker::wasJobCanceledDuringExecution)) return false;
     } catch (RuntimeException failure) {
-      if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
-      // The payload already succeeded. Let bounded success finalization retry the unavailable
-      // store instead of turning this read failure into a second business execution. Its atomic
-      // RUNNING-to-SUCCEEDED transition still protects a concurrent cancellation or deletion.
+      // The fenced success write still protects a concurrent cancellation.
       log.warnf(
           failure,
           "Job %s cancellation check unavailable; deferring to success finalization",
@@ -104,7 +101,7 @@ final class AttemptSuccess {
     if (finalizationState == AttemptCompletions.Outcome.INTERRUPTED) {
       worker.recordInterrupt(true);
       finalizationState =
-          successFinalizer.finalizeMinimalSuccess(
+          successFinalizer.retrySuccess(
               job,
               resultJson,
               resultType,
@@ -129,7 +126,7 @@ final class AttemptSuccess {
           interrupted |= wait.interrupted();
           if (wait.revoked()) return;
           finalizationState =
-              successFinalizer.finalizeMinimalSuccess(
+              successFinalizer.retrySuccess(
                   job,
                   resultJson,
                   resultType,
@@ -142,6 +139,9 @@ final class AttemptSuccess {
           if (finalizationState == AttemptCompletions.Outcome.STUCK) {
             interrupted |= Thread.interrupted();
             if (worker.terminalRetryRevoked()) return;
+            // A write can fail before its fence. An unconfirmed write may itself have ended the
+            // claim, so only its confirmation may decide.
+            if (!owner.successUnconfirmed() && worker.claimEnded()) return;
           }
           delayMs = worker.nextTerminalRetryDelay(delayMs);
         }
@@ -150,11 +150,7 @@ final class AttemptSuccess {
       }
     }
     if (finalizationState == AttemptCompletions.Outcome.TERMINAL_SKIPPED) {
-      if (worker.jobWasCanceled()) {
-        worker.handleCanceledDuringExecution(worker.cancelStart());
-        return;
-      }
-      worker.handleSupersededSuccess();
+      finishRefusedSuccess();
       return;
     }
     if (finalizationState == AttemptCompletions.Outcome.STUCK) {
@@ -169,7 +165,23 @@ final class AttemptSuccess {
         queueMs,
         finalizationState == AttemptCompletions.Outcome.COMPLETED_FULL
             ? result
-            : SerializedJobResult.empty());
+            : AttemptCompletions.REFUSED_RESULT);
+  }
+
+  /**
+   * The store refused the write, so only the reason is open. Asks until the store can tell, or
+   * until shutdown or the watchdog takes over.
+   */
+  private void finishRefusedSuccess() {
+    worker.recordInterrupt(Thread.interrupted());
+    long delayMs = worker.terminalRetryBaseDelay();
+    while (!worker.finishLostClaim()) {
+      if (attempt == null || worker.waitForTerminalRetry(delayMs).revoked()) {
+        worker.handleSupersededSuccess();
+        return;
+      }
+      delayMs = worker.nextTerminalRetryDelay(delayMs);
+    }
   }
 
   TransactionalCompletion completeInCurrentTransaction(
@@ -238,6 +250,7 @@ final class AttemptSuccess {
   }
 
   private void resolveCommitOutcome(Instant start, TransactionResult outcome) {
+    if (attempt != null) attempt.holdTimeoutForWorker();
     TransactionalCompletionStore store =
         jobStore.capability(TransactionalCompletionStore.class).orElseThrow();
     boolean interrupted = Thread.interrupted();
@@ -247,11 +260,10 @@ final class AttemptSuccess {
       for (int readAttempt = 1; readAttempt <= 5; readAttempt++) {
         interrupted |= Thread.interrupted();
         try {
-          terminal = store.terminalOutcome(job.getId(), worker.expectedClaimSeq());
+          terminal = readOutcome(store);
           break;
         } catch (RuntimeException readFailure) {
-          if (!AttemptCompletions.isTransientStoreFailure(readFailure)
-              || (readAttempt == 5 && attempt == null)) {
+          if (readAttempt == 5 && attempt == null) {
             log.errorf(
                 readFailure,
                 "Job %s commit outcome could not be resolved; leaving it for orphan recovery"
@@ -279,18 +291,11 @@ final class AttemptSuccess {
           interrupted |= wait.interrupted();
           if (wait.revoked()) return;
           try {
-            terminal = store.terminalOutcome(job.getId(), worker.expectedClaimSeq());
+            terminal = readOutcome(store);
           } catch (RuntimeException readFailure) {
+            log.warnf("Job %s commit outcome read failed: %s", job.getId(), readFailure);
             interrupted |= Thread.interrupted();
             if (worker.terminalRetryRevoked()) return;
-            if (!AttemptCompletions.isTransientStoreFailure(readFailure)) {
-              log.errorf(
-                  readFailure,
-                  "Job %s commit outcome could not be resolved; leaving it for orphan recovery"
-                      + " or restart",
-                  job.getId());
-              return;
-            }
           }
           delayMs = worker.nextTerminalRetryDelay(delayMs);
         }
@@ -306,6 +311,11 @@ final class AttemptSuccess {
           worker.runFreshFinalization(() -> worker.handleCanceledDuringExecution(start));
       case SUPERSEDED -> worker.runFreshFinalization(worker::handleSupersededSuccess);
     }
+  }
+
+  private TerminalOutcome readOutcome(TransactionalCompletionStore store) {
+    return AttemptWrites.errorsAsExceptions(
+        () -> store.terminalOutcome(job.getId(), worker.expectedClaimSeq()));
   }
 
   private void handleTransactionalSuccess(Instant start, TransactionResult outcome) {

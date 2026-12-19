@@ -64,16 +64,20 @@ public interface MetricsCollector {
    */
   void jobFailed(UUID jobId, JobType type, Throwable cause, int attempt);
 
-  /** Called when a successful execution encounters a retryable store or workflow failure. */
+  /** Called when one of the quick tries to store a success fails. */
   void successFinalizationRetried(UUID jobId, JobType type);
 
   /**
-   * Called when a successful execution falls back to a minimal terminal success write after
-   * exhausting full-result finalization retries.
+   * Called when a job ends as succeeded with a marker in place of its result, because the database
+   * refused the result value.
    */
   void successFinalizationMinimal(UUID jobId, JobType type);
 
-  /** Called when the fallback write also fails and the worker must keep retrying finalization. */
+  /**
+   * Called when a job body has succeeded but Ratchet still cannot prepare or store the success
+   * after its first tries. The worker keeps trying without running the body again. One job can
+   * cause two calls: one for preparing the result and one for storing it.
+   */
   void successFinalizationStuck(UUID jobId, JobType type);
 
   /**

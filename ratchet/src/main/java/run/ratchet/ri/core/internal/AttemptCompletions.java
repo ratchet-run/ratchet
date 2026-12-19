@@ -16,7 +16,6 @@
 package run.ratchet.ri.core.internal;
 
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
@@ -28,10 +27,10 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
-import run.ratchet.store.spi.BatchStore;
 
 /** Supplies the store writes, retry timing and observations used to complete a worker attempt. */
 @ApplicationScoped
@@ -43,18 +42,8 @@ public class AttemptCompletions {
   private static final long[] BACKOFF_MS = {25L, 50L, 100L, 200L, 400L};
   private static final long JITTER_MAX_MS = 25L;
 
-  private BatchStore batchStore;
-
-  @Inject
-  public AttemptCompletions(
-      PostExecutionHandler lifecycle, ExecutionObserver observer, Instance<BatchStore> batches) {
-    this(lifecycle, observer);
-    this.batchStore = batches.isResolvable() ? batches.get() : null;
-  }
-
-  public void configureBatchStore(BatchStore batches) {
-    this.batchStore = batches;
-  }
+  static final SerializedJobResult REFUSED_RESULT =
+      SerializedJobResult.truncated("{\"_truncated\":true,\"_refusedByStore\":true}");
 
   private final PostExecutionHandler lifecycle;
   final ExecutionObserver observer;
@@ -68,6 +57,7 @@ public class AttemptCompletions {
     this.jitter = null;
   }
 
+  @Inject
   public AttemptCompletions(PostExecutionHandler lifecycle, ExecutionObserver observer) {
     this(
         lifecycle,
@@ -88,9 +78,8 @@ public class AttemptCompletions {
   }
 
   /**
-   * Persists full success, dropping the result on fallback only when it is safe to do so. An
-   * interrupted retry returns INTERRUPTED before further store work; the caller must record the
-   * interrupt and perform the fallback write with a clear thread flag.
+   * Retries the success write with backoff. On interruption the caller records the interrupt and
+   * retries with a clear thread flag.
    */
   public Outcome finalizeSuccess(
       JobEntity job,
@@ -108,8 +97,8 @@ public class AttemptCompletions {
             job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts));
   }
 
-  /** Makes one fallback write, retaining results needed by reducers, conditions or follow-ups. */
-  public Outcome finalizeMinimalSuccess(
+  /** Makes one more write of the same success. */
+  public Outcome retrySuccess(
       JobEntity job,
       String resultJson,
       String resultType,
@@ -119,7 +108,7 @@ public class AttemptCompletions {
       @Nullable Long queueWaitMs,
       @Nullable Integer expectedAttempts,
       AttemptOutcome pending) {
-    return finalizeMinimalSuccess(
+    return retrySuccess(
         job,
         resultJson,
         resultType,
@@ -132,7 +121,7 @@ public class AttemptCompletions {
         pending);
   }
 
-  Outcome finalizeMinimalSuccess(
+  Outcome retrySuccess(
       JobEntity job,
       String resultJson,
       String resultType,
@@ -143,7 +132,7 @@ public class AttemptCompletions {
       boolean reportStuck,
       @Nullable Integer expectedAttempts,
       AttemptOutcome pending) {
-    return pending.completeMinimal(
+    return pending.retrySuccess(
         this,
         new Success(
             job, resultJson, resultType, start, end, durationMs, queueWaitMs, expectedAttempts),
@@ -170,18 +159,6 @@ public class AttemptCompletions {
         success.durationMs(),
         success.queueWaitMs(),
         success.expectedAttempts());
-  }
-
-  boolean requiresResult(JobEntity job) {
-    if (job.getJobType() != JobExecutionType.BATCH_CHILD) {
-      return lifecycle.workflowRequiresResult(job.getId());
-    }
-    return batchStore != null
-        && job.getDependsOn() != null
-        && batchStore
-            .findBatchById(job.getDependsOn())
-            .map(batch -> batch.getReducer() != null)
-            .orElse(false);
   }
 
   boolean writeMinimal(Success success) {
@@ -212,6 +189,42 @@ public class AttemptCompletions {
     return false;
   }
 
+  /**
+   * SQLState class 22 means "data exception". The database read the statement and refused a value
+   * in it. An outage never gives this answer, and the same value is refused every time. The value
+   * can be the result or a follow-up argument made from it. If the database refuses anything else,
+   * the write with the marker fails too and the result is kept.
+   */
+  static boolean refusesValue(Throwable failure) {
+    if (isTransientStoreFailure(failure)) return false;
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+      if (cause instanceof SQLException sql) {
+        String state = sql.getSQLState();
+        if (state != null && state.startsWith("22")) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A stored value cannot be decoded here, for example because its key was removed. Every try reads
+   * the same value, so no worker may wait for it. Damaged JSON arrives as an {@code
+   * IllegalArgumentException} and a MongoDB value of the wrong type as a {@code
+   * ClassCastException}.
+   */
+  public static boolean cannotDecode(Throwable failure) {
+    if (JobTask.isPoison(failure)) return true;
+    if (AttemptOutcome.mayPassLater(failure)) return false;
+    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+      if (cause instanceof EncryptionConfigurationException
+          || cause instanceof IllegalArgumentException
+          || cause instanceof ClassCastException) return true;
+    }
+    return false;
+  }
+
   boolean sleepBeforeRetry(JobEntity job, int attempt) {
     long baseDelay = BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)];
     long delay = baseDelay + jitter.getAsLong();
@@ -225,7 +238,7 @@ public class AttemptCompletions {
   }
 
   public enum Outcome {
-    /** The caller owns interrupt restoration and the fallback write. */
+    /** The caller owns interrupt restoration and the next success write. */
     INTERRUPTED,
     COMPLETED_FULL,
     COMPLETED_MINIMAL,

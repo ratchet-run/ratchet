@@ -67,6 +67,7 @@ import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.internal.PostExecutionHandler.TerminalTimeoutTransition;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ErrorSanitizer;
+import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
@@ -374,6 +375,44 @@ class PostExecutionHandlerTest {
   }
 
   @Test
+  void aBatchChildWithoutItsRefusedResultIsStillCountedOnce() {
+    JobEntity child = job(JobExecutionType.BATCH_CHILD);
+    BatchProgress progress = stubBatchCompletion();
+
+    assertTrue(handler.completeSuccessMinimal(child, Instant.EPOCH, Instant.EPOCH, 0L, 0L, null));
+
+    var plan = ArgumentCaptor.forClass(JobCompletionPlan.class);
+    verify(jobTerminalStore).commitCompletion(plan.capture());
+    assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
+    assertEquals(child.getDependsOn(), plan.getValue().batchId());
+    assertEquals(SerializedJobResult.TRUNCATED_RESULT_TYPE, plan.getValue().resultType());
+    verify(batchService).afterChildCompletion(progress);
+  }
+
+  /** The success is stored, so the error must not hide it. */
+  @Test
+  void errorAfterADurableSuccessStillReportsTheSuccess() {
+    useCompletionTransaction();
+    JobEntity child = job(JobExecutionType.BATCH_CHILD);
+    BatchProgress progress = new BatchProgress(UUID.randomUUID(), 1, 1, 0, null);
+    when(jobTerminalStore.commitCompletion(any()))
+        .thenReturn(JobCompletionResult.durable(progress));
+    when(completionTransaction.complete(any()))
+        .thenAnswer(
+            invocation -> {
+              Supplier<?> work = invocation.getArgument(0);
+              work.get();
+              throw new AssertionError("completion error");
+            });
+
+    assertTrue(
+        handler.completeSuccess(
+            child, "1", "java.lang.Integer", Instant.now(), Instant.now(), 1L, 0L, null));
+
+    verify(batchService).afterChildCompletion(progress);
+  }
+
+  @Test
   void lostStoreAcknowledgementResolvesTheExactFailureWrite() {
     JobEntity child = job(JobExecutionType.BATCH_CHILD);
     child.setClaimSeq(7L);
@@ -453,10 +492,11 @@ class PostExecutionHandlerTest {
     var outcome =
         finalizer.finalizeSuccess(
             child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0L, null, pending);
-    if (failedReads == 8) {
+    // The five quick tries make seven confirmation reads. Each later try makes one more.
+    for (int read = 7; read <= failedReads; read++) {
       assertEquals(AttemptCompletions.Outcome.STUCK, outcome);
       outcome =
-          finalizer.finalizeMinimalSuccess(
+          finalizer.retrySuccess(
               child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0L, null, pending);
     }
     assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, outcome);
