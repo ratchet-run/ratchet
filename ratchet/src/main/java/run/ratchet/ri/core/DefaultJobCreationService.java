@@ -1361,19 +1361,16 @@ public class DefaultJobCreationService
       RecurringJobDefinition candidate, List<String> tags) {
     Optional<RecurringJobDefinition> existing = findRecurringByBusinessKey(candidate.businessKey());
     if (existing.isPresent()) {
-      return reconcileRecurring(existing.get(), candidate);
+      return reconcileRecurring(existing.get(), candidate, tags);
     }
 
     try {
-      UUID saved = recurringJobStore.createRecurring(candidate);
-      if (!tags.isEmpty()) {
-        tagStore.insertTags(saved, tags);
-      }
+      recurringJobStore.createRecurring(candidate, tags);
       return candidate;
     } catch (RatchetTransientStoreException e) {
       Optional<RecurringJobDefinition> raced = findRecurringByBusinessKey(candidate.businessKey());
       if (raced.isPresent()) {
-        return reconcileRecurring(raced.get(), candidate);
+        return reconcileRecurring(raced.get(), candidate, tags);
       }
       throw e;
     }
@@ -1387,7 +1384,7 @@ public class DefaultJobCreationService
   }
 
   private RecurringJobDefinition reconcileRecurring(
-      RecurringJobDefinition existing, RecurringJobDefinition candidate) {
+      RecurringJobDefinition existing, RecurringJobDefinition candidate, List<String> tags) {
     boolean preserveTarget =
         Objects.equals(
             KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(existing.executionTarget()),
@@ -1398,17 +1395,30 @@ public class DefaultJobCreationService
             candidate,
             preserveTarget ? existing.executionTarget() : candidate.executionTarget());
     if (recurringDefinitionsMatch(existing, replacement)) {
-      return existing;
+      RecurringJobDefinition stored =
+          recurringJobStore
+              .replaceRecurringTags(existing.id(), tags)
+              .orElseThrow(() -> recurringMasterDisappeared(existing.id()));
+      // Another node may have replaced the definition since this one read it. These tags belong to
+      // this definition, so write both.
+      return recurringTemplatesMatch(stored, replacement)
+          ? stored
+          : reconcileRecurring(stored, candidate, tags);
     }
     boolean updated =
         preserveTarget
-            ? recurringJobStore.updateRecurringPreservingExecutionTarget(existing.id(), replacement)
-            : recurringJobStore.updateRecurring(existing.id(), replacement);
+            ? recurringJobStore.updateRecurringPreservingExecutionTarget(
+                existing.id(), replacement, tags)
+            : recurringJobStore.updateRecurring(existing.id(), replacement, tags);
     if (!updated) {
-      throw new IllegalStateException(
-          "Recurring master " + existing.id() + " disappeared during business-key reconciliation");
+      throw recurringMasterDisappeared(existing.id());
     }
     return replacement;
+  }
+
+  private static IllegalStateException recurringMasterDisappeared(UUID id) {
+    return new IllegalStateException(
+        "Recurring master " + id + " disappeared during business-key reconciliation");
   }
 
   private static RecurringJobDefinition reconciledDefinition(
@@ -1443,9 +1453,14 @@ public class DefaultJobCreationService
 
   private static boolean recurringDefinitionsMatch(
       RecurringJobDefinition existing, RecurringJobDefinition replacement) {
+    return Objects.equals(existing.nextFire(), replacement.nextFire())
+        && recurringTemplatesMatch(existing, replacement);
+  }
+
+  private static boolean recurringTemplatesMatch(
+      RecurringJobDefinition existing, RecurringJobDefinition replacement) {
     return Objects.equals(existing.cronExpr(), replacement.cronExpr())
         && Objects.equals(existing.zoneId(), replacement.zoneId())
-        && Objects.equals(existing.nextFire(), replacement.nextFire())
         && existing.priority() == replacement.priority()
         && existing.maxRetries() == replacement.maxRetries()
         && existing.backoffPolicy() == replacement.backoffPolicy()

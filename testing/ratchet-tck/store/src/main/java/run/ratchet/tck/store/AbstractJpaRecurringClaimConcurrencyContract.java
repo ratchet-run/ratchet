@@ -16,6 +16,7 @@
 package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -24,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -92,7 +94,8 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     int masterCount = 8;
     Instant pastDue = Instant.now().minusSeconds(60);
     for (int i = 0; i < masterCount; i++) {
-      recurringStore().createRecurring(definition(UuidV7Factory.create(), "0 * * * * ?", pastDue));
+      recurringStore()
+          .createRecurring(definition(UuidV7Factory.create(), "0 * * * * ?", pastDue), List.of());
     }
 
     ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -134,6 +137,90 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     }
   }
 
+  @Test
+  void orphanCleanupRechecksAnnotationTagAfterWaitingForReplacement() throws Exception {
+    UUID id = UuidV7Factory.create();
+    Instant cutoff = Instant.now();
+    recurringStore()
+        .createRecurring(
+            definition(
+                id, "0 * * * * ?", cutoff.plusSeconds(60), "billing", cutoff.minusSeconds(60)),
+            List.of(RecurringJobStore.ANNOTATION_TAG));
+
+    int deleted =
+        callWhileAnotherTransactionHoldsTheMaster(
+            () ->
+                assertTrue(
+                    recurringStore().replaceRecurringTags(id, List.of("billing")).isPresent()),
+            () -> recurringStore().cancelOrphanedRecurringAnnotationJobs(Set.of(), cutoff));
+
+    assertEquals(0, deleted);
+    assertTrue(recurringStore().getRecurring(id).isPresent());
+  }
+
+  @Test
+  void tagReplacementReturnsTheDefinitionCommittedWhileItWaited() throws Exception {
+    UUID id = UuidV7Factory.create();
+    Instant fire = Instant.now().plusSeconds(60);
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", fire), List.of("old"));
+
+    var stored =
+        callWhileAnotherTransactionHoldsTheMaster(
+            () ->
+                assertTrue(
+                    recurringStore()
+                        .updateRecurring(
+                            id, definition(id, "0 0 * * * ?", fire), List.of("reports"))),
+            () -> recurringStore().replaceRecurringTags(id, List.of("billing")));
+
+    assertEquals("0 0 * * * ?", stored.orElseThrow().cronExpr());
+  }
+
+  /** Commits {@code write} only after {@code blocked} has had time to wait for its row lock. */
+  private <T> T callWhileAnotherTransactionHoldsTheMaster(Runnable write, Callable<T> blocked)
+      throws Exception {
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch written = new CountDownLatch(1);
+    CountDownLatch blockedStarted = new CountDownLatch(1);
+    CountDownLatch okToCommit = new CountDownLatch(1);
+    try {
+      Future<?> writer =
+          executor.submit(
+              () ->
+                  fixture()
+                      .runInTransaction(
+                          () -> {
+                            write.run();
+                            written.countDown();
+                            try {
+                              assertTrue(okToCommit.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                            } catch (InterruptedException e) {
+                              Thread.currentThread().interrupt();
+                              throw new IllegalStateException(
+                                  "Interrupted while holding master lock", e);
+                            }
+                          }));
+      assertTrue(written.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+      Future<T> waiting =
+          executor.submit(
+              () -> {
+                blockedStarted.countDown();
+                return blocked.call();
+              });
+      assertTrue(blockedStarted.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> waiting.get(500, TimeUnit.MILLISECONDS));
+      okToCommit.countDown();
+      writer.get(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      return waiting.get(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    } finally {
+      okToCommit.countDown();
+      executor.shutdown();
+      if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+        executor.shutdownNow();
+      }
+    }
+  }
+
   private List<UUID> claimInsideTx(
       String nodeId, int limit, CountDownLatch bothInTx, CountDownLatch okToCommit) {
     List<UUID> ids = new ArrayList<>();
@@ -158,7 +245,12 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     return ids;
   }
 
-  private RecurringJobDefinition definition(UUID id, String cron, Instant nextFire) {
+  protected RecurringJobDefinition definition(UUID id, String cron, Instant nextFire) {
+    return definition(id, cron, nextFire, null, Instant.now());
+  }
+
+  private RecurringJobDefinition definition(
+      UUID id, String cron, Instant nextFire, String businessKey, Instant createdAt) {
     return new RecurringJobDefinition(
         id,
         cron,
@@ -174,10 +266,10 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
         noopPayload(),
         null,
         null,
+        businessKey,
         null,
         null,
-        null,
-        Instant.now(),
+        createdAt,
         null,
         false,
         RecurringMisfirePolicy.defaults());

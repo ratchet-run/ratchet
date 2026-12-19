@@ -26,11 +26,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Set;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobHandle;
+import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.testsuite.app.CronTestJobs;
 import run.ratchet.testsuite.app.TestJobService;
@@ -43,6 +47,8 @@ class CronScheduleIT extends BaseRatchetIT {
   @Inject private TestJobService jobService;
 
   @Inject private RecurringJobStore recurringJobStore;
+
+  @Inject private RecurringAnnotationMaintenanceService annotationMaintenance;
 
   @Deployment
   public static WebArchive createDeployment() {
@@ -118,5 +124,41 @@ class CronScheduleIT extends BaseRatchetIT {
         jobService.scheduleRecurring("0 0 0 * * ?", zone, CronTestJobs::tick).submit();
 
     assertNotNull(handle.id());
+  }
+
+  @Test
+  void scheduleRecurring_withChangedTags_shouldReplaceTheStoredTags() {
+    JobHandle first = submitTagged("gpu");
+
+    assertEquals(first.id(), submitTagged("cpu").id());
+
+    assertEquals(0, countTagged("gpu"));
+    assertEquals(1, countTagged("cpu"));
+  }
+
+  @Test
+  void scheduleTakenOverFromAnAnnotation_shouldSurviveTheStartupCleanup() {
+    JobHandle handle = submitTagged("reports");
+    recurringJobStore.replaceRecurringTags(handle.id(), List.of(RecurringJobStore.ANNOTATION_TAG));
+
+    submitTagged("reports");
+
+    assertEquals(
+        0,
+        annotationMaintenance.cancelOrphanedRecurringAnnotationJobs(
+            Set.of(), Instant.now().plusSeconds(60)));
+    assertTrue(recurringJobStore.getRecurring(handle.id()).isPresent());
+  }
+
+  private JobHandle submitTagged(String tag) {
+    return jobService
+        .scheduleRecurring("0 0 0 1 1 ?", ZoneOffset.UTC, CronTestJobs::tick)
+        .withBusinessKey("changed-tags")
+        .withTags(List.of(tag))
+        .submit();
+  }
+
+  private long countTagged(String tag) {
+    return recurringJobStore.countRecurring(JobFilter.builder().tags(tag).build());
   }
 }

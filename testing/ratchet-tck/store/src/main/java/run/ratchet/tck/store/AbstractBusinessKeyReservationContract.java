@@ -136,7 +136,8 @@ public abstract class AbstractBusinessKeyReservationContract implements JobStore
             Instant.now(),
             null,
             false,
-            RecurringMisfirePolicy.defaults()));
+            RecurringMisfirePolicy.defaults()),
+        List.of());
     JobEntity loser = jobWithBusinessKey(key);
 
     assertThrows(BusinessKeyReservationConflictException.class, () -> create(loser));

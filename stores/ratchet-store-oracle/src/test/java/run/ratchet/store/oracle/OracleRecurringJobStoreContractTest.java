@@ -55,7 +55,8 @@ class OracleRecurringJobStoreContractTest extends AbstractRecurringJobStoreContr
   private UUID recurringWithProperty(String value) {
     UUID id = UuidV7Factory.create();
     recurringStore()
-        .createRecurring(definition(id, "0 * * * * ?", Instant.parse("2027-01-01T00:00:00Z")));
+        .createRecurring(
+            definition(id, "0 * * * * ?", Instant.parse("2027-01-01T00:00:00Z")), List.of());
     // Extension properties reference scheduler_job. Seed its valid owner with the ID used
     // by the existing recurring SQL predicate so this fixture exercises that predicate.
     var executable = fixture.newPendingJob();

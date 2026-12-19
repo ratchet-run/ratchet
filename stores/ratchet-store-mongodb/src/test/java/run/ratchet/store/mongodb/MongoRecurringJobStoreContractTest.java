@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRON_EXPR;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_TARGET;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -89,7 +90,7 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     String originalCron = "0 * * * * ?";
     String replacementCron = "0 15 * * * ?";
     String literalTarget = "\u2003virtual  ";
-    recurringStore().createRecurring(definition(id, originalCron, nextFire));
+    recurringStore().createRecurring(definition(id, originalCron, nextFire), List.of());
     var rows = fixture.database().getCollection("scheduler_recurring_job");
     var filter = eq(ID, id);
     assertEquals(1, rows.updateOne(filter, set(EXECUTION_TARGET, literalTarget)).getMatchedCount());
@@ -97,14 +98,32 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     assertEquals(literalTarget, desired.executionTarget());
     assertEquals(1, rows.updateOne(filter, set(CRON_EXPR, replacementCron)).getMatchedCount());
 
-    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired, List.of()));
     assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
     assertEquals(literalTarget, rows.find(filter).first().getString(EXECUTION_TARGET));
 
-    assertTrue(recurringStore().updateRecurring(id, definition(id, replacementCron, nextFire)));
-    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+    assertTrue(
+        recurringStore().updateRecurring(id, definition(id, replacementCron, nextFire), List.of()));
+    assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired, List.of()));
     assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
     assertNull(rows.find(filter).first().getString(EXECUTION_TARGET));
+  }
+
+  @Test
+  void everyTagWriteStoresEachTagOnce() {
+    UUID id = UuidV7Factory.create();
+    var rows = fixture.database().getCollection("scheduler_recurring_job");
+    var store = recurringStore();
+    var master = definition(id, "0 * * * * ?", Instant.now().plusSeconds(60));
+
+    store.createRecurring(master, List.of("a", "b", "a"));
+    assertEquals(List.of("a", "b"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+    store.updateRecurring(id, master, List.of("c", "d", "c"));
+    assertEquals(List.of("c", "d"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+    store.updateRecurringPreservingExecutionTarget(id, master, List.of("e", "f", "e"));
+    assertEquals(List.of("e", "f"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+    store.replaceRecurringTags(id, List.of("g", "h", "g"));
+    assertEquals(List.of("g", "h"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
   }
 
   /**
@@ -120,7 +139,8 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     int masterCount = 8;
     Instant pastDue = Instant.now().minusSeconds(60);
     for (int i = 0; i < masterCount; i++) {
-      recurringStore().createRecurring(definition(UuidV7Factory.create(), "0 * * * * ?", pastDue));
+      recurringStore()
+          .createRecurring(definition(UuidV7Factory.create(), "0 * * * * ?", pastDue), List.of());
     }
 
     ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -161,7 +181,7 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
   void staleRecurringClaimCannotReleaseOrCommitNewOwnersLease() {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", due), List.of());
     var oldClaim = recurringStore().claimRecurringExecutions(1, "old", NodeTagFilter.NONE).get(0);
     recurringStore().releaseClaim(oldClaim);
     var newClaim = recurringStore().claimRecurringExecutions(1, "new", NodeTagFilter.NONE).get(0);

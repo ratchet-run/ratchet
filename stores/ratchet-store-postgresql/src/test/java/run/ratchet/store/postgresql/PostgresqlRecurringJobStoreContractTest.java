@@ -68,7 +68,8 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
   void recurringTagsCrossTheFiveHundredChildInsertLimit() {
     UUID master = UUID.randomUUID();
     recurringStore()
-        .createRecurring(definition(master, "0 * * * * ?", Instant.now().minusSeconds(60)));
+        .createRecurring(
+            definition(master, "0 * * * * ?", Instant.now().minusSeconds(60)), List.of());
     tagStore().insertTags(master, List.of("master", "shared"));
     var claim =
         recurringStore().claimRecurringExecutions(1, "scheduler", NodeTagFilter.NONE).get(0);
@@ -108,7 +109,7 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
     String originalCron = "0 * * * * ?";
     String replacementCron = "0 15 * * * ?";
     String literalTarget = "\u2003virtual  ";
-    recurringStore().createRecurring(definition(id, originalCron, nextFire));
+    recurringStore().createRecurring(definition(id, originalCron, nextFire), List.of());
     try (var connection = connection();
         var seedTarget =
             connection.prepareStatement(
@@ -125,12 +126,14 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
       changeCron.setObject(2, id);
       assertEquals(1, changeCron.executeUpdate());
 
-      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired, List.of()));
       assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
       assertEquals(literalTarget, rawExecutionTarget(connection, id));
 
-      assertTrue(recurringStore().updateRecurring(id, definition(id, replacementCron, nextFire)));
-      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired));
+      assertTrue(
+          recurringStore()
+              .updateRecurring(id, definition(id, replacementCron, nextFire), List.of()));
+      assertTrue(recurringStore().updateRecurringPreservingExecutionTarget(id, desired, List.of()));
       assertEquals(originalCron, recurringStore().getRecurring(id).orElseThrow().cronExpr());
       assertNull(rawExecutionTarget(connection, id));
     }

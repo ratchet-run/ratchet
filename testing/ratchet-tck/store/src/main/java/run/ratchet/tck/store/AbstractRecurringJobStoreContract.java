@@ -79,8 +79,8 @@ public abstract class AbstractRecurringJobStoreContract {
 
   /**
    * Returns the {@link TagStore} that backs the same underlying schema as {@link
-   * #recurringStore()}. Used by the tag-routing contracts (TCK 8 / 9): in production, recurring
-   * masters acquire their tags through this SPI after {@code createRecurring}.
+   * #recurringStore()}. Masters get their tags through {@link RecurringJobStore#createRecurring}.
+   * These tests also use the tag store directly to exercise legacy tags and child cleanup.
    */
   protected abstract TagStore tagStore();
 
@@ -139,7 +139,7 @@ public abstract class AbstractRecurringJobStoreContract {
             original.callerPrincipal(),
             original.encryptedPayload(),
             original.misfirePolicy());
-    recurringStore().createRecurring(large);
+    recurringStore().createRecurring(large, List.of());
     assertEquals(payload, recurringStore().getRecurring(large.id()).orElseThrow().payload());
   }
 
@@ -147,7 +147,7 @@ public abstract class AbstractRecurringJobStoreContract {
   void recurringCommitInsertsChildAndAdvancesTogether() {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", due), List.of());
     var claim = recurringStore().claimRecurringExecutions(1, "node", NodeTagFilter.NONE).get(0);
     JobEntity child = jobFixture().newPendingJob();
     child.setRecurringMasterId(id);
@@ -176,8 +176,8 @@ public abstract class AbstractRecurringJobStoreContract {
     var gpu = UuidV7Factory.create();
     var cpu = UuidV7Factory.create();
     var due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
-    recurringStore().createRecurring(definition(gpu, "0 * * * * ?", due));
-    recurringStore().createRecurring(definition(cpu, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(gpu, "0 * * * * ?", due), List.of());
+    recurringStore().createRecurring(definition(cpu, "0 * * * * ?", due), List.of());
     tagStore().insertTags(gpu, List.of("gpu", "render"));
     tagStore().insertTags(cpu, List.of("cpu"));
     var first = jobFixture().newPendingJob("gpu", "child-only");
@@ -217,7 +217,7 @@ public abstract class AbstractRecurringJobStoreContract {
   void recurringCommitFailureRollsBackChildrenAndExhaustion() {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", due), List.of());
     var claim = recurringStore().claimRecurringExecutions(1, "node", NodeTagFilter.NONE).get(0);
     JobEntity first = jobFixture().newPendingJob();
     first.setId(UuidV7Factory.create());
@@ -249,8 +249,8 @@ public abstract class AbstractRecurringJobStoreContract {
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     UUID firstId = UuidV7Factory.create();
     UUID secondId = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(firstId, "0 * * * * ?", due));
-    recurringStore().createRecurring(definition(secondId, "0 * * * * ?", due));
+    recurringStore().createRecurring(definition(firstId, "0 * * * * ?", due), List.of());
+    recurringStore().createRecurring(definition(secondId, "0 * * * * ?", due), List.of());
     tagStore().insertTags(firstId, List.of("rollback-placement"));
     var claims = recurringStore().claimRecurringExecutions(2, "worker", NodeTagFilter.NONE);
     assertEquals(2, claims.size());
@@ -288,7 +288,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void claimDueRecurring_concurrentNodesObserveExactlyOnce() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().minusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().minusSeconds(60)), List.of());
 
     // First node claims the row inside an implicit transaction boundary in the harness. Most
     // store impls open a fresh transaction per call; in containers with shared connections, both
@@ -325,7 +326,7 @@ public abstract class AbstractRecurringJobStoreContract {
   void releaseClaim_makesClaimedRowImmediatelyEligibleAgain() {
     UUID id = UuidV7Factory.create();
     Instant pastDue = Instant.now().minusSeconds(60);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", pastDue));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", pastDue), List.of());
 
     var firstBatch = recurringStore().claimRecurringExecutions(10, "node-1", NodeTagFilter.NONE);
     assertEquals(1, firstBatch.size(), "the past-due master must be claimable initially");
@@ -348,7 +349,7 @@ public abstract class AbstractRecurringJobStoreContract {
     // Truncate to milliseconds because some stores (notably MongoDB) persist Dates with
     // millisecond precision, so sub-millisecond nanos from Instant.now() are dropped on read.
     Instant initialFire = Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(10);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", initialFire));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", initialFire), List.of());
 
     Instant nextFire = initialFire.plusSeconds(3600);
     recurringStore().advanceNextFire(id, nextFire);
@@ -373,7 +374,7 @@ public abstract class AbstractRecurringJobStoreContract {
   void catchUp_advancesNextFireAtomicallyThroughManyClaims() {
     UUID id = UuidV7Factory.create();
     Instant pastDue = Instant.now().minusSeconds(600);
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", pastDue));
+    recurringStore().createRecurring(definition(id, "0 * * * * ?", pastDue), List.of());
 
     // The RI's RecurringJobExecutor processes catch-up children inside a single advance call.
     // The contract validates the primitive: after advanceNextFire to the future, claim is empty.
@@ -387,7 +388,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void pauseRecurring_skipsClaimEvenWithPastDueNextFire() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().minusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().minusSeconds(60)), List.of());
 
     assertTrue(recurringStore().pauseRecurring(id));
     assertTrue(
@@ -404,7 +406,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void pauseRecurring_isIdempotentAcrossConcurrentCallers() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
 
     assertTrue(recurringStore().pauseRecurring(id));
     assertFalse(
@@ -420,7 +423,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void cancelRecurringAndArchive_writesArchiveSnapshotAtomically() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
 
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
     assertTrue(
@@ -441,7 +445,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID first = UuidV7Factory.create();
     recurringStore()
         .createRecurring(
-            definitionWithBusinessKey(first, key, "0 0 * * * ?", Instant.now().plusSeconds(60)));
+            definitionWithBusinessKey(first, key, "0 0 * * * ?", Instant.now().plusSeconds(60)),
+            List.of());
 
     assertTrue(recurringStore().cancelRecurringAndArchive(first, ArchiveReason.CANCELED));
     assertTrue(recurringStore().findRecurringByBusinessKey(key).isEmpty());
@@ -456,7 +461,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID second = UuidV7Factory.create();
     assertNotNull(
         recurringStore()
-            .createRecurring(definitionWithBusinessKey(second, key, "0 0 * * * ?", Instant.now())));
+            .createRecurring(
+                definitionWithBusinessKey(second, key, "0 0 * * * ?", Instant.now()), List.of()));
   }
 
   /** TCK 5c — archive lookup of an unknown master id is empty. */
@@ -471,7 +477,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID id = UuidV7Factory.create();
     String key = "tck-bkres-" + UUID.randomUUID();
     recurringStore()
-        .createRecurring(definitionWithBusinessKey(id, key, "0 * * * * ?", Instant.now()));
+        .createRecurring(
+            definitionWithBusinessKey(id, key, "0 * * * * ?", Instant.now()), List.of());
 
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
     // After cancel, findRecurringByBusinessKey must return empty (live row gone) and
@@ -480,7 +487,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID newId = UuidV7Factory.create();
     UUID created =
         recurringStore()
-            .createRecurring(definitionWithBusinessKey(newId, key, "0 * * * * ?", Instant.now()));
+            .createRecurring(
+                definitionWithBusinessKey(newId, key, "0 * * * * ?", Instant.now()), List.of());
     assertNotNull(created);
   }
 
@@ -496,7 +504,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void getRecurring_returnsCompleteDefinitionForChildLineage() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
 
     Optional<RecurringJobDefinition> def = recurringStore().getRecurring(id);
     assertTrue(def.isPresent());
@@ -513,7 +522,8 @@ public abstract class AbstractRecurringJobStoreContract {
     String cron = "0 * * * * ?";
     Instant nextFire = Instant.now().plusSeconds(60);
     recurringStore()
-        .createRecurring(definitionWithExecutionTarget(id, cron, nextFire, "\u2003virtual  "));
+        .createRecurring(
+            definitionWithExecutionTarget(id, cron, nextFire, "\u2003virtual  "), List.of());
 
     Optional<RecurringJobDefinition> def = recurringStore().getRecurring(id);
 
@@ -522,7 +532,9 @@ public abstract class AbstractRecurringJobStoreContract {
     assertTrue(
         recurringStore()
             .updateRecurring(
-                id, definitionWithExecutionTarget(id, cron, nextFire, "  platform\u2003")));
+                id,
+                definitionWithExecutionTarget(id, cron, nextFire, "  platform\u2003"),
+                List.of()));
     assertEquals(
         ExecutorTargets.PLATFORM,
         recurringStore().getRecurring(id).orElseThrow().executionTarget());
@@ -535,8 +547,8 @@ public abstract class AbstractRecurringJobStoreContract {
     RecurringMisfirePolicy expected = RecurringMisfirePolicy.catchUp(4);
     recurringStore()
         .createRecurring(
-            definitionWithMisfirePolicy(
-                id, "0 * * * * ?", Instant.now().plusSeconds(60), expected));
+            definitionWithMisfirePolicy(id, "0 * * * * ?", Instant.now().plusSeconds(60), expected),
+            List.of());
 
     RecurringJobDefinition reread = recurringStore().getRecurring(id).orElseThrow();
 
@@ -551,11 +563,12 @@ public abstract class AbstractRecurringJobStoreContract {
     recurringStore()
         .createRecurring(
             definitionWithMisfirePolicy(
-                id, "0 * * * * ?", nextFire, RecurringMisfirePolicy.catchUp(4)));
+                id, "0 * * * * ?", nextFire, RecurringMisfirePolicy.catchUp(4)),
+            List.of());
     RecurringJobDefinition replacement =
         definitionWithMisfirePolicy(id, "0 * * * * ?", nextFire, RecurringMisfirePolicy.skip());
 
-    assertTrue(recurringStore().updateRecurring(id, replacement));
+    assertTrue(recurringStore().updateRecurring(id, replacement, List.of()));
     assertEquals(
         RecurringMisfirePolicy.skip(),
         recurringStore().getRecurring(id).orElseThrow().misfirePolicy());
@@ -571,7 +584,8 @@ public abstract class AbstractRecurringJobStoreContract {
     String key = "tck-dup-" + UUID.randomUUID();
     recurringStore()
         .createRecurring(
-            definitionWithBusinessKey(UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()));
+            definitionWithBusinessKey(UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+            List.of());
 
     assertThrows(
         RuntimeException.class,
@@ -579,7 +593,8 @@ public abstract class AbstractRecurringJobStoreContract {
             recurringStore()
                 .createRecurring(
                     definitionWithBusinessKey(
-                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now())),
+                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+                    List.of()),
         "second createRecurring with the same active business key must be rejected");
   }
 
@@ -598,7 +613,8 @@ public abstract class AbstractRecurringJobStoreContract {
             recurringStore()
                 .createRecurring(
                     definitionWithBusinessKey(
-                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now())),
+                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+                    List.of()),
         "an active queue job and recurring master must not share a business key");
   }
 
@@ -611,7 +627,8 @@ public abstract class AbstractRecurringJobStoreContract {
     String key = "tck-recurring-to-queue-" + UUID.randomUUID();
     recurringStore()
         .createRecurring(
-            definitionWithBusinessKey(UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()));
+            definitionWithBusinessKey(UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+            List.of());
 
     assertThrows(
         RuntimeException.class,
@@ -636,7 +653,8 @@ public abstract class AbstractRecurringJobStoreContract {
         recurringId,
         recurringStore()
             .createRecurring(
-                definitionWithBusinessKey(recurringId, key, "0 * * * * ?", Instant.now())));
+                definitionWithBusinessKey(recurringId, key, "0 * * * * ?", Instant.now()),
+                List.of()));
   }
 
   /** TCK 7g — canceling a recurring master releases its key for a queue job. */
@@ -645,7 +663,8 @@ public abstract class AbstractRecurringJobStoreContract {
     String key = "tck-canceled-to-queue-" + UUID.randomUUID();
     UUID recurringId = UuidV7Factory.create();
     recurringStore()
-        .createRecurring(definitionWithBusinessKey(recurringId, key, "0 * * * * ?", Instant.now()));
+        .createRecurring(
+            definitionWithBusinessKey(recurringId, key, "0 * * * * ?", Instant.now()), List.of());
     assertTrue(recurringStore().cancelRecurringAndArchive(recurringId, ArchiveReason.CANCELED));
 
     assertEquals(key, jobFixture().persist(queueJobWithBusinessKey(key)).getBusinessKey());
@@ -673,7 +692,8 @@ public abstract class AbstractRecurringJobStoreContract {
               recurringStore()
                   .createRecurring(
                       definitionWithBusinessKey(
-                          UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()));
+                          UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+                      List.of());
               successes.incrementAndGet();
             });
 
@@ -722,7 +742,8 @@ public abstract class AbstractRecurringJobStoreContract {
             recurringStore()
                 .createRecurring(
                     definitionWithBusinessKey(
-                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now())),
+                        UuidV7Factory.create(), key, "0 * * * * ?", Instant.now()),
+                    List.of()),
         "a bulk-resurrected queue job must reclaim its business key against recurring masters");
   }
 
@@ -736,8 +757,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID gpuMaster = UuidV7Factory.create();
     UUID cpuMaster = UuidV7Factory.create();
     Instant pastDue = Instant.now().minusSeconds(60);
-    recurringStore().createRecurring(definition(gpuMaster, "0 * * * * ?", pastDue));
-    recurringStore().createRecurring(definition(cpuMaster, "0 * * * * ?", pastDue));
+    recurringStore().createRecurring(definition(gpuMaster, "0 * * * * ?", pastDue), List.of());
+    recurringStore().createRecurring(definition(cpuMaster, "0 * * * * ?", pastDue), List.of());
     tagStore().insertTags(gpuMaster, List.of("gpu"));
     tagStore().insertTags(cpuMaster, List.of("cpu"));
 
@@ -764,7 +785,8 @@ public abstract class AbstractRecurringJobStoreContract {
   @Test
   void cancelRecurringAndArchive_removesAttachedTagRows() {
     UUID id = UuidV7Factory.create();
-    recurringStore().createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)));
+    recurringStore()
+        .createRecurring(definition(id, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
     tagStore().insertTags(id, List.of("orphan-test"));
 
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
@@ -773,7 +795,8 @@ public abstract class AbstractRecurringJobStoreContract {
     // canceled one (which would happen if tag rows were leaking from prior cancels).
     UUID fresh = UuidV7Factory.create();
     recurringStore()
-        .createRecurring(definition(fresh, "0 * * * * ?", Instant.now().plusSeconds(60)));
+        .createRecurring(
+            definition(fresh, "0 * * * * ?", Instant.now().plusSeconds(60)), List.of());
     tagStore().insertTags(fresh, List.of("orphan-test"));
     int canceledByTag = recurringStore().cancelRecurringJobsByTag("orphan-test");
     assertEquals(1, canceledByTag, "tag query must see only the live master, not the orphaned id");
@@ -789,8 +812,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID legacy = UuidV7Factory.create();
     UUID survivor = UuidV7Factory.create();
     Instant future = Instant.now().plusSeconds(60);
-    recurringStore().createRecurring(definition(legacy, "0 * * * * ?", future));
-    recurringStore().createRecurring(definition(survivor, "0 * * * * ?", future));
+    recurringStore().createRecurring(definition(legacy, "0 * * * * ?", future), List.of());
+    recurringStore().createRecurring(definition(survivor, "0 * * * * ?", future), List.of());
     tagStore().insertTags(legacy, List.of("legacy"));
 
     int canceled = recurringStore().cancelRecurringJobsByTag("legacy");
@@ -807,7 +830,7 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID survivor = UuidV7Factory.create();
     Instant future = Instant.now().plusSeconds(60);
     for (UUID id : List.of(legacy, canonical, both, survivor)) {
-      recurringStore().createRecurring(definition(id, "0 * * * * ?", future));
+      recurringStore().createRecurring(definition(id, "0 * * * * ?", future), List.of());
     }
     tagStore().insertTags(legacy, List.of("OPS"));
     tagStore().insertTags(canonical, List.of("ops"));
@@ -850,16 +873,16 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID idD = UuidV7Factory.create();
     UUID idE = UuidV7Factory.create();
     Instant fire = Instant.now().plusSeconds(60);
-    recurringStore().createRecurring(orphanCandidate(idA, keyA, fire, beforeCutoff));
+    recurringStore().createRecurring(orphanCandidate(idA, keyA, fire, beforeCutoff), List.of());
     tagStore().insertTags(idA, List.of(RecurringJobStore.ANNOTATION_TAG));
-    recurringStore().createRecurring(orphanCandidate(idB, keyB, fire, beforeCutoff));
+    recurringStore().createRecurring(orphanCandidate(idB, keyB, fire, beforeCutoff), List.of());
     tagStore().insertTags(idB, List.of(RecurringJobStore.ANNOTATION_TAG, "billing"));
-    recurringStore().createRecurring(orphanCandidate(idC, keyC, fire, afterCutoff));
+    recurringStore().createRecurring(orphanCandidate(idC, keyC, fire, afterCutoff), List.of());
     tagStore().insertTags(idC, List.of(RecurringJobStore.ANNOTATION_TAG));
 
-    recurringStore().createRecurring(orphanCandidate(idD, keyD, fire, beforeCutoff));
+    recurringStore().createRecurring(orphanCandidate(idD, keyD, fire, beforeCutoff), List.of());
     tagStore().insertTags(idD, List.of("billing"));
-    recurringStore().createRecurring(orphanCandidate(idE, keyE, fire, beforeCutoff));
+    recurringStore().createRecurring(orphanCandidate(idE, keyE, fire, beforeCutoff), List.of());
 
     // keyA is known (survives), keyB is unknown + before cutoff (canceled), keyC is unknown but
     // after cutoff (exempt — registered after this node started).
@@ -903,7 +926,8 @@ public abstract class AbstractRecurringJobStoreContract {
   void bulkInsert_preservesRecurringMasterIdAfterMasterIsArchived() {
     UUID masterId = UuidV7Factory.create();
     recurringStore()
-        .createRecurring(definition(masterId, "0 * * * * ?", Instant.now().plusSeconds(3600)));
+        .createRecurring(
+            definition(masterId, "0 * * * * ?", Instant.now().plusSeconds(3600)), List.of());
     assertTrue(recurringStore().cancelRecurringAndArchive(masterId, ArchiveReason.EXHAUSTED));
 
     JobEntity child = jobFixture().newPendingJob();
@@ -922,8 +946,8 @@ public abstract class AbstractRecurringJobStoreContract {
     UUID included = UuidV7Factory.create();
     UUID excluded = UuidV7Factory.create();
     Instant fire = Instant.parse("2027-01-01T00:00:00Z");
-    recurringStore().createRecurring(definition(included, "0 * * * * ?", fire));
-    recurringStore().createRecurring(definition(excluded, "0 * * * * ?", fire));
+    recurringStore().createRecurring(definition(included, "0 * * * * ?", fire), List.of());
+    recurringStore().createRecurring(definition(excluded, "0 * * * * ?", fire), List.of());
     tagStore().insertTags(included, List.of("tenant-a"));
     tagStore().insertTags(excluded, List.of("tenant-b"));
     recurringStore().pauseRecurring(included);
@@ -954,7 +978,7 @@ public abstract class AbstractRecurringJobStoreContract {
     for (int i = 0; i < 3; i++) {
       UUID id = UuidV7Factory.create();
       expected.add(id);
-      recurringStore().createRecurring(definition(id, "0 * * * * ?", fire));
+      recurringStore().createRecurring(definition(id, "0 * * * * ?", fire), List.of());
       if (i == 0) recurringStore().pauseRecurring(id);
     }
     for (var field : JobQuerySortField.values()) {
@@ -981,6 +1005,104 @@ public abstract class AbstractRecurringJobStoreContract {
         assertEquals(expected, seen, field + " ascending=" + ascending);
       }
     }
+  }
+
+  @Test
+  void createRecurringStoresDistinctTags() {
+    UUID id = UuidV7Factory.create();
+    recurringStore()
+        .createRecurring(
+            definition(id, "0 * * * * ?", Instant.now()), List.of("billing", "reports", "billing"));
+    assertEquals(1L, countTagged("billing"));
+    assertEquals(1L, countTagged("reports"));
+  }
+
+  @Test
+  void updateRecurringReplacesAllTagsAndAcceptsIdenticalWrites() {
+    UUID id = UuidV7Factory.create();
+    var master = definition(id, "0 * * * * ?", Instant.now());
+    var store = recurringStore();
+    store.createRecurring(master, List.of("old", "stale"));
+    var tags = List.of("billing", "reports");
+    assertTrue(store.updateRecurring(id, master, tags));
+    assertTrue(store.updateRecurring(id, master, tags));
+    assertEquals(0L, countTagged("old"));
+    assertEquals(0L, countTagged("stale"));
+    assertEquals(1L, countTagged("billing"));
+    assertEquals(1L, countTagged("reports"));
+    assertTrue(store.updateRecurring(id, master, List.of()));
+    assertEquals(0L, countTagged("billing"));
+    assertEquals(0L, countTagged("reports"));
+  }
+
+  @Test
+  void preservingTargetReplacesAllTagsAndAcceptsIdenticalWrites() {
+    UUID id = UuidV7Factory.create();
+    var master = definition(id, "0 * * * * ?", Instant.now());
+    var store = recurringStore();
+    store.createRecurring(master, List.of("old", "stale"));
+    var tags = List.of("billing", "reports");
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, master, tags));
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, master, tags));
+    assertEquals(0L, countTagged("old"));
+    assertEquals(0L, countTagged("stale"));
+    assertEquals(1L, countTagged("billing"));
+    assertEquals(1L, countTagged("reports"));
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, master, List.of()));
+    assertEquals(0L, countTagged("billing"));
+    assertEquals(0L, countTagged("reports"));
+  }
+
+  @Test
+  void replaceRecurringTagsPreservesAdvancedNextFireAndCanClearTags() {
+    UUID id = UuidV7Factory.create();
+    Instant fire = Instant.parse("2027-01-01T00:00:00Z");
+    Instant advanced = fire.plusSeconds(60);
+    var store = recurringStore();
+    store.createRecurring(definition(id, "0 * * * * ?", fire), List.of("old"));
+    store.advanceNextFire(id, advanced);
+    var replaced = store.replaceRecurringTags(id, List.of("billing", "reports", "billing"));
+    assertEquals(advanced, replaced.orElseThrow().nextFire());
+    assertEquals(0L, countTagged("old"));
+    assertEquals(1L, countTagged("billing"));
+    assertEquals(1L, countTagged("reports"));
+    var unchanged = store.replaceRecurringTags(id, List.of("reports", "billing"));
+    assertEquals(advanced, unchanged.orElseThrow().nextFire());
+    assertTrue(store.replaceRecurringTags(id, List.of()).isPresent());
+    assertTrue(store.replaceRecurringTags(id, List.of()).isPresent());
+    assertEquals(0L, countTagged("billing"));
+    assertEquals(0L, countTagged("reports"));
+    assertEquals(advanced, store.getRecurring(id).orElseThrow().nextFire());
+  }
+
+  @Test
+  void replaceRecurringTagsRejectsMissingMasterEvenForEmptyTags() {
+    UUID id = UuidV7Factory.create();
+    assertTrue(recurringStore().replaceRecurringTags(id, List.of("billing")).isEmpty());
+    assertTrue(recurringStore().replaceRecurringTags(id, List.of()).isEmpty());
+  }
+
+  @Test
+  void orphanCleanupFollowsReplacedAnnotationTag() {
+    UUID code = UuidV7Factory.create();
+    UUID annotated = UuidV7Factory.create();
+    Instant cutoff = Instant.now();
+    Instant created = cutoff.minusSeconds(60);
+    Instant fire = cutoff.plusSeconds(60);
+    var store = recurringStore();
+    var annotation = List.of(RecurringJobStore.ANNOTATION_TAG);
+    store.createRecurring(orphanCandidate(code, "code", fire, created), annotation);
+    store.createRecurring(orphanCandidate(annotated, "annotated", fire, created), List.of());
+    assertTrue(store.replaceRecurringTags(code, List.of("billing")).isPresent());
+    assertTrue(store.replaceRecurringTags(annotated, annotation).isPresent());
+
+    assertEquals(1, store.cancelOrphanedRecurringAnnotationJobs(Set.of(), cutoff));
+    assertTrue(store.getRecurring(code).isPresent());
+    assertTrue(store.getRecurring(annotated).isEmpty());
+  }
+
+  private long countTagged(String tag) {
+    return recurringStore().countRecurring(JobFilter.builder().tags(tag).build());
   }
 
   private RecurringJobDefinition orphanCandidate(

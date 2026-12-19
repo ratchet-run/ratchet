@@ -184,7 +184,7 @@ class MysqlRepeatableReadClaimTest {
                           null,
                           false,
                           RecurringMisfirePolicy.defaults());
-                  var id = writerStore.createRecurring(definition);
+                  var id = writerStore.createRecurring(definition, List.of());
                   writer.getTransaction().commit();
                   return id;
                 } finally {

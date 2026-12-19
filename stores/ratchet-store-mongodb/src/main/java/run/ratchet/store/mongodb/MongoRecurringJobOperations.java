@@ -371,8 +371,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public UUID createRecurring(RecurringJobDefinition d) {
-    Document doc = toDocument(d);
+  public UUID createRecurring(RecurringJobDefinition d, List<String> tags) {
+    Document doc = toDocument(d).append(TAGS, tags.stream().distinct().toList());
     try {
       if (d.businessKey() == null) {
         ctx.recurringJobs().insertOne(doc);
@@ -398,21 +398,23 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, false);
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, false);
   }
 
   @Override
   public boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, true);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, true);
   }
 
-  private boolean updateRecurring(UUID id, RecurringJobDefinition d, boolean preserveTarget) {
+  private boolean updateRecurring(
+      UUID id, RecurringJobDefinition d, List<String> tags, boolean preserveTarget) {
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
     var updates =
         new ArrayList<>(
             List.of(
+                set(TAGS, tags.stream().distinct().toList()),
                 set(PRIORITY_FIELD, d.priority()),
                 set(MAX_RETRIES_FIELD, d.maxRetries()),
                 set(BACKOFF_POLICY, d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE"),
@@ -448,7 +450,18 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     UpdateResult result =
         ctx.recurringJobs()
             .updateOne(eq(ID, id), combine(updates), new UpdateOptions().upsert(false));
-    return (preserveTarget ? result.getMatchedCount() : result.getModifiedCount()) > 0;
+    return result.getMatchedCount() > 0;
+  }
+
+  @Override
+  public Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
+    Document doc =
+        ctx.recurringJobs()
+            .findOneAndUpdate(
+                eq(ID, id),
+                set(TAGS, tags.stream().distinct().toList()),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+    return doc == null ? Optional.empty() : Optional.of(hydrate(doc));
   }
 
   @Override

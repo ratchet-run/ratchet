@@ -1353,19 +1353,24 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public UUID createRecurring(RecurringJobDefinition definition) {
-    return recurringJobs.createRecurring(definition);
+  public UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.createRecurring(definition, tags);
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return recurringJobs.updateRecurring(id, definition);
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.updateRecurring(id, definition, tags);
   }
 
   @Override
   public boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition, tags);
+  }
+
+  @Override
+  public Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags) {
+    return recurringJobs.replaceRecurringTags(id, tags);
   }
 
   @Override

@@ -1077,6 +1077,31 @@ change survives. Recurring support remains optional. Custom stores that provide
 the atomic update or preserve the current target under the same write lock. Use
 `updateRecurring(...)` for explicit replacement or clearing.
 
+### Recurring tags
+
+Tags decide which nodes may run a recurring schedule, and the tag `recurring-annotation` marks the
+schedules that the startup cleanup may delete. A custom `RecurringJobStore` must therefore keep the
+stored tags equal to the latest registration:
+
+- `createRecurring(...)`, `updateRecurring(...)` and `updateRecurringPreservingExecutionTarget(...)`
+  receive the complete tag set. Replace the stored tags with it in the same transaction as the
+  definition. An empty list removes every tag.
+- Both update methods return `true` when the schedule exists, even if the new values equal the stored
+  ones. Two nodes can apply the same change, and the second one must not fail.
+- The engine calls `replaceRecurringTags(...)` when only the tags may differ. Change nothing else. Do not
+  write `next_fire`, because another node may have advanced it. Return the definition that is stored
+  together with the new tags, read under the same lock or in the same atomic update. The engine
+  compares it with the definition it read before. If another node has replaced the definition in
+  between, the engine writes its own definition and tags again. Return an empty result when the
+  schedule does not exist.
+- `cancelOrphanedRecurringAnnotationJobs(...)` must check the tag again while it holds the schedule, for
+  example with a locking read after the row lock. Application code may have just taken the schedule
+  over and removed the tag.
+
+`AbstractRecurringJobStoreContract` checks the replacement rules. For SQL stores,
+`AbstractJpaRecurringClaimConcurrencyContract` also checks the race between the cleanup and a takeover,
+and the race between two registrations.
+
 ### LockStore is a best-effort lease
 
 `LockStore` coordinates cluster work with expiring leases. It is not a strict-exclusive lock and it

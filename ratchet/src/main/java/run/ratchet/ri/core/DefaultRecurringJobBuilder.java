@@ -25,6 +25,7 @@ import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.SerializableCheckedRunnable;
+import run.ratchet.store.spi.RecurringJobStore;
 
 /** {@inheritDoc} */
 public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
@@ -33,6 +34,7 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
   private final ZoneId zone;
   private final SerializableCheckedRunnable task;
   private final RecurringJobSubmitter submitter;
+  private final boolean annotationTagAllowed;
 
   private JobOptions options = JobOptions.defaults();
   private List<String> tags = List.of();
@@ -46,6 +48,16 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
       ZoneId zone,
       SerializableCheckedRunnable task,
       RecurringJobSubmitter submitter) {
+    this(cronExpr, zone, task, submitter, false);
+  }
+
+  DefaultRecurringJobBuilder(
+      String cronExpr,
+      ZoneId zone,
+      SerializableCheckedRunnable task,
+      RecurringJobSubmitter submitter,
+      boolean annotationTagAllowed) {
+    this.annotationTagAllowed = annotationTagAllowed;
     this.cronExpr = cronExpr;
     this.zone = zone;
     this.task = task;
@@ -60,10 +72,17 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
 
   @Override
   public RecurringJobBuilder withTags(List<String> tags) {
-    this.tags =
+    List<String> normalized =
         tags == null
             ? List.of()
             : tags.stream().filter(tag -> !tag.isBlank()).map(KeyRule.TAG::normalize).toList();
+    if (!annotationTagAllowed && normalized.contains(RecurringJobStore.ANNOTATION_TAG)) {
+      throw new IllegalArgumentException(
+          "Tag '"
+              + RecurringJobStore.ANNOTATION_TAG
+              + "' is reserved for @Recurring schedules. Choose another tag.");
+    }
+    this.tags = normalized;
     return this;
   }
 

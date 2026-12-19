@@ -164,14 +164,111 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     assertEquals(3, store.updateCount());
   }
 
+  @Test
+  void changedTagsReplaceStoredTagsAndCanBeCleared() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id = registration(service, options).withTags(List.of("old")).submit().id();
+    assertEquals(Set.of("old"), store.tagsById.get(id));
+
+    registration(service, options).withTags(List.of("billing")).submit();
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+    registration(service, options).submit();
+    assertEquals(Set.of(), store.tagsById.get(id));
+  }
+
+  @Test
+  void annotationTakesOverProgrammaticSchedule() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id = registration(service, options, false).submit().id();
+    registration(service, options, true)
+        .withTags(List.of(RecurringJobStore.ANNOTATION_TAG))
+        .submit();
+    assertEquals(Set.of(RecurringJobStore.ANNOTATION_TAG), store.tagsById.get(id));
+  }
+
+  @Test
+  void programmaticRegistrationRemovesAnnotationTag() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id =
+        registration(service, options, true)
+            .withTags(List.of(RecurringJobStore.ANNOTATION_TAG))
+            .submit()
+            .id();
+    registration(service, options, false).withTags(List.of("billing")).submit();
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+  }
+
+  @Test
+  void tagsOnlyChangePreservesFireAdvancedAfterLookup() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    UUID id = registration(service, JobOptions.defaults()).submit().id();
+    Instant advanced = store.onlyDefinition().nextFire().plusSeconds(60);
+    store.advanceAfterLookup = advanced;
+
+    registration(service, JobOptions.defaults()).withTags(List.of("billing")).submit();
+
+    assertEquals(1, store.tagReplacements);
+    assertEquals(0, store.updateCount());
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+    assertEquals(advanced, store.onlyDefinition().nextFire());
+  }
+
+  @Test
+  void definitionReplacedByAnotherNodeAfterLookupIsWrittenWithTheTags() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    var options = JobOptions.defaults();
+    UUID id = registration(service, options).submit().id();
+    store.beforeTagReplacement =
+        () ->
+            registration(service, options.withPriority(JobPriority.HIGH))
+                .withTags(List.of("reports"))
+                .submit();
+
+    registration(service, options).withTags(List.of("billing")).submit();
+
+    assertEquals(options.priority().persistedCode(), store.onlyDefinition().priority());
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+  }
+
+  @Test
+  void changedDefinitionReplacesTagsWithAndWithoutTargetChange() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START));
+    UUID id = registration(service, JobOptions.defaults()).virtual().submit().id();
+    var changed = JobOptions.defaults().withPriority(JobPriority.HIGH);
+    registration(service, changed).virtual().withTags(List.of("billing")).submit();
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
+
+    registration(service, changed).platform().withTags(List.of("reports")).submit();
+    assertEquals(2, store.updateCount());
+    assertEquals(1, store.preservedTargetUpdates);
+    assertEquals(0, store.tagReplacements);
+    assertEquals(Set.of("reports"), store.tagsById.get(id));
+  }
+
   private static DefaultRecurringJobBuilder registration(
       DefaultJobCreationService service, JobOptions options) {
+    return registration(service, options, false);
+  }
+
+  private static DefaultRecurringJobBuilder registration(
+      DefaultJobCreationService service, JobOptions options, boolean annotationTagAllowed) {
     var builder =
         new DefaultRecurringJobBuilder(
             "0 * * * * ?",
             ZoneOffset.UTC,
             DefaultJobCreationServiceRecurringReconciliationTest::noopTask,
-            service);
+            service,
+            annotationTagAllowed);
     builder.withBusinessKey(BUSINESS_KEY);
     builder.withOptions(options);
     return builder;
@@ -227,12 +324,13 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     store.failNextCreateWithRecurringWinner(winner);
 
     UUID id =
-        submit(service, "0 * * * * ?", ZoneOffset.UTC, JobOptions.defaults(), BUSINESS_KEY).id();
+        registration(service, JobOptions.defaults()).withTags(List.of("billing")).submit().id();
 
     assertEquals(winner.id(), id);
     assertEquals(1, store.size());
     assertEquals(1, store.updateCount());
     assertEquals("0 * * * * ?", store.onlyDefinition().cronExpr());
+    assertEquals(Set.of("billing"), store.tagsById.get(id));
   }
 
   @ParameterizedTest
@@ -442,6 +540,10 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     private int createCount;
     private int updateCount;
     private int preservedTargetUpdates;
+    private final Map<UUID, Set<String>> tagsById = new LinkedHashMap<>();
+    private int tagReplacements;
+    private Instant advanceAfterLookup;
+    private Runnable beforeTagReplacement;
 
     private int size() {
       return definitionsByBusinessKey.size();
@@ -460,6 +562,10 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     private void seedStoredExecutionTarget(String executionTarget) {
+      seedStoredFields(executionTarget, onlyDefinition().nextFire());
+    }
+
+    private void seedStoredFields(String executionTarget, Instant nextFire) {
       RecurringJobDefinition existing = onlyDefinition();
       definitionsByBusinessKey.put(
           existing.businessKey(),
@@ -467,7 +573,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
               existing.id(),
               existing.cronExpr(),
               existing.zoneId(),
-              existing.nextFire(),
+              nextFire,
               existing.paused(),
               existing.pausedAt(),
               existing.priority(),
@@ -496,7 +602,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public synchronized UUID createRecurring(RecurringJobDefinition definition) {
+    public synchronized UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
       createCount++;
       String businessKey = definition.businessKey();
       if (raceWinner != null) {
@@ -509,12 +615,13 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         throw activeBusinessKey(definition.id());
       }
       definitionsByBusinessKey.put(businessKey, definition);
+      tagsById.put(definition.id(), Set.copyOf(tags));
       return definition.id();
     }
 
     @Override
     public synchronized boolean updateRecurringPreservingExecutionTarget(
-        UUID id, RecurringJobDefinition definition) {
+        UUID id, RecurringJobDefinition definition, List<String> tags) {
       preservedTargetUpdates++;
       var existing = getRecurring(id).orElse(null);
       if (existing == null) {
@@ -543,18 +650,37 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
               definition.createdAt(),
               definition.callerPrincipal(),
               definition.encryptedPayload(),
-              definition.misfirePolicy()));
+              definition.misfirePolicy()),
+          tags);
     }
 
     @Override
-    public synchronized boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
+    public synchronized boolean updateRecurring(
+        UUID id, RecurringJobDefinition definition, List<String> tags) {
       Optional<RecurringJobDefinition> existing = getRecurring(id);
       if (existing.isEmpty()) {
         return false;
       }
       updateCount++;
+      tagsById.put(id, Set.copyOf(tags));
       definitionsByBusinessKey.put(definition.businessKey(), definition);
       return true;
+    }
+
+    @Override
+    public synchronized Optional<RecurringJobDefinition> replaceRecurringTags(
+        UUID id, List<String> tags) {
+      if (beforeTagReplacement != null) {
+        Runnable otherNode = beforeTagReplacement;
+        beforeTagReplacement = null;
+        otherNode.run();
+      }
+      Optional<RecurringJobDefinition> existing = getRecurring(id);
+      if (existing.isPresent()) {
+        tagReplacements++;
+        tagsById.put(id, Set.copyOf(tags));
+      }
+      return existing;
     }
 
     @Override
@@ -567,7 +693,12 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     @Override
     public synchronized Optional<RecurringJobDefinition> findRecurringByBusinessKey(
         String businessKey) {
-      return Optional.ofNullable(definitionsByBusinessKey.get(businessKey));
+      var existing = definitionsByBusinessKey.get(businessKey);
+      if (existing != null && advanceAfterLookup != null) {
+        seedStoredFields(existing.executionTarget(), advanceAfterLookup);
+        advanceAfterLookup = null;
+      }
+      return Optional.ofNullable(existing);
     }
 
     @Override

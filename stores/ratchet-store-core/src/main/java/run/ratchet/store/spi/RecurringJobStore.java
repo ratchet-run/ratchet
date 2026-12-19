@@ -191,8 +191,9 @@ public interface RecurringJobStore {
    * Returns the number of masters canceled. Transaction attribute: {@code REQUIRED}.
    *
    * <p>Programmatically created masters without this tag are never touched, even when they have a
-   * business key. A master keeps the tags of the submission that created it because business-key
-   * reconciliation does not change tags.
+   * business key. Registration replaces the tags of a stored master, so this tag follows the latest
+   * registration. An implementation that selects candidates first must check the tag again once it
+   * holds the master, because application code may have just taken the master over.
    *
    * @param knownBusinessKeys business keys of currently-registered {@code @Recurring} methods;
    *     masters whose business key is NOT in this set are candidates. Never {@code null}.
@@ -238,38 +239,62 @@ public interface RecurringJobStore {
   int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys);
 
   /**
-   * Inserts a new recurring definition row and returns its id. Transaction attribute: {@code
-   * REQUIRED}.
+   * Inserts a new recurring definition row with its tags and returns its id. The definition and the
+   * tags become visible together. Transaction attribute: {@code REQUIRED}.
+   *
+   * @param definition the definition to store; never {@code null}
+   * @param tags the tags of the master, empty for none; duplicates collapse; never {@code null}
    */
-  UUID createRecurring(RecurringJobDefinition definition);
+  UUID createRecurring(RecurringJobDefinition definition, List<String> tags);
 
   /**
-   * Updates an existing recurring definition (cron, zone, template fields, etc.). The id of {@code
-   * definition} identifies the target row. Returns {@code true} iff a row was updated. Transaction
-   * attribute: {@code REQUIRED}.
+   * Updates an existing recurring definition (cron, zone, template fields, etc.) and replaces its
+   * tags in the same atomic write. The id of {@code definition} identifies the target row.
+   * Transaction attribute: {@code REQUIRED}.
    *
    * @param id recurring master id to update; never {@code null}
    * @param definition new field values to persist (id field must equal {@code id}); never {@code
    *     null}
-   * @return {@code true} when the row was updated, {@code false} when no row matched {@code id}
+   * @param tags the complete new tag set, empty to remove every tag; duplicates collapse; never
+   *     {@code null}
+   * @return {@code true} when the master exists, even if the new values equal the stored ones;
+   *     {@code false} when no row matched {@code id}
    */
-  boolean updateRecurring(UUID id, RecurringJobDefinition definition);
+  boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags);
 
   /**
    * Updates a recurring template after registration observes that its requested execution target
    * matches the existing definition. The update must retain the exact target persisted when the
    * mutation takes effect, including any replacement made since registration read it. Perform the
    * update atomically, for example by omitting the target from the write. This operation uses the
-   * same transaction boundary as {@link #updateRecurring(UUID, RecurringJobDefinition)}.
+   * same transaction boundary as {@link #updateRecurring(UUID, RecurringJobDefinition, List)}.
    *
-   * <p>Use {@link #updateRecurring(UUID, RecurringJobDefinition)} to replace or clear the target
-   * explicitly.
+   * <p>Use {@link #updateRecurring(UUID, RecurringJobDefinition, List)} to replace or clear the
+   * target explicitly.
    *
    * @param id recurring master id to update
    * @param definition new field values, with an id equal to {@code id}
-   * @return whether the update was applied
+   * @param tags the complete new tag set, empty to remove every tag; duplicates collapse; never
+   *     {@code null}
+   * @return {@code true} when the master exists, even if the new values equal the stored ones;
+   *     {@code false} when no row matched {@code id}
    */
-  boolean updateRecurringPreservingExecutionTarget(UUID id, RecurringJobDefinition definition);
+  boolean updateRecurringPreservingExecutionTarget(
+      UUID id, RecurringJobDefinition definition, List<String> tags);
+
+  /**
+   * Replaces the tags of a recurring master and changes nothing else. Registration calls this when
+   * the stored definition already matches. Do not write {@code next_fire}: another node may have
+   * advanced it since the caller read it. Transaction attribute: {@code REQUIRED}.
+   *
+   * @param id recurring master id; never {@code null}
+   * @param tags the complete new tag set, empty to remove every tag; duplicates collapse; never
+   *     {@code null}
+   * @return the definition stored together with these tags, also when the tags did not change. The
+   *     caller compares it with the one it read before, because another node may have replaced the
+   *     definition in between. Empty when no row matched {@code id}
+   */
+  Optional<RecurringJobDefinition> replaceRecurringTags(UUID id, List<String> tags);
 
   /** Reads a single recurring definition by id. Transaction attribute: {@code SUPPORTS}. */
   Optional<RecurringJobDefinition> getRecurring(UUID id);
