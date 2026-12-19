@@ -64,6 +64,8 @@ class LambdaIntValueTest {
 
   public record Mixed(boolean flag, char letter, byte small, short medium, int number) {}
 
+  static int field = 5;
+
   public static void ping() {}
 
   public static void run(int value) {}
@@ -242,6 +244,17 @@ class LambdaIntValueTest {
     assertDivisionRefused(
         () -> {
           int unused = n / zero;
+          ping();
+        });
+    // Ratchet cannot read the field, but no value of it makes the division work.
+    assertDivisionRefused(
+        () -> {
+          int unused = field / zero;
+          ping();
+        });
+    assertDivisionRefused(
+        () -> {
+          int unused = field % 0;
           ping();
         });
   }

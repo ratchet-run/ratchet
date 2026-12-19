@@ -142,16 +142,19 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
         toParameterType(
             resolveValue(popOperand(operandStack, "reading integer operand"), capturedValues),
             ConstantDescs.CD_int);
-    if (leftOperand instanceof Integer leftInt && rightOperand instanceof Integer rightInt) {
-      try {
-        operandStack.push(new ConstantValue(operation.applyAsInt(leftInt, rightInt)));
-      } catch (ArithmeticException e) {
-        // An unknown value would go unnoticed if nothing used the result.
-        throw new IllegalArgumentException(
-            "The lambda divides by zero. Check the divisor before you submit the job.", e);
-      }
-    } else {
+    if (!(rightOperand instanceof Integer right)) {
       operandStack.push(UnknownValue.INSTANCE);
+      return;
+    }
+    try {
+      // Division by zero fails for every left operand, so 1 stands in for an unknown one.
+      int result = operation.applyAsInt(leftOperand instanceof Integer left ? left : 1, right);
+      operandStack.push(
+          leftOperand instanceof Integer ? new ConstantValue(result) : UnknownValue.INSTANCE);
+    } catch (ArithmeticException e) {
+      // An unknown value would go unnoticed if nothing used the result.
+      throw new IllegalArgumentException(
+          "The lambda divides by zero. Check the divisor before you submit the job.", e);
     }
   }
 
