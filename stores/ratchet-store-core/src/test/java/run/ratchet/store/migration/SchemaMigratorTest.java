@@ -70,23 +70,9 @@ class SchemaMigratorTest {
   private DataSource dataSource;
   private Connection connection;
   private Statement statement;
-  private PreparedStatement selectVersion;
   private PreparedStatement selectHistory;
   private PreparedStatement insertVersion;
   private RecordingDialect dialect;
-
-  private static ResultSet missingVersion() throws Exception {
-    ResultSet resultSet = mock(ResultSet.class);
-    when(resultSet.next()).thenReturn(false);
-    return resultSet;
-  }
-
-  private static ResultSet existingVersion(String checksum) throws Exception {
-    ResultSet resultSet = mock(ResultSet.class);
-    when(resultSet.next()).thenReturn(true);
-    when(resultSet.getString(1)).thenReturn(checksum);
-    return resultSet;
-  }
 
   private static ResultSet rows(String label, List<String> values) throws Exception {
     ResultSet resultSet = mock(ResultSet.class);
@@ -212,7 +198,6 @@ class SchemaMigratorTest {
     dataSource = mock(DataSource.class);
     connection = mock(Connection.class);
     statement = mock(Statement.class);
-    selectVersion = mock(PreparedStatement.class);
     selectHistory = mock(PreparedStatement.class);
     insertVersion = mock(PreparedStatement.class);
     dialect = new RecordingDialect();
@@ -222,9 +207,10 @@ class SchemaMigratorTest {
     when(connection.getMetaData()).thenReturn(metadata);
     when(connection.createStatement()).thenReturn(statement);
     when(connection.getAutoCommit()).thenReturn(true);
-    when(connection.prepareStatement(startsWith("SELECT checksum"))).thenReturn(selectVersion);
     when(connection.prepareStatement(startsWith("SELECT version, checksum")))
         .thenReturn(selectHistory);
+    ResultSet emptyHistory = historyRows(List.of());
+    when(selectHistory.executeQuery()).thenReturn(emptyHistory);
     when(connection.prepareStatement(startsWith("INSERT INTO ratchet_schema_version")))
         .thenReturn(insertVersion);
     configureCurrentSchemaMetadata(metadata, false);
@@ -298,10 +284,6 @@ class SchemaMigratorTest {
 
   @Test
   void appliesClasspathMigrationsInVersionOrder() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    ResultSet secondMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion, secondMissingVersion);
-
     SchemaMigrator.MigrationResult result = migrator("schema-migrator").migrate();
 
     assertEquals(2, result.appliedCount());
@@ -383,9 +365,6 @@ class SchemaMigratorTest {
 
   @Test
   void singleStatementDirectivePreservesJdbcBlocksWithInternalSemicolons() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion);
-
     migrator("schema-migrator-single-statement").migrate();
 
     ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
@@ -400,8 +379,6 @@ class SchemaMigratorTest {
   @Test
   void nativeBatchPreservesBlocksAndDrainsAllResults() throws Exception {
     dialect.nativeBatch = true;
-    ResultSet missing = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(missing);
     when(statement.execute(startsWith("IF OBJECT_ID"))).thenReturn(true);
     when(statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)).thenReturn(false, false);
     when(statement.getUpdateCount()).thenReturn(3, -1);
@@ -419,8 +396,6 @@ class SchemaMigratorTest {
   @Test
   void nativeBatchLateFailureRollsBackWithoutRecordingVersion() throws Exception {
     dialect.nativeBatch = true;
-    ResultSet missing = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(missing);
     when(statement.getUpdateCount()).thenReturn(1);
     SQLException failure = new SQLException("later batch statement failed");
     when(statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)).thenThrow(failure);
@@ -439,8 +414,8 @@ class SchemaMigratorTest {
     dialect.nativeBatch = true;
     var migrator = migrator("schema-migrator-native-batch");
     var script = migrator.discoverMigrations().get(0);
-    ResultSet existing = existingVersion(script.checksum());
-    when(selectVersion.executeQuery()).thenReturn(existing);
+    ResultSet history = historyRows(List.of(List.of(script.version(), script.checksum())));
+    when(selectHistory.executeQuery()).thenReturn(history);
 
     assertEquals(1, migrator.migrate().skippedCount());
 
@@ -469,14 +444,94 @@ class SchemaMigratorTest {
   void skipsMigrationsWithMatchingChecksums() throws Exception {
     SchemaMigrator migrator = migrator("schema-migrator");
     List<SchemaMigrator.MigrationScript> scripts = migrator.discoverMigrations();
-    ResultSet firstExistingVersion = existingVersion(scripts.get(0).checksum());
-    ResultSet secondExistingVersion = existingVersion(scripts.get(1).checksum());
-    when(selectVersion.executeQuery()).thenReturn(firstExistingVersion, secondExistingVersion);
+    ResultSet history =
+        historyRows(
+            List.of(
+                List.of(scripts.get(0).version(), scripts.get(0).checksum()),
+                List.of(scripts.get(1).version(), scripts.get(1).checksum())));
+    when(selectHistory.executeQuery()).thenReturn(history);
 
     SchemaMigrator.MigrationResult result = migrator.migrate();
 
     assertEquals(0, result.appliedCount());
     assertEquals(2, result.skippedCount());
+    verify(insertVersion, never()).executeUpdate();
+    verify(connection, never()).commit();
+  }
+
+  @Test
+  void migrationRejectsNewerHistoryBeforeApplyingPendingScripts() throws Exception {
+    SchemaMigrator migrator = migrator("schema-migrator");
+    ResultSet history = historyRows(List.of(List.of("002", "wrong"), List.of("030", "checksum")));
+    when(selectHistory.executeQuery()).thenReturn(history);
+
+    SchemaMigrationException ex = assertThrows(SchemaMigrationException.class, migrator::migrate);
+
+    assertEquals(
+        "Ratchet schema is newer than this runtime supports: the database records migration 030,"
+            + " and this runtime supports migrations up to 002. Upgrade this node, or restore the"
+            + " database backup that matches its version.",
+        ex.getMessage());
+    verify(selectHistory).executeQuery();
+    verify(statement, never()).execute(contains("ratchet_test_order"));
+    verify(insertVersion, never()).executeUpdate();
+    verify(connection, never()).commit();
+    assertEquals(1, dialect.releaseCount());
+  }
+
+  @Test
+  void migrationAndValidationRejectUnbundledEarlierVersions() throws Exception {
+    configureCurrentSchemaMetadata(connection.getMetaData(), true);
+    SchemaMigrator migrator = migrator("schema-migrator");
+    var scripts = migrator.discoverMigrations();
+    var rows =
+        List.of(
+            List.of("000", "checksum"),
+            List.of("001", scripts.get(0).checksum()),
+            List.of("002", scripts.get(1).checksum()));
+    ResultSet migrationHistory = historyRows(rows);
+    ResultSet validationHistory = historyRows(rows);
+    when(selectHistory.executeQuery()).thenReturn(migrationHistory, validationHistory);
+
+    String expected =
+        "Ratchet schema records migrations that this runtime does not bundle [000]: the database"
+            + " records migration 002, and this runtime supports migrations up to 002. Upgrade this"
+            + " node, or restore the database backup that matches its version.";
+    assertEquals(
+        expected, assertThrows(SchemaMigrationException.class, migrator::migrate).getMessage());
+    assertEquals(
+        expected, assertThrows(SchemaMigrationException.class, migrator::validate).getMessage());
+  }
+
+  @Test
+  void appliesOnlyThePendingSecondMigration() throws Exception {
+    SchemaMigrator migrator = migrator("schema-migrator");
+    var scripts = migrator.discoverMigrations();
+    ResultSet history = historyRows(List.of(List.of("001", scripts.get(0).checksum())));
+    when(selectHistory.executeQuery()).thenReturn(history);
+
+    SchemaMigrator.MigrationResult result = migrator.migrate();
+
+    assertEquals(List.of(scripts.get(0)), result.skipped());
+    assertEquals(List.of(scripts.get(1)), result.applied());
+    verify(selectHistory).executeQuery();
+    verify(statement, never()).execute(contains("CREATE TABLE ratchet_test_order"));
+    verify(statement).execute(contains("INSERT INTO ratchet_test_order"));
+    verify(insertVersion).setString(1, "002");
+    verify(insertVersion).executeUpdate();
+    verify(connection).commit();
+  }
+
+  @Test
+  void rejectsLaterChecksumMismatchBeforeApplyingPendingFirstMigration() throws Exception {
+    SchemaMigrator migrator = migrator("schema-migrator");
+    ResultSet history = historyRows(List.of(List.of("002", "wrong")));
+    when(selectHistory.executeQuery()).thenReturn(history);
+
+    SchemaMigrationException ex = assertThrows(SchemaMigrationException.class, migrator::migrate);
+
+    assertTrue(ex.getMessage().contains("Checksum mismatch for Ratchet schema migration 002"));
+    verify(statement, never()).execute(contains("ratchet_test_order"));
     verify(insertVersion, never()).executeUpdate();
     verify(connection, never()).commit();
   }
@@ -714,6 +769,8 @@ class SchemaMigratorTest {
         assertThrows(SchemaMigrationException.class, () -> migrator("schema-migrator").validate());
 
     assertTrue(ex.getMessage().contains("newer than this runtime supports"));
+    assertTrue(ex.getMessage().contains("999"));
+    assertTrue(ex.getMessage().contains("002"));
   }
 
   @Test
@@ -735,8 +792,8 @@ class SchemaMigratorTest {
 
   @Test
   void failsWhenRecordedChecksumDoesNotMatchClasspathScript() throws Exception {
-    ResultSet mismatchedVersion = existingVersion("not-the-current-checksum");
-    when(selectVersion.executeQuery()).thenReturn(mismatchedVersion);
+    ResultSet history = historyRows(List.of(List.of("001", "not-the-current-checksum")));
+    when(selectHistory.executeQuery()).thenReturn(history);
 
     assertThrows(SchemaMigrationException.class, () -> migrator("schema-migrator").migrate());
 
@@ -746,8 +803,8 @@ class SchemaMigratorTest {
 
   @Test
   void failsWhenRecordedChecksumIsMissing() throws Exception {
-    ResultSet missingChecksum = existingVersion(" ");
-    when(selectVersion.executeQuery()).thenReturn(missingChecksum);
+    ResultSet history = historyRows(List.of(List.of("001", " ")));
+    when(selectHistory.executeQuery()).thenReturn(history);
 
     SchemaMigrationException ex =
         assertThrows(SchemaMigrationException.class, () -> migrator("schema-migrator").migrate());
@@ -772,8 +829,6 @@ class SchemaMigratorTest {
 
   @Test
   void rollsBackAndRestoresAutoCommitWhenMigrationStatementFails() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion);
     when(statement.execute(contains("CREATE TABLE ratchet_test_order")))
         .thenThrow(new SQLException("boom"));
 
@@ -789,8 +844,6 @@ class SchemaMigratorTest {
 
   @Test
   void keepsMigrationFailureWhenRollbackAlsoFails() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion);
     when(statement.execute(contains("CREATE TABLE ratchet_test_order")))
         .thenThrow(new SQLException("ddl failed"));
     doThrow(new SQLException("rollback failed")).when(connection).rollback();
@@ -805,9 +858,6 @@ class SchemaMigratorTest {
 
   @Test
   void surfacesReleaseLockFailureAfterMigrationWorkCompletes() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    ResultSet secondMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion, secondMissingVersion);
     dialect.failReleaseWith(new SQLException("Failed to release schema migration lock"));
 
     SQLException ex = assertThrows(SQLException.class, () -> migrator("schema-migrator").migrate());
@@ -818,8 +868,6 @@ class SchemaMigratorTest {
 
   @Test
   void keepsMigrationFailureWhenReleaseLockAlsoFails() throws Exception {
-    ResultSet firstMissingVersion = missingVersion();
-    when(selectVersion.executeQuery()).thenReturn(firstMissingVersion);
     when(statement.execute(contains("CREATE TABLE ratchet_test_order")))
         .thenThrow(new SQLException("migration failed"));
     dialect.failReleaseWith(new SQLException("Failed to release schema migration lock"));
