@@ -29,6 +29,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRASH_COUNT;
 import static run.ratchet.store.mongodb.MongoFieldNames.DEPENDS_ON;
@@ -56,7 +57,6 @@ import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 import static run.ratchet.store.mongodb.MongoJobCrudOperations.ORPHAN_EXECUTION_CLOSE_BATCH;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
 
-import com.mongodb.MongoWriteConcernException;
 import com.mongodb.ReadPreference;
 import com.mongodb.TransactionOptions;
 import com.mongodb.client.ClientSession;
@@ -86,6 +86,7 @@ import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
+import run.ratchet.store.mongodb.MongoClaimRecovery.Candidate;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobPauseStore;
 import run.ratchet.store.spi.JobRetryStore;
@@ -257,43 +258,38 @@ final class MongoJobLifecycleOperations
 
   @Override
   public boolean tryPickUpJob(UUID id, String nodeId) {
-    return booleanMutation(
+    ctx.claimRecovery.retryFailedClaims();
+    return ctx.claimRecovery.execute(
+        nodeId,
         "pickup_job",
-        () -> {
-          Instant now = Instant.now();
-          Date pickedAt = DocumentMapper.toDate(now);
-          // Claims need majority because currentClaim reads majority-committed data.
-          // Configured timeout and journal settings still apply.
-          UpdateResult result;
-          try {
-            result =
+        attempt -> {
+          Bson pending = eq(STATUS, "PENDING");
+          while (true) {
+            Document doc =
                 ctx.jobs()
-                    .withWriteConcern(ctx.claimWriteConcern())
-                    .updateOne(
-                        and(eq(ID, id), eq(STATUS, "PENDING")),
-                        combine(
-                            set(STATUS, "RUNNING"),
-                            set(PICKED_BY, nodeId),
-                            set(PICKED_AT, pickedAt),
-                            set(UPDATED_AT, pickedAt),
-                            inc(CLAIM_SEQ, 1L),
-                            inc(VERSION, 1)));
-          } catch (MongoWriteConcernException e) {
-            try {
-              ctx.releaseUnacknowledgedClaim(List.of(id), nodeId, pickedAt);
-            } catch (RuntimeException releaseFailure) {
-              log.warnf(
-                  releaseFailure,
-                  "Failed to release claim %s at %s for node %s",
-                  List.of(id),
-                  pickedAt,
-                  nodeId);
-              e.addSuppressed(releaseFailure);
-            }
-            throw e;
+                    .find(and(eq(ID, id), pending))
+                    .projection(new Document(VERSION, 1))
+                    .first();
+            if (doc == null) return false;
+            Candidate candidate = new Candidate(doc);
+            Date pickedAt = DocumentMapper.toDate(Instant.now());
+            var jobs = ctx.jobs().withWriteConcern(ctx.claimWriteConcern());
+            attempt.beforeWrite(List.of(candidate));
+            UpdateResult result =
+                jobs.updateOne(
+                    candidate.filter(pending),
+                    combine(
+                        set(STATUS, "RUNNING"),
+                        set(PICKED_BY, nodeId),
+                        set(PICKED_AT, pickedAt),
+                        set(UPDATED_AT, pickedAt),
+                        set(CLAIM_TOKEN, attempt.token),
+                        inc(CLAIM_SEQ, 1L),
+                        inc(VERSION, 1)));
+            if (result.getModifiedCount() > 0) return true;
           }
-          return result.getModifiedCount() > 0;
-        });
+        },
+        updated -> updated ? "updated" : "miss");
   }
 
   @Override

@@ -36,6 +36,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.BUSINESS_KEY;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
+import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRASH_COUNT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CREATED_AT;
@@ -222,6 +223,7 @@ final class MongoJobCrudOperations {
                       .projection(
                           new Document(CRASH_COUNT, 1)
                               .append(CLAIM_SEQ, 1)
+                              .append(CLAIM_TOKEN, 1)
                               .append(STATUS, 1)
                               .append(CANCELED_CLAIM_SEQ, 1)
                               .append(COMPLETION_TOKEN, 1)
@@ -235,6 +237,9 @@ final class MongoJobCrudOperations {
                   current == null
                       ? 0L
                       : ((Number) current.getOrDefault(CLAIM_SEQ, 0L)).longValue());
+              if (current != null && current.containsKey(CLAIM_TOKEN)) {
+                doc.put(CLAIM_TOKEN, current.get(CLAIM_TOKEN));
+              }
               if (job.getStatus() == JobStatus.CANCELED) {
                 if (current != null && "RUNNING".equals(current.getString(STATUS))) {
                   doc.put(CANCELED_CLAIM_SEQ, current.get(CLAIM_SEQ));
