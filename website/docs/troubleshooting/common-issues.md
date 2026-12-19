@@ -133,9 +133,39 @@ If submission fails while analyzing or serializing a lambda, check the exception
 - In a native image, the class containing the lambda needs serialization metadata and, for inline
   lambdas, its class resource. See [Quarkus native builds](../deployment/quarkus.md#native-image).
 
-Argument-type policy is checked when the worker reconstructs the payload for execution. A rejected
-argument type raises `SecurityException`; allowlisting that type fixes the execution-time rejection,
-not a submission-time serialization error.
+### Argument refused at submission
+
+```
+IllegalArgumentException: Argument 1 of com.myapp.Drawings.draw (com.myapp.Shape) cannot be read
+back from storage (jakarta.json.bind.JsonbException). Declare a concrete class that the
+PayloadSerializer can restore, or pass simple values such as an id.
+```
+
+A worker does not receive your object. It receives a copy that the payload serializer builds from
+the stored JSON and the parameter type that the method declares. Ratchet makes this copy once during
+submission and refuses the job if the copy fails or has the wrong type.
+
+| What you submit | What a worker would get | What to do |
+|-----------------|-------------------------|------------|
+| A value for an interface or abstract parameter, or a class that the serializer cannot create | An error | Declare a concrete class that the serializer can restore, or pass an id |
+| `List<Shape>` where `Shape` is an interface, or `List<? extends Order>` | A list of maps | Declare the concrete element type, such as `List<Order>` |
+| A `UUID`, enum or date for `<T> void handle(T value)` | A `String` | Declare the type of the parameter |
+| A type that the [`ClassPolicy`](#classpolicy-rejecting-deserialization) does not allow | A `SecurityException`, which submission now throws too | Allow the type |
+| `() -> new Mailer("example.com").send()` | No `Mailer`, because a job does not store the object its method is called on | Inject a bean and call the method on it, or pass the data as arguments |
+
+You can pass a subclass where the method declares its superclass, but the copy has the declared type.
+With the default serializer, a `Dog` passed to `feed(Animal animal)` arrives as an `Animal` without
+the fields that only `Dog` has. Declare `Dog` if the job needs them.
+
+Because of this check, the constructors, setters, JSON-B adapters and deserializers of your argument
+types also run during submission, on the submitting thread and in its transaction. Keep them free of
+side effects.
+
+The check uses the serializer and the class policy of the application that submits the job. If your
+workers run in another application, give both the same configuration. Ratchet does not check the
+arguments of the task itself when a
+[`PreExecutionArgResolver`](../api-reference/spi-interfaces.md#preexecutionargresolver) is
+registered, because the resolver can replace them.
 
 ### Record fails to deserialize on JDK 17
 

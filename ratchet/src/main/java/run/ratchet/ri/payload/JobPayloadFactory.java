@@ -146,6 +146,16 @@ public final class JobPayloadFactory {
       throw new IllegalArgumentException(
           step.methodName() + ": " + receiverError(runtimeArgs, condition));
     }
+    if (LambdaBytecodeAnalyzer.isNewInstance(step.receiver())) {
+      throw new IllegalArgumentException(
+          "The lambda calls "
+              + internalNameToFqcn(step.ownerInternalName())
+              + "."
+              + step.methodName()
+              + " on an object it creates. A job stores only the class, the method and the"
+              + " arguments, so the object never reaches the worker. Inject the bean and call"
+              + " the method on it, or pass the data as arguments.");
+    }
     rejectNonPublicMethod(step);
     step =
         new InvocationStep(

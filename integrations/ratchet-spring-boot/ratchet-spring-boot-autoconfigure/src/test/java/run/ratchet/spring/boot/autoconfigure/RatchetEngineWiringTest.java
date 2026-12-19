@@ -16,6 +16,7 @@
 package run.ratchet.spring.boot.autoconfigure;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
 import run.ratchet.api.BusinessKeyLookup;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.IdempotencyKeyLookup;
@@ -62,6 +64,7 @@ import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.NodeIdentityProvider;
+import run.ratchet.spi.PreExecutionArgResolver;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
@@ -323,6 +326,49 @@ class RatchetEngineWiringTest {
               verify(store).commitCompletion(plan.capture());
               assertThat(plan.getValue().terminalStatus()).isEqualTo(JobStatus.FAILED);
               assertThat(plan.getValue().errorMessage()).contains("Continuation limit 250 reached");
+            });
+  }
+
+  public interface Shape {}
+
+  public record Circle(double radius) implements Shape {}
+
+  public static class DrawingJob {
+    public static void draw(Shape shape) {}
+  }
+
+  static class SchedulerBackedResolver {
+    @Bean
+    PreExecutionArgResolver argumentResolver(JobSchedulerService scheduler) {
+      return (jobId, invocation) -> invocation;
+    }
+  }
+
+  @Test
+  void submissionLeavesArgumentsToAResolverThatUsesTheScheduler() {
+    Circle circle = new Circle(2);
+    JobStore store = mock(JobStore.class);
+    when(store.create(any())).thenAnswer(call -> call.getArgument(0));
+    var runner =
+        runner(store)
+            .withPropertyValues("ratchet.allowed-packages=run.ratchet.spring.boot.autoconfigure");
+    runner.run(
+        context ->
+            assertThatThrownBy(
+                    () ->
+                        context
+                            .getBean(JobSchedulerService.class)
+                            .enqueueNow(() -> DrawingJob.draw(circle)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Argument 1"));
+    verify(store, never()).create(any());
+    runner
+        .withUserConfiguration(SchedulerBackedResolver.class)
+        .run(
+            context -> {
+              assertThat(context).hasNotFailed();
+              context.getBean(JobSchedulerService.class).enqueueNow(() -> DrawingJob.draw(circle));
+              verify(store).create(any());
             });
   }
 

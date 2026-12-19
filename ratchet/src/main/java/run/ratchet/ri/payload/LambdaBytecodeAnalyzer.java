@@ -417,6 +417,10 @@ public final class LambdaBytecodeAnalyzer implements LambdaAnalyzer {
     return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
   }
 
+  static boolean isNewInstance(Object receiver) {
+    return receiver instanceof NewInstanceMarker;
+  }
+
   static void requireResolved(InvocationStep step) {
     MethodTypeDesc type = MethodTypeDesc.ofDescriptor(step.methodDescriptor());
     for (int i = 0; i < step.arguments().size(); i++) {
