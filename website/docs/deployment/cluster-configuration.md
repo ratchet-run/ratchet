@@ -193,7 +193,8 @@ If a node dies during its own orphan scan, another node can release the orphan r
 Orphan scans run every `ratchet.node.orphan-scan-interval-seconds` (default 300).
 Batch recovery runs every `ratchet.batch.recovery-interval-seconds` (default 900).
 Its first scan waits at most 60 seconds, or one interval if shorter.
-For a test cluster, lower the scan intervals, lease TTLs, and orphan grace together.
+For a test cluster, lower the scan intervals, lease TTLs, heartbeat interval, and orphan grace together.
+The orphan grace must be at least three times the heartbeat interval.
 Recurring leases require at least 2 seconds. The other configurable TTLs and scan intervals require at least 1 second.
 
 ### How recurring job deduplication works

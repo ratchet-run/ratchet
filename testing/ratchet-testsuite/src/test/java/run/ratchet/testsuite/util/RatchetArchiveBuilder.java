@@ -338,9 +338,11 @@ public class RatchetArchiveBuilder {
     put(properties, "ratchet.poller.deep-idle-delay-ms", "2000");
     put(properties, "ratchet.poller.max-delay-ms", "2000");
     // Arquillian redeploys test archives rapidly; a long heartbeat cadence keeps the initial
-    // liveness row without leaving periodic managed-executor work racing application undeploy.
+    // liveness row without leaving periodic managed-executor work racing application undeploy. The
+    // grace is the shortest one this cadence allows.
     put(properties, "ratchet.node.dynamic-heartbeat-enabled", "false");
-    put(properties, "ratchet.node.heartbeat-interval-seconds", "300");
+    put(properties, "ratchet.node.heartbeat-interval-seconds", "90");
+    put(properties, "ratchet.node.orphan-grace-seconds", "270");
 
     extraProperties.forEach((key, value) -> put(properties, key, value));
 

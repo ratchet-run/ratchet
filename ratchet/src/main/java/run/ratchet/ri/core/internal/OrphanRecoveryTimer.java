@@ -365,7 +365,7 @@ public class OrphanRecoveryTimer {
     }
     Instant now = effective().instant();
     Instant deadline = now.plus(SUBMIT_SCAN_BUDGET);
-    // Heartbeat grace can be zero. Allow time for even a large, slow submission.
+    // The heartbeat grace can be a few seconds. Allow time for even a large, slow submission.
     Instant cutoff = now.minusSeconds(Math.max(orphanGraceSeconds, MIN_SUBMIT_GRACE.toSeconds()));
     JobFilter filter =
         JobFilter.builder()

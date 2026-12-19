@@ -203,7 +203,11 @@ The runtime registers and heartbeats every node in `scheduler_node` under this I
 
 ## Node Registration and Heartbeat
 
-Nodes register themselves in the `scheduler_node` table on startup and update their `heartbeat_ts` timestamp periodically via heartbeats. The `DynamicHeartbeatCalculator` adjusts the heartbeat interval based on system load.
+Nodes register themselves in the `scheduler_node` table on startup and update their `heartbeat_ts` timestamp periodically via heartbeats. The interval is `ratchet.node.heartbeat-interval-seconds` (default 10). With dynamic heartbeats on, which is the default, the `DynamicHeartbeatCalculator` adjusts it to the load. A quiet node can wait up to twice the configured interval.
+
+If a heartbeat fails, the node tries again after a quarter of the configured interval, but waits at least one second. It keeps trying until a heartbeat succeeds.
+
+Other nodes recover a node's jobs once its last heartbeat is older than `ratchet.node.orphan-grace-seconds` (default 60). The grace period must be at least three times the heartbeat interval, so that one failed heartbeat does not make a healthy node look dead. Ratchet does not start with a shorter one.
 
 | `node_id` | `heartbeat_ts` | `started_at` |
 |-----------|----------------|--------------|
@@ -281,6 +285,17 @@ int canceled = scheduler.cancelRecurringJobsByTag("deprecated-feature");
 // Cancel by business key (e.g., replacing a specific schedule)
 int canceled = scheduler.cancelRecurringJobByBusinessKey("hourly-report");
 ```
+
+## When an engine task fails
+
+An error such as `NoClassDefFoundError` in an engine task does not stop later runs of that task.
+This covers the heartbeat, the recurring job scan, the recovery scans and the retry buffer. The
+node keeps claiming jobs.
+
+Ratchet logs the first error with its stack trace. If the same kind of error repeats, Ratchet
+logs it again every ten minutes and sends the other repeats to the debug log.
+
+An `OutOfMemoryError` is different, as the next section explains.
 
 ## When the engine runs out of memory
 

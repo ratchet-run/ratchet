@@ -151,7 +151,7 @@ public class JobStateFlusher {
           executor.schedule(
               () -> runScheduled(ticket), Math.max(0, due - now), TimeUnit.NANOSECONDS);
       scheduleFailed = false;
-    } catch (RuntimeException | OutOfMemoryError failure) {
+    } catch (RuntimeException | Error failure) {
       handle = null;
       // Warn once per outage; later reports and the retry buffer drainer's tick retry the schedule.
       boolean warn = !scheduleFailed;
@@ -174,7 +174,7 @@ public class JobStateFlusher {
       synchronized (this) {
         if (generation == ticket) writeSubmissionFailed = false;
       }
-    } catch (RuntimeException | OutOfMemoryError failure) {
+    } catch (RuntimeException | Error failure) {
       synchronized (this) {
         if (drainingTicket != ticket) {
           EngineScheduler.rethrowOutOfMemory(failure);
