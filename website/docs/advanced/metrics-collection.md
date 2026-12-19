@@ -109,7 +109,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
-| `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the [queue wait](#queue-wait), in milliseconds, for jobs that succeeded in the last hour; zero when there are none |
+| `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the [queue wait](#queue-wait), in milliseconds, for jobs that succeeded in the last hour and have a recorded wait; zero when there are none |
 | `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained unframed plaintext. The read succeeds, but this signals a downgrade, lagging writer, or bug. |
 | `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A job or a recurring schedule used a newer envelope than this node can read. `next` is one version ahead, `multiple_versions_ahead` is more than one, and `not_newer` flags an unexpected callback. Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. It counts such a schedule again each time a poll looks at it. A persistent rate identifies a lagging node. |

@@ -73,7 +73,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
-| `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the time from when a job was due to when its run started, in milliseconds, for jobs that succeeded in the last hour; zero when there are none. See [what the wait includes](../advanced/metrics-collection.md#queue-wait). |
+| `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the time from when a job was due to when its run started, in milliseconds, for jobs that succeeded in the last hour and have a recorded wait; zero when there are none. See [what the wait includes](../advanced/metrics-collection.md#queue-wait). |
 | `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained plaintext. The read succeeds, but the writer or rollout needs investigation. |
 | `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A newer envelope reached this node. `next`, `multiple_versions_ahead`, and `not_newer` keep the diagnostic bounded; Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. |

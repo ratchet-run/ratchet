@@ -36,7 +36,7 @@ import java.util.Map;
  * @param retryRate fraction of recently updated jobs that have retried at least once (0.0–1.0)
  * @param avgProcessingTimeMs average execution duration for recently succeeded jobs, in ms
  * @param p95QueueWaitMs 95th-percentile time from due to start for jobs that succeeded in the last
- *     hour, in ms, or 0 if there are none
+ *     hour and have a recorded wait, in ms, or 0 if there are none
  * @param oldestPendingJobTime scheduled time of the oldest pending job, or null if no pending jobs
  * @param pendingByType pending job count keyed by public job type; never {@code null}
  * @param pendingByPriority pending job count keyed by priority; never {@code null}
