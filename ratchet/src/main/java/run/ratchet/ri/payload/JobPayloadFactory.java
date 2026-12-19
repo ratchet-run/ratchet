@@ -415,12 +415,11 @@ public final class JobPayloadFactory {
      * Runtime parameter markers bind by functional parameter index first, including markers passed
      * through another adapter. Literal nulls and unresolved values are never substitution slots.
      */
-    int nestedParamCount =
-        MethodTypeDesc.ofDescriptor(nestedStep.methodDescriptor()).parameterCount();
+    MethodTypeDesc nestedType = MethodTypeDesc.ofDescriptor(nestedStep.methodDescriptor());
 
     // Target method takes no arguments — wrapperArgs are loop variables or other
     // values the lambda never forwards, so drop them rather than leak into the payload.
-    if (nestedParamCount == 0) {
+    if (nestedType.parameterCount() == 0) {
       return List.of();
     }
 
@@ -438,7 +437,10 @@ public final class JobPayloadFactory {
       if (merged.get(i) instanceof RuntimeParameter param
           && param.index() >= 0
           && param.index() < wrapperArgs.size()) {
-        merged.set(i, wrapperArgs.get(param.index()));
+        merged.set(
+            i,
+            LambdaBytecodeAnalyzer.toParameterType(
+                wrapperArgs.get(param.index()), nestedType.parameterType(i)));
       }
     }
 
