@@ -85,6 +85,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.TransactionalJob;
 import run.ratchet.api.exception.CircuitBreakerOpenException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.JobStateManager;
 import run.ratchet.ri.core.JobSubmissionService;
 import run.ratchet.ri.core.JobTransaction;
@@ -306,6 +307,33 @@ class JobTaskTransactionalTest {
     assertEquals(JobExecutionEntity.RESULT_DISCARDED_ERROR_MESSAGE, execution.getErrorMessage());
     verify(lifecycle, never()).runFollowups(any());
     verify(lifecycle, never()).retryClaim(any(), any());
+  }
+
+  @Test
+  void missingTargetTimeIsClearedOnceBeforeTheTransactionStarts() throws Exception {
+    job.setTargetMissingSince(NOW.minusSeconds(60));
+    when(validator.findMissingTarget(job)).thenReturn(Optional.empty());
+    AtomicInteger runs = new AtomicInteger();
+    BODY.set(
+        () -> {
+          if (runs.incrementAndGet() == 1) throw new RatchetTransientStoreException("deadlock");
+          return 42;
+        });
+    when(store.clearMissingTarget(job.getId(), 7L))
+        .thenAnswer(
+            invocation -> {
+              assertFalse(JobTransaction.active());
+              return true;
+            });
+
+    task.call();
+
+    assertEquals(2, runs.get());
+    assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
+    InOrder order = inOrder(store, carrier);
+    order.verify(store).clearMissingTarget(job.getId(), 7L);
+    order.verify(carrier, times(2)).run(any());
+    verify(store).clearMissingTarget(any(), anyLong());
   }
 
   @Test

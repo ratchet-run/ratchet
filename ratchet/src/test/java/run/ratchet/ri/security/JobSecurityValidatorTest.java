@@ -19,11 +19,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobContext;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
+import run.ratchet.ri.security.TargetLookup.Status;
 import run.ratchet.store.entity.JobPayload;
 
 class JobSecurityValidatorTest {
@@ -172,6 +175,125 @@ class JobSecurityValidatorTest {
     }
   }
 
+  private static JobPayload call(String target, String method, String descriptor) {
+    return new JobPayload(target, method, descriptor, false, List.of(), null);
+  }
+
+  private static JobPayload recurring(Object... args) {
+    return new JobPayload(
+        RecurringMethodInvoker.class.getName(),
+        "invoke",
+        "(Ljava/lang/String;Ljava/lang/String;Z)V",
+        false,
+        Arrays.asList(args),
+        null);
+  }
+
+  @Test
+  void lookUpTellsMissingCodeFromRefusedCode() {
+    JobSecurityValidator validator = validatorAllowing(THIS_PACKAGE);
+    String target = SampleTarget.class.getName();
+
+    assertEquals(Status.PRESENT, validator.lookUp(call(target, "doWork", "()V")).status());
+    assertEquals(
+        Status.MISSING_CLASS,
+        validator.lookUp(call(THIS_PACKAGE + "AddedLater", "run", "()V")).status());
+    assertEquals(
+        Status.MISSING_METHOD, validator.lookUp(call(target, "addedLater", "()V")).status());
+    assertEquals(
+        Status.MISSING_METHOD,
+        validator.lookUp(call(target, "doWork", "(Lcom/example/AddedLater;)V")).status());
+    assertEquals(Status.REFUSED, validator.lookUp(call(target, "secretMethod", "()V")).status());
+    assertEquals(
+        Status.REFUSED, validator.lookUp(call("com.example.AddedLater", "run", "()V")).status());
+    assertEquals(Status.REFUSED, validator.lookUp(call("", "run", "()V")).status());
+    assertEquals(Status.REFUSED, validator.lookUp(null).status());
+  }
+
+  @Test
+  void classThatCannotBeLinkedIsBrokenAndKeepsItsError() {
+    JobSecurityValidator validator = validatorAllowing(THIS_PACKAGE);
+    JobPayload payload = call(SampleTarget.class.getName(), "doWork", "()V");
+    var broken = new NoClassDefFoundError("com/example/Superclass");
+    ClassLoader application = Thread.currentThread().getContextClassLoader();
+    Thread.currentThread()
+        .setContextClassLoader(
+            new ClassLoader(application) {
+              @Override
+              protected Class<?> loadClass(String name, boolean resolve)
+                  throws ClassNotFoundException {
+                if (name.equals(SampleTarget.class.getName())) throw broken;
+                return super.loadClass(name, resolve);
+              }
+            });
+    try {
+      TargetLookup found = validator.lookUp(payload);
+      assertEquals(Status.BROKEN, found.status());
+      assertFalse(found.missing());
+      assertSame(broken, found.failure());
+      assertSame(
+          broken, assertThrows(NoClassDefFoundError.class, () -> validator.validate(payload)));
+    } finally {
+      Thread.currentThread().setContextClassLoader(application);
+    }
+  }
+
+  @Test
+  void lookUpDoesNotFireStaticInitializer() {
+    int before = CLINIT_COUNTER.get();
+
+    assertEquals(
+        Status.MISSING_METHOD,
+        validatorAllowing(THIS_PACKAGE)
+            .lookUp(call(SideEffectingTarget.class.getName(), "addedLater", "()V"))
+            .status());
+
+    assertEquals(before, CLINIT_COUNTER.get());
+  }
+
+  @Test
+  void recurringBodyIsLookedUpLikeTheDispatcherFindsIt() {
+    JobSecurityValidator validator = validatorAllowing(THIS_PACKAGE);
+    String bean = RecurringTarget.class.getName();
+
+    for (Object[] args :
+        List.of(
+            new Object[] {bean, "returnsValue", false},
+            new Object[] {bean, "takesContext", true})) {
+      assertEquals(Status.PRESENT, validator.lookUpRecurringBody(recurring(args)).status());
+    }
+    // The stored call takes a context and this version of the method does not, or the reverse.
+    for (Object[] args :
+        List.of(
+            new Object[] {bean, "returnsValue", true},
+            new Object[] {bean, "takesContext", false},
+            new Object[] {bean, "addedLater", false})) {
+      assertEquals(Status.MISSING_METHOD, validator.lookUpRecurringBody(recurring(args)).status());
+    }
+    assertEquals(
+        Status.MISSING_CLASS,
+        validator
+            .lookUpRecurringBody(recurring(THIS_PACKAGE + "AddedLater", "run", false))
+            .status());
+    for (Object[] args :
+        List.of(
+            new Object[] {"com.example.AddedLater", "run", false},
+            new Object[] {bean, "hidden", false},
+            new Object[] {},
+            new Object[] {bean, "returnsValue"},
+            new Object[] {null, null, null},
+            new Object[] {1, 2, 3})) {
+      assertEquals(Status.REFUSED, validator.lookUpRecurringBody(recurring(args)).status());
+    }
+    assertEquals(
+        Status.REFUSED,
+        validator
+            .lookUpRecurringBody(
+                new JobPayload(
+                    RecurringMethodInvoker.class.getName(), "invoke", "()V", false, null, null))
+            .status());
+  }
+
   private JobSecurityValidator validatorAllowing(String... prefixes) {
     PackagePrefixClassPolicy policy = new PackagePrefixClassPolicy(Set.of(prefixes));
     return new JobSecurityValidator(policy);
@@ -183,6 +305,16 @@ class JobSecurityValidatorTest {
     public void doWorkWithArg(String arg) {}
 
     private void secretMethod() {}
+  }
+
+  public static class RecurringTarget {
+    public String returnsValue() {
+      return "ignored";
+    }
+
+    public void takesContext(JobContext context) {}
+
+    void hidden() {}
   }
 
   public static class SideEffectingTarget {

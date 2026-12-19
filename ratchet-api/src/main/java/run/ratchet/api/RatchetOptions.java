@@ -222,6 +222,7 @@ public class RatchetOptions {
     builder.execution.checkpointFlushIntervalMs = execution.checkpointFlushIntervalMs();
     builder.execution.progressFlushIntervalMs = execution.progressFlushIntervalMs();
     builder.execution.maxContinuations = execution.maxContinuations();
+    builder.execution.missingTargetGraceSeconds = execution.missingTargetGraceSeconds();
     builder.retryBuffer.drainIntervalMs = retryBuffer.drainIntervalMs();
 
     builder.timeout.softTimeoutPercent = timeout.softTimeoutPercent();
@@ -586,6 +587,8 @@ public class RatchetOptions {
    * @param progressFlushIntervalMs positive delay in milliseconds before flushing progress
    * @param checkpointFlushIntervalMs positive delay in milliseconds before flushing committed
    *     checkpoints
+   * @param missingTargetGraceSeconds how long, in seconds, a job is handed back to other nodes when
+   *     this node does not have its class, method or callback; 0 never hands it back
    */
   public record ExecutionOptions(
       ThreadingMode defaultThreadingMode,
@@ -601,7 +604,8 @@ public class RatchetOptions {
       boolean virtualCounterAccounting,
       long checkpointFlushIntervalMs,
       long progressFlushIntervalMs,
-      int maxContinuations) {
+      int maxContinuations,
+      long missingTargetGraceSeconds) {
 
     public ExecutionOptions(
         ThreadingMode defaultThreadingMode,
@@ -627,7 +631,8 @@ public class RatchetOptions {
           virtualCounterAccounting,
           1000L,
           10000L,
-          1000);
+          1000,
+          3600L);
     }
 
     public ExecutionOptions {
@@ -635,6 +640,7 @@ public class RatchetOptions {
       atLeast("checkpointFlushIntervalMs", checkpointFlushIntervalMs, 1L);
       atLeast("progressFlushIntervalMs", progressFlushIntervalMs, 1L);
       atLeast("maxContinuations", maxContinuations, 1);
+      atLeast("missingTargetGraceSeconds", missingTargetGraceSeconds, 0L);
       maxConcurrency = Map.copyOf(maxConcurrency);
       virtualThreadLimits = Map.copyOf(virtualThreadLimits);
       rateLimitsPerMinute = Map.copyOf(rateLimitsPerMinute);
@@ -1211,6 +1217,7 @@ public class RatchetOptions {
     private long checkpointFlushIntervalMs = 1000L;
     private long progressFlushIntervalMs = 10000L;
     private int maxContinuations = 1000;
+    private long missingTargetGraceSeconds = 3600L;
 
     /**
      * Sets the maximum continuations across the life of a job, including retries; defaults to 1000.
@@ -1221,6 +1228,21 @@ public class RatchetOptions {
      */
     public ExecutionBuilder maxContinuations(int limit) {
       maxContinuations = atLeast("maxContinuations", limit, 1);
+      return this;
+    }
+
+    /**
+     * Sets how long a job is handed back to other nodes when this node does not have its class,
+     * method or callback, counted from the first time a node found it missing; defaults to 3600
+     * seconds. After that, a job whose class or method is missing fails. If only a callback is
+     * missing, the job runs and the callback fails. With 0, no job is handed back.
+     *
+     * @param seconds limit in seconds, at least 0
+     * @return this builder
+     * @throws IllegalArgumentException if the limit is negative
+     */
+    public ExecutionBuilder missingTargetGraceSeconds(long seconds) {
+      missingTargetGraceSeconds = atLeast("missingTargetGraceSeconds", seconds, 0L);
       return this;
     }
 
@@ -1350,7 +1372,8 @@ public class RatchetOptions {
           virtualCounterAccounting,
           checkpointFlushIntervalMs,
           progressFlushIntervalMs,
-          maxContinuations);
+          maxContinuations,
+          missingTargetGraceSeconds);
     }
   }
 

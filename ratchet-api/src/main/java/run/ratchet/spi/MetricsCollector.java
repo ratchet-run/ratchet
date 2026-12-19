@@ -43,6 +43,18 @@ public interface MetricsCollector {
   void jobCompleted(UUID jobId, JobType type, long executionTimeMs);
 
   /**
+   * Called when a node gives a claimed job back because it does not have the job's class, method or
+   * callback, as an old node does during a rolling deployment. The job has not started and no
+   * attempt is charged.
+   *
+   * @param jobId the affected job
+   * @param type the job type
+   */
+  default void jobTargetMissing(UUID jobId, JobType type) {
+    // default no-op
+  }
+
+  /**
    * Called when a job fails.
    *
    * @param jobId job that failed; never {@code null}

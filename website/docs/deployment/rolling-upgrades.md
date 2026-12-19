@@ -5,6 +5,59 @@ description: Coordinated upgrade and rollback procedures for Ratchet, including 
 
 # Upgrading
 
+## Deploy new job classes
+
+This section is about your own application: a deployment that adds or renames job classes while nodes
+with the old version still run. To upgrade Ratchet itself, use the version sections below.
+
+Any node can claim any job unless [worker tags](../api-reference/spi-interfaces.md#nodetagaffinityprovider)
+keep it away. An old node can therefore claim a job whose class only the new version has. Since 0.7.0
+the old node gives that job back, so a node with the new version can run it. It does this when one of
+these is missing on the node:
+
+- the job's class or method
+- the bean class or method of a recurring job
+- the class or method of the job's `onSuccess` or `onFailure` callback
+
+The job goes back to `PENDING` and is due again after 30 to 40 seconds. Ratchet charges no attempt,
+takes no resource permit, writes no execution history and publishes no start event.
+
+The wait has a limit, so a job whose class was deleted does not stay in the queue forever. Ratchet
+stores on the job when its code was first found missing, by the database clock. The limit is 1 hour
+from that time. Restarts, other nodes and normal retries do not extend it. Change it with
+[`ratchet.execution.missing-target-grace-seconds`](./configuration-reference.md#missing-job-code).
+After the limit, the next node that claims the job and does not have its class or method fails it,
+and the job goes to the dead-letter queue. A run of a recurring job follows its retry policy first. If
+only a callback is missing, the job runs and the callback fails.
+
+Ratchet clears the stored time when a node that has the code starts the job. It also clears it when
+you retry a failed job with `retryJob`, so that job can wait for another hour.
+
+Plan the deployment with these limits in mind:
+
+- Old nodes can win every claim. Each claim by an old node costs the job another 30 to 40 seconds,
+  and the job can reach the limit if most nodes are still old.
+- Nodes that run a Ratchet version before 0.7.0 still send such a job to the dead-letter queue at
+  once.
+- A class that your `ClassPolicy` refuses, or a method that is not public, is not missing. The job
+  still fails at once. The same is true of a class that exists but cannot be loaded because a class
+  that it needs is missing.
+
+To avoid the wait, deploy the new classes to every node first and submit jobs that use them
+afterwards. If you cannot do that, give the new jobs a tag that the old nodes exclude, or raise the
+limit above the time that your deployment takes. If you rename or delete a job class, keep the old
+class until no stored job uses it.
+
+### Storage change in 0.7.0
+
+The stored time is a new nullable column, `scheduler_job_queue.target_missing_since`. It is added by
+`V031__target_missing_since.sql` on MySQL, V025 on PostgreSQL, V027 on Oracle and V028 on SQL Server.
+Adding it does not rewrite existing rows on the tables that Ratchet creates. If you changed the
+MySQL table to `ROW_FORMAT=COMPRESSED`, MySQL rebuilds the whole table instead, so plan the time and
+the disk space for that. MongoDB needs no migration. A custom store must implement `JobRetryStore.releaseClaimForMissingTarget` and
+`JobRetryStore.clearMissingTarget`; see
+[Release a claim whose code is missing](../advanced/spi-implementation.md#release-a-claim-whose-code-is-missing).
+
 ## Old nodes refuse a newer schema
 
 SQL stores record each migration they apply in the `ratchet_schema_version` table. At startup a

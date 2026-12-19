@@ -51,6 +51,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.RESULT_TYPE;
 import static run.ratchet.store.mongodb.MongoFieldNames.SCHEDULED_TIME;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
+import static run.ratchet.store.mongodb.MongoFieldNames.TARGET_MISSING_SINCE;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
@@ -477,7 +478,8 @@ final class MongoJobLifecycleOperations
         retry.error(),
         retry.scheduledTime(),
         retry.attemptsToStore(),
-        retry.alreadyCharged() ? 1 : 2)) {
+        retry.alreadyCharged() ? 1 : 2,
+        null)) {
       // Nothing may commit the parent version fence without releasing the matching child.
       throw new RatchetTransientStoreException("Claim changed while rescheduling " + retry.jobId());
     }
@@ -524,7 +526,31 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq) {
-    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null);
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null, null);
+  }
+
+  @Override
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince, null);
+  }
+
+  @Override
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return booleanMutation(
+        "clear_missing_target",
+        () ->
+            ctx.jobs()
+                    .updateOne(
+                        and(eq(ID, id), eq(STATUS, "RUNNING"), eq(CLAIM_SEQ, claimSeq)),
+                        unset(TARGET_MISSING_SINCE))
+                    .getMatchedCount()
+                > 0);
   }
 
   boolean releaseClaim(
@@ -533,6 +559,7 @@ final class MongoJobLifecycleOperations
       Instant scheduledTime,
       int expectedAttempts,
       long claimSeq,
+      @Nullable Instant missingSince,
       @Nullable Predicate<ClientSession> afterRelease) {
     Bson filter =
         and(
@@ -540,7 +567,8 @@ final class MongoJobLifecycleOperations
             eq(STATUS, "RUNNING"),
             eq(ATTEMPTS, expectedAttempts),
             eq(CLAIM_SEQ, claimSeq));
-    return reschedule("release_claim", filter, reason, scheduledTime, null, afterRelease);
+    return reschedule(
+        "release_claim", filter, reason, scheduledTime, null, afterRelease, missingSince);
   }
 
   private boolean reschedule(
@@ -549,7 +577,7 @@ final class MongoJobLifecycleOperations
       String error,
       Instant newScheduledTime,
       @Nullable Integer attempts) {
-    return reschedule(operation, filter, error, newScheduledTime, attempts, null);
+    return reschedule(operation, filter, error, newScheduledTime, attempts, null, null);
   }
 
   private boolean reschedule(
@@ -558,7 +586,8 @@ final class MongoJobLifecycleOperations
       @Nullable String error,
       Instant newScheduledTime,
       @Nullable Integer attempts,
-      @Nullable Predicate<ClientSession> afterRelease) {
+      @Nullable Predicate<ClientSession> afterRelease,
+      @Nullable Instant missingSince) {
     return booleanMutation(
         operation,
         () -> {
@@ -568,7 +597,10 @@ final class MongoJobLifecycleOperations
                   Document job =
                       ctx.jobs()
                           .find(session, filter)
-                          .projection(new Document(JOB_TYPE, 1).append(DEPENDS_ON, 1))
+                          .projection(
+                              new Document(JOB_TYPE, 1)
+                                  .append(DEPENDS_ON, 1)
+                                  .append(TARGET_MISSING_SINCE, 1))
                           .first();
                   if (job == null) {
                     return false;
@@ -589,7 +621,14 @@ final class MongoJobLifecycleOperations
                   }
                   boolean released =
                       rescheduleInSession(
-                          session, filter, paused, error, newScheduledTime, attempts, 1);
+                          session,
+                          filter,
+                          paused,
+                          error,
+                          newScheduledTime,
+                          attempts,
+                          1,
+                          job.containsKey(TARGET_MISSING_SINCE) ? null : missingSince);
                   if (released && afterRelease != null && !afterRelease.test(session)) {
                     // Abort the job and any parent mutation before reporting a missed release.
                     throw new ReleaseRejected();
@@ -618,8 +657,12 @@ final class MongoJobLifecycleOperations
       @Nullable String error,
       Instant newScheduledTime,
       @Nullable Integer attempts,
-      int versionIncrement) {
+      int versionIncrement,
+      @Nullable Instant missingSince) {
     List<Bson> updates = new ArrayList<>();
+    if (missingSince != null) {
+      updates.add(set(TARGET_MISSING_SINCE, DocumentMapper.toDate(missingSince)));
+    }
     updates.add(set(STATUS, paused ? "PAUSED" : "PENDING"));
     updates.add(set(PAUSED_FROM_STATUS, paused ? "PENDING" : null));
     updates.add(set(SCHEDULED_TIME, DocumentMapper.toDate(newScheduledTime)));
@@ -868,6 +911,7 @@ final class MongoJobLifecycleOperations
                                 set(PAUSED_FROM_STATUS, null),
                                 set(ATTEMPTS, 0),
                                 set(CRASH_COUNT, 0),
+                                unset(TARGET_MISSING_SINCE),
                                 set(LAST_ERROR, null),
                                 set(SCHEDULED_TIME, DocumentMapper.toDate(now)),
                                 set(PICKED_BY, null),
@@ -913,6 +957,7 @@ final class MongoJobLifecycleOperations
                             set(PAUSED_FROM_STATUS, null),
                             set(ATTEMPTS, 0),
                             set(CRASH_COUNT, 0),
+                            unset(TARGET_MISSING_SINCE),
                             set(LAST_ERROR, null),
                             set(SCHEDULED_TIME, DocumentMapper.toDate(now)),
                             set(PICKED_BY, null),

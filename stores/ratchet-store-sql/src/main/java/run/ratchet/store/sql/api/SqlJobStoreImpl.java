@@ -510,6 +510,25 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return operations
+        .lifecycle()
+        .releaseClaimForMissingTarget(
+            id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince);
+  }
+
+  @Override
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return operations.lifecycle().clearMissingTarget(id, claimSeq);
+  }
+
+  @Override
   public boolean releaseClaimWithFailedExecution(
       FailedExecution execution,
       @Nullable String reason,

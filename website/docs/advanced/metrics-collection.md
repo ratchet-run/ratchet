@@ -14,7 +14,7 @@ Ratchet provides a `MetricsCollector` SPI that receives callbacks during the job
 
 | Area | Callbacks |
 |------|-----------|
-| Job execution | `jobStarted`, `jobCompleted`, `jobFailed` |
+| Job execution | `jobStarted`, `jobCompleted`, `jobFailed`, `jobTargetMissing` |
 | Success finalization | `successFinalizationRetried`, `successFinalizationMinimal`, `successFinalizationStuck` |
 | Claim and admission | `claimTransientFailure`, `jobsClaimed`, `gateRejected` |
 | Wakeups and routing | `localWakeup`, `executionTargetFallback`, `clusterWakeupPublished`, `clusterWakeupReceived` |
@@ -84,6 +84,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
+| `ratchet.jobs.target_missing` | Counter | `type` | Claims this node gave up because it does not have the class, method or callback of the job. Counted before the job is written back, so it includes a write that is refused because another node already has the job |
 | `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal terminal-success write |
 | `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
@@ -310,6 +311,7 @@ Use the metrics to set up alerts for common operational issues:
 | `ratchet.poller.breaker.state` remains `2` | Investigate store availability and claim latency |
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
 | `ratchet.encryption.envelope.version_skew` persists after a rollout | Find and upgrade the lagging node |
+| `ratchet.jobs.target_missing` rises after a rollout | Find the node with the old application version, or the job whose class was removed |
 
 ## Best practices
 

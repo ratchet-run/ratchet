@@ -296,6 +296,38 @@ class RatchetOptionsFactoryTest {
   }
 
   @Test
+  void missingTargetGraceDefaultsBindsAndValidates() {
+    assertEquals(3600, RatchetOptions.defaults().execution().missingTargetGraceSeconds());
+    RatchetOptions options =
+        RatchetOptions.builder()
+            .execution(execution -> execution.missingTargetGraceSeconds(90))
+            .build();
+    assertEquals(90, options.toBuilder().build().execution().missingTargetGraceSeconds());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RatchetOptions.builder()
+                .execution(execution -> execution.missingTargetGraceSeconds(-1)));
+    String property = "ratchet.execution.missing-target-grace-seconds";
+    Map<String, Long> configured = Map.of("7200", 7200L, "0", 0L, "-1", 3600L, "invalid", 3600L);
+    configured.forEach(
+        (value, expected) ->
+            assertEquals(
+                expected,
+                optionsFrom(new MapRatchetConfigSource(Map.of(property, value), Map.of()))
+                    .execution()
+                    .missingTargetGraceSeconds(),
+                value));
+    assertEquals(
+        60,
+        optionsFrom(
+                new MapRatchetConfigSource(
+                    Map.of(), Map.of("RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS", "60")))
+            .execution()
+            .missingTargetGraceSeconds());
+  }
+
+  @Test
   void continuationLimitEnvironmentAndInvalidValues() {
     assertEquals(
         1,

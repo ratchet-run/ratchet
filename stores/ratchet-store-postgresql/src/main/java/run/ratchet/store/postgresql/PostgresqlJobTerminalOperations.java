@@ -215,6 +215,23 @@ final class PostgresqlJobTerminalOperations
   }
 
   @Override
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return transitions.releaseClaimForMissingTarget(
+        id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince);
+  }
+
+  @Override
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return transitions.clearMissingTarget(id, claimSeq);
+  }
+
+  @Override
   public boolean releaseClaimAfter(
       UUID id,
       Instant scheduledTime,

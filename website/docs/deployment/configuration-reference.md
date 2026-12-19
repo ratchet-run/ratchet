@@ -9,7 +9,7 @@ This page lists every fixed key read by `RatchetOptionsFactory.fromEnvironment()
 
 The table is checked against `RatchetConfigKeys` during the website build. Adding, removing, or renaming a fixed key fails the documentation check until this reference is regenerated with `npm run docs:sync-config-reference`.
 
-This build exposes **73 fixed keys**.
+This build exposes **74 fixed keys**.
 
 <!-- CONFIG_REFERENCE_START -->
 
@@ -31,6 +31,7 @@ This build exposes **73 fixed keys**.
 | `ratchet.worker.virtual-executor-jndi` | `RATCHET_WORKER_VIRTUAL_EXECUTOR_JNDI` | `(empty string)` | `WORKER_VIRTUAL_EXECUTOR_JNDI` |
 | `ratchet.worker.virtual-counter-accounting` | `RATCHET_WORKER_VIRTUAL_COUNTER_ACCOUNTING` | `false` | `WORKER_VIRTUAL_COUNTER_ACCOUNTING` |
 | `ratchet.execution.max-continuations` | `RATCHET_EXECUTION_MAX_CONTINUATIONS` | `1000` | `MAX_CONTINUATIONS` |
+| `ratchet.execution.missing-target-grace-seconds` | `RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS` | `3600` | `MISSING_TARGET_GRACE_SECONDS` |
 | `ratchet.execution.progress-flush-interval-ms` | `RATCHET_EXECUTION_PROGRESS_FLUSH_INTERVAL_MS` | `10000` | `PROGRESS_FLUSH_INTERVAL_MS` |
 | `ratchet.execution.checkpoint-flush-interval-ms` | `RATCHET_EXECUTION_CHECKPOINT_FLUSH_INTERVAL_MS` | `1000` | `CHECKPOINT_FLUSH_INTERVAL_MS` |
 | `ratchet.thread-pool.queue-size` | `RATCHET_THREAD_POOL_QUEUE_SIZE` | `100` | `THREAD_POOL_QUEUE_SIZE` |
@@ -143,6 +144,17 @@ The default is `10000` ms and the minimum is `1`. Invalid configured values use 
 default. Ratchet coalesces reports and saves the latest value once per interval,
 plus once before completion or retry. An idle node or a job that never reports makes
 no progress writes. Shutdown skips pending progress because running jobs will restart.
+
+### Missing job code
+
+`ratchet.execution.missing-target-grace-seconds` (`RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS`)
+sets how long a job waits for a node that has its class, method or callback. The time starts when a
+node first finds the code missing and is measured by the database clock. The default is `3600`. With
+`0`, Ratchet never gives such a job back: a job whose class or method is missing fails on the first
+node that claims it, and a job with a missing callback runs and only the callback fails. Negative and
+invalid values fall back to the default. Use the same value on every node, because the node that
+claims the job applies its own value. The limit is checked when a node claims the job, so the job can
+fail a little later than the limit. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
 
 ### Continuation budget
 

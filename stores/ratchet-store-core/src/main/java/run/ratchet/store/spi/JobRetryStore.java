@@ -233,10 +233,53 @@ public interface JobRetryStore {
       UUID id, @Nullable String reason, Instant scheduledTime, int expectedAttempts, long claimSeq);
 
   /**
+   * Releases the claim of a job whose class, method or callback the caller's node does not have.
+   * Follows every rule of {@link #releaseClaim}. The same write stores {@code missingSince} on the
+   * job, unless the job already has such a time ({@link JobEntity#getTargetMissingSince()}).
+   *
+   * <p>The store keeps that time through claims, retries, other releases, saves and recovery. Only
+   * {@link #clearMissingTarget} and the manual resets of a FAILED job remove it.
+   *
+   * <p>Transaction attribute: {@code REQUIRED}.
+   *
+   * @param id job id to release
+   * @param reason last-error message to record
+   * @param scheduledTime instant at which the job becomes eligible for re-pickup
+   * @param expectedAttempts attempt count received with the claim
+   * @param claimSeq claim sequence received by the owner
+   * @param missingSince current time from {@link NodeStore#getDatabaseTime()}, the one clock that
+   *     all nodes share
+   * @return true when released, false when the claim did not match
+   * @throws RatchetTransientStoreException on a transient store failure
+   */
+  boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince);
+
+  /**
+   * Removes the time stored by {@link #releaseClaimForMissingTarget} from a RUNNING job whose claim
+   * sequence matches. Changes nothing else, including the job version and the update time, because
+   * the worker calls it just before it runs the job's body.
+   *
+   * <p>Transaction attribute: {@code REQUIRED}.
+   *
+   * @param id job id
+   * @param claimSeq claim sequence received by the owner
+   * @return true when a row matched, false otherwise
+   * @throws RatchetTransientStoreException on a transient store failure
+   */
+  boolean clearMissingTarget(UUID id, long claimSeq);
+
+  /**
    * Atomically resets a FAILED job to PENDING in one operation to avoid TOCTOU gaps. The reset
    * clears the retry metadata left by the failed run: the attempt counter returns to {@code 0}, the
    * last-error message is cleared, and the job is rescheduled to now so it becomes eligible for
-   * immediate re-pickup. Transaction attribute: {@code REQUIRED}.
+   * immediate re-pickup. It also clears the time stored by {@link #releaseClaimForMissingTarget}.
+   * Transaction attribute: {@code REQUIRED}.
    *
    * @param id job id to reset; never {@code null}
    * @return {@code true} when the row was FAILED and was reset to PENDING, {@code false} otherwise
@@ -244,7 +287,8 @@ public interface JobRetryStore {
   boolean resetFailedToPending(UUID id);
 
   /**
-   * Atomically resets a bounded set of FAILED jobs matching {@code filter} to PENDING.
+   * Atomically resets a bounded set of FAILED jobs matching {@code filter} to PENDING, clearing the
+   * same fields as {@link #resetFailedToPending(UUID)}.
    *
    * <p>The filter is intersected with FAILED and archive inclusion is disabled. Implementations
    * MUST perform one bounded selection and set-based bulk mutation, not one transaction per job.

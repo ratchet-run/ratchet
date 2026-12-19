@@ -129,7 +129,8 @@ class PoolRegistryTest {
                 counterAccounting,
                 1000L,
                 10000L,
-                1000));
+                1000,
+                3600L));
     return options;
   }
 

@@ -172,6 +172,7 @@ public class InMemoryJobStore implements JobStore {
     }
     prepareNewJob(job);
     JobEntity row = copy(job);
+    row.setTargetMissingSince(null);
     StoredPayloads columns = StoredPayloads.capture(row);
     publishNewJob(row, columns);
     job.setEncryptedPayload(row.isEncryptedPayload());
@@ -213,6 +214,7 @@ public class InMemoryJobStore implements JobStore {
     StoredPayloads columns = payloads.get(job.getId()).withSavedFields(saved, current);
     saved.setCreatedAt(current.getCreatedAt());
     saved.setClaimSeq(current.getClaimSeq());
+    saved.setTargetMissingSince(current.getTargetMissingSince());
     saved.setTerminalStatus(job.getStatus().isTerminal() ? job.getStatus() : null);
     if (current.getStatus() != job.getStatus()) recordCancelClaim(current, job.getStatus());
     touch(saved);
@@ -1177,6 +1179,7 @@ public class InMemoryJobStore implements JobStore {
     out.setSignalDeliveredAt(source.getSignalDeliveredAt());
     out.setSignalDeliveredBy(source.getSignalDeliveredBy());
     out.setSignalDeliveryId(source.getSignalDeliveryId());
+    out.setTargetMissingSince(source.getTargetMissingSince());
     out.setTerminalStatus(source.getTerminalStatus());
     return out;
   }
@@ -1292,6 +1295,7 @@ public class InMemoryJobStore implements JobStore {
     for (JobEntity job : batch) {
       prepareNewJob(job);
       JobEntity row = copy(job);
+      row.setTargetMissingSince(null);
       stagedPayloads.put(row.getId(), StoredPayloads.capture(row));
       stagedRows.add(row);
     }
@@ -1407,6 +1411,30 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
+  public synchronized boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    if (!releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq)) return false;
+    JobEntity job = jobs.get(id);
+    if (job.getTargetMissingSince() == null) job.setTargetMissingSince(missingSince);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean clearMissingTarget(UUID id, long claimSeq) {
+    JobEntity job = jobs.get(id);
+    if (job == null
+        || job.getStatus() != JobStatus.RUNNING
+        || !Objects.equals(job.getClaimSeq(), claimSeq)) return false;
+    job.setTargetMissingSince(null);
+    return true;
+  }
+
+  @Override
   public synchronized boolean resetFailedToPending(UUID id) {
     JobEntity job = jobs.get(id);
     if (job == null || job.getStatus() != JobStatus.FAILED) return false;
@@ -1414,6 +1442,7 @@ public class InMemoryJobStore implements JobStore {
     crashCounts.remove(id);
     job.setPausedFromStatus(null);
     job.setAttempts(0);
+    job.setTargetMissingSince(null);
     job.setPickedAt(null);
     job.setPickedBy(null);
     job.setExecutionStartTime(null);
