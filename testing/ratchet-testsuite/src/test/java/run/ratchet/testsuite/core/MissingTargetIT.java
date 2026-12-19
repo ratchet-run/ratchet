@@ -97,7 +97,9 @@ class MissingTargetIT extends BaseRatchetIT {
     store.save(waiting);
 
     JobEntity failed = awaitStatus(id, JobStatus.FAILED);
-    assertEquals(SecurityException.class.getName(), failed.getLastError());
+    // The server's class loader adds its own text after this.
+    String reason = "java.lang.SecurityException: Class " + ADDED_LATER + " cannot be loaded: ";
+    assertTrue(failed.getLastError().startsWith(reason), failed.getLastError());
 
     assertTrue(scheduler.retryJob(id));
     assertTrue(awaitHandedBack(id).getTargetMissingSince().isAfter(first));
