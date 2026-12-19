@@ -180,8 +180,8 @@ class RatchetRuntimeConfiguration {
 
   @Singleton
   @Requires(missingBeans = RecurringRegistrationState.class)
-  RecurringRegistrationState recurringRegistrationState(RatchetOptions options, Clock clock) {
-    return new RecurringRegistrationState(options, clock);
+  RecurringRegistrationState recurringRegistrationState() {
+    return new RecurringRegistrationState();
   }
 
   @Singleton
@@ -377,11 +377,11 @@ class RatchetRuntimeConfiguration {
             cluster,
             hooks::acquire,
             hooks::release,
-            () -> {
-              Objects.requireNonNull(
-                  executor.getScheduledExecutor(), "Ratchet scheduled executor must not be null");
-              discovery.register();
-            });
+            () ->
+                discovery.register(
+                    Objects.requireNonNull(
+                        executor.getScheduledExecutor(),
+                        "Ratchet scheduled executor must not be null")));
     runtime.setShutdownTimeout(properties.getShutdownTimeout());
     return runtime;
   }

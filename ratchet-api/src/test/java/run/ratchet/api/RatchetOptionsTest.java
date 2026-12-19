@@ -346,7 +346,7 @@ class RatchetOptionsTest {
         "java:comp/DefaultManagedScheduledExecutorService",
         options.execution().scheduledExecutorJndi());
     assertEquals("java:comp/DefaultManagedThreadFactory", options.execution().threadFactoryJndi());
-    assertEquals(60L, options.recurring().startupGraceSeconds());
+    assertFalse(options.recurring().deleteUndeclaredOnStartup());
     assertEquals(500, options.timeout().signalTimeoutBatchSize());
     assertEquals(0L, options.timeout().cancellationGraceSeconds());
     assertEquals(RatchetOptions.IsolationCheckMode.FAIL, options.store().isolationCheckMode());
@@ -537,7 +537,7 @@ class RatchetOptionsTest {
                         .batchLimit(21)
                         .pollMs(1001L)
                         .maxPollMs(60001L)
-                        .startupGraceSeconds(61L)
+                        .deleteUndeclaredOnStartup(true)
                         .convergenceWindowSeconds(1L))
             .retryBuffer(retryBuffer -> retryBuffer.drainIntervalMs(1001L))
             .timeout(
@@ -688,7 +688,7 @@ class RatchetOptionsTest {
   void recurringOptionsRejectsPollGreaterThanMaxPoll() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> new RatchetOptions.RecurringOptions(1, 2L, 1L, 0L, 0L, 300L));
+        () -> new RatchetOptions.RecurringOptions(1, 2L, 1L, false, 0L, 300L));
   }
 
   @Test

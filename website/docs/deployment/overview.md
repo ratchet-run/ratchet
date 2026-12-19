@@ -83,7 +83,7 @@ This is suitable for:
 
 Multiple application instances share the same database. Ratchet uses database-level claiming (`SELECT ... FOR UPDATE SKIP LOCKED` on PostgreSQL/MySQL/Oracle, `UPDLOCK, READPAST` row locks on SQL Server, atomic document updates on MongoDB) to ensure each job is claimed by exactly one node.
 
-Recurring scans and destructive startup cleanup are already serialized through store-backed locks and leases. Implement `ClusterCoordinator` only if you want low-latency cross-node wakeups.
+Recurring scans and the optional startup cleanup of recurring schedules are already serialized through store-backed locks and leases. Implement `ClusterCoordinator` only if you want low-latency cross-node wakeups.
 
 See [Cluster Configuration](/deployment/cluster-configuration) for details.
 

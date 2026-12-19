@@ -75,10 +75,10 @@ class RecurringJobExecutorUnusableScheduleTest {
   @BeforeEach
   void setUp() {
     // Refused rows stay at the front in claim order until a commit changes them.
-    when(store.claimRecurringExecutions(anyInt(), anyString(), any(), any(), any()))
+    when(store.claimRecurringExecutions(anyInt(), anyString(), any(), any(), any(), any()))
         .thenAnswer(
             call -> {
-              Predicate<RecurringJobDefinition> accept = call.getArgument(4);
+              Predicate<RecurringJobDefinition> accept = call.getArgument(5);
               var claims =
                   due.stream()
                       .filter(accept)
@@ -169,16 +169,22 @@ class RecurringJobExecutorUnusableScheduleTest {
         .doThrow(new IllegalStateException("claim failed"))
         .doReturn(partial)
         .when(store)
-        .claimRecurringExecutions(anyInt(), anyString(), any(), any(), any());
+        .claimRecurringExecutions(anyInt(), anyString(), any(), any(), any(), any());
 
     executor.process(2, "node-A");
     assertThrows(IllegalStateException.class, () -> executor.process(2, "node-A"));
     executor.process(2, "node-A");
 
     var order = inOrder(store);
-    order.verify(store).claimRecurringExecutions(eq(2), eq("node-A"), any(), isNull(), any());
-    order.verify(store).claimRecurringExecutions(eq(2), eq("node-A"), any(), eq(position), any());
-    order.verify(store).claimRecurringExecutions(eq(2), eq("node-A"), any(), isNull(), any());
+    order
+        .verify(store)
+        .claimRecurringExecutions(eq(2), eq("node-A"), any(), any(), isNull(), any());
+    order
+        .verify(store)
+        .claimRecurringExecutions(eq(2), eq("node-A"), any(), any(), eq(position), any());
+    order
+        .verify(store)
+        .claimRecurringExecutions(eq(2), eq("node-A"), any(), any(), isNull(), any());
   }
 
   @Test
@@ -187,7 +193,7 @@ class RecurringJobExecutorUnusableScheduleTest {
     var unreadable = new UnreadableRecurringJob(GOOD, "key", cause);
     doReturn(new RecurringClaimScan(List.of(), List.of(unreadable), null))
         .when(store)
-        .claimRecurringExecutions(anyInt(), anyString(), any(), any(), any());
+        .claimRecurringExecutions(anyInt(), anyString(), any(), any(), any(), any());
 
     for (int poll = 0; poll < 5; poll++) executor.process(2, "node-A");
 

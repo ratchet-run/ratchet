@@ -67,6 +67,20 @@ Worker tag affinity and cells answer different questions. Tag affinity asks
 lives in at all*. Use affinity first; reach for cells when a single store is
 the wrong unit of isolation or throughput.
 
+### Several applications on one store
+
+Different applications can also share one store without cells. Each node fires
+only the `@Recurring` schedules that its own code declares. Follow these rules:
+
+- Give every `@Recurring` method an id that is unique across the applications.
+  Two methods with the same id share one schedule.
+- Keep the [cleanup of recurring
+  schedules](/deployment/configuration-reference#cleanup-of-recurring-schedules)
+  off. Otherwise each application deletes the schedules of the others when it
+  starts.
+- Tag the jobs of each application and use worker tag affinity, so that a node
+  does not claim jobs whose classes it does not have.
+
 ## Pattern 1: Cell per tenant
 
 Each tenant gets its own cell: its own schema, and usually its own

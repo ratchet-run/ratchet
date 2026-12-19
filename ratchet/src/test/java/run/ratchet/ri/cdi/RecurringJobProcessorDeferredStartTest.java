@@ -18,7 +18,6 @@ package run.ratchet.ri.cdi;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -59,6 +58,8 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -173,43 +174,93 @@ class RecurringJobProcessorDeferredStartTest {
   }
 
   @Test
-  void onRuntimeStart_whenRegistrationNeverCommits_stopsAfterBoundedAttempts() throws Exception {
-    System.setProperty(RatchetRuntimeStart.DEFER_PROPERTY, "true");
-    var invocationSubmissionService = mock(InvocationSubmissionService.class);
-    var recurringJobBuilder = mockRecurringJobBuilder();
-    when(invocationSubmissionService.scheduleRecurringInvocation(
-            eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any()))
-        .thenReturn(recurringJobBuilder);
-    var processor = newProcessor(invocationSubmissionService);
+  void registrationThatDoesNotCommitIsTriedMoreSlowlyUntilTheSchedulerStops() throws Exception {
+    var f = new CleanupFixture(true);
+    Set<Bean<?>> beans = Set.of(beanFor(RecurringBean.class));
+    when(f.beans.getBeans(any(), any())).thenReturn(beans);
+    var builder = mockRecurringJobBuilder();
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenReturn(builder);
+    var store = mock(RecurringJobStore.class);
+    when(store.findRecurringByBusinessKey("leader-gate-job")).thenReturn(Optional.empty());
+    injectResolvableRecurringStore(f.processor, store);
 
-    Deque<Runnable> retries = new ArrayDeque<>();
-    var managedScheduler = mock(ScheduledExecutorService.class);
-    when(managedScheduler.schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS)))
-        .thenAnswer(
-            invocation -> {
-              retries.addLast(invocation.getArgument(0));
-              return null;
-            });
-    var executorProvider = mock(ExecutorProvider.class);
-    when(executorProvider.getScheduledExecutor()).thenReturn(managedScheduler);
-    inject(processor, "executorProvider", executorProvider);
-
-    var recurringJobStore = mock(RecurringJobStore.class);
-    when(recurringJobStore.findRecurringByBusinessKey("leader-gate-job"))
-        .thenReturn(Optional.empty());
-    injectResolvableRecurringStore(processor, recurringJobStore);
-
-    processor.onRuntimeStart(new RatchetRuntimeStart());
-    while (!retries.isEmpty()) {
-      retries.removeFirst().run();
-    }
-
-    verify(invocationSubmissionService, times(10))
-        .scheduleRecurringInvocation(eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any());
-    verify(recurringJobBuilder, times(10)).submit();
-    verify(recurringJobStore, times(10)).findRecurringByBusinessKey("leader-gate-job");
-    verify(managedScheduler, times(9))
+    f.start();
+    f.drain();
+    verify(builder, times(10)).submit();
+    verify(f.scheduler, times(9))
         .schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS));
+    assertLogged(Level.SEVERE, "does not fire");
+    assertLogged(Level.SEVERE, "leader-gate-job");
+
+    f.runSlowRetry(1);
+    f.runSlowRetry(2);
+    verify(builder, times(12)).submit();
+    verify(f.state, never()).publish(Set.of("leader-gate-job"));
+
+    f.state.schedulerStopped();
+    f.runSlowRetry(3);
+    verify(builder, times(12)).submit();
+    verify(f.scheduler, times(3))
+        .schedule(any(Runnable.class), eq(60_000L), eq(TimeUnit.MILLISECONDS));
+    verifyNoInteractions(f.maintenance);
+  }
+
+  /** The store says what is there before and after a transaction that was rolled back. */
+  @Test
+  void registrationIsConfirmedPerMethodAndOnlyTheMissingOnesAreTriedAgain() throws Exception {
+    var f = new CleanupFixture(true);
+    Set<Bean<?>> beans = Set.of(beanFor(RecurringBean.class), beanFor(OtherBean.class));
+    when(f.beans.getBeans(any(), any())).thenReturn(beans);
+    var builder = mockRecurringJobBuilder();
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenReturn(builder);
+    var store = mock(RecurringJobStore.class);
+    when(store.findRecurringByBusinessKey("leader-gate-job"))
+        .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
+    when(store.findRecurringByBusinessKey("other-job"))
+        .thenThrow(new IllegalStateException("cannot read"))
+        .thenReturn(Optional.empty())
+        .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), "other-job")));
+    injectResolvableRecurringStore(f.processor, store);
+
+    f.start();
+    assertEquals(Set.of("leader-gate-job"), f.state.firableKeys());
+    verifyNoInteractions(f.maintenance);
+
+    f.drain();
+    assertEquals(Set.of("leader-gate-job", "other-job"), f.state.firableKeys());
+    verify(builder, times(1)).withBusinessKey("leader-gate-job");
+    verify(builder, times(3)).withBusinessKey("other-job");
+    verify(f.maintenance)
+        .cancelOrphanedRecurringAnnotationJobs(eq(Set.of("leader-gate-job", "other-job")), any());
+  }
+
+  @Test
+  void undeclaredSchedulesAreListedOnceWithALimit() throws Exception {
+    var f = new CleanupFixture(true);
+    var store = mock(RecurringJobStore.class);
+    Set<String> stored =
+        IntStream.range(0, 30).mapToObj("removed-%02d"::formatted).collect(Collectors.toSet());
+    when(store.findRecurringAnnotationKeys())
+        .thenThrow(new IllegalStateException("lost connection"))
+        .thenReturn(stored);
+    injectResolvableRecurringStore(f.processor, store);
+    when(f.coordinator.tryAcquire(any(), any()))
+        .thenThrow(new IllegalStateException("lock failed"))
+        .thenReturn(true);
+
+    f.start();
+    f.drain();
+    f.start();
+
+    var notices =
+        records.stream()
+            .filter(r -> r.getLevel().equals(Level.INFO) && r.getMessage().contains("removed-00"))
+            .map(LogRecord::getMessage)
+            .toList();
+    assertEquals(1, notices.size(), notices::toString);
+    assertTrue(notices.get(0).contains("removed-19"), notices.get(0));
+    assertFalse(notices.get(0).contains("removed-20"), notices.get(0));
+    assertTrue(notices.get(0).contains("10 more"), notices.get(0));
   }
 
   private final List<LogRecord> records = new ArrayList<>();
@@ -236,6 +287,12 @@ class RecurringJobProcessorDeferredStartTest {
   @AfterEach
   void removeLogHandler() {
     logger.removeHandler(handler);
+  }
+
+  private void assertLogged(Level level, String text) {
+    assertTrue(
+        records.stream().anyMatch(r -> r.getLevel().equals(level) && r.getMessage().contains(text)),
+        () -> text + "; logs: " + records.stream().map(LogRecord::getMessage).toList());
   }
 
   private void assertWarning(String text) {
@@ -268,8 +325,10 @@ class RecurringJobProcessorDeferredStartTest {
     CleanupFixture(boolean managed) throws Exception {
       when(clock.instant()).thenReturn(now);
       var options =
-          RatchetOptions.builder().recurring(r -> r.convergenceWindowSeconds(120)).build();
-      state = spy(new RecurringRegistrationState(options, clock));
+          RatchetOptions.builder()
+              .recurring(r -> r.deleteUndeclaredOnStartup(true).convergenceWindowSeconds(120))
+              .build();
+      state = spy(new RecurringRegistrationState());
       when(beans.getBeans(any(), any())).thenReturn(Set.of());
       when(coordinator.tryAcquire(any(), any())).thenReturn(true);
       processor =
@@ -301,6 +360,13 @@ class RecurringJobProcessorDeferredStartTest {
       processor.onRuntimeStart(new RatchetRuntimeStart());
     }
 
+    void runSlowRetry(int expectedCount) {
+      var retry = ArgumentCaptor.forClass(Runnable.class);
+      verify(scheduler, times(expectedCount))
+          .schedule(retry.capture(), eq(60_000L), eq(TimeUnit.MILLISECONDS));
+      retry.getValue().run();
+    }
+
     void drain() {
       int count = 0;
       while (!retries.isEmpty()) {
@@ -316,16 +382,13 @@ class RecurringJobProcessorDeferredStartTest {
     var failure = new IllegalStateException("transient lock");
     when(f.coordinator.tryAcquire(any(), any())).thenThrow(failure).thenReturn(true);
     f.start();
-    assertEquals(f.now, f.state.registrationCompletedAt());
     when(f.clock.instant()).thenReturn(f.now.plusSeconds(600));
     // A later discovery pass must not replace the original cleanup snapshot.
     Set<Bean<?>> changedBeans = Set.of(beanFor(RecurringBean.class));
     when(f.beans.getBeans(any(), any())).thenReturn(changedBeans);
     f.drain();
     verify(f.maintenance).cancelOrphanedRecurringAnnotationJobs(Set.of(), f.now.minusSeconds(120));
-    verify(f.state).markRegistrationComplete(Set.of());
-    assertEquals(f.now, f.state.registrationCompletedAt());
-    assertFalse(f.state.inStartupGrace());
+    assertEquals(Set.of(), f.state.firableKeys());
     assertTrue(
         records.stream()
             .anyMatch(
@@ -333,6 +396,19 @@ class RecurringJobProcessorDeferredStartTest {
                     r.getThrown() == failure
                         && r.getMessage().contains("cleanup")
                         && r.getMessage().contains("1/10")));
+  }
+
+  /** Registration can succeed long after the start. Cleanup must spare what peers stored since. */
+  @Test
+  void cleanupCutoffIsTakenAtTheFirstRegistrationAttempt() throws Exception {
+    var f = new CleanupFixture(true);
+    when(f.beans.getBeans(any(), any()))
+        .thenThrow(new IllegalStateException("not ready"))
+        .thenReturn(Set.of());
+    f.start();
+    when(f.clock.instant()).thenReturn(f.now.plusSeconds(600));
+    f.drain();
+    verify(f.maintenance).cancelOrphanedRecurringAnnotationJobs(Set.of(), f.now.minusSeconds(120));
   }
 
   @Test
@@ -347,7 +423,6 @@ class RecurringJobProcessorDeferredStartTest {
     verify(f.maintenance, times(2))
         .cancelOrphanedRecurringAnnotationJobs(Set.of(), f.now.minusSeconds(120));
     verify(f.coordinator, times(2)).release("recurring-annotation-orphan-cleanup");
-    verify(f.state).markRegistrationComplete(Set.of());
   }
 
   @Test
@@ -387,7 +462,7 @@ class RecurringJobProcessorDeferredStartTest {
     verify(f.coordinator, never()).release(any());
     verify(f.scheduler, times(9))
         .schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS));
-    verify(f.state).markRegistrationComplete(Set.of("leader-gate-job"));
+    verify(f.state).publish(Set.of("leader-gate-job"));
     assertWarning("Orphan cleanup abandoned after 10");
   }
 
@@ -450,7 +525,7 @@ class RecurringJobProcessorDeferredStartTest {
     when(f.scheduler.schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS)))
         .thenThrow(new RejectedExecutionException("shutdown"));
     assertDoesNotThrow(() -> f.processor.onStartup(new Object()));
-    assertWarning("registration and orphan cleanup");
+    assertLogged(Level.SEVERE, "does not fire");
   }
 
   @Test
@@ -482,7 +557,6 @@ class RecurringJobProcessorDeferredStartTest {
       second.get(5, TimeUnit.SECONDS);
       f.start();
       verify(f.maintenance).cancelOrphanedRecurringAnnotationJobs(any(), any());
-      verify(f.state).markRegistrationComplete(Set.of());
     } finally {
       release.countDown();
       threads.shutdownNow();
@@ -490,25 +564,26 @@ class RecurringJobProcessorDeferredStartTest {
   }
 
   @Test
-  void failedRegistrationCannotPublishEvenWhenOldMasterExists() throws Exception {
+  void failedInlineRegistrationIsReportedEvenWhenAnOldMasterExists() throws Exception {
     var f = new CleanupFixture(false);
     Set<Bean<?>> recurringBeans = Set.of(beanFor(RecurringBean.class));
     when(f.beans.getBeans(any(), any())).thenReturn(recurringBeans);
-    var failure = new IllegalArgumentException("invalid invocation descriptor");
-    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenThrow(failure);
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any()))
+        .thenThrow(new IllegalArgumentException("invalid invocation descriptor"));
     var store = mock(RecurringJobStore.class);
     when(store.findRecurringByBusinessKey("leader-gate-job"))
         .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
     injectResolvableRecurringStore(f.processor, store);
 
-    var thrown = assertThrows(IllegalStateException.class, f::start);
-    assertEquals(failure, thrown.getCause());
-    verify(f.state, never()).markRegistrationComplete(any());
+    assertDoesNotThrow(f::start);
+
+    assertEquals(Set.of(), f.state.firableKeys());
+    assertLogged(Level.SEVERE, "does not fire");
     verifyNoInteractions(f.maintenance);
   }
 
   @Test
-  void failedRegistrationWithoutStoreRetriesAndReportsAbandonment() throws Exception {
+  void failedRegistrationWithoutStoreRetriesAndIsReported() throws Exception {
     var f = new CleanupFixture(true);
     Set<Bean<?>> recurringBeans = Set.of(beanFor(RecurringBean.class));
     when(f.beans.getBeans(any(), any())).thenReturn(recurringBeans);
@@ -519,9 +594,9 @@ class RecurringJobProcessorDeferredStartTest {
     f.drain();
 
     verify(f.submission, times(10)).scheduleRecurringInvocation(any(), any(), any());
-    verify(f.state, never()).markRegistrationComplete(any());
+    assertEquals(Set.of(), f.state.firableKeys());
     verifyNoInteractions(f.maintenance);
-    assertWarning("@Recurring registration and orphan cleanup abandoned");
+    assertLogged(Level.SEVERE, "leader-gate-job");
   }
 
   private RecurringJobProcessor newProcessor(
@@ -553,6 +628,11 @@ class RecurringJobProcessorDeferredStartTest {
     Field field = RecurringJobProcessor.class.getDeclaredField(fieldName);
     field.setAccessible(true);
     field.set(processor, value);
+  }
+
+  static class OtherBean {
+    @Recurring(id = "other-job", cron = "0 0/5 * * * ?")
+    public void run() {}
   }
 
   static class RecurringBean {

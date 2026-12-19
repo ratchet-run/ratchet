@@ -289,8 +289,8 @@ Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT`
 | `recurring.batchLimit(int)` | `20` | Due recurring jobs spawned per cycle |
 | `recurring.pollMs(long)` | `1000` | Recurring scheduler poll interval |
 | `recurring.maxPollMs(long)` | `60000` | Maximum recurring scheduler backoff |
-| `recurring.startupGraceSeconds(long)` | `60` | Grace period before orphaned recurring masters fire |
-| `recurring.convergenceWindowSeconds(long)` | `0` | Startup cleanup convergence window |
+| `recurring.deleteUndeclaredOnStartup(boolean)` | `false` | Delete stored `@Recurring` schedules that this node's code does not declare. See [Cleanup of recurring schedules](../deployment/configuration-reference.md#cleanup-of-recurring-schedules) before you turn it on |
+| `recurring.convergenceWindowSeconds(long)` | `0` | With that cleanup on, spare schedules created this many seconds before the node started |
 | `timeout.softTimeoutPercent(int)` | `80` | Percent of SLA where warning fires |
 | `timeout.defaultSlaSeconds(long)` | `1800` | Default job SLA timeout, 1–2147483647 seconds |
 | `timeout.signalTimeoutBatchSize(int)` | `500` | Maximum waiting jobs scanned during one signal-timeout tick |

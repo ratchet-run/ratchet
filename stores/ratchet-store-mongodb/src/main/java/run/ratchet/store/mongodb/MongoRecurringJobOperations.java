@@ -63,6 +63,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -132,6 +133,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     if (limit <= 0) {
@@ -140,6 +142,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     Date nowDate = new Date();
     List<Bson> clauses = new ArrayList<>();
     clauses.add(eq(IS_PAUSED, false));
+    clauses.add(eligibleForNode(annotationKeys));
     clauses.add(lte(NEXT_FIRE, nowDate));
     // Unclaimed or lease expired: claim_expires_at is the epoch sentinel (set on create / release
     // / advance) or a past timestamp (lease aged out after a crash).
@@ -344,11 +347,29 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
             combine(set(CLAIM_TOKEN, null), set(CLAIM_EXPIRES_AT, UNCLAIMED)));
   }
 
+  private static Bson eligibleForNode(Set<String> keys) {
+    return Filters.or(ne(TAGS, ANNOTATION_TAG), in(BUSINESS_KEY, keys));
+  }
+
   @Override
-  public Optional<Instant> findEarliestRecurringNextFire() {
+  public Set<String> findRecurringAnnotationKeys() {
+    Set<String> keys = new HashSet<>();
+    for (Document doc :
+        ctx.recurringJobs()
+            .find(eq(TAGS, ANNOTATION_TAG))
+            .projection(new Document(BUSINESS_KEY, 1).append(ID, 0))) {
+      if (doc.get(BUSINESS_KEY) instanceof String key) {
+        keys.add(key);
+      }
+    }
+    return keys;
+  }
+
+  @Override
+  public Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
     Document doc =
         ctx.recurringJobs()
-            .find(eq(IS_PAUSED, false))
+            .find(and(eq(IS_PAUSED, false), eligibleForNode(annotationKeys)))
             .sort(new Document(NEXT_FIRE, 1))
             .limit(1)
             .first();

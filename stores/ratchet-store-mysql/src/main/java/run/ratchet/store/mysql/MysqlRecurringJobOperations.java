@@ -24,7 +24,6 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
-import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
@@ -97,12 +96,12 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
+  protected DuePage lockDue(int limit, DueFilter filter, RecurringScanPosition after) {
     // As with ordinary claims, range discovery must not lock gaps at REPEATABLE READ.
     // Lock exact primary keys, recheck eligibility, and move past locked candidates.
     return discoverAndLock(
         limit,
-        tagFilter,
+        filter,
         after,
         "r.is_paused = FALSE AND r.next_fire <= NOW(3)",
         "LIMIT ?",

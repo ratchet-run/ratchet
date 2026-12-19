@@ -23,7 +23,7 @@ claimNextBatch(int,String,NodeTagFilter) REQUIRED
 claimNextBatchOptimized(JobExecutionType,int,String) REQUIRED inherited-default
 claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter) REQUIRED inherited-default
 claimNextBatchOptimized(JobExecutionType,int,String,NodeTagFilter,ExecutionTargetFilter) REQUIRED
-claimRecurringExecutions(int,String,NodeTagFilter,RecurringScanPosition,Predicate) REQUIRED
+claimRecurringExecutions(int,String,NodeTagFilter,Set,RecurringScanPosition,Predicate) REQUIRED
 cleanupOrphanedPermits(List) REQUIRED
 cleanupOrphanedPermits(List,Instant) REQUIRES_NEW
 cleanupPermitsOfMissingNodes(Instant) REQUIRED
@@ -104,7 +104,7 @@ findConditionsByType(UUID,ConditionType) REQUIRED
 findConditionsForCompletion(UUID) MANDATORY
 findDependants(UUID,int,int) REQUIRED
 findDependantsForCompletion(UUID,int,int) MANDATORY
-findEarliestRecurringNextFire() REQUIRED
+findEarliestRecurringNextFire(Set) REQUIRED
 findEventsCreatedBefore(Instant,int) REQUIRED
 findExecutionsByJobId(UUID,int,int) REQUIRED
 findGenerationPartitions(UUID,int,int,int) REQUIRED
@@ -121,6 +121,7 @@ findPartitionSet(String) REQUIRED
 findPartitionSetById(UUID) REQUIRED
 findPartitions(UUID,int,int) REQUIRED
 findRecoverableBatchIds(int) REQUIRED
+findRecurringAnnotationKeys() REQUIRED
 findRecurringByBusinessKey(String) REQUIRED
 findResourceLimit(String) REQUIRED
 findResourcesWithWaiters(String,int) REQUIRED

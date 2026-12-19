@@ -298,13 +298,21 @@ Three changes can affect an application that starts normally on 0.6.0:
   `enabled = false`, if you do not want that.
 - If a bean replaces its superclass bean, an inherited method without an `id` now has one schedule,
   named after the replacement. Before, it had a second one, named after the superclass, so the
-  method ran twice. The second schedule is canceled at startup.
+  method ran twice. The second schedule stays stored but does not fire.
 
 If a method has no annotation of its own, an annotation on its superclass now wins over one on an
 interface on every platform. Spring Boot and Micronaut used the interface before. If the two ids
-differ, the schedule stored under the interface's id is canceled at startup. To keep it, put
+differ, the schedule stored under the interface's id no longer fires. To keep it, put
 `@Recurring` with that id on the method itself before you upgrade. See
 [recurring ids and annotation placement](../api-reference/annotations.md#recurring-ids-and-annotation-placement).
+
+The startup log names stored schedules that no longer fire. To delete one, see
+[Removing an `@Recurring` method](../concepts/scheduling.md#removing-an-recurring-method).
+
+### Stop 0.6.x nodes before the first 0.7.0 node starts
+
+A 0.6.x node deletes every stored `@Recurring` schedule that its own code does not declare, each time it
+starts. From 0.7.0 on, nodes with different code can share a store without this.
 
 ### Check the orphan grace period in 0.7.0
 

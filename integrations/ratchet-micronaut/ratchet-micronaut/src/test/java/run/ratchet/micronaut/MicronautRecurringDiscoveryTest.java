@@ -28,6 +28,7 @@ import java.time.Clock;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobContext;
@@ -134,7 +135,7 @@ class MicronautRecurringDiscoveryTest {
               RatchetOptions.defaults(),
               Clock.systemUTC());
       assertEquals(Set.of(Task.class, DirectTask.class, DefaultTask.class), discovery.discover());
-      discovery.register();
+      discovery.register(mock(ScheduledExecutorService.class));
       verify(builder, times(3)).submit();
       assertEquals(0, created.get());
       invoker.invoke(Task.class.getName(), "run", false);
@@ -245,7 +246,30 @@ class MicronautRecurringDiscoveryTest {
     verify(builder, times(2)).submit();
   }
 
+  @Test
+  void methodThatCannotBeStoredDoesNotStopTheOthersOrTheApplication() {
+    var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+    when(builder.withBusinessKey("shared"))
+        .thenThrow(new IllegalStateException("store unavailable"));
+    var state = new RecurringRegistrationState();
+    var scheduler = mock(ScheduledExecutorService.class);
+
+    register("replacement", builder, state, scheduler);
+
+    assertEquals(Set.of(Replacement.class.getName() + ".inherited"), state.firableKeys());
+    verify(scheduler).schedule(any(Runnable.class), anyLong(), any());
+  }
+
   private static void register(String scenario, RecurringJobBuilder builder) {
+    register(
+        scenario, builder, new RecurringRegistrationState(), mock(ScheduledExecutorService.class));
+  }
+
+  private static void register(
+      String scenario,
+      RecurringJobBuilder builder,
+      RecurringRegistrationState state,
+      ScheduledExecutorService scheduler) {
     try (var context =
         TestContexts.core(Map.of("ratchet.enabled", false, "test.recurring", scenario))) {
       context.start();
@@ -259,10 +283,10 @@ class MicronautRecurringDiscoveryTest {
               mock(RecurringAnnotationMaintenanceService.class),
               new RecurringMethodInvoker(new MicronautBeanResolver(context), name -> true),
               mock(StartupCoordinator.class),
-              new RecurringRegistrationState(),
+              state,
               RatchetOptions.defaults(),
               Clock.systemUTC())
-          .register();
+          .register(scheduler);
     }
   }
 }

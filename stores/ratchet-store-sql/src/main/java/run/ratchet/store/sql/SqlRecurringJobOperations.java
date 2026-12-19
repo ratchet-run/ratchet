@@ -20,6 +20,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -54,6 +55,8 @@ import run.ratchet.store.util.RowValues;
  * Reads and updates recurring masters and commits their occurrences in the caller's transaction.
  */
 public abstract class SqlRecurringJobOperations implements RecurringJobStore {
+  // SQL Server allows 2,100 parameters per statement and Oracle 1,000 entries per IN list.
+  private static final int ANNOTATION_KEY_BLOCK_SIZE = 500;
   private static final int ARCHIVE_CHUNK_SIZE = 500;
   private static final String ARCHIVED_BY_ID =
       "SELECT id, business_key, cron_expr, zone_id, execution_target, caller_principal, created_at,"
@@ -131,7 +134,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
           case SQLSERVER -> "SELECT TOP 1 " + businessKeyRow;
         };
     earliestFireSql =
-        "SELECT MIN(next_fire) FROM scheduler_recurring_job WHERE is_paused = " + unpaused;
+        "SELECT MIN(r.next_fire) FROM scheduler_recurring_job r WHERE r.is_paused = " + unpaused;
     pauseSql =
         "UPDATE scheduler_recurring_job SET is_paused = "
             + paused
@@ -153,6 +156,42 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             "id");
   }
 
+  protected record DueFilter(NodeTagFilter tagFilter, List<String> keys) {
+    public String sql() {
+      String named =
+          keys.isEmpty()
+              ? ""
+              : " OR r.business_key IN (%s)"
+                  .formatted(String.join(",", Collections.nCopies(keys.size(), "?")));
+      return JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id")
+          + """
+            \sAND (NOT EXISTS (SELECT 1 FROM scheduler_job_tag a
+                              WHERE a.job_id = r.id AND a.tag = ?)%s)\
+            """
+              .formatted(named);
+    }
+
+    public int bind(Query query, int p) {
+      p = JobClaimSqlSupport.bindTagFilter(query, tagFilter, p);
+      query.setParameter(p++, ANNOTATION_TAG);
+      for (String key : keys) {
+        query.setParameter(p++, key);
+      }
+      return p;
+    }
+  }
+
+  private static List<DueFilter> dueFilters(NodeTagFilter tagFilter, Set<String> annotationKeys) {
+    if (annotationKeys.isEmpty()) return List.of(new DueFilter(tagFilter, List.of()));
+    List<String> keys = annotationKeys.stream().sorted().toList();
+    List<DueFilter> filters = new ArrayList<>();
+    for (int i = 0; i < keys.size(); i += ANNOTATION_KEY_BLOCK_SIZE) {
+      int end = Math.min(i + ANNOTATION_KEY_BLOCK_SIZE, keys.size());
+      filters.add(new DueFilter(tagFilter, keys.subList(i, end)));
+    }
+    return filters;
+  }
+
   /**
    * One page in claim order, locked for this transaction. The last position is the last due master
    * considered, or null when there are no more due masters.
@@ -160,26 +199,56 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   protected record DuePage(List<Object[]> rows, RecurringScanPosition last) {
     // Public, because the dialects that create a page are in other packages.
     public DuePage {}
+
+    static DuePage merge(List<DuePage> pages) {
+      Comparator<RecurringScanPosition> order =
+          Comparator.comparingInt(RecurringScanPosition::priority)
+              .reversed()
+              .thenComparing(RecurringScanPosition::nextFire)
+              .thenComparing(p -> p.id().getMostSignificantBits(), Long::compareUnsigned)
+              .thenComparing(p -> p.id().getLeastSignificantBits(), Long::compareUnsigned);
+      RecurringScanPosition last =
+          pages.stream().map(DuePage::last).filter(Objects::nonNull).min(order).orElse(null);
+      // Untagged masters can appear in several pages. RecurringScan drops duplicates.
+      List<Object[]> rows =
+          pages.stream()
+              .flatMap(page -> page.rows().stream())
+              .filter(
+                  row -> last == null || order.compare(RecurringJobRows.position(row), last) <= 0)
+              .sorted(Comparator.comparing(RecurringJobRows::position, order))
+              .toList();
+      return new DuePage(rows, last);
+    }
   }
 
-  protected abstract DuePage lockDue(
-      int limit, NodeTagFilter tagFilter, RecurringScanPosition after);
+  protected abstract DuePage lockDue(int limit, DueFilter filter, RecurringScanPosition after);
 
   @Override
   public final RecurringClaimScan claimRecurringExecutions(
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     if (limit <= 0) {
       return new RecurringClaimScan(List.of(), List.of(), null);
     }
     try {
+      List<DueFilter> filters = dueFilters(tagFilter, annotationKeys);
       RecurringScan scan = new RecurringScan(limit, accept);
       RecurringScanPosition after = resumeAfter;
       for (int page = 0; page < RecurringScan.MAX_PAGES && scan.mayContinue(); page++) {
-        DuePage due = lockDue(limit, tagFilter, after);
+        DuePage due;
+        if (filters.size() == 1) {
+          due = lockDue(limit, filters.get(0), after);
+        } else {
+          List<DuePage> pages = new ArrayList<>();
+          for (DueFilter filter : filters) {
+            pages.add(lockDue(limit, filter, after));
+          }
+          due = DuePage.merge(pages);
+        }
         for (int i = 0; i < due.rows().size(); i++) {
           Object[] row = due.rows().get(i);
           if (!scan.examine(
@@ -231,12 +300,12 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
   protected final DuePage discoverAndLock(
       int limit,
-      NodeTagFilter tagFilter,
+      DueFilter filter,
       RecurringScanPosition after,
       String eligibility,
       String pagination,
       String indexHint) {
-    eligibility += JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
+    eligibility += filter.sql();
     Query candidates =
         NativeQueries.create(
             context.em(),
@@ -245,7 +314,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             WHERE %s%s ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC %s
             """
                 .formatted(eligibility, seek(after), pagination));
-    int p = JobClaimSqlSupport.bindTagFilter(candidates, tagFilter, 1);
+    int p = filter.bind(candidates, 1);
     candidates.setParameter(bindSeek(candidates, after, p), limit);
     List<Object[]> discovered = candidates.getResultList();
     if (discovered.isEmpty()) {
@@ -267,7 +336,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
       order.add(id);
       locked.setParameter(p++, codec.uuid(id));
     }
-    JobClaimSqlSupport.bindTagFilter(locked, tagFilter, p);
+    filter.bind(locked, p);
     List<Object[]> rows = locked.getResultList();
     Object[] tail = discovered.get(discovered.size() - 1);
     RecurringScanPosition last =
@@ -334,12 +403,37 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public final Optional<Instant> findEarliestRecurringNextFire() {
-    List<?> rows = NativeQueries.create(context.em(), earliestFireSql).getResultList();
-    if (rows.isEmpty() || rows.get(0) == null) {
-      return Optional.empty();
+  public final Set<String> findRecurringAnnotationKeys() {
+    Query query =
+        NativeQueries.create(
+            context.em(),
+            """
+            SELECT r.business_key FROM scheduler_recurring_job r
+            JOIN scheduler_job_tag a ON a.job_id = r.id
+            WHERE a.tag = ? AND r.business_key IS NOT NULL
+            """);
+    query.setParameter(1, ANNOTATION_TAG);
+    Set<String> keys = new HashSet<>();
+    for (Object key : query.getResultList()) {
+      keys.add((String) key);
     }
-    return Optional.ofNullable(earliestFireInstant(rows.get(0)));
+    return keys;
+  }
+
+  @Override
+  public final Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
+    Instant earliest = null;
+    for (DueFilter filter : dueFilters(NodeTagFilter.NONE, annotationKeys)) {
+      Query query = NativeQueries.create(context.em(), earliestFireSql + filter.sql());
+      filter.bind(query, 1);
+      List<?> rows = query.getResultList();
+      if (rows.isEmpty() || rows.get(0) == null) continue;
+      Instant fire = earliestFireInstant(rows.get(0));
+      if (fire != null && (earliest == null || fire.isBefore(earliest))) {
+        earliest = fire;
+      }
+    }
+    return Optional.ofNullable(earliest);
   }
 
   protected Instant earliestFireInstant(Object value) {

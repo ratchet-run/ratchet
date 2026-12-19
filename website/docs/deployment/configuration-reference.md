@@ -52,7 +52,7 @@ This build exposes **74 fixed keys**.
 | `ratchet.recurring.batch-limit` | `RATCHET_RECURRING_BATCH_LIMIT` | `20` | `RECURRING_BATCH_LIMIT` |
 | `ratchet.recurring.poll-ms` | `RATCHET_RECURRING_POLL_MS` | `1000` | `RECURRING_POLL_MS` |
 | `ratchet.recurring.max-poll-ms` | `RATCHET_RECURRING_MAX_POLL_MS` | `60000` | `RECURRING_MAX_POLL_MS` |
-| `ratchet.recurring.startup-grace-seconds` | `RATCHET_RECURRING_STARTUP_GRACE_SECONDS` | `60` | `RECURRING_STARTUP_GRACE_SECONDS` |
+| `ratchet.recurring.delete-undeclared-on-startup` | `RATCHET_RECURRING_DELETE_UNDECLARED_ON_STARTUP` | `false` | `RECURRING_DELETE_UNDECLARED_ON_STARTUP` |
 | `ratchet.recurring.convergence-window-seconds` | `RATCHET_RECURRING_CONVERGENCE_WINDOW_SECONDS` | `0` | `RECURRING_CONVERGENCE_WINDOW_SECONDS` |
 | `ratchet.recurring.lease-ttl-seconds` | `RATCHET_RECURRING_LEASE_TTL_SECONDS` | `300` | `RECURRING_LEASE_TTL_SECONDS` |
 | `ratchet.retry-buffer.drain-interval-ms` | `RATCHET_RETRY_BUFFER_DRAIN_INTERVAL_MS` | `1000` | `RETRY_BUFFER_DRAIN_INTERVAL_MS` |
@@ -155,6 +155,22 @@ node that claims it, and a job with a missing callback runs and only the callbac
 invalid values fall back to the default. Use the same value on every node, because the node that
 claims the job applies its own value. The limit is checked when a node claims the job, so the job can
 fail a little later than the limit. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
+
+### Cleanup of recurring schedules
+
+`ratchet.recurring.delete-undeclared-on-startup` (`RATCHET_RECURRING_DELETE_UNDECLARED_ON_STARTUP`)
+decides what happens to the stored schedule of an `@Recurring` method that this node's code does not
+declare or has disabled. With `false`, the default, the schedule stays stored and does not fire on this node. With
+`true`, the node cancels and archives it at startup. A schedule whose method exists but could not be
+registered is never deleted, and neither are schedules from the programmatic API.
+
+Leave this off when nodes with different code share a store, for example during a rolling deployment or
+when several applications use one database. A node deletes everything that its own code does not declare,
+also when a newer node has just stored it.
+
+`ratchet.recurring.convergence-window-seconds` has an effect only when the cleanup is on. The cleanup
+then spares schedules that were created in that many seconds before the node started. See
+[Removing an `@Recurring` method](../concepts/scheduling.md#removing-an-recurring-method).
 
 ### Continuation budget
 

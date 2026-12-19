@@ -18,6 +18,7 @@ package run.ratchet.spring.boot.autoconfigure;
 import java.time.Clock;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import run.ratchet.api.RatchetOptions;
@@ -68,7 +69,11 @@ public final class SpringRecurringDiscovery {
     this.clock = clock;
   }
 
-  public void register() {
+  /**
+   * Fails for a declaration that can never work. A method that cannot be stored now is tried again
+   * on {@code scheduler} and does not fire until then.
+   */
+  public void register(ScheduledExecutorService scheduler) {
     var types = discover();
     var processor =
         new RecurringJobProcessor(
@@ -87,9 +92,7 @@ public final class SpringRecurringDiscovery {
                     beanFactory, SpringBeanResolver.selectBeanName(beanFactory, type)));
     processor.validateDeclarations();
     types.forEach(this::validateExposedMethods);
-    if (!processor.registerRecurringJobs())
-      throw new IllegalStateException(
-          "Ratchet recurring registration did not complete; workers have not started");
+    processor.startRegistration(scheduler);
   }
 
   private void validateExposedMethods(Class<?> type) {

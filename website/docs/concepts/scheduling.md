@@ -121,7 +121,27 @@ scheduler.scheduleRecurring(
 
 When you register a schedule whose id or business key is already stored, Ratchet updates the stored schedule. The new definition and the new tags replace the old ones, also when only the tags changed. You can move a schedule from an `@Recurring` method to the programmatic API, or back, by keeping the same id.
 
-When you move a schedule to the programmatic API, the startup cleanup of removed `@Recurring` methods may run before your code registers it. Ratchet then deletes the stored schedule, and your code creates a new one. A schedule that was paused is no longer paused after that.
+When you move a schedule to the programmatic API, it does not fire until your code has registered it.
+
+#### Which nodes fire an `@Recurring` schedule
+
+A node fires the `@Recurring` schedules that its own code declares, and only after it has stored them at startup. Nodes with different code can therefore share a store, for example during a rolling deployment or when several applications use one database. A node that restarts with the old version leaves the schedules of the new version alone.
+
+Schedules from the programmatic API can fire on every node. Both kinds create ordinary jobs, and any node can claim such a job. A node that does not have the class gives the job back, see [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If two versions declare the same id with different settings, the node that registered last decides the settings.
+
+If Ratchet cannot store the schedule of one method at startup, it logs an error and fires the others. It tries again after half a second, and after ten attempts every 60 seconds. Where Ratchet has no managed scheduled executor, it does not try again, and you have to restart the node.
+
+#### Removing an `@Recurring` method
+
+When you remove or disable a method, or change its id, its schedule stays stored. No node declares it any more, so it does not fire. It still appears in queries. At startup, each node logs the stored schedules that it does not declare. To delete one, cancel it:
+
+```java
+scheduler.cancelRecurringJobByBusinessKey("nightly-cleanup");
+```
+
+If the method comes back later, the stored schedule continues from where it stopped. Its [misfire policy](#downtime-and-misfires) decides how many of the missed runs Ratchet makes up, so a schedule that returns after weeks can create several jobs at once.
+
+Ratchet can also delete such schedules itself at startup. This is off by default. Turn it on with [`ratchet.recurring.delete-undeclared-on-startup`](../deployment/configuration-reference.md#cleanup-of-recurring-schedules) only when all nodes on the store run the same code and you never deploy them one by one. Otherwise an old node that restarts deletes the schedules of the new version.
 
 #### Downtime and misfires
 

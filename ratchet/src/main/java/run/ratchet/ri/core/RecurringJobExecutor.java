@@ -146,22 +146,9 @@ public class RecurringJobExecutor {
             batchLimit,
             nodeId,
             tagFilter,
+            registrationState.firableKeys(),
             position,
             master -> {
-              // Startup grace gate: during the first ratchet.recurring.startup-grace-seconds after
-              // this node finished its @Recurring registration pass, refuse to fire any master
-              // whose business key is not in the local known-keys set. This closes the rolling-
-              // deploy race where Node B's newer JAR removes an annotation but Node A (or even
-              // Node B itself, before cleanup runs) might claim and fire the orphaned master
-              // between scan cycles.
-              if (registrationState != null
-                  && !registrationState.shouldFire(master.businessKey())) {
-                log.debugf(
-                    "Recurring master %s (businessKey=%s) skipped — within startup grace and key"
-                        + " not in local known set",
-                    master.id(), master.businessKey());
-                return false;
-              }
               Occurrences result;
               try {
                 result = occurrences(master, now);
