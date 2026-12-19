@@ -16,6 +16,8 @@
 package run.ratchet.spring.boot.autoconfigure;
 
 import java.time.Clock;
+import org.springframework.beans.factory.BeanFactoryUtils;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -62,6 +64,7 @@ import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.PreExecutionArgResolver;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
@@ -205,6 +208,7 @@ class RatchetSubmissionConfiguration {
   @Bean
   @ConditionalOnMissingBean
   DefaultJobCreationService defaultJobCreationService(
+      ListableBeanFactory beanFactory,
       ObjectProvider<SystemJobCancellation> cancellation,
       WorkflowScheduler workflows,
       BatchService batchService,
@@ -252,6 +256,14 @@ class RatchetSubmissionConfiguration {
             errorSanitizer,
             conflictResolutionTransaction);
     service.configureCancellation(workflows, id -> cancellation.getObject().cancel(id));
+    // Look only at the names. Creating the resolver could start a cycle when a bean submits a job
+    // while the context starts.
+    service.configureArgumentResolver(
+        () ->
+            BeanFactoryUtils.beanNamesForTypeIncludingAncestors(
+                        beanFactory, PreExecutionArgResolver.class, true, false)
+                    .length
+                > 0);
     service.configurePartitions(partitions);
     return service;
   }

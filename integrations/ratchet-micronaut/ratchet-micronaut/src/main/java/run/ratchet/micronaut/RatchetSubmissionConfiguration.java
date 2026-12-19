@@ -63,6 +63,7 @@ import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.spi.PreExecutionArgResolver;
 import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
@@ -209,6 +210,7 @@ class RatchetSubmissionConfiguration {
   @Secondary
   @RatchetTransactionBoundary
   MicronautDefaultJobCreationService defaultJobCreationService(
+      BeanProvider<PreExecutionArgResolver> argResolver,
       BeanProvider<MicronautDefaultJobSchedulerService> scheduler,
       WorkflowScheduler workflows,
       BatchService batchService,
@@ -256,6 +258,7 @@ class RatchetSubmissionConfiguration {
             errorSanitizer,
             conflictResolutionTransaction);
     service.configureCancellation(workflows, id -> scheduler.get().cancelJobAsSystem(id));
+    service.configureArgumentResolver(argResolver::isPresent);
     service.configurePartitions(partitions);
     return service;
   }
