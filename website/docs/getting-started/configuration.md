@@ -273,8 +273,8 @@ Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT`
 | `dlqPurgeDays(long)` | `90` | Dead-letter retention |
 | `jobArchiveEnabled(boolean)` | `true` | Enable job archiving |
 | `jobArchiveCron(String)` | `0 0 1 * * ?` | Archive schedule |
-| `jobRetentionDays(long)` | `90` | Completed-job retention |
-| `jobArchiveBatchSize(int)` | `1000` | Jobs per archive pass |
+| `jobRetentionDays(long)` | `90` | Days to keep finished jobs. Archive rows are purged after three times this many days. |
+| `jobArchiveBatchSize(int)` | `1000` | Jobs per archive batch |
 | `logPurgeEnabled(boolean)` | `true` | Enable job log purging |
 | `logPurgeCron(String)` | `0 30 2 * * ?` | Log purge schedule |
 | `logRetentionDays(long)` | `30` | Job log retention |

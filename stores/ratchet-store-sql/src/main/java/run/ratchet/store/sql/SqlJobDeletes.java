@@ -79,7 +79,13 @@ public final class SqlJobDeletes {
 
   public int deleteTerminalJobsByIds(List<UUID> ids) {
     reservations.deleteReservationsByOwners(ids);
-    return bind(deleteSql(ids.size()) + " AND terminal_status IS NOT NULL", ids).executeUpdate();
+    int deleted = 0;
+    for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+      var chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+      deleted +=
+          bind(deleteSql(chunk.size()) + " AND terminal_status IS NOT NULL", chunk).executeUpdate();
+    }
+    return deleted;
   }
 
   public int deleteDlqOlderThan(Timestamp cutoff) {

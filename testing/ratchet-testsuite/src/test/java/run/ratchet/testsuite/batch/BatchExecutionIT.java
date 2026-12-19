@@ -18,6 +18,7 @@ package run.ratchet.testsuite.batch;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
@@ -223,6 +224,38 @@ class BatchExecutionIT extends BaseRatchetIT {
               assertEquals(1, completed.size());
               assertEquals(0L, completed.get(0).getExecutionTimeMs());
             });
+  }
+
+  @Test
+  void batchWithItems_shouldReportTheTimeFromCreationToCompletion() {
+    long submittedAt = System.nanoTime();
+    JobHandle handle =
+        jobService
+            .enqueueBatch("timed-batch")
+            .forEach(List.of("a", "b"), BatchItemProcessor::processSlowly)
+            .submit();
+
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .untilAsserted(
+            () ->
+                assertEquals(
+                    1L,
+                    eventCapture.getEvents(JobCompletedEvent.class).stream()
+                        .filter(event -> handle.id().equals(event.getJobId()))
+                        .count()));
+    long elapsedMs = Duration.ofNanos(System.nanoTime() - submittedAt).toMillis();
+    Long durationMs =
+        eventCapture.getEvents(JobCompletedEvent.class).stream()
+            .filter(event -> handle.id().equals(event.getJobId()))
+            .findFirst()
+            .orElseThrow()
+            .getExecutionTimeMs();
+    assertNotNull(durationMs);
+    // Each item sleeps for 100 ms. Allow for timer and clock rounding at both ends.
+    assertTrue(
+        durationMs >= 50 && durationMs <= elapsedMs + 50,
+        "Batch reported " + durationMs + " ms of " + elapsedMs + " ms");
   }
 
   @Test
