@@ -121,7 +121,6 @@ class DurableStartupGateTest {
         new OutboxDeleter(deleterStore ? (EventOutboxStore) store : null),
         new TerminalEventRelay(
             relayStore ? (EventOutboxStore) store : null,
-            null,
             leases,
             publisher,
             options,

@@ -30,7 +30,6 @@ import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.OutboxEvent;
-import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.EventOutboxStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
@@ -129,15 +128,7 @@ public class DurableTerminalEvents {
     EventOutboxStore outbox = store.capability(EventOutboxStore.class).orElseThrow();
     if (deleter == null) deleter = new OutboxDeleter(outbox);
     deleter.start(executor);
-    if (relay == null)
-      relay =
-          new TerminalEventRelay(
-              outbox,
-              store.capability(BatchStore.class).orElse(null),
-              leases,
-              publisher,
-              options,
-              clock);
+    if (relay == null) relay = new TerminalEventRelay(outbox, leases, publisher, options, clock);
     relay.start(executor);
   }
 

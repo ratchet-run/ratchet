@@ -729,7 +729,8 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
     JobEntity pending = persist(newPendingJob(pendingTags.toArray(String[]::new)));
     JobEntity terminal = succeed(newPendingJob(terminalTags.toArray(String[]::new)));
     JobEntity archived = succeed(newPendingJob(archivedTags.toArray(String[]::new)));
-    assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(archived), "tck", "tck"));
+    assertEquals(
+        1, archiveStore().archiveAndDeleteJobsBatch(List.of(archived.getId()), "tck", "tck"));
     assertTrue(store().findById(archived.getId()).isEmpty());
     var snapshot = archiveStore().findArchivedJob(archived.getId()).orElseThrow();
     assertEquals(archivedTags, Set.of(snapshot.getTags().split(",")));
@@ -1164,8 +1165,7 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
   private UUID archiveOnly(JobEntity pending) {
     JobEntity completed = succeed(pending);
     UUID id = completed.getId();
-    archiveStore().archiveJob(completed, "tck-archive-search", "tck");
-    store().deleteJobsByIds(List.of(id));
+    archiveStore().archiveAndDeleteJobsBatch(List.of(id), "tck-archive-search", "tck");
     return id;
   }
 

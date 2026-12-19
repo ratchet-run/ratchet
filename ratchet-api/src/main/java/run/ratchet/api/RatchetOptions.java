@@ -786,7 +786,7 @@ public class RatchetOptions {
    * @param jobArchiveEnabled {@code true} to run the job-archive job
    * @param jobArchiveCron cron expression controlling the job-archive cadence
    * @param jobRetentionDays age in days at which terminal jobs become eligible for archive
-   * @param jobArchiveBatchSize maximum number of jobs archived per archive pass
+   * @param jobArchiveBatchSize maximum number of jobs in each archive batch
    * @param logPurgeEnabled {@code true} to run the execution-log purge job
    * @param logPurgeCron cron expression controlling the log-purge cadence
    * @param logRetentionDays age in days at which execution-log rows become eligible for purge

@@ -132,8 +132,8 @@ public final class ArchiveHelper {
     a.setJobResult(job.getJobResult());
     a.setResultType(job.getResultType());
     a.setFinalError(job.getLastError());
-    if (job.getPayload() != null) {
-      a.setPayloadSummary(job.getPayload().target() + "#" + job.getPayload().method());
+    if (job.getTargetClass() != null && job.getMethodName() != null) {
+      a.setPayloadSummary(job.getTargetClass() + "#" + job.getMethodName());
     }
     a.setDependedOn(job.getDependsOn());
     a.setSupersededBy(job.getSupersededBy());

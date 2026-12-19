@@ -53,7 +53,6 @@ import run.ratchet.ri.core.internal.ExecutorClassLoader;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
-import run.ratchet.ri.core.internal.TerminalEventMapper;
 import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.ArgumentCoercion;
@@ -75,7 +74,6 @@ import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.BatchStore;
@@ -522,6 +520,12 @@ public class BatchService {
     boolean succeeded =
         batch.getFailedItems() == 0 && (outcome == null || outcome.failure() == null);
     Instant nowTs = effective().instant();
+    // The parent never executes, so its duration is the time since the batch was created. Node
+    // clocks can differ, and an event rejects a negative duration.
+    long durationMs =
+        batch.getTotalItems() == 0
+            ? 0L
+            : Math.max(0L, Duration.between(parent.getCreatedAt(), nowTs).toMillis());
     parent.setStatus(succeeded ? JobStatus.SUCCEEDED : JobStatus.FAILED);
     parent.setExecutionStartTime(nowTs);
     parent.setExecutionEndTime(nowTs);
@@ -562,7 +566,7 @@ public class BatchService {
                     parent.getPriority(),
                     parent.getPickedBy(),
                     nowTs,
-                    batch.getTotalItems() == 0 ? 0L : null));
+                    durationMs));
       else {
         preparedDlq =
             durable.prepareDlqEvents(
@@ -597,30 +601,16 @@ public class BatchService {
       return false;
     }
 
-    Long totalDurationMs =
-        batchStore
-            .findBatchMetrics(parentId)
-            .map(BatchMetricsEntity::getTotalDurationMs)
-            .orElse(null);
-    // Empty batches have no child execution to initialize batch metrics.
-    if (totalDurationMs == null && batch.getTotalItems() == 0) {
-      totalDurationMs = 0L;
-    }
-    if (totalDurationMs != null) {
-      metricsCollector.jobCompleted(parentId, parent.getPublicJobType(), totalDurationMs);
+    if (succeeded) {
+      Runnable count = () -> recordCompletionMetric(parent, durationMs);
+      // A durable commit stands even if the caller's transaction rolls back.
+      if (committed.durable()) count.run();
+      else AfterCommitActions.runOrWarn(afterCommitRegistrar, "batch completion metric", count);
     }
 
     foldMismatches.remove(parentId);
     if (durableEnabled) {
-      List<AbstractJobSchedulerEvent> published = terminalEvents;
-      Long duration = totalDurationMs;
-      if (succeeded) {
-        published =
-            List.of(
-                TerminalEventMapper.toEvent(
-                    TerminalEventMapper.toRow(terminalEvents.get(0), nowTs), duration));
-      }
-      List<AbstractJobSchedulerEvent> prepared = published;
+      List<AbstractJobSchedulerEvent> prepared = terminalEvents;
       PreparedDlqEvents dlqEvents = preparedDlq;
       AfterCommitActions.runOrWarn(
           afterCommitRegistrar,
@@ -630,7 +620,7 @@ public class BatchService {
             if (succeeded) durable.publishNow(prepared);
             else deadLetterService.recordPreparedDlqTransitionAfterCommit(parent, dlqEvents);
           });
-    } else publishBatchEvents(batch, parent, succeeded, totalDurationMs);
+    } else publishBatchEvents(batch, parent, succeeded, durationMs);
     workflowScheduler.publishCompletion(workflow);
 
     log.infof(
@@ -640,14 +630,26 @@ public class BatchService {
     return workflow.newWorkAvailable();
   }
 
+  /** A collector that throws must not undo the completion or stop its events. */
+  private void recordCompletionMetric(JobEntity parent, long durationMs) {
+    try {
+      metricsCollector.jobCompleted(parent.getId(), parent.getPublicJobType(), durationMs);
+    } catch (Throwable t) {
+      log.warnf(
+          t,
+          "MetricsCollector.jobCompleted threw for batch %s; its completion is not counted",
+          parent.getId());
+    }
+  }
+
   private void publishBatchEvents(
-      BatchEntity batch, JobEntity parent, boolean succeeded, Long totalDurationMs) {
-    Runnable publish = () -> publishBatchEventsNow(batch, parent, succeeded, totalDurationMs);
+      BatchEntity batch, JobEntity parent, boolean succeeded, long durationMs) {
+    Runnable publish = () -> publishBatchEventsNow(batch, parent, succeeded, durationMs);
     AfterCommitActions.runOrWarn(afterCommitRegistrar, "batch events", publish);
   }
 
   private void publishBatchEventsNow(
-      BatchEntity batch, JobEntity parent, boolean succeeded, Long totalDurationMs) {
+      BatchEntity batch, JobEntity parent, boolean succeeded, long durationMs) {
     publishBatchEnvelope(batch, parent);
     if (succeeded) {
       eventPublisher.publish(
@@ -658,7 +660,7 @@ public class BatchService {
               parent.getPublicJobType(),
               parent.getPriority(),
               parent.getPickedBy(),
-              totalDurationMs));
+              durationMs));
       return;
     }
     String errorMessage = parent.getLastError();

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -157,7 +158,7 @@ public abstract class AbstractJobPropertyStoreContract implements JobStoreContra
   }
 
   @Test
-  void archiveJob_copiesPropertiesOntoArchiveRow() {
+  void archiveBatch_copiesPropertiesOntoArchiveRow() {
     var job = persist(newPendingJob());
     propertyStore().putProperty(job.getId(), "ratchet-tck.block_name", "invoice.send");
     store().compareAndSwapStatus(job.getId(), JobStatus.PENDING, JobStatus.RUNNING, null);
@@ -166,7 +167,8 @@ public abstract class AbstractJobPropertyStoreContract implements JobStoreContra
             job.getId(), null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
     var completed = store().findById(job.getId()).orElseThrow();
 
-    var archived = archiveStore().archiveJob(completed, "tck", "tck-node");
+    archiveStore().archiveAndDeleteJobsBatch(List.of(completed.getId()), "tck", "tck-node");
+    var archived = archiveStore().findArchivedJob(completed.getId()).orElseThrow();
 
     assertTrue(
         archived.getProperties() != null

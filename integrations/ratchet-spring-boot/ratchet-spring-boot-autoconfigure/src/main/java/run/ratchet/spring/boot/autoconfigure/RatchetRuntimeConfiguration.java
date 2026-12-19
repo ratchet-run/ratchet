@@ -55,6 +55,7 @@ import run.ratchet.ri.core.internal.DurableTerminalEvents;
 import run.ratchet.ri.core.internal.DynamicHeartbeatCalculator;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
+import run.ratchet.ri.core.internal.JobArchivePass;
 import run.ratchet.ri.core.internal.JobExecutionCoordinator;
 import run.ratchet.ri.core.internal.JobPayloadInvoker;
 import run.ratchet.ri.core.internal.JobStateFlusher;
@@ -144,17 +145,16 @@ class RatchetRuntimeConfiguration {
   }
 
   @Bean(destroyMethod = "")
+  @ConditionalOnMissingBean(JobArchivePass.class)
+  JobArchivePass jobArchivePass(JobStore store, SingletonLeaseService leases, Clock clock) {
+    return new JobArchivePass(store.capability(ArchiveStore.class).orElse(null), leases, clock);
+  }
+
+  @Bean(destroyMethod = "")
   @ConditionalOnMissingBean(JobArchivingService.class)
   DefaultJobArchivingService defaultJobArchivingService(
-      JobStore store,
-      SingletonLeaseService singletonLeaseService,
-      ExecutorProvider executorProvider,
-      Clock clock) {
-    return new DefaultJobArchivingService(
-        store.capability(ArchiveStore.class).orElse(null),
-        singletonLeaseService,
-        executorProvider,
-        clock);
+      JobArchivePass archivePass, ExecutorProvider executorProvider, Clock clock) {
+    return new DefaultJobArchivingService(archivePass, executorProvider, clock);
   }
 
   @Bean(destroyMethod = "")

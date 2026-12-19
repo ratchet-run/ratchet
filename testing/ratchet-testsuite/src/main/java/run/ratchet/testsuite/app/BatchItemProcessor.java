@@ -39,6 +39,17 @@ public class BatchItemProcessor {
     PROCESSED_ITEMS.add(item);
   }
 
+  /** Takes about 100 ms, so a batch of these items has a duration that is never zero. */
+  public static void processSlowly(String item) {
+    try {
+      Thread.sleep(100);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+    process(item);
+  }
+
   public static void failOnS3(String item) {
     PROCESSED_ITEMS.add(item);
     if (FAILING_ITEM.equals(item)) {

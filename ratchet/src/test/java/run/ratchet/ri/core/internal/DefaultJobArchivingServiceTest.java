@@ -17,8 +17,8 @@ package run.ratchet.ri.core.internal;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -31,7 +31,6 @@ import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.model.time.ExecutionTime;
 import com.cronutils.parser.CronParser;
 import jakarta.transaction.Transactional;
-import jakarta.transaction.Transactional.TxType;
 import java.lang.reflect.Modifier;
 import java.time.Clock;
 import java.time.Duration;
@@ -39,10 +38,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
-import java.util.List;
-import java.util.Optional;
 import java.util.TimeZone;
-import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -57,11 +53,7 @@ import org.junit.jupiter.api.parallel.Resources;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.ExecutorProvider;
-import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.spi.ArchiveStore;
-import run.ratchet.store.spi.LockStore;
 
 @ExtendWith(MockitoExtension.class)
 class DefaultJobArchivingServiceTest {
@@ -74,12 +66,10 @@ class DefaultJobArchivingServiceTest {
   // Fires once a day — a valid Quartz cron used to satisfy init() without real scheduling
   private static final String DAILY_CRON = "0 0 2 * * ?";
 
-  @Mock private ArchiveStore archiveStore;
-  @Mock private SingletonLeaseService singletonLeaseService;
+  @Mock private JobArchivePass archivePass;
   @Mock private ExecutorProvider executorProvider;
   @Mock private ExecutorService jobExecutor;
   @Mock private ScheduledExecutorService scheduledExecutor;
-  @Mock private LockStore lockStore;
 
   @SuppressWarnings("rawtypes")
   @Mock
@@ -91,18 +81,10 @@ class DefaultJobArchivingServiceTest {
     return CRON_PARSER.parse(DAILY_CRON);
   }
 
-  private static JobEntity jobEntity(long id) {
-    JobEntity entity = new JobEntity();
-    entity.setId(new UUID(0L, id));
-    return entity;
-  }
-
   @BeforeEach
   void setUp() {
-    service =
-        new DefaultJobArchivingService(
-            archiveStore, singletonLeaseService, executorProvider, FIXED_CLOCK);
-
+    service = new DefaultJobArchivingService(archivePass, executorProvider, FIXED_CLOCK);
+    lenient().when(archivePass.isSupported()).thenReturn(true);
     lenient()
         .when(scheduledExecutor.schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class)))
         .thenAnswer(inv -> scheduledFuture);
@@ -114,36 +96,17 @@ class DefaultJobArchivingServiceTest {
 
     service.run();
 
-    verify(singletonLeaseService, never()).tryAcquire(anyString(), any(Duration.class));
-    verify(archiveStore, never()).countJobsForArchiving(any());
-    verify(archiveStore, never()).findJobsForArchiving(any(), anyInt());
-    verify(archiveStore, never()).archiveAndDeleteJobsBatch(any(), anyString(), anyString());
+    verify(archivePass, never()).run(any(), anyInt());
   }
 
   @Test
-  void run_skipsArchiving_whenLockCannotBeAcquired() {
+  void scheduledFailureStillReschedules() {
     service.init(scheduledExecutor, true, 7, 100, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))
-        .thenReturn(Optional.empty());
-
+    doThrow(new IllegalStateException()).when(archivePass).run(Duration.ofDays(7), 100);
     service.run();
-
-    verify(archiveStore, never()).countJobsForArchiving(any());
-    verify(archiveStore, never()).findJobsForArchiving(any(), anyInt());
-    verify(archiveStore, never()).archiveAndDeleteJobsBatch(any(), anyString(), anyString());
-  }
-
-  @Test
-  void run_acquiresLockWithTwoHourTtl_whenEnabled() {
-    service.init(scheduledExecutor, true, 7, 100, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))
-        .thenReturn(Optional.empty());
-
-    service.run();
-
-    verify(singletonLeaseService).tryAcquire(eq("jobArchiver"), eq(Duration.ofHours(2)));
+    verify(archivePass).run(Duration.ofDays(7), 100);
+    verify(scheduledExecutor, times(2))
+        .schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
   }
 
   @Test
@@ -165,108 +128,10 @@ class DefaultJobArchivingServiceTest {
     service.triggerArchiving();
 
     verify(executorProvider).getJobExecutor();
-    verify(jobExecutor).submit(any(Runnable.class));
-  }
-
-  @Test
-  void run_doesNotCallFindOrArchive_whenNoJobsEligible() {
-    service.init(scheduledExecutor, true, 7, 100, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(0L);
-
-    service.run();
-
-    verify(archiveStore, never()).findJobsForArchiving(any(), anyInt());
-    verify(archiveStore, never()).archiveAndDeleteJobsBatch(any(), anyString(), anyString());
-  }
-
-  @Test
-  void run_movesJobsAtomically_happyPathSingleBatch() {
-    int batchSize = 50;
-    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> batch = List.of(jobEntity(1L), jobEntity(2L));
-
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(2L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize))).thenReturn(batch);
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(batch), eq("retention_policy"), eq("system")))
-        .thenReturn(2);
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(0);
-
-    service.run();
-
-    verify(archiveStore).findJobsForArchiving(any(), eq(batchSize));
-    verify(archiveStore).archiveAndDeleteJobsBatch(eq(batch), eq("retention_policy"), eq("system"));
-    verify(archiveStore).purgeArchivedJobs(any());
-  }
-
-  @Test
-  void run_stopsAfterIncompleteBatch_withoutQueryingAgain() {
-    int batchSize = 50;
-    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> smallBatch = List.of(jobEntity(10L), jobEntity(11L), jobEntity(12L));
-
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(3L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize))).thenReturn(smallBatch);
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(smallBatch), anyString(), anyString()))
-        .thenReturn(3);
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(0);
-
-    service.run();
-
-    verify(archiveStore, times(1)).findJobsForArchiving(any(), eq(batchSize));
-  }
-
-  @Test
-  void run_queriesAgainAfterFullBatchUntilNoMoreJobs() {
-    int batchSize = 2;
-    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> fullBatch = List.of(jobEntity(20L), jobEntity(21L));
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(2L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize)))
-        .thenReturn(fullBatch)
-        .thenReturn(List.of());
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(fullBatch), anyString(), anyString()))
-        .thenReturn(2);
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(0);
-
-    service.run();
-
-    verify(archiveStore, times(2)).findJobsForArchiving(any(), eq(batchSize));
-    verify(archiveStore, times(1))
-        .archiveAndDeleteJobsBatch(eq(fullBatch), anyString(), anyString());
-  }
-
-  @Test
-  void run_purgesOldArchivedJobs_afterArchivingCompletes() {
-    int batchSize = 50;
-    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> batch = List.of(jobEntity(1L));
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(1L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize))).thenReturn(batch);
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(batch), anyString(), anyString())).thenReturn(1);
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(5);
-
-    service.run();
-
-    verify(archiveStore).purgeArchivedJobs(any());
+    var task = ArgumentCaptor.forClass(Runnable.class);
+    verify(jobExecutor).submit(task.capture());
+    task.getValue().run();
+    verify(archivePass).run(Duration.ofDays(7), 100);
   }
 
   @Test
@@ -289,69 +154,6 @@ class DefaultJobArchivingServiceTest {
   }
 
   @Test
-  void run_stopsCurrentPass_whenAtomicMoveFails() {
-    int batchSize = 2;
-    service.init(scheduledExecutor, true, 7, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> batch = List.of(jobEntity(1L), jobEntity(2L));
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(2L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize)))
-        .thenReturn(batch)
-        .thenReturn(List.of());
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(batch), anyString(), anyString()))
-        .thenThrow(new IllegalStateException("archive failed"));
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(0);
-
-    service.run();
-
-    verify(archiveStore, times(1)).findJobsForArchiving(any(), eq(batchSize));
-  }
-
-  @Test
-  void performArchiveCleanup_usesCutoffOfThreeTimesRetentionPeriod() {
-    int retentionDays = 10;
-    int batchSize = 50;
-    service.init(scheduledExecutor, true, retentionDays, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-
-    List<JobEntity> batch = List.of(jobEntity(99L));
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(1L);
-    when(archiveStore.findJobsForArchiving(any(), eq(batchSize))).thenReturn(batch);
-    when(archiveStore.archiveAndDeleteJobsBatch(eq(batch), anyString(), anyString())).thenReturn(1);
-    when(archiveStore.purgeArchivedJobs(any())).thenReturn(0);
-
-    service.run();
-
-    ArgumentCaptor<Instant> cutoffCaptor = ArgumentCaptor.forClass(Instant.class);
-    verify(archiveStore).purgeArchivedJobs(cutoffCaptor.capture());
-
-    Instant cutoff = cutoffCaptor.getValue();
-    Instant expected = FIXED_NOW.minus(Duration.ofDays((long) retentionDays * 3));
-
-    Assertions.assertEquals(expected, cutoff);
-  }
-
-  @Test
-  void runUsesFixedClockForArchiveCutoff() {
-    int retentionDays = 7;
-    int batchSize = 50;
-    service.init(scheduledExecutor, true, retentionDays, batchSize, parsedCron());
-
-    when(singletonLeaseService.tryAcquire(anyString(), any(Duration.class)))
-        .thenReturn(acquiredLease());
-    when(archiveStore.countJobsForArchiving(any())).thenReturn(0L);
-
-    service.run();
-
-    verify(archiveStore).countJobsForArchiving(FIXED_NOW.minus(Duration.ofDays(retentionDays)));
-  }
-
-  @Test
   @ResourceLock(Resources.TIME_ZONE)
   void initSkipsRepeatedLocalTimeDuringFallBack() {
     TimeZone original = TimeZone.getDefault();
@@ -361,10 +163,7 @@ class DefaultJobArchivingServiceTest {
       Cron cron = CRON_PARSER.parse("0 30 1 ? * *");
       service =
           new DefaultJobArchivingService(
-              archiveStore,
-              singletonLeaseService,
-              executorProvider,
-              Clock.fixed(now, ZoneOffset.UTC));
+              archivePass, executorProvider, Clock.fixed(now, ZoneOffset.UTC));
       service.init(scheduledExecutor, true, 7, 100, cron);
 
       verify(scheduledExecutor)
@@ -400,9 +199,6 @@ class DefaultJobArchivingServiceTest {
     service.init(scheduledExecutor, true, 7, 100, parsedCron());
     service.stop();
 
-    when(singletonLeaseService.tryAcquire(eq("jobArchiver"), any(Duration.class)))
-        .thenReturn(Optional.empty());
-
     service.run();
 
     verify(scheduledExecutor, times(1))
@@ -410,15 +206,8 @@ class DefaultJobArchivingServiceTest {
   }
 
   @Test
-  void stopDoesNotAdvertiseTransactionalRollbackSemantics() throws Exception {
-    Transactional tx =
-        DefaultJobArchivingService.class.getMethod("stop").getAnnotation(Transactional.class);
-
-    Assertions.assertNotNull(tx);
-    Assertions.assertEquals(TxType.NOT_SUPPORTED, tx.value());
-  }
-
-  private Optional<SingletonLease> acquiredLease() {
-    return Optional.of(new SingletonLease(lockStore, "jobArchiver", "node-1"));
+  void declaresNoTransactionThatCouldWrapAScheduledPass() {
+    Assertions.assertFalse(
+        DefaultJobArchivingService.class.isAnnotationPresent(Transactional.class));
   }
 }
