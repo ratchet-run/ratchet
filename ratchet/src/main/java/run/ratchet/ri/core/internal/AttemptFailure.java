@@ -180,7 +180,7 @@ final class AttemptFailure {
     // worker or the hard-timeout watchdog) runs the transition. On worker failure, hand it back
     // to the watchdog, or retry here if the watchdog already passed while the worker owned it.
     // Both paths retain the baseline so a committed increment is not repeated on a re-run.
-    if (attempt.claimTimeoutForWorker()) {
+    if (attempt.holdTimeoutForWorker()) {
       effects.flushState();
       if (jobWasCanceled()) {
         canceled();
@@ -491,7 +491,7 @@ final class AttemptFailure {
     }
   }
 
-  /** Retains an accepted retry across transient parent, delay and store failures. */
+  /** Retains an accepted retry across parent reads, delay calculation and store failures. */
   private void handleHeldFailure(Throwable ex, String sanitized) {
     effects.flushState();
 
@@ -616,9 +616,11 @@ final class AttemptFailure {
     }
 
     ClaimRetryResult write() {
+      captureTimestamp();
       if (scheduledTime == null) {
         // Preserve the policy's ordering: an already closed batch never asks for a delay.
-        BatchRetryGuard.ParentState parent = BatchRetryGuard.check(services.store, snapshot);
+        BatchRetryGuard.ParentState parent =
+            AttemptWrites.errorsAsExceptions(() -> BatchRetryGuard.check(services.store, snapshot));
         if (parent.closed()) {
           return ClaimRetryResult.parentClosed(snapshot.getDependsOn(), parent.status());
         }
@@ -635,7 +637,6 @@ final class AttemptFailure {
         } catch (RuntimeException | Error invalid) {
           throw delayFailure(invalid);
         }
-        captureTimestamp();
         try {
           scheduledTime = timestamp.plusMillis(backoff);
         } catch (DateTimeException | ArithmeticException invalid) {
@@ -647,7 +648,9 @@ final class AttemptFailure {
       ClaimRetry request =
           new ClaimRetry(
               snapshot.getId(), claimSeq, baseline, false, error, scheduledTime, atomicHistory);
-      ClaimRetryResult result = services.lifecycle.retryClaim(services.store, request);
+      ClaimRetryResult result =
+          AttemptWrites.errorsAsExceptions(
+              () -> services.lifecycle.retryClaim(services.store, request));
       if (result.disposition() == RetryDisposition.SCHEDULED && atomicHistory != null) {
         executions.acknowledge(atomicHistory);
       } else if (result.disposition() == RetryDisposition.SCHEDULED) {
@@ -673,8 +676,9 @@ final class AttemptFailure {
     }
 
     void defer(RuntimeException writeFailure) {
-      if (!AttemptCompletions.isTransientStoreFailure(writeFailure) || services.writes == null)
-        throw writeFailure;
+      if (services.writes == null
+          || writeFailure instanceof InvalidDelay
+          || AttemptCompletions.refusesValue(writeFailure)) throw writeFailure;
       finishOrDefer();
     }
 
@@ -802,8 +806,7 @@ final class AttemptFailure {
     }
 
     private RuntimeException delayFailure(Throwable invalid) {
-      if (closedParentRetry == this && !AttemptCompletions.isTransientStoreFailure(invalid))
-        return new InvalidGuardedDelay(invalid);
+      if (!AttemptCompletions.isTransientStoreFailure(invalid)) return new InvalidDelay(invalid);
       if (invalid instanceof RuntimeException runtime) return runtime;
       return new IllegalStateException("Retry delay policy failed", invalid);
     }
@@ -879,26 +882,20 @@ final class AttemptFailure {
       ClaimRetryResult result;
       try {
         result = write();
-      } catch (InvalidGuardedDelay invalid) {
-        log.errorf(
-            invalid.getCause(),
-            "Job %s retry delay failed, forcing FAILED status under its batch guard",
-            snapshot.getId());
-        prepareTerminal(true);
-        runTerminal();
-        return;
       } catch (Throwable writeFailure) {
         if (writeFailure instanceof Error fatal && fatal == fatalRetryDelay) throw fatal;
-        // A changed association invalidates the old closure. A failed read or retry write
-        // cannot establish whether this new parent permits another attempt.
-        if (closedParentRetry == this) throw writeFailure;
-        if (writeFailure instanceof RuntimeException runtime
-            && AttemptCompletions.isTransientStoreFailure(runtime)) throw runtime;
+        boolean guarded = closedParentRetry == this;
+        boolean invalidDelay = writeFailure instanceof InvalidDelay;
+        if (!invalidDelay && !AttemptCompletions.refusesValue(writeFailure)) {
+          if (guarded || writeFailure instanceof RuntimeException) throw writeFailure;
+        }
         log.errorf(
-            writeFailure,
-            "Job %s retry transition failed, forcing FAILED status",
-            snapshot.getId());
-        prepareTerminal(false);
+            invalidDelay ? writeFailure.getCause() : writeFailure,
+            "Job %s retry %s failed, forcing FAILED status%s",
+            snapshot.getId(),
+            invalidDelay ? "delay" : "transition",
+            guarded ? " under its batch guard" : "");
+        prepareTerminal(guarded);
         runTerminal();
         return;
       }
@@ -1013,11 +1010,11 @@ final class AttemptFailure {
     }
   }
 
-  /** A local delay failure after a guarded completion reported a changed batch association. */
-  private static final class InvalidGuardedDelay extends RuntimeException {
+  /** Retrying the same policy cannot produce a valid delay. */
+  private static final class InvalidDelay extends RuntimeException {
     @Serial private static final long serialVersionUID = 1L;
 
-    InvalidGuardedDelay(Throwable cause) {
+    InvalidDelay(Throwable cause) {
       super(cause);
     }
   }

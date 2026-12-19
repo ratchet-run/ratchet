@@ -17,6 +17,7 @@ package run.ratchet.spi;
 
 import java.util.UUID;
 import run.ratchet.api.Incubating;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 
 /**
  * Serializes job return values before they are stored on the job row.
@@ -37,6 +38,9 @@ public interface ResultPersistenceStrategy {
    * @param jobId job whose result is being persisted
    * @param result returned value; may be {@code null}
    * @return serialized representation; never {@code null}
+   * @throws RatchetTransientStoreException if a store that this strategy needs is away. Ratchet
+   *     then calls the strategy again without running the job body again. It does the same when the
+   *     encryption key service is away. Any other exception fails the attempt.
    * @apiNote Returning {@code null} violates the SPI contract and will fail callers that persist
    *     the returned value without another null check.
    */

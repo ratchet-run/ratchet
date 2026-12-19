@@ -50,9 +50,9 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, grouped by bounded exception family |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](../advanced/metrics-collection.md#batch-samples) |
 | `ratchet.jobs.target_missing` | Counter | `type` | Jobs given back because this node does not have their class, method or callback |
-| `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
-| `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal success write |
-| `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
+| `ratchet.store.finalization.retries` | Counter | `type` | Store, key or workflow failures during the quick tries of a success write |
+| `ratchet.store.finalization.minimal_success` | Counter | `type` | Jobs that succeeded with a marker in place of the result, because the database refused the result value |
+| `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded but whose success is still not stored after the quick tries. The worker keeps trying, without rerunning the body, until the write lands, the claim is gone or the node stops |
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
@@ -275,7 +275,7 @@ after its live `scheduler_job_queue` row is removed.
 | Pending queue depth growing | **Warning** | Scale up nodes or increase thread pool |
 | `ratchet.queue.stuck` > 0 | **Warning** | Check long-running jobs and worker health |
 | `ratchet.queue.oldest.pending.age` keeps rising | **Warning** | Check poller health, available workers, and queue capacity |
-| `ratchet.store.finalization.stuck` > 0 | **Critical** | Check the logged cause, including store health, key availability and envelope versions |
+| `ratchet.store.finalization.stuck` > 0 | **Critical** | Check the logged cause: a store that is down or read-only, a row that the store refuses, key availability or envelope versions |
 | `ratchet.poller.breaker.state` remains `2` | **Critical** | Investigate claim-path store failures |
 | `ratchet.encryption.integrity.violations` > 0 | **Critical** | Investigate a downgrade, lagging writer, or encryption bug |
 | `ratchet.encryption.envelope.version_skew` persists after rollout | **Warning** | Find and upgrade the lagging node |

@@ -60,6 +60,8 @@ The default size cap is controlled by `RatchetOptions.builder().payload(p -> p.m
 
 Custom strategies can keep returning `new SerializedJobResult(json, type)` for ordinary values. If a strategy replaces a value with truncation metadata, return `SerializedJobResult.truncated(markerJson)` so readers can identify the state without inspecting user JSON. A user result that contains a field such as `_truncated: true` remains ordinary data unless the strategy also returns Ratchet's reserved truncation type.
 
+Ratchet calls the strategy after the job body has returned. If the strategy needs a store that can be away, throw `RatchetTransientStoreException` when the store fails. Ratchet then calls the strategy again until it answers, without running the body again. It does the same when the [encryption key service](./payload-encryption.md) is away. Any other exception, or a `null` return value, fails the attempt and counts as a job failure. In a [`@TransactionalJob`](../concepts/transactional-jobs.md) the strategy runs inside the transaction, so the exception follows the rules for a transient store failure there.
+
 ## Related SPIs
 
 `LambdaAnalyzer` is the bytecode-inspection SPI used to reduce submitted lambdas to a stored Class/Method/Args payload. It is not the primary scheduler extension point for submitted job payloads. New integrations should use `JobInvocationResolver` and `ResultPersistenceStrategy`.

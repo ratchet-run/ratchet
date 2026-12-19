@@ -311,10 +311,6 @@ public class PostExecutionHandler {
     return store.retryClaim(retry);
   }
 
-  boolean workflowRequiresResult(UUID jobId) {
-    return workflowScheduler.requiresResult(jobId);
-  }
-
   @Transactional(value = TxType.NOT_SUPPORTED)
   public boolean completeSuccess(
       JobEntity source,
@@ -330,7 +326,9 @@ public class PostExecutionHandler {
           JobEntity completed =
               successSnapshot(source, resultJson, resultType, start, end, durationMs, queueWaitMs);
           return complete(completed, JobStatus.RUNNING, false, null, List.of(), expectedAttempts);
-        });
+        },
+        null,
+        true);
   }
 
   @Transactional(value = TxType.MANDATORY, rollbackOn = Exception.class)
@@ -411,7 +409,14 @@ public class PostExecutionHandler {
       long queueWaitMs,
       @Nullable Integer expectedAttempts) {
     return completeSuccess(
-        source, null, null, start, end, durationMs, queueWaitMs, expectedAttempts);
+        source,
+        AttemptCompletions.REFUSED_RESULT.json(),
+        AttemptCompletions.REFUSED_RESULT.type(),
+        start,
+        end,
+        durationMs,
+        queueWaitMs,
+        expectedAttempts);
   }
 
   @Transactional(value = TxType.NOT_SUPPORTED)
@@ -673,6 +678,15 @@ public class PostExecutionHandler {
 
   private boolean inCompletionTransaction(
       Supplier<Boolean> work, @Nullable GuardedFailureProof proof) {
+    return inCompletionTransaction(work, proof, false);
+  }
+
+  /**
+   * A success write is repeated after an {@code Error} too. Convert it here, so that the commit
+   * token of this write is still checked.
+   */
+  private boolean inCompletionTransaction(
+      Supplier<Boolean> work, @Nullable GuardedFailureProof proof, boolean convertErrors) {
     CompletionContext previous = COMPLETION_CONTEXT.get();
     CompletionContext context = new CompletionContext(true);
     if (proof != null) {
@@ -685,11 +699,13 @@ public class PostExecutionHandler {
           context.result = work.get();
           return context.result;
         };
+    Supplier<Boolean> completion =
+        completionTransaction != null
+            ? () -> completionTransaction.complete(recordedWork)
+            : recordedWork;
     try {
       context.result =
-          completionTransaction != null
-              ? completionTransaction.complete(recordedWork)
-              : recordedWork.get();
+          convertErrors ? AttemptWrites.errorsAsExceptions(completion) : completion.get();
     } catch (RuntimeException failure) {
       if (!context.durable && !resolveCommit(context, failure)) throw failure;
       context.durable = true;
@@ -735,8 +751,7 @@ public class PostExecutionHandler {
       // through a short retry window before returning the write to its caller.
       for (int attempt = 0; attempt < COMMIT_CONFIRMATION_ATTEMPTS; attempt++) {
         try {
-          return jobTerminalStore.wasCompletionCommitted(
-              plan.jobId(), plan.terminalStatus(), plan.expectedClaimSeq(), plan.commitToken());
+          return wasCommitted(plan);
         } catch (RuntimeException readFailure) {
           if (readFailure != writeFailure) writeFailure.addSuppressed(readFailure);
         }
@@ -764,13 +779,18 @@ public class PostExecutionHandler {
     }
   }
 
+  /** An {@code Error} from this read says nothing about the write, so it is repeated as well. */
+  private boolean wasCommitted(JobCompletionPlan plan) {
+    return AttemptWrites.errorsAsExceptions(
+        () ->
+            jobTerminalStore.wasCompletionCommitted(
+                plan.jobId(), plan.terminalStatus(), plan.expectedClaimSeq(), plan.commitToken()));
+  }
+
   private boolean confirmLater(CompletionContext context) {
     JobCompletionPlan plan = context.pendingWrite;
     try {
-      if (!jobTerminalStore.wasCompletionCommitted(
-          plan.jobId(), plan.terminalStatus(), plan.expectedClaimSeq(), plan.commitToken())) {
-        return false;
-      }
+      if (!wasCommitted(plan)) return false;
     } catch (RuntimeException unavailable) {
       throw new RatchetTransientStoreException(
           "Cannot confirm terminal write for " + plan.jobId(), unavailable);

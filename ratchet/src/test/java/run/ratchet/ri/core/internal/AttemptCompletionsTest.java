@@ -17,7 +17,6 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -32,17 +31,14 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.exception.RatchetTransientStoreException;
-import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
-import run.ratchet.store.spi.BatchStore;
 
 class AttemptCompletionsTest {
 
@@ -54,6 +50,7 @@ class AttemptCompletionsTest {
   private ExecutionObserver observer;
   private JobEntity job;
   private List<Long> delays;
+  private AttemptOutcome pending;
 
   @BeforeEach
   void setUp() {
@@ -62,34 +59,7 @@ class AttemptCompletionsTest {
     job = new JobEntity();
     job.setId(JOB_ID);
     delays = new ArrayList<>();
-  }
-
-  @Test
-  void reducerChildFallbackKeepsPartialResult() {
-    BatchStore batches = mock(BatchStore.class);
-    UUID batchId = UUID.randomUUID();
-    BatchEntity batch = new BatchEntity();
-    batch.setReducer("{}");
-    job.setDependsOn(batchId);
-    job.setJobType(JobExecutionType.BATCH_CHILD);
-    when(batches.findBatchById(batchId)).thenReturn(Optional.of(batch));
-    when(lifecycleFacade.completeSuccess(job, "7", "java.lang.Long", START, END, 1000L, 0L, 2))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenThrow(new RatchetTransientStoreException("busy"))
-        .thenReturn(true);
-    AttemptCompletions finalizer =
-        new AttemptCompletions(lifecycleFacade, observer, delays::add, () -> 0L);
-    finalizer.configureBatchStore(batches);
-    assertEquals(
-        AttemptCompletions.Outcome.COMPLETED_FULL,
-        finalizer.finalizeSuccess(
-            job, "7", "java.lang.Long", START, END, 1000L, 0L, 2, new AttemptOutcome()));
-    verify(lifecycleFacade, times(6))
-        .completeSuccess(job, "7", "java.lang.Long", START, END, 1000L, 0L, 2);
-    verify(lifecycleFacade, never()).completeSuccessMinimal(job, START, END, 1000L, 0L, 2);
+    pending = new AttemptOutcome();
   }
 
   @AfterEach
@@ -116,8 +86,8 @@ class AttemptCompletionsTest {
     verify(observer).recordSuccessFinalizationRetry(job);
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"08003", "40001"})
+  @ParameterizedTest
+  @ValueSource(strings = {"08003", "40001"})
   void transactionBoundarySqlFailuresUseExistingBoundedRetries(String state) {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(
@@ -149,52 +119,99 @@ class AttemptCompletionsTest {
             new SQLException("Connection is closed", "23505")));
   }
 
-  @Test
-  void permanentSqlConstraintFailureIsNotRetried() {
-    var failure = new IllegalStateException("constraint", new SQLException("duplicate", "23505"));
+  @ParameterizedTest
+  @ValueSource(strings = {"25006", "57P01", "23505", "none"})
+  void everyOtherStoreFailureIsRetriedWithTheFullResult(String state) {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
-        .thenThrow(failure);
-    Assertions.assertSame(
-        failure,
-        assertThrows(
-            IllegalStateException.class, () -> finalizeSuccess(finalizer(delays::add, 0L))));
-    assertEquals(List.of(), delays);
-    verify(lifecycleFacade, never())
-        .completeSuccessMinimal(
-            any(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+        .thenThrow(
+            state.equals("none")
+                ? new IllegalStateException("database unavailable")
+                : storeFailure(state))
+        .thenReturn(true);
+
+    assertEquals(
+        AttemptCompletions.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
+
+    assertEquals(List.of(25L), delays);
+    verifyNoMinimalWrite();
   }
 
   @Test
-  void exhaustedFullWritesFallBackToMinimalSuccess() {
+  void exhaustedTriesReportStuckAndKeepTheResult() {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
-        .thenThrow(new RatchetTransientStoreException("deadlock"));
+        .thenThrow(storeFailure("25006"))
+        .thenThrow(storeFailure("25006"))
+        .thenThrow(storeFailure("25006"))
+        .thenThrow(storeFailure("25006"))
+        .thenThrow(storeFailure("25006"))
+        .thenThrow(storeFailure("25006"))
+        .thenReturn(true);
+
+    assertEquals(AttemptCompletions.Outcome.STUCK, finalizeSuccess(finalizer(delays::add, 0L)));
+    assertEquals(List.of(25L, 50L, 100L, 200L), delays);
+    verify(observer, times(5)).recordSuccessFinalizationRetry(job);
+    verify(observer).recordSuccessFinalizationStuck(job);
+
+    assertEquals(AttemptCompletions.Outcome.STUCK, retrySuccess());
+    verify(observer).recordSuccessFinalizationStuck(job);
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, retrySuccess());
+    verifyNoMinimalWrite();
+    verify(observer, never()).recordSuccessFinalizationMinimal(any());
+  }
+
+  @Test
+  void aRefusedValueIsFollowedByAWriteWithoutTheResult() {
+    when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
+        .thenThrow(storeFailure("22P05"));
     when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
         .thenReturn(true);
-    AttemptCompletions finalizer = finalizer(delays::add, 0L);
 
-    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
+    assertEquals(
+        AttemptCompletions.Outcome.COMPLETED_MINIMAL, finalizeSuccess(finalizer(delays::add, 0L)));
 
-    assertEquals(AttemptCompletions.Outcome.COMPLETED_MINIMAL, outcome);
-    assertEquals(List.of(25L, 50L, 100L, 200L), delays);
-    verify(lifecycleFacade, times(5))
-        .completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
-    verify(observer, times(5)).recordSuccessFinalizationRetry(job);
+    assertEquals(List.of(25L), delays);
     verify(observer).recordSuccessFinalizationMinimal(job);
+    verify(observer, never()).recordSuccessFinalizationStuck(any());
+  }
+
+  /** The second write says nothing about the result, so the third one carries it again. */
+  @ParameterizedTest
+  @ValueSource(strings = {"25006", "22003"})
+  void aFailedWriteWithoutTheResultGoesBackToTheFullResult(String state) {
+    when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
+        .thenThrow(storeFailure("22003"))
+        .thenReturn(true);
+    when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
+        .thenThrow(storeFailure(state));
+
+    assertEquals(
+        AttemptCompletions.Outcome.COMPLETED_FULL, finalizeSuccess(finalizer(delays::add, 0L)));
+
+    verify(observer, never()).recordSuccessFinalizationMinimal(any());
   }
 
   @Test
-  void minimalWriteConflictReportsStuckWithoutChangingTheOutcomeToFailure() {
-    when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
-        .thenThrow(new RatchetTransientStoreException("deadlock"));
-    when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
-        .thenThrow(new RatchetTransientStoreException("deadlock"));
-    AttemptCompletions finalizer = finalizer(delays::add, 0L);
+  void aRefusedValueCannotBeTheResultWhenTheJobHasNone() {
+    when(lifecycleFacade.completeSuccess(job, null, null, START, END, 1_000L, 25L, null))
+        .thenThrow(storeFailure("22003"))
+        .thenReturn(true);
 
-    AttemptCompletions.Outcome outcome = finalizeSuccess(finalizer);
+    assertEquals(
+        AttemptCompletions.Outcome.COMPLETED_FULL,
+        finalizer(delays::add, 0L)
+            .finalizeSuccess(job, null, null, START, END, 1_000L, 25L, null, pending));
 
-    assertEquals(AttemptCompletions.Outcome.STUCK, outcome);
-    verify(observer).recordSuccessFinalizationStuck(job);
-    verify(observer, never()).recordSuccessFinalizationMinimal(any());
+    verifyNoMinimalWrite();
+  }
+
+  @Test
+  void onlyADataExceptionRefusesAValue() {
+    assertTrue(AttemptCompletions.refusesValue(storeFailure("22P05")));
+    assertFalse(AttemptCompletions.refusesValue(storeFailure("25006")));
+    assertFalse(AttemptCompletions.refusesValue(new IllegalStateException("no SQL cause")));
+    assertFalse(
+        AttemptCompletions.refusesValue(
+            new RatchetTransientStoreException("unavailable", storeFailure("22P05"))));
   }
 
   @Test
@@ -211,7 +228,7 @@ class AttemptCompletionsTest {
   }
 
   @Test
-  void interruptedRetryReportsToCallerBeforeMinimalSuccess() {
+  void interruptedRetryReportsToCallerBeforeTheNextWrite() {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenThrow(new RatchetTransientStoreException("deadlock"));
     AttemptCompletions finalizer =
@@ -244,82 +261,34 @@ class AttemptCompletionsTest {
   }
 
   @Test
-  void nonTransientStoreFailureStillEscapesToTheJobFailurePath() {
-    IllegalStateException storeFailure = new IllegalStateException("database unavailable");
-    when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
-        .thenThrow(storeFailure);
-    AttemptCompletions finalizer = finalizer(delays::add, 0L);
-
-    IllegalStateException failure =
-        assertThrows(IllegalStateException.class, () -> finalizeSuccess(finalizer));
-
-    assertEquals(storeFailure, failure);
-    assertFalse(Thread.currentThread().isInterrupted());
-  }
-
-  @Test
-  void minimalSuccessWritesOnceAndRecordsCompletion() {
-    when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
-        .thenReturn(true);
-    assertEquals(AttemptCompletions.Outcome.COMPLETED_MINIMAL, finalizeMinimalSuccess());
-    verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
-    verify(observer).recordSuccessFinalizationMinimal(job);
-    assertTrue(delays.isEmpty());
-  }
-
-  @Test
-  void minimalSuccessReturnsTerminalSkipped() {
-    assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, finalizeMinimalSuccess());
-    verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
-    verify(observer, never()).recordSuccessFinalizationMinimal(any());
-  }
-
-  @Test
-  void minimalSuccessReturnsStuckWithoutRepeatingStuckObservation() {
-    when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
-        .thenThrow(new RatchetTransientStoreException("busy"));
-    assertEquals(AttemptCompletions.Outcome.STUCK, finalizeMinimalSuccess());
-    verify(lifecycleFacade).completeSuccessMinimal(job, START, END, 1_000L, 25L, null);
-    verify(observer, never()).recordSuccessFinalizationStuck(any());
-    assertTrue(delays.isEmpty());
-  }
-
-  @Test
-  void minimalSuccessPropagatesNonTransientFailure() {
-    IllegalStateException failure = new IllegalStateException("invalid write");
-    when(lifecycleFacade.completeSuccessMinimal(job, START, END, 1_000L, 25L, null))
-        .thenThrow(failure);
-    Assertions.assertSame(
-        failure, assertThrows(IllegalStateException.class, this::finalizeMinimalSuccess));
-  }
-
-  @Test
-  void minimalSuccessPreservesReducerResult() {
-    BatchStore batches = mock(BatchStore.class);
-    UUID batchId = UUID.randomUUID();
-    BatchEntity batch = new BatchEntity();
-    batch.setReducer("{}");
-    job.setDependsOn(batchId);
-    job.setJobType(JobExecutionType.BATCH_CHILD);
-    when(batches.findBatchById(batchId)).thenReturn(Optional.of(batch));
+  void retrySuccessWritesTheFullResultOnce() {
     when(lifecycleFacade.completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null))
         .thenReturn(true);
-    AttemptCompletions finalizer = finalizer(delays::add, 0L);
-    finalizer.configureBatchStore(batches);
-    assertEquals(
-        AttemptCompletions.Outcome.COMPLETED_FULL,
-        finalizer.finalizeMinimalSuccess(
-            job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome()));
+    assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, retrySuccess());
     verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
-    verify(lifecycleFacade, never())
-        .completeSuccessMinimal(any(), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
-    verify(observer, never()).recordSuccessFinalizationMinimal(job);
+    verifyNoMinimalWrite();
+    assertTrue(delays.isEmpty());
   }
 
-  private AttemptCompletions.Outcome finalizeMinimalSuccess() {
+  @Test
+  void retrySuccessReturnsTerminalSkipped() {
+    assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, retrySuccess());
+    verify(lifecycleFacade).completeSuccess(job, "json", "type", START, END, 1_000L, 25L, null);
+  }
+
+  private static RuntimeException storeFailure(String state) {
+    return new IllegalStateException("write refused", new SQLException("refused", state));
+  }
+
+  private void verifyNoMinimalWrite() {
+    verify(lifecycleFacade, never())
+        .completeSuccessMinimal(
+            nullable(JobEntity.class), any(), any(), anyLong(), anyLong(), nullable(Integer.class));
+  }
+
+  private AttemptCompletions.Outcome retrySuccess() {
     return finalizer(delays::add, 0L)
-        .finalizeMinimalSuccess(
-            job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome());
+        .retrySuccess(job, "json", "type", START, END, 1_000L, 25L, null, pending);
   }
 
   private AttemptCompletions finalizer(AttemptCompletions.Sleeper sleeper, long jitter) {
@@ -327,7 +296,6 @@ class AttemptCompletionsTest {
   }
 
   private AttemptCompletions.Outcome finalizeSuccess(AttemptCompletions finalizer) {
-    return finalizer.finalizeSuccess(
-        job, "json", "type", START, END, 1_000L, 25L, null, new AttemptOutcome());
+    return finalizer.finalizeSuccess(job, "json", "type", START, END, 1_000L, 25L, null, pending);
   }
 }

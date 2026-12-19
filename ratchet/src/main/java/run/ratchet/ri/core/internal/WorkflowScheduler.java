@@ -38,7 +38,6 @@ import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
-import run.ratchet.api.WorkflowCondition.ConditionType;
 import run.ratchet.api.event.ChainCompletedEvent;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.api.event.ChainStartedEvent;
@@ -221,22 +220,6 @@ public class WorkflowScheduler extends ChainScheduler {
         .collect(Collectors.toMap(JobEntity::getId, Function.identity(), (left, right) -> left));
   }
 
-  boolean requiresResult(UUID jobId) {
-    CompletionReads reads = CompletionReads.plain(jobCrudStore, conditionStore);
-    if (successConditions(reads, jobId).stream()
-        .map(WorkflowConditionEntity::getConditionType)
-        .anyMatch(type -> type == ConditionType.RESULT_VALUE || type == ConditionType.CUSTOM)) {
-      return true;
-    }
-    try {
-      return findAllDependants(jobId, reads).stream().anyMatch(WorkflowScheduler::needsBinding);
-    } catch (KeyProviderUnavailableException | UnsupportedEnvelopeVersionException deferrable) {
-      throw deferrable;
-    } catch (RuntimeException failure) {
-      throw new RatchetTransientStoreException("Cannot read dependants for " + jobId, failure);
-    }
-  }
-
   private static boolean needsBinding(JobEntity child) {
     return child.getPayload() != null && child.getPayload().runtimeArgIndexes() != null;
   }
@@ -367,7 +350,12 @@ public class WorkflowScheduler extends ChainScheduler {
     DependencyTransition change = transition(child, child.getStatus(), effective().instant(), type);
     if (!needsBinding(child) || parent.getStatus() != JobStatus.SUCCEEDED) return change;
     if (SerializedJobResult.isTruncatedType(parent.getResultType())) {
-      return unbound(parent, child, change, "result truncated by ratchet.jobs.max-result-bytes");
+      return unbound(
+          parent,
+          child,
+          change,
+          "result not stored: larger than ratchet.jobs.max-result-bytes or refused by the"
+              + " database");
     }
     // A singleton can carry a null batch result. Ordinary jobs use the completion snapshot.
     List<Object> values = combinedResult;

@@ -85,9 +85,9 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
 | `ratchet.jobs.target_missing` | Counter | `type` | Jobs given back because this node does not have their class, method or callback |
-| `ratchet.store.finalization.retries` | Counter | `type` | Retryable store or workflow failures while finalizing success |
-| `ratchet.store.finalization.minimal_success` | Counter | `type` | Full-result persistence was exhausted and Ratchet used the minimal terminal-success write |
-| `ratchet.store.finalization.stuck` | Counter | `type` | The worker keeps retrying finalization without rerunning the body until success or claim loss |
+| `ratchet.store.finalization.retries` | Counter | `type` | Store, key or workflow failures during the quick tries of a success write |
+| `ratchet.store.finalization.minimal_success` | Counter | `type` | Jobs that succeeded with a marker in place of the result, because the database refused the result value |
+| `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded but whose success is still not stored after the quick tries. The worker keeps trying, without rerunning the body, until the write lands, the claim is gone or the node stops |
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed, incremented by the claimed batch size |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
@@ -306,7 +306,7 @@ Use the metrics to set up alerts for common operational issues:
 | P95 execution time > 2x baseline | Warning: job execution slowdown |
 | No jobs started in 15 minutes (when expected) | Critical: scheduler may be stalled |
 | `ratchet.jobs.failed` with a specific `family` tag spikes | Investigate the failing exception family |
-| `ratchet.store.finalization.stuck` is non-zero | Check the logged cause, including store health, key availability and envelope versions |
+| `ratchet.store.finalization.stuck` is non-zero | Check the logged cause: a store that is down or read-only, a row that the store refuses, key availability or envelope versions |
 | `ratchet.poller.claiming.stopped` is `1` | Investigate memory usage and restart the affected node |
 | `ratchet.poller.breaker.state` remains `2` | Investigate store availability and claim latency |
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
@@ -325,7 +325,7 @@ The Micrometer adapter classifies failures into the `ExceptionFamily` enum (`TRA
 
 ### Monitor finalization fallbacks
 
-Alert on `ratchet.store.finalization.stuck`. Track `ratchet.store.finalization.retries` and `ratchet.store.finalization.minimal_success` for signs of store or workflow failures.
+Alert on `ratchet.store.finalization.stuck`. The counter goes up when a job starts to wait and does not go down when its write lands. Track `ratchet.store.finalization.retries` for signs of store or workflow failures, and `ratchet.store.finalization.minimal_success` for jobs whose result was lost.
 
 ### Set baselines before alerting
 

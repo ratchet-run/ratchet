@@ -17,10 +17,12 @@ package run.ratchet.ri.core;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.util.Optional;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.PayloadTooLargeException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.ResultPersistenceStrategy;
@@ -100,9 +102,14 @@ public class DefaultResultPersistenceStrategy implements ResultPersistenceStrate
       // it back from the row (one indexed lookup) so an opted-in job's result is protected even
       // when
       // the global switch is off.
-      boolean optedIn =
-          jobCrudStore != null
-              && jobCrudStore.findById(jobId).map(JobEntity::isEncryptedPayload).orElse(false);
+      Optional<JobEntity> storedJob;
+      try {
+        storedJob = jobCrudStore == null ? Optional.empty() : jobCrudStore.findById(jobId);
+      } catch (RuntimeException | Error failure) {
+        throw new RatchetTransientStoreException(
+            "Cannot read the encryption setting of job " + jobId, failure);
+      }
+      boolean optedIn = storedJob.map(JobEntity::isEncryptedPayload).orElse(false);
       boolean active = EncryptionHolder.encryptionActiveFor(optedIn);
       resultJson =
           PayloadEncryptor.encryptJsonColumn(

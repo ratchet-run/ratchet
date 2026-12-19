@@ -138,7 +138,7 @@ The release pool also runs the store writes of a hard timeout. The watchdog clai
 
 Periodic checkpoint and progress flushes run on the release pool too, and only their timer stays on the scheduled executor. If the release pool refuses a flush, the state stays queued and Ratchet tries again later. It never flushes on the scheduled executor.
 
-The release pool also retries an attempt's outcome write that a hard timeout or a failed failure write left RUNNING. This includes the watchdog's timeout transition, the forced FAILED write, and the dead-letter write of a job whose payload cannot be decrypted or whose argument was never set. It retries until the write lands or the node stops. A retry the release executor refuses while the node runs is resubmitted from the scheduled executor. This applies to outcome writes, permit releases and claim reschedules.
+The release pool also retries an attempt's outcome write that a hard timeout or a failed failure write left RUNNING. This includes the retry write of a failed body, the watchdog's timeout transition, the forced FAILED write, and the dead-letter write of a job whose payload cannot be decrypted or whose argument was never set. It retries until the write lands or the node stops. A retry the release executor refuses while the node runs is resubmitted from the scheduled executor. This applies to outcome writes, permit releases and claim reschedules. A retry write that waits keeps the retry time and attempt count from the moment the body failed.
 
 In Jakarta EE, Ratchet builds the release pool from the managed thread factory named by `ratchet.worker.thread-factory-jndi` (default `java:comp/DefaultManagedThreadFactory`). The container's default managed scheduled executor can be shared with other applications on the server. Ratchet keeps its own release retries off it, but other applications' work can still delay the timers that run there.
 
@@ -322,6 +322,35 @@ point, Ratchet discards the result, and the job runs again under the watchdog's 
 FAILED when no retries are left. If the run finishes first, its result stands and the watchdog's
 timeout handling is skipped.
 
+### When the success write has to wait
+
+The timeout covers the job body. It does not cover the wait for the success write, so a body that
+returned in time is not counted as a timeout because the database was away.
+
+If the database refuses the success write, the worker tries five times in quick succession and then
+keeps trying, with a pause that grows from 1 second to 30 seconds. It does this for every kind of
+database error, including a read-only database after a failover. It never runs the body again to
+repeat the write. The wait ends in one of three ways:
+
+- The write lands. The job is SUCCEEDED, and its follow-ups and `onSuccess` callback run as usual.
+- The claim is gone, because the job was canceled or another node took it over. The worker drops the
+  result and runs no callbacks.
+- The node stops. Orphan recovery or restart then handles the job, and the body can run again.
+
+The worker keeps its thread, its resource permit and its business key while it waits. While the
+database is down, the node cannot claim new jobs either, so only jobs that it had already claimed can
+wait. `ratchet.store.finalization.stuck` goes up when a job is still waiting after the five quick
+tries, or when its result could not be prepared twice in a row. If one job waits while others finish, the database refuses that job's row. The log shows the reason, and canceling the job ends the wait.
+
+If the database refuses the result value itself (SQLState class 22, for example a null character in
+PostgreSQL JSON), Ratchet stores a marker in place of the result and the job is SUCCEEDED. Follow-ups
+treat the marker like a [truncated result](./workflows.md#passing-a-result), and so does a batch that
+combines the results of its items.
+
+A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries) is different. Its success
+commits together with the writes of its body, so a failed success write rolls the body back and the
+body can run again.
+
 ### Stopping at a safe point
 
 An interrupt lands wherever the job body happens to be blocked: waiting for a pooled bean, a JDBC connection, or a cache lock. The code it interrupts may report the timeout as an unrelated error and leave container state half-changed. A job that works in units, such as pages of a table, can stop between units instead. `JobContext` tells it when to stop:
@@ -362,7 +391,7 @@ Each attempt has its own request flag, so a retry starts with the flag cleared. 
 
 When a canceled job stops by throwing any exception, the attempt ends as `CANCELED`. Its execution record is `CANCELED`, and there is no retry, DLQ entry, `JobExecutionTimedOutEvent` or `onFailure` callback. The cancel publishes the one `JobCancelledEvent`. It also cancels the chain and workflow steps that wait on the job, so they never start, whatever the body does next. A resource permit held by the job is released when the body ends.
 
-A cancel can also land close to the attempt's deadline, after the worker has stopped but before any outcome for the attempt is written. For example, the worker saved its execution as failed with the timeout and left the timeout outcome to the watchdog, or the watchdog stopped a worker whose success write was stuck on a store error. The watchdog then finds the job `CANCELED` and writes no retry or failure. The attempt still ends as `CANCELED`. If the worker has ended, the watchdog marks its execution record `CANCELED`. If the worker is still running, the worker does this when it ends. Either way the execution record ends `CANCELED`, and only one of them changes it. An attempt that already wrote its own outcome, such as a retry, keeps that outcome.
+A cancel can also land close to the attempt's deadline, after the worker has stopped but before any outcome for the attempt is written. For example, the worker saved its execution as failed with the timeout and left the timeout outcome to the watchdog. The watchdog then finds the job `CANCELED` and writes no retry or failure. The attempt still ends as `CANCELED`. If the worker has ended, the watchdog marks its execution record `CANCELED`. If the worker is still running, the worker does this when it ends. Either way the execution record ends `CANCELED`, and only one of them changes it. An attempt that already wrote its own outcome, such as a retry, keeps that outcome.
 
 A step that waits on a canceled or failed job can start just before Ratchet cancels it. Ratchet then cancels that step as a running job, and holds its business key as described below. The step gets its stop request from the store check every 5 seconds, so the request arrives within about 10 seconds. No `JobCancelledEvent` is published for the step. The `ChainFailedEvent` for a canceled job has the error message `Job was canceled`. If the job was retried before the cancel, it keeps the error of its earlier failed attempt, and the event carries that error instead.
 
