@@ -375,6 +375,8 @@ public interface PayloadSerializer {
 
 At execution, Ratchet uses the target method's generic parameter types to restore collection and map arguments, including nested collections and numeric elements such as `List<Long>`. For example, `List<Order>` and `Map<String, Order>` receive `Order` instances after persistence. Nested sets, other collection types and arrays such as `List<Set<String>>` and `List<String[]>` are restored too, because JSON has no set or array type. Declared element classes must pass the deployment's `ClassPolicy` before deserialization. Interfaces, abstract classes and standard `java.util` collection classes are not sent to the policy. Type variables, bounded wildcards and generic arrays such as `List<Order>[]` force raw behavior for the whole argument. Interface and abstract element types such as `Number` and `CharSequence`, and non-container generic interfaces such as `Iterable<Order>`, keep raw behavior only when nothing else in the same argument needs restoring. Otherwise the serializer rebuilds the whole argument. In `Holder<Order, Number>`, the `Number` value is deserialized along with the `Order`.
 
+Submission restores the stored arguments once in the same way, on the submitting thread, and refuses a job whose arguments fail or come back with another type than the method declares. It does not check the arguments of the task itself when a [`PreExecutionArgResolver`](#preexecutionargresolver) is registered, and it does not find every wrong type. See [Argument refused at submission](../troubleshooting/common-issues.md#argument-refused-at-submission).
+
 Custom implementations should override `deserialize(String, Type)` to restore generic types. The default overload delegates plain classes to `deserialize(String, Class)` and throws `IllegalArgumentException` for unsupported generic types. Both overloads return null for null or empty JSON; deserialization failures must throw `IllegalArgumentException`. Implementations must be thread-safe and must not let JSON select arbitrary classes through polymorphic typing.
 
 ## PreExecutionArgResolver
@@ -389,6 +391,8 @@ public interface PreExecutionArgResolver {
 ```
 
 Arguments only: the dispatched target class, method, and descriptor stay pinned to the payload that security validation cleared, and only the returned invocation's arguments are honored. Returning `null` or the input instance dispatches the persisted arguments unchanged, as does leaving the hook unregistered. A thrown exception fails the job through the normal failure path, so the retry policy applies. The hook covers the job's main invocation; success/failure callback payloads and workflow-condition predicates follow their own dispatch paths and are not resolved.
+
+When a resolver is registered in the submitting application, submission does not check whether a worker can restore the main invocation's arguments, because the resolver can replace them.
 
 ## ResultPersistenceStrategy
 

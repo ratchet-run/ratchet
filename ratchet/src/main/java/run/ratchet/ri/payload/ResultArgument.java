@@ -63,13 +63,15 @@ public final class ResultArgument {
     }
   }
 
-  private static Method method(JobPayload payload) {
+  static Method method(JobPayload payload) {
+    Method method = MethodLookup.findMethod(targetClass(payload), payload);
+    if (method != null) return method;
+    throw new IllegalArgumentException("Missing method " + payload.method());
+  }
+
+  static Class<?> targetClass(JobPayload payload) {
     try {
-      Class<?> target =
-          Class.forName(payload.target(), false, Thread.currentThread().getContextClassLoader());
-      Method method = MethodLookup.findMethod(target, payload);
-      if (method != null) return method;
-      throw new IllegalArgumentException("Missing method " + payload.method());
+      return Class.forName(payload.target(), false, Thread.currentThread().getContextClassLoader());
     } catch (ClassNotFoundException e) {
       throw new IllegalArgumentException("Missing class " + payload.target(), e);
     }
@@ -163,7 +165,7 @@ public final class ResultArgument {
             .anyMatch(t -> mentions(t, variable, bindings));
   }
 
-  private static Type parentType(Class<?> source, Class<?> target) {
+  static Type parentType(Class<?> source, Class<?> target) {
     Class<?>[] interfaces = source.getInterfaces();
     for (int i = 0; i < interfaces.length; i++) {
       if (target.isAssignableFrom(interfaces[i])) return source.getGenericInterfaces()[i];
