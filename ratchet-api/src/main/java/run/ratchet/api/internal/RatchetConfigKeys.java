@@ -86,6 +86,12 @@ public final class RatchetConfigKeys {
           false);
   public static final RatchetConfigKey<Integer> MAX_CONTINUATIONS =
       intKey("ratchet.execution.max-continuations", "RATCHET_EXECUTION_MAX_CONTINUATIONS", 1000, 1);
+  public static final RatchetConfigKey<Long> MISSING_TARGET_GRACE_SECONDS =
+      longKey(
+          "ratchet.execution.missing-target-grace-seconds",
+          "RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS",
+          3600L,
+          0L);
   public static final RatchetConfigKey<Long> PROGRESS_FLUSH_INTERVAL_MS =
       longKey(
           "ratchet.execution.progress-flush-interval-ms",

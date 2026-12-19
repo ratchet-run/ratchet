@@ -279,12 +279,36 @@ public final class SqlTerminalTransitions {
 
   public boolean releaseClaim(
       UUID id, @Nullable String reason, Instant time, int expectedAttempts, long claim) {
-    return releaseClaim(id, reason, time, expectedAttempts, claim, null);
+    return releaseClaim(id, reason, time, expectedAttempts, claim, null, null);
+  }
+
+  public boolean releaseClaimForMissingTarget(
+      UUID id,
+      @Nullable String reason,
+      Instant scheduledTime,
+      int expectedAttempts,
+      long claimSeq,
+      Instant missingSince) {
+    return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null, missingSince);
+  }
+
+  public boolean clearMissingTarget(UUID id, long claimSeq) {
+    return retryWrite(
+        "clear_missing_target",
+        "clear missing target",
+        () ->
+            NativeQueries.create(
+                    ctx.em(),
+                    "UPDATE scheduler_job_queue SET target_missing_since = NULL WHERE job_id = ?"
+                        + " AND status = 'RUNNING' AND claim_seq = ?")
+                .setParameter(1, codec.uuid(id))
+                .setParameter(2, claimSeq)
+                .executeUpdate());
   }
 
   public boolean releaseClaimAfter(
       UUID id, Instant time, int expectedAttempts, long claim, BooleanSupplier beforeRelease) {
-    return releaseClaim(id, null, time, expectedAttempts, claim, beforeRelease);
+    return releaseClaim(id, null, time, expectedAttempts, claim, beforeRelease, null);
   }
 
   private boolean releaseClaim(
@@ -293,11 +317,14 @@ public final class SqlTerminalTransitions {
       Instant time,
       int expectedAttempts,
       long claim,
-      @Nullable BooleanSupplier beforeRelease) {
+      @Nullable BooleanSupplier beforeRelease,
+      @Nullable Instant missingSince) {
     // retryStatement locks a batch parent first, preserving the parent -> claim -> audit order.
     String statusFence = "status = 'RUNNING'";
     String claimFence = " AND claim_seq = ? AND attempts = ?";
-    String sql = retryStatement(id, "", statusFence, claimFence);
+    String assignment =
+        missingSince == null ? "" : ", target_missing_since = COALESCE(target_missing_since, ?)";
+    String sql = retryStatement(id, assignment, statusFence, claimFence);
     return retryWrite(
         "release_claim",
         "release claim",
@@ -317,11 +344,13 @@ public final class SqlTerminalTransitions {
                     .isEmpty();
             if (!canRelease || !beforeRelease.getAsBoolean()) return 0;
           }
-          Query query =
-              NativeQueries.create(ctx.em(), sql)
-                  .setParameter(4, claim)
-                  .setParameter(5, expectedAttempts);
-          int updated = executeReschedule(query, id, 3, reason, time);
+          Query query = NativeQueries.create(ctx.em(), sql);
+          int idParameter = 3;
+          if (missingSince != null) query.setParameter(idParameter++, Timestamp.from(missingSince));
+          query
+              .setParameter(idParameter + 1, claim)
+              .setParameter(idParameter + 2, expectedAttempts);
+          int updated = executeReschedule(query, id, idParameter, reason, time);
           if (beforeRelease != null && updated != 1) {
             throw new IllegalStateException("Locked continuation claim was not released: " + id);
           }

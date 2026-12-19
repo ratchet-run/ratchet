@@ -134,6 +134,7 @@ final class MysqlJobQueryOperations extends SqlJobQueryOperations {
       NULL,
       0,
       NULL,
+      NULL,
       NULL\
       """;
 

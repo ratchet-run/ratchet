@@ -118,6 +118,18 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void jobTargetMissingCountsHandBacksByType() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);
+
+    collector.jobTargetMissing(UUID.randomUUID(), JobType.SINGLE);
+    collector.jobTargetMissing(UUID.randomUUID(), JobType.SINGLE);
+
+    assertEquals(
+        2.0, registry.get("ratchet.jobs.target_missing").tag("type", "SINGLE").counter().count());
+  }
+
+  @Test
   void encryptionEnvelopeVersionSkewPublishesBoundedVersionGap() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

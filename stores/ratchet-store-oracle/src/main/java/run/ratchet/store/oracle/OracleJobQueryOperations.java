@@ -132,6 +132,7 @@ final class OracleJobQueryOperations extends SqlJobQueryOperations {
       NULL,
       0,
       NULL,
+      NULL,
       NULL\
       """;
 

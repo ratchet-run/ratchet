@@ -18,6 +18,7 @@ package run.ratchet.store.mongodb;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ENDED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.ERROR_MESSAGE;
+import static run.ratchet.store.mongodb.MongoFieldNames.TARGET_MISSING_SINCE;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -225,6 +226,7 @@ public final class DocumentMapper {
     job.setRecurringMasterId(doc.get("recurring_master_id", UUID.class));
     job.restorePickedBy(doc.getString("picked_by"));
     job.setPickedAt(toInstant(doc.getDate("picked_at")));
+    job.setTargetMissingSince(toInstant(doc.getDate(TARGET_MISSING_SINCE)));
     job.setLastError(doc.getString("last_error"));
     job.setCreatedAt(toInstant(doc.getDate("created_at")));
     job.setCallerPrincipal(doc.getString("caller_principal"));

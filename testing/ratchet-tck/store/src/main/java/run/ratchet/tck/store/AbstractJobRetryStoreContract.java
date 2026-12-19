@@ -430,6 +430,164 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     assertTrue(store().tryPickUpJob(child.getId(), "node-2"));
   }
 
+  private JobEntity releaseForMissingTarget(JobEntity claimed, Instant missingSince) {
+    assertTrue(
+        store()
+            .releaseClaimForMissingTarget(
+                claimed.getId(),
+                "class not found",
+                Instant.now().minusSeconds(1),
+                claimed.getAttempts(),
+                claimed.getClaimSeq(),
+                missingSince));
+    return store().findById(claimed.getId()).orElseThrow();
+  }
+
+  private JobEntity claimAgain(JobEntity released) {
+    assertTrue(store().tryPickUpJob(released.getId(), "node-2"));
+    return store().findById(released.getId()).orElseThrow();
+  }
+
+  @Test
+  void releaseClaimForMissingTarget_releasesWithoutChargingAndStoresTheTime() {
+    JobEntity claimed = newReleaseClaim();
+    assertNull(claimed.getTargetMissingSince());
+    Instant next = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+    Instant missingSince = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+
+    assertTrue(
+        store()
+            .releaseClaimForMissingTarget(
+                claimed.getId(), "class not found", next, 2, claimed.getClaimSeq(), missingSince));
+
+    JobEntity released = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(missingSince, released.getTargetMissingSince());
+    assertEquals(JobStatus.PENDING, released.getStatus());
+    assertEquals(next, released.getScheduledTime());
+    assertEquals("class not found", released.getLastError());
+    assertNull(released.getPickedBy());
+    assertNull(released.getPickedAt());
+    assertEquals(2, released.getAttempts());
+    assertEquals(claimed.getClaimSeq(), released.getClaimSeq());
+    assertStaleSaveRejected(claimed);
+  }
+
+  @Test
+  void releaseClaimForMissingTarget_missesAnotherClaimAndStoresNothing() {
+    JobEntity claimed = newReleaseClaim();
+    Instant now = Instant.now();
+    UUID id = claimed.getId();
+    long claimSeq = claimed.getClaimSeq();
+
+    assertFalse(store().releaseClaimForMissingTarget(id, "stale", now, 2, claimSeq - 1, now));
+    assertFalse(store().releaseClaimForMissingTarget(id, "charged", now, 1, claimSeq, now));
+    assertFalse(
+        store().releaseClaimForMissingTarget(UUID.randomUUID(), "missing", now, 2, claimSeq, now));
+
+    assertReleaseUnchanged(claimed);
+    assertNull(store().findById(id).orElseThrow().getTargetMissingSince());
+  }
+
+  @Test
+  void missingTargetTime_isSetOnceAndSurvivesOtherWrites() {
+    Instant first = store().getDatabaseTime().minusSeconds(600).truncatedTo(ChronoUnit.MILLIS);
+    JobEntity job = claimAgain(releaseForMissingTarget(newReleaseClaim(), first));
+
+    job = releaseForMissingTarget(job, first.plusSeconds(300));
+    assertEquals(first, job.getTargetMissingSince(), "a later hand-back");
+
+    job = claimAgain(job);
+    assertTrue(
+        store()
+            .releaseClaim(
+                job.getId(), "busy", Instant.now().minusSeconds(1), 2, job.getClaimSeq()));
+    job = store().findById(job.getId()).orElseThrow();
+    assertEquals(first, job.getTargetMissingSince(), "another release");
+
+    job.setTargetMissingSince(null);
+    store().save(job);
+    job = store().findById(job.getId()).orElseThrow();
+    assertEquals(first, job.getTargetMissingSince(), "a save");
+
+    job = claimAgain(job);
+    assertTrue(
+        store()
+            .scheduleJobRetry(
+                job.getId(), "retry", Instant.now().minusSeconds(1), 3, job.getClaimSeq()));
+    job = claimAgain(job);
+    assertEquals(first, job.getTargetMissingSince(), "a retry");
+
+    assertEquals(1, store().resetOrphanJobsForNode("node-2", 5, 500).reset());
+    assertEquals(
+        first,
+        store().findById(job.getId()).orElseThrow().getTargetMissingSince(),
+        "orphan recovery");
+  }
+
+  @Test
+  void releaseClaimForMissingTarget_releasesIntoPausedBatch() {
+    batchStore();
+    JobEntity parent = persist(newBatchParentJob());
+    JobEntity child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(parent.getId());
+    child = persist(child);
+    assertTrue(store().tryPickUpJob(child.getId(), "node-1"));
+    assertTrue(store().transitionToPaused(parent.getId(), JobStatus.PENDING));
+    Instant missingSince = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+
+    JobEntity released =
+        releaseForMissingTarget(store().findById(child.getId()).orElseThrow(), missingSince);
+
+    assertEquals(JobStatus.PAUSED, released.getStatus());
+    assertEquals(JobStatus.PENDING, released.getPausedFromStatus());
+    assertEquals(missingSince, released.getTargetMissingSince());
+  }
+
+  @Test
+  void clearMissingTarget_clearsOnlyTheRunningClaimAndNothingElse() {
+    Instant missingSince = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    JobEntity pending = releaseForMissingTarget(newReleaseClaim(), missingSince);
+    assertFalse(store().clearMissingTarget(pending.getId(), pending.getClaimSeq()));
+    JobEntity claimed = claimAgain(pending);
+    assertFalse(store().clearMissingTarget(claimed.getId(), claimed.getClaimSeq() - 1));
+    assertEquals(
+        missingSince, store().findById(claimed.getId()).orElseThrow().getTargetMissingSince());
+
+    assertTrue(store().clearMissingTarget(claimed.getId(), claimed.getClaimSeq()));
+
+    JobEntity cleared = store().findById(claimed.getId()).orElseThrow();
+    assertNull(cleared.getTargetMissingSince());
+    assertReleaseUnchanged(claimed);
+    assertEquals(claimed.getUpdatedAt(), cleared.getUpdatedAt());
+    assertFalse(store().clearMissingTarget(UUID.randomUUID(), 1L));
+  }
+
+  @Test
+  void resetFailedToPending_forgetsTheMissingTargetTime() {
+    assertManualRetryForgetsMissingTarget(false);
+  }
+
+  @Test
+  void bulkResetFailedToPending_forgetsTheMissingTargetTime() {
+    assertManualRetryForgetsMissingTarget(true);
+  }
+
+  private void assertManualRetryForgetsMissingTarget(boolean bulk) {
+    Instant missingSince = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    JobEntity claimed = claimAgain(releaseForMissingTarget(newReleaseClaim(), missingSince));
+    assertTrue(
+        store()
+            .markJobFailedTerminal(claimed.getId(), "class not found", 2, claimed.getClaimSeq()));
+
+    if (bulk) assertEquals(1, store().resetFailedToPending(JobFilter.builder().build(), 100));
+    else assertTrue(store().resetFailedToPending(claimed.getId()));
+
+    JobEntity retried = store().findById(claimed.getId()).orElseThrow();
+    assertEquals(JobStatus.PENDING, retried.getStatus());
+    assertNull(retried.getTargetMissingSince());
+  }
+
   @Test
   void incrementRetryAttempt_matchingExpectedCountCharges() {
     JobEntity claimed = newReleaseClaim();
