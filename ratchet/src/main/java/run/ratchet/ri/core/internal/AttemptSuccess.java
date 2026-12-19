@@ -150,11 +150,7 @@ final class AttemptSuccess {
       }
     }
     if (finalizationState == AttemptCompletions.Outcome.TERMINAL_SKIPPED) {
-      if (worker.jobWasCanceled()) {
-        worker.handleCanceledDuringExecution(worker.cancelStart());
-        return;
-      }
-      worker.handleSupersededSuccess();
+      finishRefusedSuccess();
       return;
     }
     if (finalizationState == AttemptCompletions.Outcome.STUCK) {
@@ -170,6 +166,22 @@ final class AttemptSuccess {
         finalizationState == AttemptCompletions.Outcome.COMPLETED_FULL
             ? result
             : AttemptCompletions.REFUSED_RESULT);
+  }
+
+  /**
+   * The store refused the write, so only the reason is open. Asks until the store can tell, or
+   * until shutdown or the watchdog takes over.
+   */
+  private void finishRefusedSuccess() {
+    worker.recordInterrupt(Thread.interrupted());
+    long delayMs = worker.terminalRetryBaseDelay();
+    while (!worker.finishLostClaim()) {
+      if (attempt == null || worker.waitForTerminalRetry(delayMs).revoked()) {
+        worker.handleSupersededSuccess();
+        return;
+      }
+      delayMs = worker.nextTerminalRetryDelay(delayMs);
+    }
   }
 
   TransactionalCompletion completeInCurrentTransaction(

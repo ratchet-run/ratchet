@@ -1859,9 +1859,19 @@ public class JobTask implements Callable<Void> {
    * store cannot say which of the two it was, so the caller asks again.
    */
   boolean claimEnded() {
-    Miss miss;
     try {
       if (AttemptWrites.errorsAsExceptions(() -> attempt.isCurrent(jobStore))) return false;
+    } catch (RuntimeException failure) {
+      log.debugf(failure, "Job %s claim could not be checked", job.getId());
+      return false;
+    }
+    return finishLostClaim();
+  }
+
+  /** Does the same for a claim that is known to be gone. */
+  boolean finishLostClaim() {
+    Miss miss;
+    try {
       miss =
           AttemptWrites.errorsAsExceptions(
               () -> AttemptOutcome.classifyMiss(jobStore, job.getId(), expectedClaimSeq()));

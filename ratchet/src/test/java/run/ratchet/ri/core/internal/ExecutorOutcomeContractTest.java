@@ -2263,6 +2263,31 @@ public class ExecutorOutcomeContractTest {
         JobStartedEvent.class);
   }
 
+  @Test
+  void aCancelThatRefusesTheSuccessIsRecordedWhenItsFirstReadFails() {
+    submit(2, () -> {});
+    doAnswer(
+            call -> {
+              assertTrue(store.cancelJob(id));
+              return call.callRealMethod();
+            })
+        .when(results)
+        .serialize(any(), any());
+    doThrow(new RatchetTransientStoreException("database is away"))
+        .doCallRealMethod()
+        .when(store)
+        .wasCanceledUnderClaim(any(), anyLong());
+
+    runWorker();
+
+    assertOutcome(
+        JobStatus.CANCELED,
+        0,
+        JobExecutionEntity.ExecutionStatus.CANCELED,
+        "Job was canceled during execution - result discarded",
+        JobStartedEvent.class);
+  }
+
   /** A null breaks the contract of the strategy. The attempt must still get an outcome. */
   @Test
   void aNullFromTheResultStrategyFailsTheAttempt() {
