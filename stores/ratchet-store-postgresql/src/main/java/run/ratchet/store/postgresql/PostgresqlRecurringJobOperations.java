@@ -26,9 +26,9 @@ import java.util.function.Consumer;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -96,36 +96,26 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
 
   @Override
   @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
-  public List<RecurringJobDefinition> claimDueRecurring(
-      int limit, String nodeId, NodeTagFilter tagFilter) {
-    if (limit <= 0) {
-      return List.of();
-    }
-    try {
-      String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
-      // language=PostgreSQL
-      String sql =
-          "SELECT "
-              + SELECT_COLUMNS
-              + " FROM scheduler_recurring_job r"
-              + " WHERE r.is_paused = FALSE"
-              + " AND r.next_fire <= statement_timestamp()"
-              + tagSql
-              + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC"
-              + " LIMIT ? FOR UPDATE OF r SKIP LOCKED";
-      Query q = NativeQueries.create(ctx.em(), sql);
-      int p = 1;
-      p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
-      q.setParameter(p, limit);
-      List<Object[]> rows = q.getResultList();
-      List<RecurringJobDefinition> defs = new ArrayList<>(rows.size());
-      for (Object[] row : rows) {
-        defs.add(hydrate(row));
-      }
-      return defs;
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("claim recurring (new)", e);
-    }
+  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
+    String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
+    // language=PostgreSQL
+    String sql =
+        "SELECT "
+            + SELECT_COLUMNS
+            + " FROM scheduler_recurring_job r"
+            + " WHERE r.is_paused = FALSE"
+            + " AND r.next_fire <= statement_timestamp()"
+            + tagSql
+            + seek(after)
+            + " ORDER BY r.priority DESC, r.next_fire ASC, r.id ASC"
+            + " LIMIT ? FOR UPDATE OF r SKIP LOCKED";
+    Query q = NativeQueries.create(ctx.em(), sql);
+    int p = 1;
+    p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
+    q.setParameter(bindSeek(q, after, p), limit);
+    List<Object[]> rows = q.getResultList();
+    return new DuePage(
+        rows, rows.size() < limit ? null : RecurringJobRows.position(rows.get(rows.size() - 1)));
   }
 
   @Override
@@ -197,9 +187,5 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
       }
     }
     return ids;
-  }
-
-  private static RecurringJobDefinition hydrate(Object[] row) {
-    return RecurringJobRows.hydrate(row);
   }
 }

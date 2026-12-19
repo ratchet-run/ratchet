@@ -25,7 +25,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.jboss.logging.Logger;
@@ -33,6 +35,8 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.ri.core.internal.ExecutionObserver;
+import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.ri.core.internal.RecurringFireTime;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.spi.NodeTagAffinityProvider;
@@ -43,6 +47,7 @@ import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.RecurringScanPosition;
 
 /** Claims due recurring masters, spawns child jobs, and advances next-fire times. */
 @ApplicationScoped
@@ -55,13 +60,19 @@ public class RecurringJobExecutor {
   private final RecurringJobStore recurringJobStore;
   private final RecurringRegistrationState registrationState;
   private final NodeTagAffinityProvider tagAffinityProvider;
+  private final ExecutionObserver observer;
   private final Clock clock;
+  private final RecurringScheduleLog scheduleLog = new RecurringScheduleLog(log);
+
+  // Otherwise a run of bad schedules longer than one scan would starve every schedule behind it.
+  private volatile RecurringScanPosition resumeAfter;
 
   protected RecurringJobExecutor() {
     this.jobBulkStore = null;
     this.recurringJobStore = null;
     this.registrationState = null;
     this.tagAffinityProvider = null;
+    this.observer = null;
     this.clock = null;
   }
 
@@ -69,9 +80,15 @@ public class RecurringJobExecutor {
       JobBulkStore jobBulkStore,
       RecurringJobStore recurringJobStore,
       RecurringRegistrationState registrationState,
-      NodeTagAffinityProvider tagAffinityProvider) {
+      NodeTagAffinityProvider tagAffinityProvider,
+      ExecutionObserver observer) {
     this(
-        jobBulkStore, recurringJobStore, registrationState, tagAffinityProvider, Clock.systemUTC());
+        jobBulkStore,
+        recurringJobStore,
+        registrationState,
+        tagAffinityProvider,
+        observer,
+        Clock.systemUTC());
   }
 
   @Inject
@@ -80,12 +97,14 @@ public class RecurringJobExecutor {
       Instance<RecurringJobStore> recurringJobStore,
       RecurringRegistrationState registrationState,
       NodeTagAffinityProvider tagAffinityProvider,
+      ExecutionObserver observer,
       Clock clock) {
     this(
         jobBulkStore,
         recurringJobStore.isResolvable() ? recurringJobStore.get() : null,
         registrationState,
         tagAffinityProvider,
+        observer,
         clock);
   }
 
@@ -94,11 +113,13 @@ public class RecurringJobExecutor {
       RecurringJobStore recurringJobStore,
       RecurringRegistrationState registrationState,
       NodeTagAffinityProvider tagAffinityProvider,
+      ExecutionObserver observer,
       Clock clock) {
     this.jobBulkStore = jobBulkStore;
     this.recurringJobStore = recurringJobStore;
     this.registrationState = registrationState;
     this.tagAffinityProvider = tagAffinityProvider;
+    this.observer = Objects.requireNonNull(observer, "observer");
     this.clock = clock;
   }
 
@@ -114,82 +135,117 @@ public class RecurringJobExecutor {
    * <p>Runs with the class-level Jakarta Transactions {@code REQUIRED} behavior.
    */
   public int process(int batchLimit, String nodeId) {
+    RecurringScanPosition position = resumeAfter;
+    resumeAfter = null;
     NodeTagFilter tagFilter =
         tagAffinityProvider != null ? tagAffinityProvider.tagFilter() : NodeTagFilter.NONE;
-    List<RecurringClaim> claims =
-        recurringJobStore.claimRecurringExecutions(batchLimit, nodeId, tagFilter);
     Instant now = effective().instant();
-    List<RecurringExecutionPlan> plans = new ArrayList<>();
-    int processedCount = 0;
-    for (RecurringClaim claim : claims) {
-      RecurringJobDefinition master = claim.definition();
-      List<JobEntity> children = new ArrayList<>();
-      // Startup grace gate: during the first ratchet.recurring.startup-grace-seconds after this
-      // node finished its @Recurring registration pass, refuse to fire any master whose business
-      // key is not in the local known-keys set. This closes the rolling-deploy race where Node
-      // B's newer JAR removes an annotation but Node A (or even Node B itself, before cleanup
-      // runs) might claim and fire the orphaned master between scan cycles. The SPI's
-      // releaseClaim is a no-op on SQL stores (the FOR UPDATE row lock drops at tx commit) and
-      // clears the lease on Mongo so the row is claimable again on the next cycle.
-      if (registrationState != null && !registrationState.shouldFire(master.businessKey())) {
-        log.debugf(
-            "Recurring master %s (businessKey=%s) skipped — within startup grace and key not"
-                + " in local known set",
-            master.id(), master.businessKey());
-        recurringJobStore.releaseClaim(claim);
-        continue;
+    var planned = new HashMap<UUID, Occurrences>();
+    var scan =
+        recurringJobStore.claimRecurringExecutions(
+            batchLimit,
+            nodeId,
+            tagFilter,
+            position,
+            master -> {
+              // Startup grace gate: during the first ratchet.recurring.startup-grace-seconds after
+              // this node finished its @Recurring registration pass, refuse to fire any master
+              // whose business key is not in the local known-keys set. This closes the rolling-
+              // deploy race where Node B's newer JAR removes an annotation but Node A (or even
+              // Node B itself, before cleanup runs) might claim and fire the orphaned master
+              // between scan cycles.
+              if (registrationState != null
+                  && !registrationState.shouldFire(master.businessKey())) {
+                log.debugf(
+                    "Recurring master %s (businessKey=%s) skipped — within startup grace and key"
+                        + " not in local known set",
+                    master.id(), master.businessKey());
+                return false;
+              }
+              Occurrences result;
+              try {
+                result = occurrences(master, now);
+              } catch (RuntimeException failure) {
+                scheduleLog.unusable(master, failure);
+                return false;
+              }
+              planned.put(master.id(), result);
+              return true;
+            });
+    try {
+      if (scan.resumeAfter() != null) {
+        log.debugf("Recurring scan will resume after %s", scan.resumeAfter());
       }
-      Cron cron;
-      ZoneId zone;
-      try {
-        cron = RecurringScheduler.PARSER.parse(master.cronExpr());
-        zone = ZoneId.of(master.zoneId());
-      } catch (RuntimeException e) {
-        log.warnf(e, "Recurring job %s skipped after scheduling error", master.id());
-        recurringJobStore.releaseClaim(claim);
-        continue;
-      }
-      ExecutionTime execTime = ExecutionTime.forCron(cron);
-
-      Instant baseTime = master.nextFire() != null ? master.nextFire() : now;
-      Optional<Instant> nextOpt = RecurringFireTime.nextExecution(execTime, baseTime, zone);
-      boolean hasBacklog = nextOpt.isPresent() && nextOpt.get().isBefore(now);
-      RecurringMisfirePolicy policy = master.misfirePolicy();
-      int scheduledCount = 0;
-
-      if (!hasBacklog || policy.action() != RecurringMisfirePolicy.Action.SKIP) {
-        children.add(createChildFromMaster(master, baseTime));
-        scheduledCount++;
-      }
-
-      if (hasBacklog && policy.action() == RecurringMisfirePolicy.Action.CATCH_UP) {
-        while (nextOpt.isPresent()
-            && nextOpt.get().isBefore(now)
-            && scheduledCount < policy.maxCatchUpExecutions()) {
-          children.add(createChildFromMaster(master, nextOpt.get()));
-          scheduledCount++;
-          nextOpt = RecurringFireTime.nextExecution(execTime, nextOpt.get(), zone);
+      for (var schedule : scan.unreadable()) {
+        scheduleLog.unreadable(schedule);
+        var skew = JobTask.findUpgradePending(schedule.cause());
+        if (skew != null) {
+          observer.recordEnvelopeVersionSkew(
+              schedule.id(), skew.version(), skew.maxSupportedVersion());
         }
       }
-
-      if (hasBacklog) {
-        log.infof(
-            "Recurring job %s applied misfire policy %s; scheduled=%s",
-            master.id(), policy.action(), scheduledCount);
+      List<RecurringExecutionPlan> plans = new ArrayList<>();
+      for (RecurringClaim claim : scan.claims()) {
+        var master = claim.definition();
+        var result = planned.get(master.id());
+        if (result.hasBacklog()) {
+          log.infof(
+              "Recurring job %s applied misfire policy %s; scheduled=%s",
+              master.id(), master.misfirePolicy().action(), result.children().size());
+        }
+        plans.add(new RecurringExecutionPlan(claim, result.children(), result.nextFire()));
       }
-
-      if (nextOpt.isPresent() && nextOpt.get().isBefore(now)) {
-        nextOpt = RecurringFireTime.nextExecution(execTime, now, zone);
+      if (!plans.isEmpty()) {
+        recurringJobStore.commitRecurringExecutions(plans);
       }
-
-      processedCount++;
-
-      plans.add(new RecurringExecutionPlan(claim, children, nextOpt.orElse(null)));
+      resumeAfter = scan.resumeAfter();
+      return plans.size();
+    } catch (RuntimeException | Error failure) {
+      // Lease-backed stores would otherwise leave these schedules waiting for lease expiry.
+      for (RecurringClaim claim : scan.claims()) {
+        try {
+          recurringJobStore.releaseClaim(claim);
+        } catch (RuntimeException | Error releaseFailure) {
+          if (failure != releaseFailure) {
+            failure.addSuppressed(releaseFailure);
+          }
+        }
+      }
+      throw failure;
     }
-    if (!plans.isEmpty()) {
-      recurringJobStore.commitRecurringExecutions(plans);
+  }
+
+  private record Occurrences(List<JobEntity> children, Instant nextFire, boolean hasBacklog) {}
+
+  private Occurrences occurrences(RecurringJobDefinition master, Instant now) {
+    List<JobEntity> children = new ArrayList<>();
+    Cron cron = RecurringScheduler.PARSER.parse(master.cronExpr());
+    ZoneId zone = ZoneId.of(master.zoneId());
+    ExecutionTime execTime = ExecutionTime.forCron(cron);
+
+    Instant baseTime = master.nextFire() != null ? master.nextFire() : now;
+    Optional<Instant> nextOpt = RecurringFireTime.nextExecution(execTime, baseTime, zone);
+    boolean hasBacklog = nextOpt.isPresent() && nextOpt.get().isBefore(now);
+    RecurringMisfirePolicy policy = master.misfirePolicy();
+
+    if (!hasBacklog || policy.action() != RecurringMisfirePolicy.Action.SKIP) {
+      children.add(createChildFromMaster(master, baseTime));
     }
-    return processedCount;
+
+    if (hasBacklog && policy.action() == RecurringMisfirePolicy.Action.CATCH_UP) {
+      while (nextOpt.isPresent()
+          && nextOpt.get().isBefore(now)
+          && children.size() < policy.maxCatchUpExecutions()) {
+        children.add(createChildFromMaster(master, nextOpt.get()));
+        nextOpt = RecurringFireTime.nextExecution(execTime, nextOpt.get(), zone);
+      }
+    }
+
+    if (nextOpt.isPresent() && nextOpt.get().isBefore(now)) {
+      nextOpt = RecurringFireTime.nextExecution(execTime, now, zone);
+    }
+
+    return new Occurrences(children, nextOpt.orElse(null), hasBacklog);
   }
 
   private JobEntity createChildFromMaster(RecurringJobDefinition master, Instant fireTs) {

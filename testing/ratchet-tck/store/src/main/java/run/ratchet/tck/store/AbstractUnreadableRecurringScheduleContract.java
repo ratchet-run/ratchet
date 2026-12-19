@@ -1,0 +1,450 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.tck.store;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.JobFilter;
+import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.spi.EncryptionKey;
+import run.ratchet.spi.KeyProvider;
+import run.ratchet.store.converter.EncryptionHolder;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringClaimScan;
+import run.ratchet.store.spi.RecurringExecutionPlan;
+import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.UnreadableRecurringJob;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
+
+/** One recurring schedule that cannot be read must not stop the schedules that can. */
+public abstract class AbstractUnreadableRecurringScheduleContract
+    implements JobStoreContractFixture {
+
+  protected enum Cause {
+    REMOVED_KEY,
+    NEWER_ENVELOPE,
+    UNKNOWN_BACKOFF,
+    UNKNOWN_MISFIRE,
+    WRONG_SHAPE_PAYLOAD,
+    UNREADABLE_CALLBACK
+  }
+
+  // No such class exists: claiming must not depend on loading it.
+  private static final JobPayload ARGUMENTS =
+      new JobPayload(
+          "com.example.Missing",
+          "charge",
+          "(Lcom/example/AlsoMissing;)V",
+          true,
+          List.of("secret"),
+          null);
+
+  private static final String FRAME_FROM_A_NEWER_VERSION =
+      "rcph:e:"
+          + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
+
+  /** Writes one column of a schedule directly. Payload columns take JSON text. */
+  protected abstract void overwrite(UUID id, String column, String value);
+
+  /** Removes or restores the schema rules that list the known enum names, as a migration would. */
+  protected void allowAnyEnumName(boolean allowed) {}
+
+  /** Ends every claim lease, as the passing of the lease time would. SQL stores have none. */
+  protected void expireLeases() {}
+
+  /** False when the schema refuses a payload that is the JSON value null. */
+  protected boolean acceptsNullPayload() {
+    return true;
+  }
+
+  @BeforeEach
+  void clean() {
+    cleanupStore();
+  }
+
+  @AfterEach
+  void restore() {
+    EncryptionHolder.disable();
+    cleanupStore();
+    allowAnyEnumName(false);
+  }
+
+  @Test
+  void removedKeyDoesNotHideAReadableSchedule() {
+    create(Cause.REMOVED_KEY, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void newerEnvelopeDoesNotHideAReadableSchedule() {
+    create(Cause.NEWER_ENVELOPE, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void unknownBackoffPolicyDoesNotHideAReadableSchedule() {
+    create(Cause.UNKNOWN_BACKOFF, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void unknownMisfirePolicyDoesNotHideAReadableSchedule() {
+    create(Cause.UNKNOWN_MISFIRE, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void wrongShapePayloadDoesNotHideAReadableSchedule() {
+    create(Cause.WRONG_SHAPE_PAYLOAD, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void unreadableCallbackDoesNotHideAReadableSchedule() {
+    create(Cause.UNREADABLE_CALLBACK, 4);
+    assertClaimedOnEveryCycle(create(null, 2), 20, 3);
+  }
+
+  @Test
+  void anUnreadableScheduleAfterAReadableOneDoesNotHideIt() {
+    UUID good = create(null, 4);
+    create(Cause.NEWER_ENVELOPE, 2);
+    assertClaimedOnEveryCycle(good, 20, 3);
+  }
+
+  @Test
+  void aFullPageOfUnreadableSchedulesDoesNotHideAReadableOne() {
+    create(Cause.NEWER_ENVELOPE, 4);
+    create(Cause.NEWER_ENVELOPE, 4);
+    create(Cause.NEWER_ENVELOPE, 4);
+    UUID good = create(null, 2);
+    assertClaimedOnEveryCycle(good, 2, 3);
+  }
+
+  @Test
+  void aScheduleThatCannotBeReadStaysAsItWas() {
+    UUID bad = create(Cause.REMOVED_KEY, 4);
+    install(new SingleKeyProvider());
+    var stored = recurringStore().getRecurring(bad).orElseThrow();
+    install(new RemovedKey());
+
+    assertEquals(1, claim(20, null).unreadable().size());
+
+    install(new SingleKeyProvider());
+    assertEquals(stored, recurringStore().getRecurring(bad).orElseThrow());
+    assertEquals(
+        Set.of(bad),
+        ids(claim(20, null)),
+        "A node that can read the schedule must be able to claim it at once");
+  }
+
+  @Test
+  void aScheduleThatCannotBeReadIsReported() {
+    UUID bad = create(Cause.REMOVED_KEY, 4);
+    var scan = claim(20, null);
+    assertEquals(List.of(), scan.claims());
+    assertNull(scan.resumeAfter(), "Every due schedule was looked at");
+    assertEquals(1, scan.unreadable().size());
+    var report = scan.unreadable().get(0);
+    assertEquals(bad, report.id());
+    assertEquals("key-" + bad, report.businessKey());
+    assertInstanceOf(KeyNotFoundException.class, report.cause());
+  }
+
+  /** With a limit of 2 these six schedules take more than one page, and only the id orders them. */
+  @Test
+  void schedulesThatShareAPriorityAndATimeAreEachSeenOnce() {
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS);
+    Set<UUID> bad = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      UUID id = UUID.randomUUID();
+      create(id, 2, false, ARGUMENTS, due.plusNanos(123_456_000));
+      makeUnreadable(id, Cause.NEWER_ENVELOPE);
+      bad.add(id);
+    }
+    UUID good = UUID.randomUUID();
+    create(good, 2, false, ARGUMENTS, due.plusNanos(123_456_000));
+
+    var scan = claim(2, null);
+
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(5, scan.unreadable().size());
+    assertEquals(
+        bad,
+        scan.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+    assertNull(scan.resumeAfter(), "Every due schedule was looked at");
+  }
+
+  /** One scan does a bounded amount of work, and the next one goes on where it stopped. */
+  @Test
+  void aScanThatStopsEarlyGoesOnFromThere() {
+    List<UUID> bad = new ArrayList<>();
+    for (int i = 0; i < 40; i++) bad.add(create(Cause.NEWER_ENVELOPE, 4));
+    UUID good = create(null, 2);
+
+    var first = claim(2, null);
+    assertEquals(List.of(), first.claims());
+    assertNotNull(first.resumeAfter(), "32 of 41 schedules fit in one scan");
+    // The place must not depend on how many schedules come before it.
+    recurringStore().cancelRecurringAndArchive(bad.get(0), ArchiveReason.CANCELED);
+
+    var second = claim(2, first.resumeAfter());
+    assertEquals(Set.of(good), ids(second));
+    assertNull(second.resumeAfter(), "Every due schedule was looked at");
+    Set<UUID> reported = new HashSet<>();
+    for (var scan : List.of(first, second)) {
+      scan.unreadable().forEach(row -> assertTrue(reported.add(row.id()), "Reported twice"));
+    }
+    assertEquals(Set.copyOf(bad), reported);
+  }
+
+  @Test
+  void schedulesTheCallerRefusesDoNotHideAnotherOneAndStayDue() {
+    UUID refused = create(null, 4);
+    UUID alsoRefused = create(null, 4);
+    UUID good = create(null, 2);
+
+    var scan =
+        recurringStore()
+            .claimRecurringExecutions(
+                1, "node", NodeTagFilter.NONE, null, definition -> definition.id().equals(good));
+
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(List.of(), scan.unreadable());
+    assertTrue(ids(claim(20, null)).containsAll(Set.of(refused, alsoRefused)));
+  }
+
+  /**
+   * A key service that is down says nothing about one schedule, so it must not be reported as one.
+   */
+  @Test
+  void aKeyServiceOutageFailsTheClaimAndLeavesNothingClaimed() {
+    UUID good = create(null, 4);
+    UUID encrypted = create(Cause.REMOVED_KEY, 2);
+    install(new UnavailableKeys());
+    assertThrows(KeyProviderUnavailableException.class, () -> claim(20, null));
+
+    install(new SingleKeyProvider());
+    assertEquals(Set.of(good, encrypted), ids(claim(20, null)));
+  }
+
+  /** The JSON value null passes decoding, so it fails later, when the child jobs are written. */
+  @Test
+  void aNullPayloadDoesNotRollBackTheOtherSchedules() {
+    assumeTrue(acceptsNullPayload(), "The schema refuses a null payload");
+    UUID bad = create(null, 4);
+    overwrite(bad, "payload", "null");
+    assertFiresWithTheRest(create(null, 2));
+  }
+
+  /** Without arguments there is nothing to decrypt, so only the child insert needs encryption. */
+  @Test
+  void anEncryptedScheduleOnANodeWithoutEncryptionDoesNotRollBackTheOthers() {
+    install(new SingleKeyProvider());
+    create(
+        UuidV7Factory.create(),
+        4,
+        true,
+        new JobPayload("com.example.Missing", "charge", "()V", true, null, null),
+        Instant.now().minusSeconds(60));
+    EncryptionHolder.disable();
+    assertFiresWithTheRest(create(null, 2));
+  }
+
+  /** What an operator can still do with a schedule that this node cannot read. */
+  @Test
+  void aScheduleThatCannotBeReadCanBeCountedPausedAndCancelledByKey() {
+    UUID bad = create(Cause.NEWER_ENVELOPE, 4);
+    var filter = JobFilter.builder().build();
+    assertAll(
+        () ->
+            assertDoesNotThrow(
+                () -> recurringStore().findEarliestRecurringNextFire(), "earliest next fire"),
+        () -> assertEquals(1, recurringStore().countRecurring(filter), "count"),
+        () -> assertTrue(recurringStore().pauseRecurring(bad), "pause"),
+        () -> assertTrue(recurringStore().resumeRecurring(bad), "resume"),
+        () -> assertTrue(recurringStore().cancelRecurringJobByBusinessKey("key-" + bad), "cancel"),
+        () -> assertTrue(recurringStore().findArchivedRecurring(bad).isPresent(), "archived copy"));
+  }
+
+  @Test
+  void aScheduleThatCannotBeReadCanBeCancelledAndArchived() {
+    UUID bad = create(Cause.NEWER_ENVELOPE, 4);
+    assertTrue(recurringStore().cancelRecurringAndArchive(bad, ArchiveReason.CANCELED));
+    assertTrue(recurringStore().findArchivedRecurring(bad).isPresent());
+  }
+
+  /** Claims and commits every schedule that the store hands out, as the scheduler does. */
+  protected final void assertFiresWithTheRest(UUID good) {
+    var plans = claim(20, null).claims().stream().map(this::plan).toList();
+    assertDoesNotThrow(() -> recurringStore().commitRecurringExecutions(plans));
+    assertTrue(
+        recurringStore().getRecurring(good).orElseThrow().nextFire().isAfter(Instant.now()),
+        "The readable schedule must move to its next run");
+  }
+
+  private RecurringExecutionPlan plan(RecurringClaim claim) {
+    JobEntity child = newPendingJob();
+    child.setEncryptedPayload(claim.definition().encryptedPayload());
+    child.setPayload(claim.definition().payload());
+    child.setRecurringMasterId(claim.definition().id());
+    return new RecurringExecutionPlan(
+        claim, List.of(child), Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS));
+  }
+
+  private RecurringClaimScan claim(int limit, RecurringScanPosition resumeAfter) {
+    return recurringStore()
+        .claimRecurringExecutions(
+            limit, "node", NodeTagFilter.NONE, resumeAfter, definition -> true);
+  }
+
+  private static Set<UUID> ids(RecurringClaimScan scan) {
+    return scan.claims().stream().map(claim -> claim.definition().id()).collect(Collectors.toSet());
+  }
+
+  private void assertClaimedOnEveryCycle(UUID good, int limit, int cycles) {
+    for (int cycle = 0; cycle < cycles; cycle++) {
+      assertEquals(Set.of(good), ids(claim(limit, null)), "Claimed in cycle " + cycle);
+      expireLeases();
+    }
+  }
+
+  protected final UUID create(Cause cause, int priority) {
+    UUID id = UuidV7Factory.create();
+    boolean encrypted = cause == Cause.REMOVED_KEY;
+    if (encrypted) {
+      install(new SingleKeyProvider());
+    }
+    create(id, priority, encrypted, ARGUMENTS, Instant.now().minusSeconds(60));
+    if (cause != null) {
+      makeUnreadable(id, cause);
+    }
+    return id;
+  }
+
+  private void create(
+      UUID id, int priority, boolean encrypted, JobPayload payload, Instant nextFire) {
+    recurringStore()
+        .createRecurring(
+            new RecurringJobDefinition(
+                id,
+                "0 * * * * ?",
+                "UTC",
+                nextFire.truncatedTo(ChronoUnit.MICROS),
+                false,
+                null,
+                priority,
+                0,
+                BackoffPolicy.NONE,
+                0,
+                0,
+                payload,
+                null,
+                null,
+                "key-" + id,
+                null,
+                null,
+                Instant.now(),
+                null,
+                encrypted,
+                RecurringMisfirePolicy.defaults()));
+  }
+
+  private void makeUnreadable(UUID id, Cause cause) {
+    switch (cause) {
+      case REMOVED_KEY -> install(new RemovedKey());
+      case NEWER_ENVELOPE ->
+          overwrite(id, "payload", payload("\"" + FRAME_FROM_A_NEWER_VERSION + "\""));
+      case UNKNOWN_BACKOFF -> {
+        allowAnyEnumName(true);
+        overwrite(id, "backoff_policy", "FIBONACCI");
+      }
+      case UNKNOWN_MISFIRE -> {
+        allowAnyEnumName(true);
+        overwrite(id, "misfire_policy", "FIRE_LAST");
+      }
+      case WRONG_SHAPE_PAYLOAD -> overwrite(id, "payload", "[1, 2]");
+      case UNREADABLE_CALLBACK ->
+          overwrite(id, "on_failure_payload", payload("\"" + FRAME_FROM_A_NEWER_VERSION + "\""));
+    }
+  }
+
+  private static void install(KeyProvider keys) {
+    EncryptionHolder.install(
+        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, keys, false);
+  }
+
+  private static String payload(String args) {
+    return "{\"target\": \"com.example.Missing\", \"method\": \"charge\","
+        + " \"methodDescriptor\": \"()V\", \"isStatic\": true, \"args\": "
+        + args
+        + "}";
+  }
+
+  private static final class RemovedKey implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new KeyNotFoundException(keyId);
+    }
+  }
+
+  private static final class UnavailableKeys implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      throw new KeyProviderUnavailableException("The key service is down");
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new KeyProviderUnavailableException("The key service is down");
+    }
+  }
+}

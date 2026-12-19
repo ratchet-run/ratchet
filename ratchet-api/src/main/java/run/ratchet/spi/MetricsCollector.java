@@ -228,7 +228,8 @@ public interface MetricsCollector {
    * the runtime releases the claim for an already-upgraded peer rather than dead-lettering it. A
    * persistently non-zero rate means a node is stuck behind the fleet and should be upgraded.
    *
-   * @param jobId the affected job
+   * @param jobId the affected job or recurring schedule. A recurring schedule stays unclaimed for
+   *     an upgraded node.
    * @param version the envelope version read from the stored value
    * @param maxSupportedVersion the highest version this node can read
    */

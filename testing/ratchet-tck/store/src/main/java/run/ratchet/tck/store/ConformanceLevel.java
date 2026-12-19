@@ -67,6 +67,7 @@ public enum ConformanceLevel {
           "AbstractJobAuditStoreContract",
           "AbstractSqlClaimExecutionAuditContract",
           "AbstractRecurringJobStoreContract",
+          "AbstractUnreadableRecurringScheduleContract",
           "AbstractBatchStoreContract",
           "AbstractPartitionStoreContract",
           "AbstractWorkflowConditionStoreContract",
