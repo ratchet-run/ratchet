@@ -31,6 +31,7 @@ import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import run.ratchet.api.*;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
+import run.ratchet.ri.cdi.RecurringMethods;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.spi.*;
@@ -65,9 +66,9 @@ class SpringRecurringDiscoveryTest {
 
   @Test
   void overriddenMethodsAreDiscoveredOnceAndDefaultMethodsAreRetained() throws Exception {
-    assertThat(SpringRecurringDiscovery.recurringMethods(OverriddenTask.class).keySet())
+    assertThat(RecurringMethods.find(OverriddenTask.class).keySet())
         .containsExactly(OverriddenTask.class.getMethod("run"));
-    assertThat(SpringRecurringDiscovery.recurringMethods(DefaultTask.class).keySet())
+    assertThat(RecurringMethods.find(DefaultTask.class).keySet())
         .containsExactly(DefaultContract.class.getMethod("run"));
   }
 
@@ -185,6 +186,73 @@ class SpringRecurringDiscoveryTest {
     }
   }
 
+  public static class Overloads {
+    @Recurring(cron = "0 * * * * ?")
+    public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void run(JobContext context) {}
+  }
+
+  public static class Base {
+    @Recurring(id = "shared", cron = "0 * * * * ?")
+    public void run() {}
+
+    @Recurring(cron = "0 * * * * ?")
+    public void inherited() {}
+  }
+
+  public static class Replacement extends Base {
+    @Override
+    public void run() {}
+  }
+
+  @Test
+  void overloadsWithTheSameIdFailRegistration() {
+    try (var context = new AnnotationConfigApplicationContext()) {
+      context.registerBean(Overloads.class);
+      context.refresh();
+      assertThatThrownBy(() -> discovery(context).register())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("Duplicate @Recurring id")
+          .hasMessageContaining(Overloads.class.getName() + ".run()")
+          .hasMessageContaining(
+              Overloads.class.getName() + ".run(" + JobContext.class.getName() + ")");
+    }
+  }
+
+  @Test
+  void superclassAndSubclassThatAreBothBeansFailWithTheDuplicateMessage() {
+    try (var context = new AnnotationConfigApplicationContext()) {
+      context.registerBean(Base.class);
+      context.registerBean(Replacement.class);
+      context.refresh();
+      assertThatThrownBy(() -> discovery(context).register())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("Duplicate @Recurring id 'shared'")
+          .hasMessageContaining(Base.class.getName() + ".run()")
+          .hasMessageContaining(Replacement.class.getName() + ".run()");
+    }
+  }
+
+  @Test
+  void primaryBeanThatReplacesItsSuperclassRegistersEachMethodOnce() {
+    try (var context = new AnnotationConfigApplicationContext()) {
+      context.registerBean("base", Base.class, Base::new);
+      context.registerBean(
+          "replacement",
+          Replacement.class,
+          Replacement::new,
+          definition -> definition.setPrimary(true));
+      context.refresh();
+      var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+      discovery(context, builder).register();
+      verify(builder).withBusinessKey("shared");
+      verify(builder).withBusinessKey(Replacement.class.getName() + ".inherited");
+      verify(builder, times(2)).submit();
+    }
+  }
+
   private static void proxyUnexposedBean(AnnotationConfigApplicationContext context) {
     context
         .getBeanFactory()
@@ -202,8 +270,12 @@ class SpringRecurringDiscoveryTest {
   }
 
   private static SpringRecurringDiscovery discovery(AnnotationConfigApplicationContext context) {
+    return discovery(context, mock(RecurringJobBuilder.class, RETURNS_SELF));
+  }
+
+  private static SpringRecurringDiscovery discovery(
+      AnnotationConfigApplicationContext context, RecurringJobBuilder builder) {
     var submissions = mock(InvocationSubmissionService.class);
-    var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
     when(submissions.scheduleRecurringInvocation(anyString(), any(), any())).thenReturn(builder);
     when(builder.submit()).thenReturn((JobHandle) UUID::randomUUID);
     return new SpringRecurringDiscovery(

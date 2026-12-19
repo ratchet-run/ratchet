@@ -93,11 +93,11 @@ public class MaintenanceService {
 
 **Method requirements:**
 - Must be `public`
-- Must be on a CDI-managed bean (`@ApplicationScoped`, `@Stateless`, etc.)
+- Must be on a managed bean (`@ApplicationScoped`, `@Stateless`, etc.)
 - Must have either no parameters or a single `JobContext` parameter
 - Return type can be anything (return values are ignored)
 
-At startup, `RecurringJobProcessor` scans all CDI beans for `@Recurring` methods, validates them via `RecurringMethodValidator`, and registers them with the scheduler. The annotation's `id` property (defaulting to the fully qualified class + method name) is used as the business key to ensure exactly one active recurring master exists per annotation.
+At startup, Ratchet registers each enabled `@Recurring` method using its unique `id` as the business key. See [recurring ids and annotation placement](../api-reference/annotations#recurring-ids-and-annotation-placement) for the rules on overloads and inherited annotations.
 
 #### Programmatic API
 

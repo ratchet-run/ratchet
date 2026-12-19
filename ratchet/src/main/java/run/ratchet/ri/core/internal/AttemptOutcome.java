@@ -44,6 +44,7 @@ import run.ratchet.store.spi.JobTerminalStore;
 /** Decisions and completion evidence for one claim, including writes that outlive its worker. */
 final class AttemptOutcome {
   private static final int MAX_ATTEMPTS = 5;
+  private static final Logger log = Logger.getLogger(JobTask.class);
   private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
 
   private final @Nullable Attempt attempt;
@@ -299,13 +300,51 @@ final class AttemptOutcome {
       BooleanSupplier write,
       Consumer<TerminalDelivery> accepted,
       Consumer<TerminalDelivery> rejected) {
+    return settleTerminal(what, writes, write, accepted, rejected, false);
+  }
+
+  /**
+   * Settles a terminal write whose caller has no other way to end the job. Any failure of the
+   * write, not only a lost reply, goes to the retry drain. Only the write is repeated.
+   *
+   * <p>The worker holds the timeout, so the watchdog cannot take over while the write is owed. If
+   * the watchdog took over earlier, the write still goes out: the watchdog cannot end a job whose
+   * row it cannot decrypt. The store accepts only one outcome for the claim.
+   */
+  TerminalSettlement settleUntilLanded(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected) {
+    holdTimeoutForWorker();
+    TerminalSettlement settlement = settleTerminal(what, writes, write, accepted, rejected, true);
+    if (settlement == TerminalSettlement.REFUSED) handBackTimeoutToWatchdog();
+    return settlement;
+  }
+
+  private TerminalSettlement settleTerminal(
+      String what,
+      @Nullable AttemptWrites writes,
+      BooleanSupplier write,
+      Consumer<TerminalDelivery> accepted,
+      Consumer<TerminalDelivery> rejected,
+      boolean retryAll) {
     boolean committed;
     try {
       committed = write.getAsBoolean();
-    } catch (UnconfirmedCompletion original) {
-      if (writes == null) throw original;
+    } catch (RuntimeException | Error failure) {
+      if (writes == null) throw failure;
+      UnconfirmedCompletion proof = failure instanceof UnconfirmedCompletion lost ? lost : null;
+      if (proof == null) {
+        if (!retryAll) throw failure;
+        log.warnf(failure, "Could not save %s; retrying it until it lands", what);
+      }
       return handOffTerminal(
-          what, writes, new PendingTerminalWrite(original, write, accepted, rejected));
+          what,
+          writes,
+          new PendingTerminalWrite(proof, write, accepted, rejected, retryAll),
+          retryAll);
     }
     if (committed) {
       accepted.accept(TerminalDelivery.INLINE);
@@ -316,7 +355,7 @@ final class AttemptOutcome {
   }
 
   private TerminalSettlement handOffTerminal(
-      String what, AttemptWrites writes, PendingTerminalWrite pending) {
+      String what, AttemptWrites writes, PendingTerminalWrite pending, boolean retryAll) {
     ReleaseRetries.Result handoff =
         writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
     if (handoff == ReleaseRetries.Result.ACCEPTED) {
@@ -326,14 +365,14 @@ final class AttemptOutcome {
     if (handoff == ReleaseRetries.Result.STOPPING) return TerminalSettlement.REFUSED;
 
     // No executor took the write. The worker retains the original proof and its timeout ownership.
-    if (!holdTimeoutForWorker()) pending.restrictToKnownOutcome();
+    if (!holdTimeoutForWorker() && !retryAll) pending.restrictToKnownOutcome();
     boolean interrupted = Thread.interrupted();
     try {
       while (true) {
         try {
           return pending.settle(TerminalDelivery.RECOVERING_INLINE);
         } catch (RuntimeException failure) {
-          if (!AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
+          if (!retryAll && !AttemptCompletions.isTransientStoreFailure(failure)) throw failure;
           handoff =
               writes.deferGuardedOutcome(what, () -> pending.settle(TerminalDelivery.DEFERRED));
           if (handoff == ReleaseRetries.Result.ACCEPTED) {
@@ -361,19 +400,22 @@ final class AttemptOutcome {
     private final BooleanSupplier write;
     private final Consumer<TerminalDelivery> accepted;
     private final Consumer<TerminalDelivery> rejected;
+    private final boolean untilLanded;
     private @Nullable UnconfirmedCompletion proof;
     private @Nullable TerminalSettlement decision;
     private boolean mayWrite = true;
 
     private PendingTerminalWrite(
-        UnconfirmedCompletion proof,
+        @Nullable UnconfirmedCompletion proof,
         BooleanSupplier write,
         Consumer<TerminalDelivery> accepted,
-        Consumer<TerminalDelivery> rejected) {
+        Consumer<TerminalDelivery> rejected,
+        boolean untilLanded) {
       this.proof = proof;
       this.write = write;
       this.accepted = accepted;
       this.rejected = rejected;
+      this.untilLanded = untilLanded;
     }
 
     void restrictToKnownOutcome() {
@@ -381,13 +423,20 @@ final class AttemptOutcome {
     }
 
     TerminalSettlement settle(TerminalDelivery delivery) {
+      return untilLanded
+          ? AttemptWrites.errorsAsExceptions(() -> trySettle(delivery))
+          : trySettle(delivery);
+    }
+
+    private TerminalSettlement trySettle(TerminalDelivery delivery) {
       if (decision == TerminalSettlement.COMMITTED) return TerminalSettlement.COMMITTED;
       if (proof != null) {
         boolean confirmed = proof.confirm();
         proof = null;
         if (confirmed) return accept(delivery);
       }
-      if (decision == null && (!mayWrite || (attempt != null && attempt.isRevoked()))) {
+      if (decision == null
+          && (!mayWrite || (!untilLanded && attempt != null && attempt.isRevoked()))) {
         return TerminalSettlement.REFUSED;
       }
       try (var permit = enterFreshFinalization()) {

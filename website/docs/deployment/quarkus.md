@@ -386,7 +386,8 @@ public class LibrarySubmitter {
 The dependency must be included in Quarkus's index for the annotation to be discovered. Both method
 references and inline lambdas need registration; missing class resources for an inline lambda cause
 `IllegalStateException: Bytecode not found` at submission. Job targets supplied by dependency
-libraries may also need reflection registration. The annotation is a no-op in JVM mode.
+libraries may also need reflection registration. So may a dependency's interface or superclass that
+carries `@Recurring` for one of your beans. `@RegisterJobSubmitter` is a no-op in JVM mode.
 :::
 
 ## What the extension handles

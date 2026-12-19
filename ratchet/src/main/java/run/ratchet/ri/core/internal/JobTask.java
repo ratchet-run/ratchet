@@ -51,6 +51,7 @@ import run.ratchet.api.internal.JobContinuation;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
+import run.ratchet.ri.core.ResourcePermitService.PermitUse;
 import run.ratchet.ri.core.TransactionalCompletion;
 import run.ratchet.ri.core.internal.AttemptOutcome.Miss;
 import run.ratchet.ri.core.internal.AttemptOutcome.TerminalDelivery;
@@ -105,14 +106,11 @@ public class JobTask implements Callable<Void> {
   private static final Logger log = Logger.getLogger(JobTask.class);
 
   /**
-   * Backoff before a job released for being written by a newer Ratchet is eligible again. Long
-   * enough that a laggard node does not hot-loop re-claiming an envelope it cannot read, short
-   * enough that an upgraded peer drains it promptly during a rolling upgrade.
+   * Delay before a job this node could not start can be claimed again. Long enough that a node that
+   * cannot read the row does not claim it in a tight loop, short enough that another node, for
+   * example an upgraded one, picks it up soon.
    */
-  private static final Duration UPGRADE_PENDING_BACKOFF = Duration.ofSeconds(30);
-
-  /** Delay before a batch child whose parent check failed can be claimed again. */
-  private static final Duration BATCH_CHECK_RETRY_BACKOFF = Duration.ofSeconds(30);
+  private static final Duration UNSTARTED_BACKOFF = Duration.ofSeconds(30);
 
   private final int maxContinuations;
   private @Nullable JobContinuation continuation;
@@ -285,32 +283,66 @@ public class JobTask implements Callable<Void> {
     JobEntity jobEntity;
     try {
       jobEntity = getJob();
-    } catch (Exception e) {
+    } catch (Throwable e) {
       // Defensive: bind() hasn't run yet, but MDC.remove() of unset keys is a safe no-op.
       UnsupportedEnvelopeVersionException upgradePending = findUpgradePending(e);
       if (isPoison(e)) {
         // Row hydration decrypted a protected surface and the decrypt failed (tampered ciphertext,
         // wrong/retired key, or an uninstalled algorithm). This is non-retryable per the DLQ
         // contract, so dead-letter the claimed RUNNING job rather than silently returning and
-        // leaving it to stall until lease recovery.
+        // leaving it RUNNING until this node stops.
         admission().undecryptableClaim(jobId, e);
       } else if (upgradePending != null) {
         // The row carries an envelope version this node cannot read yet — written by a newer
         // Ratchet during a rolling upgrade. It is valid data, not poison, so release the claim back
         // to the pending pool with backoff (preserving the attempt count) so an already-upgraded
-        // peer can drain it, rather than dead-lettering valid work or stalling until lease
-        // recovery.
+        // peer can drain it, rather than dead-lettering valid work.
         requeueForUpgrade(jobId, upgradePending);
       } else {
-        log.errorf(e, "Job %s failed to load entity from database - aborting execution", jobId);
+        // The job did not run, so this is not a failed attempt. Orphan recovery skips the claims of
+        // a live node, so the worker has to give the claim back itself.
+        log.errorf(e, "Job %s failed to load entity from database; giving its claim back", jobId);
+        giveBackUnstarted(jobId, e);
       }
       releaseHoldIfAttemptEnded(jobId, claim != null ? claim.businessKey() : null);
       JobMdcContext.clear();
       // This early exit precedes the execution cleanup finally that normally restores it.
       if (workerInterrupted) Thread.currentThread().interrupt();
+      EngineScheduler.rethrowOutOfMemory(e);
       return null;
     }
 
+    PreparedAttempt prepared;
+    try {
+      prepared = prepare(jobId, jobEntity);
+    } catch (Throwable failure) {
+      try {
+        if (AttemptCompletions.isTransientStoreFailure(failure)) {
+          giveBackUnstarted(jobId, failure);
+        } else {
+          runFreshFinalization(() -> handleFailureSafely(failure));
+        }
+      } finally {
+        try {
+          releaseHoldIfAttemptEnded(jobId, jobEntity.getBusinessKey());
+        } finally {
+          closeStateWritersAndClearContext(failure);
+          if (workerInterrupted) Thread.currentThread().interrupt();
+        }
+      }
+      EngineScheduler.rethrowOutOfMemory(failure);
+      return null;
+    }
+    return prepared == null ? null : runPrepared(jobId, jobEntity, prepared);
+  }
+
+  private record PreparedAttempt(ResilienceTarget target, String nodeId, @Nullable PermitUse use) {}
+
+  /**
+   * Checks the claim and binds the job context. Returns null when it has already settled the claim.
+   * The caller settles the claim when this throws.
+   */
+  private @Nullable PreparedAttempt prepare(UUID jobId, JobEntity jobEntity) {
     ResilienceTarget target = payloadInvoker.resilienceTarget(jobEntity.getPayload());
     boolean transactional = target.transactional();
     String nodeId = KeyRule.NODE_ID.normalizeOptionalForLookup(nodeIdProvider.getNodeId());
@@ -335,18 +367,7 @@ public class JobTask implements Callable<Void> {
           "Job %s not started: could not check or cancel it for batch %s",
           jobId,
           jobEntity.getDependsOn());
-      try {
-        claimRelease(
-                jobId,
-                sanitizeError(e),
-                effective().instant().plus(BATCH_CHECK_RETRY_BACKOFF),
-                claimAttempts,
-                expectedClaimSeq())
-            .beforeBody();
-      } catch (RuntimeException releaseFailure) {
-        log.errorf(
-            releaseFailure, "Job %s could not release claim after batch check failed", jobId);
-      }
+      giveBackUnstarted(jobId, e);
       releaseHoldIfAttemptEnded(jobId, jobEntity.getBusinessKey());
       JobMdcContext.clear();
       // This early exit precedes the execution cleanup finally that normally restores it.
@@ -439,22 +460,30 @@ public class JobTask implements Callable<Void> {
         attempt != null ? () -> attempt.isCurrent(jobStore) : () -> false,
         transactional ? TRANSACTIONAL_CHECKPOINTS : checkpointWriter,
         progressWriter);
+    continuation = ContinuationBindings.continuationOf(JobContext.current());
+    if (continuation != null) {
+      continuation.supported(jobStore.capability(JobStateStore.class).isPresent());
+      continuation.transactional(transactional);
+    }
 
-    // The JobContext/MDC bound above must be cleared on every exit. Open the clearing try right
-    // after the bind so a throw from the startup observability calls (metrics, execution recording)
-    // cannot leak this job's identity onto the pooled worker thread. The inner try owns
-    // execution-failure handling; this outer try only guarantees the bound context is cleared.
-    Throwable workerFailure = null;
-    try (var use =
+    var use =
         jobEntity.getResourceName() == null
             ? null
             : resourcePermitService.trackPermitUse(
-                jobEntity.getResourceName(), jobId, expectedClaimSeq())) {
-      continuation = ContinuationBindings.continuationOf(JobContext.current());
-      if (continuation != null) {
-        continuation.supported(jobStore.capability(JobStateStore.class).isPresent());
-        continuation.transactional(transactional);
-      }
+                jobEntity.getResourceName(), jobId, expectedClaimSeq());
+    return new PreparedAttempt(target, nodeId, use);
+  }
+
+  private Void runPrepared(UUID jobId, JobEntity jobEntity, PreparedAttempt prepared) {
+    ResilienceTarget target = prepared.target();
+    boolean transactional = target.transactional();
+    String nodeId = prepared.nodeId();
+    // The JobContext/MDC bound by prepare must be cleared on every exit. Open the clearing try here
+    // so a throw from the startup observability calls (metrics, execution recording) cannot leak
+    // this job's identity onto the pooled worker thread. The inner try owns execution-failure
+    // handling; this outer try only guarantees the bound context is cleared.
+    Throwable workerFailure = null;
+    try (var use = prepared.use()) {
       if (jobEntity.getCallerPrincipal() != null) {
         log.debugf("Job %s created by user (present)", jobId);
       } else {
@@ -464,6 +493,7 @@ public class JobTask implements Callable<Void> {
       Object jobResult;
       permitAcquired = false;
       String resilienceServiceName = target.serviceName();
+      boolean beforePermit = true;
       try {
         // Gates that defer or stop the job record no execution row, start event, metric or span.
         JobStatus startStatus = jobStore.getJobStatus(jobId);
@@ -477,6 +507,8 @@ public class JobTask implements Callable<Void> {
           return null;
         }
 
+        // From here on, the permit and history steps settle their own transient failures.
+        beforePermit = false;
         if (!tryAcquireResourcePermit()) {
           return null;
         }
@@ -511,7 +543,7 @@ public class JobTask implements Callable<Void> {
         } catch (Throwable executionRecordError) {
           // The execution-history write is durable state, not a metric. When it fails before the
           // payload runs, fail the job through normal failure handling so it reaches a terminal
-          // state (or a policy-driven retry) instead of stranding in RUNNING until orphan recovery.
+          // state (or a policy-driven retry) instead of stranding in RUNNING until this node stops.
           log.errorf(
               executionRecordError,
               "Job %s execution-history start write failed; failing the job",
@@ -625,7 +657,11 @@ public class JobTask implements Callable<Void> {
               rescheduleForCircuitBreaker(jobEntity, resilienceServiceName, e);
             });
       } catch (Throwable t) {
-        runFreshFinalization(() -> handleFailureSafely(t));
+        if (beforePermit && AttemptCompletions.isTransientStoreFailure(t)) {
+          giveBackUnstarted(jobId, t);
+        } else {
+          runFreshFinalization(() -> handleFailureSafely(t));
+        }
       } finally {
         try {
           if (permitAcquired) releaseResourcePermit();
@@ -794,8 +830,8 @@ public class JobTask implements Callable<Void> {
    * Detects payload-decryption poison anywhere in a throwable's cause chain. These are the
    * exceptions {@link run.ratchet.ri.core.DoNotRetryPolicy} treats as non-retryable: the ciphertext
    * cannot be recovered by re-running, so the job must be dead-lettered rather than retried or left
-   * stalled. A non-poison load failure (a missing row, a transient store error) falls through to
-   * the caller's normal abort, which leaves the claim for lease/orphan recovery.
+   * stalled. After any other load failure (a missing row, a store error) the caller gives the claim
+   * back without charging an attempt.
    */
   private static boolean isPoison(Throwable t) {
     for (Throwable c = t; c != null; c = c.getCause()) {
@@ -852,19 +888,27 @@ public class JobTask implements Callable<Void> {
         "Job %s carries encryption envelope version %d but this node reads up to %d — releasing the"
             + " claim for an upgraded peer. Upgrade this node to drain these rows.",
         jobId, ex.version(), ex.maxSupportedVersion());
-    Instant newScheduledTime = effective().instant().plus(UPGRADE_PENDING_BACKOFF);
-    // claimAttempts comes from the claim, or from the job on the entity path (buffered-entity
-    // resubmission, claim == null), so a non-zero persisted count is preserved as this method
-    // documents.
-    int attempts = claimAttempts;
+    giveBackUnstarted(jobId, ex);
+  }
+
+  /**
+   * Gives back the claim of a job that has not started, without charging an attempt. It never
+   * throws, so it cannot hide the failure that stopped the job. claimAttempts comes from the claim,
+   * or from the job on the entity path (buffered-entity resubmission, claim == null), so a non-zero
+   * persisted count is preserved.
+   */
+  private void giveBackUnstarted(UUID jobId, Throwable cause) {
     try {
-      claimRelease(jobId, sanitizeError(ex), newScheduledTime, attempts, expectedClaimSeq())
+      claimRelease(
+              jobId,
+              sanitizeError(cause),
+              effective().instant().plus(UNSTARTED_BACKOFF),
+              claimAttempts,
+              expectedClaimSeq())
           .beforeBody();
-    } catch (Throwable t) {
+    } catch (Throwable failure) {
       log.errorf(
-          t,
-          "Job %s could not be released for upgrade — will require lease/orphan recovery",
-          jobId);
+          failure, "Job %s could not be given back and stays RUNNING until this node stops", jobId);
     }
   }
 
@@ -1124,8 +1168,20 @@ public class JobTask implements Callable<Void> {
 
   private void rescheduleForCircuitBreaker(
       JobEntity jobEntity, String serviceName, CircuitBreakerOpenException rejection) {
-    long delayMs = resilienceStrategy.getRetryDelay(serviceName).toMillis();
-    Instant newScheduledTime = effective().instant().plusMillis(delayMs);
+    Instant now = effective().instant();
+    Instant newScheduledTime;
+    try {
+      newScheduledTime = now.plusMillis(resilienceStrategy.getRetryDelay(serviceName).toMillis());
+    } catch (Throwable failure) {
+      // The strategy can be application code. The claim must be given back whatever it does.
+      log.warnf(
+          failure,
+          "Job %s has no usable retry delay for service %s; using %s",
+          jobEntity.getId(),
+          serviceName,
+          UNSTARTED_BACKOFF);
+      newScheduledTime = now.plus(UNSTARTED_BACKOFF);
+    }
 
     var release =
         history()
@@ -1237,10 +1293,10 @@ public class JobTask implements Callable<Void> {
     return claimAttempts;
   }
 
-  void settleTrackedTerminal(
+  void settleUntilLanded(
       BooleanSupplier write, Runnable accepted, Consumer<TerminalDelivery> rejected) {
     workerOutcome()
-        .settleTrackedTerminal(
+        .settleUntilLanded(
             "completion for job " + getJobId(),
             writes,
             write,
