@@ -16,18 +16,16 @@
 package run.ratchet.ri.cdi;
 
 import jakarta.enterprise.event.Observes;
-import jakarta.enterprise.inject.spi.AnnotatedMethod;
-import jakarta.enterprise.inject.spi.AnnotatedType;
 import jakarta.enterprise.inject.spi.BeforeBeanDiscovery;
 import jakarta.enterprise.inject.spi.Extension;
-import jakarta.enterprise.inject.spi.ProcessAnnotatedType;
-import jakarta.enterprise.inject.spi.WithAnnotations;
+import jakarta.enterprise.inject.spi.ProcessManagedBean;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import run.ratchet.api.Recurring;
 
 /**
- * Collects CDI bean classes that declare {@link Recurring} methods during type discovery.
+ * Collects managed bean classes with {@link Recurring} methods, including annotations on abstract
+ * interface methods that type-level annotation filtering misses.
  *
  * <p>The startup processor uses this metadata to query the BeanManager for only candidate recurring
  * bean classes instead of enumerating every bean in the deployment.
@@ -52,11 +50,10 @@ public class RecurringMethodDiscoveryExtension implements Extension {
     recurringBeanClasses.clear();
   }
 
-  <T> void collectRecurringType(
-      @Observes @WithAnnotations(Recurring.class) ProcessAnnotatedType<T> event) {
-    AnnotatedType<T> annotatedType = event.getAnnotatedType();
-    if (hasRecurringMethod(annotatedType)) {
-      recurringBeanClasses.add(annotatedType.getJavaClass());
+  <T> void collectRecurringType(@Observes ProcessManagedBean<T> event) {
+    Class<?> beanClass = event.getBean().getBeanClass();
+    if (!RecurringMethods.find(beanClass).isEmpty()) {
+      recurringBeanClasses.add(beanClass);
     }
   }
 
@@ -67,14 +64,5 @@ public class RecurringMethodDiscoveryExtension implements Extension {
    */
   public Set<Class<?>> getRecurringBeanClasses() {
     return Set.copyOf(recurringBeanClasses);
-  }
-
-  private static boolean hasRecurringMethod(AnnotatedType<?> annotatedType) {
-    for (AnnotatedMethod<?> method : annotatedType.getMethods()) {
-      if (method.isAnnotationPresent(Recurring.class)) {
-        return true;
-      }
-    }
-    return false;
   }
 }
