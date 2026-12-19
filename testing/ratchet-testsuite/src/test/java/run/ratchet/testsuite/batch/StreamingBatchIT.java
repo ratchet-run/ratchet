@@ -242,7 +242,8 @@ class StreamingBatchIT extends BaseRatchetIT {
                     3,
                     () -> {
                       if (showsOpenBatch()) {
-                        awaitProcessed(2);
+                        awaitFinished(batchId.get(), 2);
+                        awaitProgressReports(2);
                         batchService.recoverStuckBatches();
                         whileOpen.set(jobCrudStore.getJobStatus(batchId.get()));
                       }
@@ -263,8 +264,8 @@ class StreamingBatchIT extends BaseRatchetIT {
     assertEquals(6, batch.getTotalItems());
     assertEquals(6, batch.getCompletedItems());
 
+    awaitProgressReports(6);
     List<BatchContext> progress = BatchCompletionTracker.progressSnapshots();
-    assertEquals(6, progress.size());
     for (BatchContext context : progress) {
       assertTrue(!context.isTotalKnown() || context.totalItems() == 6, context.toString());
       assertEquals(
@@ -280,6 +281,8 @@ class StreamingBatchIT extends BaseRatchetIT {
 
   @Test
   void batchWhoseItemsAllFinishBeforeTheStreamEnds_shouldStillComplete() {
+    AtomicReference<UUID> batchId = new AtomicReference<>();
+
     JobHandle handle =
         jobService
             .<String>streamingBatch("streaming-finished-before-end")
@@ -292,12 +295,13 @@ class StreamingBatchIT extends BaseRatchetIT {
                           }
                           // Dropped from the stream, so both items end before the total is stored.
                           if (showsOpenBatch()) {
-                            awaitProcessed(2);
+                            awaitFinished(batchId.get(), 2);
                           }
                           return false;
                         }))
             .process(BatchItemProcessor::process)
             .withChunkSize(1)
+            .onProgress(progress -> batchId.set(progress.batchId()))
             .start();
 
     // Well inside the recovery interval, so the submission itself must run the check.
@@ -329,7 +333,7 @@ class StreamingBatchIT extends BaseRatchetIT {
                             3,
                             () -> {
                               if (showsOpenBatch()) {
-                                awaitProcessed(2);
+                                awaitFinished(batchId.get(), 2);
                               }
                               StreamingBatchIT.<RuntimeException>sneak(failure);
                             }))
@@ -368,10 +372,7 @@ class StreamingBatchIT extends BaseRatchetIT {
                             .onClose(
                                 () -> {
                                   if (showsOpenBatch()) {
-                                    awaitProcessed(2);
-                                    await()
-                                        .atMost(BATCH_COMPLETION_TIMEOUT)
-                                        .until(() -> finishedItems(batchId.get()) == 2);
+                                    awaitFinished(batchId.get(), 2);
                                   }
                                   throw new IllegalStateException("close failed");
                                 }))
@@ -408,7 +409,7 @@ class StreamingBatchIT extends BaseRatchetIT {
                 itemsWithActionBefore(
                     4,
                     () -> {
-                      awaitProcessed(2);
+                      awaitFinished(batchId.get(), 2);
                       // Another thread, so the cancel has committed before the stream goes on.
                       Future<Boolean> cancel =
                           executor.submit(() -> jobService.cancelJob(batchId.get()));
@@ -440,10 +441,15 @@ class StreamingBatchIT extends BaseRatchetIT {
     return batch.getCompletedItems() + batch.getFailedItems();
   }
 
-  private static void awaitProcessed(int items) {
+  /** An item is processed before its result is stored, so this waits for the stored count. */
+  private void awaitFinished(UUID batchId, int items) {
+    await().atMost(BATCH_COMPLETION_TIMEOUT).until(() -> finishedItems(batchId) == items);
+  }
+
+  private static void awaitProgressReports(int reports) {
     await()
         .atMost(BATCH_COMPLETION_TIMEOUT)
-        .until(() -> BatchItemProcessor.processedCount() == items);
+        .until(() -> BatchCompletionTracker.progressSnapshots().size() == reports);
   }
 
   /** Six items; the action runs just before the given item is handed to the submission. */
