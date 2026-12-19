@@ -83,10 +83,6 @@ public final class TerminalEventMapper {
   }
 
   public static AbstractJobSchedulerEvent toEvent(OutboxEvent row) {
-    return toEvent(row, row.executionTimeMs());
-  }
-
-  public static AbstractJobSchedulerEvent toEvent(OutboxEvent row, Long duration) {
     return switch (row.eventType()) {
       case JOB_COMPLETED ->
           new JobCompletedEvent(
@@ -98,7 +94,7 @@ public final class TerminalEventMapper {
               row.priority(),
               row.nodeId(),
               row.eventTimestamp(),
-              duration);
+              row.executionTimeMs());
       case JOB_FAILED ->
           new JobFailedEvent(
               row.eventId(),

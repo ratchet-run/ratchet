@@ -126,6 +126,8 @@ public class JobCompletedEvent extends AbstractJobSchedulerEvent {
 |---|---|---|
 | `getExecutionTimeMs()` | `Long` | Execution duration in milliseconds (may be null) |
 
+The event for a whole batch reports the time from creating the batch to its completion. That includes time in the queue, retries and pauses. An empty batch reports 0.
+
 ```java
 public void onCompleted(@Observes JobCompletedEvent event) {
     metrics.timer("job.duration").record(
