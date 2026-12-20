@@ -34,6 +34,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -209,5 +210,10 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
             plans.get(0), new RecurringExecutionPlan(second.claim(), List.of(), second.nextFire()));
     fixture.failBeforeRecurringArchiveAfterAdvance(
         () -> recurringStore().commitRecurringExecutions(validPlans));
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

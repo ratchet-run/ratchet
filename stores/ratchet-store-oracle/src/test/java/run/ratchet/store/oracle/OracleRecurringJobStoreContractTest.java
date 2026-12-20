@@ -16,6 +16,7 @@
 package run.ratchet.store.oracle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.List;
@@ -24,6 +25,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.JobPropertyStore;
@@ -114,5 +116,10 @@ class OracleRecurringJobStoreContractTest extends AbstractRecurringJobStoreContr
             plans.get(0), new RecurringExecutionPlan(second.claim(), List.of(), second.nextFire()));
     fixture.failBeforeRecurringArchiveAfterAdvance(
         () -> recurringStore().commitRecurringExecutions(validPlans));
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

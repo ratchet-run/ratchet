@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -166,5 +167,10 @@ class PostgresqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreC
             plans.get(0), new RecurringExecutionPlan(second.claim(), List.of(), second.nextFire()));
     fixture.failBeforeRecurringArchiveAfterAdvance(
         () -> recurringStore().commitRecurringExecutions(validPlans));
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

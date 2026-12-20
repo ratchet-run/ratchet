@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -265,7 +266,9 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
    */
   @Test
   void aScheduleThatSkipsSeesARunCommittedAfterTheClaimingTransactionBegan() {
-    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
+    assumeTrue(
+        recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP),
+        "store under test refuses schedules that skip a run");
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     recurringStore()
