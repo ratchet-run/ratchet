@@ -138,7 +138,7 @@ public class DefaultExecutorProvider implements ExecutorProvider {
         }
         if (resolvedScheduledExecutor == null) {
           resolvedScheduledExecutor =
-              classLoader.wrap(
+              classLoader.wrapManaged(
                   lookup(context, scheduledExecutorJndi, ScheduledExecutorService.class));
         }
       }
@@ -256,9 +256,13 @@ public class DefaultExecutorProvider implements ExecutorProvider {
     if (executor == null) {
       synchronized (this) {
         executor = resolvedScheduledExecutor;
+        if (closed) {
+          throw new ExecutorProviderClosedException("DefaultExecutorProvider is shut down");
+        }
         if (executor == null) {
           executor =
-              classLoader.wrap(lookup(scheduledExecutorJndi, ScheduledExecutorService.class));
+              classLoader.wrapManaged(
+                  lookup(scheduledExecutorJndi, ScheduledExecutorService.class));
           resolvedScheduledExecutor = executor;
         }
       }
@@ -306,7 +310,15 @@ public class DefaultExecutorProvider implements ExecutorProvider {
       closed = true;
       pool = releasePool;
     }
-    if (pool == null) return;
+    ScheduledExecutorService scheduler = resolvedScheduledExecutor;
+    try {
+      if (scheduler != null) scheduler.shutdown();
+    } finally {
+      if (pool != null) stop(pool);
+    }
+  }
+
+  private static void stop(ScheduledThreadPoolExecutor pool) {
     // Let a release that is already in the store finish: an interrupt can break its pooled
     // connection. Wait outside the lock, so a release that tries to reschedule is not held up.
     pool.shutdown();
