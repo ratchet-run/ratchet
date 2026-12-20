@@ -199,7 +199,7 @@ occurrence matters more than local wall-clock behavior.
 
 Ratchet creates a new job each time a schedule fires. By default, it does not check whether the previous run has finished. If a run takes longer than the time between two fire times, two or more runs of the schedule can execute at the same time, on one node or on several. Catch-up runs after downtime can also overlap.
 
-You can stop this in two ways. If the work must run for every fire time, make the runs wait for each other. If a late run is worth nothing once the next one is due, skip runs while one is active.
+You can stop this in two ways. If every run that Ratchet creates must execute, make the runs wait for each other. If a late run is worth nothing once the next one is due, skip runs while one is active.
 
 ##### Make runs wait for each other
 
@@ -217,8 +217,9 @@ public void exportStock() { ... }
 
 With the programmatic API, call `withResource("stock-export")`. Use a name that no other job uses. All jobs that name the same resource share its limit.
 
-A limit of 1 suits work that must run for every fire time, one run after another. It has these limits:
+A limit of 1 suits work in which every run that Ratchet creates must execute, one after another. It has these limits:
 
+- It does not bring back missed fire times. After downtime, the [misfire policy](#downtime-and-misfires) decides how many of them become jobs. The default, `catchUp(11)`, creates at most 11, `fireOnce()` creates one and `skip()` creates none.
 - Runs queue up. Each run that finds the resource in use waits for it. Nothing limits how many runs wait. If runs keep taking longer than the time between fire times, the queue keeps growing.
 - The order is not guaranteed. Waiting runs usually start in the order in which they became due, but a later run can start first.
 - A retry wait does not hold the permit. A run gives its permit back when an attempt ends. If the attempt failed, another run can start before the retry.

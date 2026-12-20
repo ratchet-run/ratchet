@@ -146,11 +146,17 @@ public class MicrometerMetricsCollector implements MetricsCollector {
 
   @Override
   public void jobTargetMissing(UUID jobId, JobType type) {
+    if (registry == null) {
+      return;
+    }
     counter("ratchet.jobs.target_missing", "type", type.name()).increment();
   }
 
   @Override
   public void recurringRunSkipped(UUID recurringJobId) {
+    if (registry == null) {
+      return;
+    }
     counter("ratchet.recurring.skipped").increment();
   }
 
