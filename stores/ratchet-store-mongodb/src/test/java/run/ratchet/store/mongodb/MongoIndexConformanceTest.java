@@ -127,6 +127,27 @@ class MongoIndexConformanceTest {
   }
 
   @Test
+  void manualBootstrapReplacesSingleFieldOpenBatchIndex() throws Exception {
+    var batches = database.getCollection("scheduler_batch");
+    batches.dropIndex("idx_batch_completion_processed");
+    batches.createIndex(
+        Indexes.ascending("completion_processed"),
+        new IndexOptions().name("idx_batch_completion_processed"));
+
+    var result = runManualBootstrap();
+
+    assertEquals(0, result.getExitCode(), result::getStderr);
+    Document index =
+        batches.listIndexes().into(new ArrayList<>()).stream()
+            .filter(
+                candidate -> "idx_batch_completion_processed".equals(candidate.getString("name")))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(new Document("completion_processed", 1).append("_id", 1), index.get("key"));
+    new MongoCollectionInitializer(database, client).validate();
+  }
+
+  @Test
   void manualBootstrapRejectsPopulatedDatabaseMissingDataMigration() throws Exception {
     database.drop();
     database.getCollection("scheduler_job").insertOne(new Document("_id", UUID.randomUUID()));
