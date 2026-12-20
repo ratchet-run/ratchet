@@ -561,6 +561,13 @@ until the database accepts it. A [`@TransactionalJob`](./transactional-jobs.md#r
 is different: it rolls back and can run its body again. A job that has not started is given back
 without using an attempt. Your own code gets the same exception when it submits a job in that time.
 
+MySQL has one case in which this does not work. If the server becomes read-only after the last
+statement of a transaction, it refuses the `COMMIT`. The transaction manager reports that error, so
+the store cannot translate it. If this happens while Ratchet records the start of a job, the job
+uses an attempt and follows its retry policy. The same applies to a `@TransactionalJob` whose `COMMIT`
+is refused. Any other job whose body has finished still keeps its success. If it happens in your own
+transaction, your code gets the error of the transaction manager.
+
 | Store | Error | Meaning |
 |-------|-------|---------|
 | PostgreSQL | SQLState `25006` | The server is a standby, or `default_transaction_read_only` is on |
