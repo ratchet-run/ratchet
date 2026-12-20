@@ -18,7 +18,10 @@ package run.ratchet.store.converter;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import jakarta.json.bind.JsonbBuilder;
 import java.io.ObjectStreamClass;
@@ -27,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobPayload;
 
 class JobPayloadConverterTest {
@@ -115,6 +119,24 @@ class JobPayloadConverterTest {
     assertEquals(List.of("hello"), parsed.get("args"));
     assertEquals(
         Set.of("target", "method", "methodDescriptor", "isStatic", "args"), parsed.keySet());
+  }
+
+  @Test
+  void customSerializerFailureKeepsItsCause() {
+    var serializer = mock(PayloadSerializer.class);
+    var cause = new IllegalStateException("malformed");
+    when(serializer.deserialize("broken", JobPayload.class)).thenThrow(cause);
+    PayloadSerializer previous = PayloadSerializerHolder.get();
+    try {
+      PayloadSerializerHolder.set(serializer);
+      var failure =
+          assertThrows(
+              IllegalArgumentException.class, () -> converter.convertToEntityAttribute("broken"));
+      assertEquals("JobPayload deserialization error", failure.getMessage());
+      assertSame(cause, failure.getCause());
+    } finally {
+      PayloadSerializerHolder.set(previous);
+    }
   }
 
   @Test

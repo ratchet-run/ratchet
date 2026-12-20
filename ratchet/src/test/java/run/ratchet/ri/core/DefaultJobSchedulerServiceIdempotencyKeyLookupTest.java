@@ -147,7 +147,7 @@ class DefaultJobSchedulerServiceIdempotencyKeyLookupTest {
     JobEntity job = new JobEntity();
     job.setJobType(JobExecutionType.BATCH_CHILD);
     job.setStatus(JobStatus.RUNNING);
-    when(jobCrudStore.findById(id)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(job));
     assertEquals(
         new IdempotencyKeyHolder(id, Retention.LIVE, JobType.BATCH, JobStatus.RUNNING),
         service.findIdempotencyKeyHolder("key").orElseThrow());
@@ -157,7 +157,7 @@ class DefaultJobSchedulerServiceIdempotencyKeyLookupTest {
   @Test
   void archiveRowReportsFinalStatusAndPublicType() {
     UUID id = ledgerEntry();
-    when(jobCrudStore.findById(id)).thenReturn(Optional.empty());
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.empty());
     ArchivedJobEntity job = new ArchivedJobEntity();
     job.setOriginalJobId(id);
     job.setJobType(JobExecutionType.WORKFLOW_BRANCH);
@@ -172,7 +172,7 @@ class DefaultJobSchedulerServiceIdempotencyKeyLookupTest {
   @Test
   void ledgerWithoutEitherRowIsPurged() {
     UUID id = ledgerEntry();
-    when(jobCrudStore.findById(id)).thenReturn(Optional.empty());
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.empty());
     when(archiveStore.findArchivedJob(id)).thenReturn(Optional.empty());
     assertEquals(
         new IdempotencyKeyHolder(id, Retention.PURGED, null, null),
@@ -183,7 +183,7 @@ class DefaultJobSchedulerServiceIdempotencyKeyLookupTest {
   void missingArchiveCapabilityReportsPurgedWithoutArchiveRead() {
     service = newService(null);
     UUID id = ledgerEntry();
-    when(jobCrudStore.findById(id)).thenReturn(Optional.empty());
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.empty());
     assertEquals(
         new IdempotencyKeyHolder(id, Retention.PURGED, null, null),
         service.findIdempotencyKeyHolder("key").orElseThrow());

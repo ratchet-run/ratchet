@@ -359,6 +359,33 @@ public class OrphanRecoveryTimer {
     }
   }
 
+  private record SubmissionPage(List<JobEntity> jobs, int skipped) {}
+
+  // Isolate unreadable submissions so one bad row cannot stop recovery of every other job.
+  // Finish reading before changing any rows so offsets stay valid.
+  private SubmissionPage readSubmissions(
+      JobFilter filter, int limit, int offset, Instant deadline) {
+    try {
+      return new SubmissionPage(new ArrayList<>(queryStore.searchJobs(filter, limit, offset)), 0);
+    } catch (RuntimeException failure) {
+      EngineScheduler.rethrowOutOfMemory(failure);
+      if (!AttemptCompletions.cannotDecode(failure)
+          && JobTask.findUpgradePending(failure) == null) {
+        throw failure;
+      }
+      if (limit == 1) return new SubmissionPage(new ArrayList<>(), 1);
+      if (!effective().instant().isBefore(deadline)) {
+        return new SubmissionPage(new ArrayList<>(), 0);
+      }
+      int half = limit / 2;
+      SubmissionPage left = readSubmissions(filter, half, offset, deadline);
+      if (!effective().instant().isBefore(deadline)) return left;
+      SubmissionPage right = readSubmissions(filter, limit - half, offset + half, deadline);
+      left.jobs().addAll(right.jobs());
+      return new SubmissionPage(left.jobs(), left.skipped() + right.skipped());
+    }
+  }
+
   private void recoverInterruptedSubmissions() {
     if (queryStore == null) {
       return;
@@ -374,8 +401,12 @@ public class OrphanRecoveryTimer {
             .scheduledAfter(ChainScheduler.RECOVERY_LOCK_TIME.minusMillis(1))
             .createdBefore(cutoff)
             .build();
-    List<JobEntity> candidates =
-        new ArrayList<>(queryStore.searchJobs(filter, ORPHAN_PAGE_SIZE, 0));
+    SubmissionPage page = readSubmissions(filter, ORPHAN_PAGE_SIZE, 0, deadline);
+    if (page.skipped() > 0) {
+      log.warnf(
+          "Skipped %d unreadable submissions. Each job can be canceled by its ID", page.skipped());
+    }
+    List<JobEntity> candidates = page.jobs();
     failedSubmissions.retainAll(candidates.stream().map(JobEntity::getId).toList());
     // New candidates go first, then the oldest failure, so a slow failure cannot block the rest.
     candidates.sort(Comparator.comparingInt(job -> failedSubmissions.indexOf(job.getId())));
@@ -518,8 +549,8 @@ public class OrphanRecoveryTimer {
             hydrationError,
             "Cannot hydrate exhausted orphan %s; failing from metadata",
             orphan.jobId());
-        Optional<JobEntity> snapshot = jobBulkStore.findOrphanCompletionSnapshot(orphan.jobId());
-        if (snapshot.isEmpty()) {
+        Optional<JobEntity> snapshot = jobCrudStore.findMetadataById(orphan.jobId());
+        if (snapshot.isEmpty() || snapshot.get().getStatus() != JobStatus.RUNNING) {
           return false;
         }
         job = snapshot.get();

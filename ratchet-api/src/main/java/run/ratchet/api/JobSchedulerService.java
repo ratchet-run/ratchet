@@ -179,6 +179,7 @@ public interface JobSchedulerService
    * @param opts optional job options to apply to the replacement; {@code null} uses implementation
    *     defaults
    * @return handle for the newly submitted replacement job
+   * @throws IllegalStateException if the stored job data cannot be read
    * @throws IllegalArgumentException if no job exists for {@code jobId}
    * @throws JobAuthorizationException if the caller is not permitted to cancel the job being
    *     replaced under the per-job cancellation policy

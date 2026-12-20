@@ -140,7 +140,7 @@ public class JobPayloadConverter implements AttributeConverter<JobPayload, Strin
     }
     try {
       return PayloadSerializerHolder.get().deserialize(dbData, JobPayload.class);
-    } catch (IllegalArgumentException e) {
+    } catch (RuntimeException e) {
       throw new IllegalArgumentException("JobPayload deserialization error", e);
     }
   }

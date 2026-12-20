@@ -220,6 +220,7 @@
                    Migration and native metadata tests keep the full test classpath. -->
               <includes>
                 <include>**/RatchetJpaBootTest.java</include>
+                <include>**/UnreadableJobPostgresTest.java</include>
               </includes>
               <classpathDependencyExcludes>
                 <classpathDependencyExclude>run.ratchet:ratchet-store-mysql</classpathDependencyExclude>

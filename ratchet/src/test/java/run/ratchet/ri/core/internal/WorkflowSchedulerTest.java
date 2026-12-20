@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
@@ -52,8 +53,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.ri.core.SystemJobCancellation;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
@@ -369,6 +372,48 @@ class WorkflowSchedulerTest {
     verify(jobBatchStatusStore, never())
         .compareAndSwapStatus(any(), any(), eq(JobStatus.CANCELED), isNull());
     verify(jobTerminalStore, never()).cancelRunningJob(any(), any());
+  }
+
+  @Test
+  void cancelChainReadsOnlyMetadataOfUnreadableAncestor() {
+    JobEntity root = job(UUID.randomUUID(), JobStatus.FAILED);
+    JobEntity step = job(UUID.randomUUID(), JobStatus.PENDING);
+    step.setJobType(JobExecutionType.CHAIN_STEP);
+    step.setDependsOn(root.getId());
+    lenient()
+        .when(jobCrudStore.findById(root.getId()))
+        .thenThrow(new IllegalArgumentException("bad payload"));
+    when(jobCrudStore.findMetadataById(root.getId())).thenReturn(Optional.of(root));
+
+    when(jobCrudStore.findMetadataById(step.getId())).thenReturn(Optional.of(step));
+    when(jobBatchStatusStore.compareAndSwapStatus(
+            step.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
+        .thenReturn(true);
+    var cancellation =
+        new SystemJobCancellation(
+            eventPublisher,
+            jobBatchStatusStore,
+            jobCrudStore,
+            null,
+            null,
+            null,
+            null,
+            FIXED_CLOCK,
+            new JakartaAfterCommitRegistrar(txRegistry),
+            jobTerminalStore,
+            eventPublishingScheduler(),
+            RatchetOptions.defaults());
+
+    assertTrue(cancellation.cancel(step.getId()));
+
+    verify(jobCrudStore).findMetadataById(root.getId());
+    verify(jobCrudStore, never()).findById(any());
+    verify(eventPublisher)
+        .publish(
+            argThat(
+                event ->
+                    event instanceof ChainFailedEvent failed
+                        && root.getId().equals(failed.getParentJobId())));
   }
 
   @Test

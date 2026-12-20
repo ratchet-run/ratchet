@@ -222,6 +222,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public Optional<JobEntity> findMetadataById(UUID id) {
+    return operations.jobs().findMetadataById(id);
+  }
+
+  @Override
   public void delete(UUID id) {
     operations.jobs().delete(id);
   }
@@ -384,11 +389,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public int deleteDlqOlderThan(Instant cutoff) {
     return operations.jobs().deleteDlqOlderThan(cutoff);
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return operations.jobs().findOrphanCompletionSnapshot(jobId);
   }
 
   @Override

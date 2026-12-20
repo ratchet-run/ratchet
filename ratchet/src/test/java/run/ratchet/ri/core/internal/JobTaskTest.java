@@ -6181,6 +6181,7 @@ class JobTaskTest {
     // Released for an upgraded peer (attempt count preserved), with a skew metric.
     verify(jobStore)
         .releaseClaim(eq(JOB_UUID), eq("sanitized skew"), any(), eq(claim.attempts()), eq(0L));
+    verify(jobStore, never()).findMetadataById(any());
     verify(observabilityFacade).recordEnvelopeVersionSkew(JOB_UUID, 2, 1);
     // Not poison: never dead-lettered.
     verify(lifecycleFacade, never())
@@ -13104,6 +13105,132 @@ class JobTaskTest {
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
     verify(lifecycleFacade, never())
         .moveToDlqAndHandlePermanentFailure(any(), any(), nullable(Integer.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unreadableClaimKeepsFirstDatabaseTimeEvenAfterWatchdogTakeover(boolean later) {
+    JobEntity row = bindClaimedRow();
+    Instant first = later ? STORE_NOW.minusSeconds(50) : STORE_NOW;
+    if (later) row.setTargetMissingSince(first);
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    jobTask.attach(attempt);
+    when(jobStore.findById(JOB_UUID))
+        .thenAnswer(
+            call -> {
+              if (later) attempt.claimTimeoutForWatchdog();
+              throw new IllegalArgumentException("bad payload");
+            });
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
+    when(jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
+        .thenReturn(true);
+    when(errorSanitizer.sanitize(any(IllegalStateException.class)))
+        .thenAnswer(call -> call.getArgument(0, Throwable.class).getMessage());
+
+    jobTask.call();
+
+    Assertions.assertEquals(later, attempt.isRevoked());
+    verify(jobStore)
+        .releaseClaimForMissingTarget(
+            eq(JOB_UUID),
+            eq("The stored data of this job cannot be read"),
+            argThat(
+                next ->
+                    !next.isBefore(FIXED_NOW.plusSeconds(30))
+                        && !next.isAfter(FIXED_NOW.plusSeconds(40))),
+            eq(2),
+            eq(7L),
+            eq(first));
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {3600, 0})
+  void unreadableClaimEndsWithMasterAndReadableFailure(long grace) {
+    options =
+        RatchetOptions.builder()
+            .execution(execution -> execution.missingTargetGraceSeconds(grace))
+            .build();
+    JobEntity row = bindClaimedRow();
+    UUID master = UUID.randomUUID();
+    row.setRecurringMasterId(master);
+    if (grace > 0) {
+      row.setTargetMissingSince(STORE_NOW.minusSeconds(grace));
+      when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
+    }
+    var cause = new IllegalArgumentException("bad payload");
+    when(jobStore.findById(JOB_UUID)).thenThrow(cause);
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2))).thenReturn(true);
+
+    jobTask.call();
+
+    verify(lifecycleFacade)
+        .moveToDlqAndHandlePermanentFailure(
+            argThat(job -> master.equals(job.getRecurringMasterId()) && job.getClaimSeq() == 7L),
+            argThat(
+                error ->
+                    error instanceof IllegalStateException
+                        && error.getCause() == cause
+                        && "The stored data of this job cannot be read".equals(error.getMessage())),
+            eq(2));
+    verifyNotHandedBack();
+  }
+
+  @Test
+  void unreadableMetadataEndsTheClaimWithoutWaiting() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    when(jobStore.findMetadataById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad status"));
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2))).thenReturn(true);
+
+    jobTask.call();
+
+    verify(lifecycleFacade)
+        .moveToDlqAndHandlePermanentFailure(any(), any(IllegalStateException.class), eq(2));
+    verifyNotHandedBack();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void transientMetadataOrClockFailureGivesBackPlainClaim(boolean clock) {
+    JobEntity row = bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    var failure = new RatchetTransientStoreException("down");
+    if (clock) {
+      when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+      when(jobStore.getDatabaseTime()).thenThrow(failure);
+    } else {
+      when(jobStore.findMetadataById(JOB_UUID)).thenThrow(failure);
+    }
+
+    jobTask.call();
+
+    verifyClaimGivenBackUncharged(failure.getClass().getName());
+  }
+
+  @Test
+  void memoryErrorDuringMetadataReadPropagatesAfterGivingBackClaim() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    var memory = new OutOfMemoryError("heap");
+    when(jobStore.findMetadataById(JOB_UUID)).thenThrow(memory);
+
+    Assertions.assertSame(memory, Assertions.assertThrows(OutOfMemoryError.class, jobTask::call));
+    verifyClaimGivenBackUncharged(OutOfMemoryError.class.getName());
+  }
+
+  @Test
+  void keyOutageDuringLoadGivesBackPlainClaim() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new KeyProviderUnavailableException("down"));
+
+    jobTask.call();
+
+    verifyClaimGivenBackUncharged(KeyProviderUnavailableException.class.getName());
+    verify(jobStore, never()).findMetadataById(any());
   }
 
   @ParameterizedTest

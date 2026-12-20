@@ -229,6 +229,8 @@ If something is missing, the task gives the job back. The job is due again after
 
 Ratchet clears the stored time just before the body starts, and when a failed job is retried with `retryJob`. A class that the policy refuses, a method that is not public and a class that fails to link are not missing, so this step lets them through and they fail as before. See [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes).
 
+The same wait applies earlier, when the task loads the job and cannot read its stored data, for example because the JSON is damaged. The task gives the job back with the same delay and the same stored time. After the limit the job is `FAILED` and goes to the dead-letter queue, without a retry and without its `onFailure` callback. See [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+
 **6. Circuit Breaker Gate**
 
 The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades, failed batch checks, a job row that cannot be loaded, and a transient store failure before the permit step or while the attempt is recorded; children of a paused batch remain PAUSED until resume.

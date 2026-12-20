@@ -304,6 +304,8 @@ public class JobTask implements Callable<Void> {
         // to the pending pool with backoff (preserving the attempt count) so an already-upgraded
         // peer can drain it, rather than dead-lettering valid work.
         requeueForUpgrade(jobId, upgradePending);
+      } else if (AttemptCompletions.cannotDecode(e)) {
+        endOrGiveBackUnreadable(jobId, e);
       } else {
         // The job did not run, so this is not a failed attempt. Orphan recovery skips the claims of
         // a live node, so the worker has to give the claim back itself.
@@ -928,6 +930,53 @@ public class JobTask implements Callable<Void> {
   }
 
   /**
+   * Gives a job back whose stored data this node cannot read, so that a node running another
+   * version can take it. Ends the job once nobody could read it for too long. It does not check for
+   * a revoked attempt, because the watchdog cannot read the job either and so cannot end it.
+   */
+  private void endOrGiveBackUnreadable(UUID jobId, Throwable cause) {
+    IllegalStateException wrapped =
+        new IllegalStateException("The stored data of this job cannot be read", cause);
+    UUID master = null;
+    try {
+      JobEntity job = jobStore.findMetadataById(jobId).orElseThrow();
+      master = job.getRecurringMasterId();
+      if (!missingTargetGrace.isZero()) {
+        Instant since = withinGraceSince(job, jobStore.getDatabaseTime());
+        if (since != null) {
+          if (job.getTargetMissingSince() == null) {
+            log.errorf(
+                wrapped,
+                "Job %s cannot be read. Giving it back for up to %s",
+                jobId,
+                missingTargetGrace);
+          } else {
+            log.debugf(wrapped, "Giving unreadable job %s back again", jobId);
+          }
+          giveBackUnstarted(jobId, wrapped, since);
+          return;
+        }
+      }
+    } catch (Throwable failure) {
+      if (EngineScheduler.outOfMemory(failure) != null
+          || !AttemptCompletions.cannotDecode(failure)) {
+        log.errorf(
+            failure, "Cannot check how long job %s has been unreadable. Giving it back", jobId);
+        giveBackUnstarted(jobId, failure);
+        EngineScheduler.rethrowOutOfMemory(failure);
+        return;
+      }
+      wrapped.addSuppressed(failure);
+    }
+    admission().unreadableClaim(jobId, wrapped, master);
+  }
+
+  private @Nullable Instant withinGraceSince(JobEntity job, Instant now) {
+    Instant since = Objects.requireNonNullElse(job.getTargetMissingSince(), now);
+    return Duration.between(since, now).compareTo(missingTargetGrace) < 0 ? since : null;
+  }
+
+  /**
    * Gives the job back when this node lacks code it names, so that a node running another version
    * of the application can take it. Returns false once the code has been missing for too long. The
    * job then starts as usual and fails with the reason.
@@ -938,8 +987,8 @@ public class JobTask implements Callable<Void> {
     // The watchdog took the job over and ends it as a timeout. Its write can still be queued, so a
     // release here could win and hide the timeout.
     if (attempt != null && attempt.isRevoked()) return true;
-    Instant since = Objects.requireNonNullElse(jobEntity.getTargetMissingSince(), now);
-    if (Duration.between(since, now).compareTo(missingTargetGrace) >= 0) return false;
+    Instant since = withinGraceSince(jobEntity, now);
+    if (since == null) return false;
     observabilityFacade.recordTargetMissing(jobEntity);
     String reason = missing.failure().getMessage();
     if (validationFacade.shouldWarnMissingTarget(reason)) {

@@ -156,6 +156,10 @@ invalid values fall back to the default. Use the same value on every node, becau
 claims the job applies its own value. The limit is checked when a node claims the job, so the job can
 fail a little later than the limit. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
 
+The same limit applies to a job whose stored data the node cannot read, for example because the JSON is
+damaged. Both cases share one stored time. With `0`, such a job fails at its first claim. See
+[Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+
 ### Cleanup of recurring schedules
 
 `ratchet.recurring.delete-undeclared-on-startup` (`RATCHET_RECURRING_DELETE_UNDECLARED_ON_STARTUP`)

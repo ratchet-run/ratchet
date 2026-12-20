@@ -629,7 +629,8 @@ final class MongoJobLifecycleOperations
                           newScheduledTime,
                           attempts,
                           1,
-                          job.containsKey(TARGET_MISSING_SINCE) ? null : missingSince);
+                          // A value that is no date cannot end the wait, so replace it.
+                          job.get(TARGET_MISSING_SINCE) instanceof Date ? null : missingSince);
                   if (released && afterRelease != null && !afterRelease.test(session)) {
                     // Abort the job and any parent mutation before reporting a missed release.
                     throw new ReleaseRejected();

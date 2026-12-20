@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -33,6 +34,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -446,6 +448,30 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
   private JobEntity claimAgain(JobEntity released) {
     assertTrue(store().tryPickUpJob(released.getId(), "node-2"));
     return store().findById(released.getId()).orElseThrow();
+  }
+
+  @Test
+  void unreadableClaimKeepsFirstMissingTime() {
+    try {
+      UUID id = persistUnreadable(this);
+      Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+      for (int i = 0; i < 2; i++) {
+        assertTrue(store().tryPickUpJob(id, "worker"));
+        JobEntity claim = store().findMetadataById(id).orElseThrow();
+        assertTrue(
+            store()
+                .releaseClaimForMissingTarget(
+                    id,
+                    "unreadable",
+                    first.minusSeconds(1),
+                    claim.getAttempts(),
+                    claim.getClaimSeq(),
+                    first.plusSeconds(i)));
+        assertEquals(first, store().findMetadataById(id).orElseThrow().getTargetMissingSince());
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   @Test

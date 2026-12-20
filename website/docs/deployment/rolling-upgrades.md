@@ -43,6 +43,11 @@ Plan the deployment with these limits in mind:
   still fails at once. The same is true of a class that exists but cannot be loaded because a class
   that it needs is missing.
 
+Since 0.7.0, the same wait and the same limit apply to a job whose stored data a node cannot read, for
+example because the new version stores values that the old one does not know. After the limit the job fails
+and goes to the dead-letter queue, without its `onFailure` callback. See
+[Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+
 To avoid the wait, deploy the new classes to every node first and submit jobs that use them
 afterwards. If you cannot do that, give the new jobs a tag that the old nodes exclude, or raise the
 limit above the time that your deployment takes. If you rename or delete a job class, keep the old

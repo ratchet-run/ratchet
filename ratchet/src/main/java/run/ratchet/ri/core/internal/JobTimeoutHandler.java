@@ -575,8 +575,28 @@ public class JobTimeoutHandler {
     String message = "Signal timeout exceeded for key: " + wait.signalKey();
     SignalTimeoutException timeoutEx = new SignalTimeoutException(message);
 
-    runTimeoutTransition(
-        timeoutEx, true, false, prepared -> applySignalTimeoutTransition(wait, now, message));
+    try {
+      runTimeoutTransition(
+          timeoutEx,
+          true,
+          false,
+          prepared -> applySignalTimeoutTransition(wait, now, message, jobCrudStore::findById));
+    } catch (RuntimeException failure) {
+      if (!AttemptCompletions.cannotDecode(failure)) throw failure;
+      // The first transaction is marked for rollback, so read again in a new one.
+      // A retry is immediate because metadata carries no backoff policy.
+      if (runTimeoutTransition(
+          timeoutEx,
+          true,
+          false,
+          prepared ->
+              applySignalTimeoutTransition(wait, now, message, jobCrudStore::findMetadataById))) {
+        log.warnf(
+            failure,
+            "Job %s timed out with unreadable data. Its onFailure callback, if any, cannot run",
+            wait.jobId());
+      }
+    }
   }
 
   private enum RetryParentLock {
@@ -616,10 +636,13 @@ public class JobTimeoutHandler {
   }
 
   private Optional<TerminalTimeoutTransition> applySignalTimeoutTransition(
-      ExpiredSignalWait wait, Instant now, String message) {
+      ExpiredSignalWait wait,
+      Instant now,
+      String message,
+      Function<UUID, Optional<JobEntity>> read) {
     UUID jobId = wait.jobId();
     int waitingVersion = wait.version();
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = read.apply(jobId).orElse(null);
     if (job == null) {
       log.infof("Job %s no longer exists when signal timeout scanner ran", jobId);
       return Optional.empty();

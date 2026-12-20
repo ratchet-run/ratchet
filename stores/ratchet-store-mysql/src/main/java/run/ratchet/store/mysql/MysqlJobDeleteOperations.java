@@ -22,9 +22,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
@@ -94,12 +92,6 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
     for (UUID id : ids) {
       query.setParameter(parameter++, UuidByteArrayConverter.toBytes(id));
     }
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return SqlOrphanMaintenance.findCompletionSnapshot(
-        ctx, SqlDialectCodec.MYSQL, jobId, MysqlJobRowMapper::uuidOrNull);
   }
 
   @Override
