@@ -969,7 +969,8 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
             Instant.now(),
             null,
             false,
-            RecurringMisfirePolicy.defaults()));
+            RecurringMisfirePolicy.defaults()),
+        List.of());
     return id;
   }
 

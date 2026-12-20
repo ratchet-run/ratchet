@@ -107,21 +107,27 @@ class MariaDbSchemaMigratorIT {
       var original = definition(id, "été", "original", null);
       em.getTransaction().begin();
       try {
-        assertEquals(id, recurring.createRecurring(original));
+        assertEquals(id, recurring.createRecurring(original, List.of("old")));
         assertEquals(original.payload(), recurring.getRecurring(id).orElseThrow().payload());
 
         var replacement = definition(id, "東京", "replacement", original.payload());
-        assertTrue(recurring.updateRecurring(id, replacement));
+        assertTrue(recurring.updateRecurring(id, replacement, List.of("billing")));
         var updated = recurring.getRecurring(id).orElseThrow();
         assertEquals(replacement.payload(), updated.payload());
         assertEquals(original.payload(), updated.onSuccessPayload());
         assertEquals("replacement", updated.executionTarget());
 
-        assertTrue(recurring.updateRecurringPreservingExecutionTarget(id, original));
+        assertTrue(
+            recurring.updateRecurringPreservingExecutionTarget(id, original, List.of("billing")));
         var preserved = recurring.getRecurring(id).orElseThrow();
         assertEquals(original.payload(), preserved.payload());
         assertNull(preserved.onSuccessPayload());
         assertEquals("replacement", preserved.executionTarget());
+
+        assertTrue(recurring.replaceRecurringTags(preserved, List.of("reports")).isPresent());
+        assertEquals(
+            List.of("reports"),
+            em.createNativeQuery("SELECT tag FROM scheduler_job_tag").getResultList());
         em.getTransaction().commit();
       } finally {
         if (em.getTransaction().isActive()) em.getTransaction().rollback();

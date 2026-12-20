@@ -172,7 +172,8 @@ class MongoRecurringClaimLeaseTest {
                 Instant.now(),
                 null,
                 false,
-                RecurringMisfirePolicy.defaults()));
+                RecurringMisfirePolicy.defaults()),
+            List.of());
     return id;
   }
 }

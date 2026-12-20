@@ -112,6 +112,24 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   // sentinel avoids the null-vs-missing-field comparison quirks that bit the first cut of this
   // implementation.
   private static final Date UNCLAIMED = new Date(0L);
+  private static final List<String> TEMPLATE_FIELDS =
+      List.of(
+          CRON_EXPR,
+          ZONE_ID,
+          PRIORITY_FIELD,
+          MAX_RETRIES_FIELD,
+          BACKOFF_POLICY,
+          BACKOFF_PARAM_MS,
+          TIMEOUT_SEC,
+          PAYLOAD,
+          ON_SUCCESS_PAYLOAD,
+          ON_FAILURE_PAYLOAD,
+          BUSINESS_KEY,
+          RESOURCE_NAME,
+          EXECUTION_TARGET,
+          "encrypted_payload",
+          MISFIRE_POLICY,
+          MAX_CATCH_UP_EXECUTIONS);
 
   private final MongoStoreContext ctx;
   private final MongoBusinessKeyReservations reservations;
@@ -443,8 +461,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public UUID createRecurring(RecurringJobDefinition d) {
-    Document doc = toDocument(d);
+  public UUID createRecurring(RecurringJobDefinition d, List<String> tags) {
+    Document doc = toDocument(d).append(TAGS, tags.stream().distinct().toList());
     try {
       if (d.businessKey() == null) {
         ctx.recurringJobs().insertOne(doc);
@@ -470,21 +488,23 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, false);
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, false);
   }
 
   @Override
   public boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, true);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, true);
   }
 
-  private boolean updateRecurring(UUID id, RecurringJobDefinition d, boolean preserveTarget) {
+  private boolean updateRecurring(
+      UUID id, RecurringJobDefinition d, List<String> tags, boolean preserveTarget) {
     boolean active = JobEncryption.activeFor(d.encryptedPayload());
     var updates =
         new ArrayList<>(
             List.of(
+                set(TAGS, tags.stream().distinct().toList()),
                 set(PRIORITY_FIELD, d.priority()),
                 set(MAX_RETRIES_FIELD, d.maxRetries()),
                 set(BACKOFF_POLICY, d.backoffPolicy() != null ? d.backoffPolicy().name() : "NONE"),
@@ -520,7 +540,36 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     UpdateResult result =
         ctx.recurringJobs()
             .updateOne(eq(ID, id), combine(updates), new UpdateOptions().upsert(false));
-    return (preserveTarget ? result.getMatchedCount() : result.getModifiedCount()) > 0;
+    return result.getMatchedCount() > 0;
+  }
+
+  @Override
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
+    var distinctTags = tags.stream().distinct().toList();
+    var requested = Set.copyOf(distinctTags);
+    while (true) {
+      Document doc = ctx.recurringJobs().find(eq(ID, id)).first();
+      if (doc == null) return Optional.empty();
+      var stored = hydrate(doc);
+      if (!stored.sameTemplate(expected)
+          || requested.equals(Set.copyOf(doc.getList(TAGS, String.class, List.of())))) {
+        return Optional.of(stored);
+      }
+      // Match the original ciphertext. A null value also matches a missing field.
+      var filter = new Document(ID, id);
+      for (String field : TEMPLATE_FIELDS) {
+        filter.put(field, doc.get(field));
+      }
+      Document updated =
+          ctx.recurringJobs()
+              .findOneAndUpdate(
+                  filter,
+                  set(TAGS, distinctTags),
+                  new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+      if (updated != null) return Optional.of(hydrate(updated));
+    }
   }
 
   @Override

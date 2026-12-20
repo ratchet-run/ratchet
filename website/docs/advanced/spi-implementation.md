@@ -1105,6 +1105,31 @@ change survives. Recurring support remains optional. Custom stores that provide
 the atomic update or preserve the current target under the same write lock. Use
 `updateRecurring(...)` for explicit replacement or clearing.
 
+### Recurring tags
+
+Tags decide which nodes may run a recurring schedule, and the tag `recurring-annotation` marks the
+schedules that the startup cleanup may delete. A custom `RecurringJobStore` must therefore keep the
+stored tags equal to the latest registration:
+
+- `createRecurring(...)`, `updateRecurring(...)` and `updateRecurringPreservingExecutionTarget(...)`
+  receive the complete tag set. Replace the stored tags with it in the same transaction as the
+  definition. An empty list removes every tag.
+- Both update methods return `true` when the schedule exists, even if the new values equal the stored
+  ones. Two nodes can apply the same change, and the second one must not fail.
+- `replaceRecurringTags(expected, tags)` takes the definition the engine read. Find the schedule by
+  `expected.id()`. Return an empty result if it is missing. Change only the tags and only when
+  `stored.sameTemplate(expected)` is true. Make the check and the write atomic, and check the current
+  row, not a transaction snapshot. Otherwise the engine can retry without end. A change to
+  `next_fire` alone still allows the update. Never write `next_fire`. Return the stored definition
+  even if the template differs. The engine uses it to retry registration.
+- `cancelOrphanedRecurringAnnotationJobs(...)` must check the tag again while it holds the schedule, for
+  example with a locking read after the row lock. Application code may have just taken the schedule
+  over and removed the tag.
+
+`AbstractRecurringJobStoreContract` checks the replacement rules. For SQL stores,
+`AbstractJpaRecurringClaimConcurrencyContract` also checks the race between the cleanup and a takeover,
+and the race between two registrations.
+
 ### LockStore is a best-effort lease
 
 `LockStore` coordinates cluster work with expiring leases. It is not a strict-exclusive lock and it
