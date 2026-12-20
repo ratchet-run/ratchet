@@ -670,8 +670,10 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
       if (plan.skipsWhileRunActive()
           && !NativeQueries.create(
                   context.em(),
-                  "SELECT job_id FROM scheduler_job WHERE recurring_master_id = ? AND terminal_status"
-                      + " IS NULL")
+                  """
+                  SELECT job_id FROM scheduler_job
+                  WHERE recurring_master_id = ? AND terminal_status IS NULL
+                  """)
               .setParameter(1, codec.uuid(id))
               .setMaxResults(1)
               .getResultList()
