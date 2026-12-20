@@ -205,6 +205,7 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
                           recurringStore()
                               .updateRecurring(
                                   id, definition(id, "0 0 * * * ?", fire), List.of("reports")))
+                  .orTimeout(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                   .join();
               var tags = List.of("billing");
               var current = recurringStore().replaceRecurringTags(read, tags).orElseThrow();
