@@ -22,7 +22,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
-import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -95,12 +94,12 @@ final class OracleRecurringJobOperations extends SqlRecurringJobOperations {
   }
 
   @Override
-  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
+  protected DuePage lockDue(int limit, DueFilter filter, RecurringScanPosition after) {
     // Oracle cannot combine FETCH FIRST with FOR UPDATE SKIP LOCKED. Read the definition
     // under the lock so an update between statements cannot fire the old definition.
     return discoverAndLock(
         limit,
-        tagFilter,
+        filter,
         after,
         "r.is_paused = FALSE AND r.next_fire <= CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)",
         "FETCH FIRST ? ROWS ONLY",

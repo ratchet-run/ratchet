@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -33,7 +34,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,10 +52,12 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
@@ -859,6 +864,139 @@ public abstract class AbstractRecurringJobStoreContract {
     assertEquals(cpuMaster, filtered.get(0).definition().id());
   }
 
+  /** Nodes with different code can share a store, so a claim says which annotations it knows. */
+  @Test
+  void claimSkipsAnnotationMastersWhoseKeyIsNotNamed() {
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    UUID declared = annotationMaster("declared", 2, due);
+    UUID foreign = annotationMaster("foreign", 4, due);
+    UUID withoutKey = annotationMaster(null, 4, due);
+    UUID code = master("code", 2, due, List.of("billing"));
+    UUID codeWithoutKey = master(null, 2, due, List.of());
+
+    assertEquals(Set.of(code, codeWithoutKey), dueFor(Set.of()));
+    assertEquals(Set.of(code, codeWithoutKey, declared), dueFor(Set.of("declared", "unknown")));
+    assertEquals(Set.of(code, codeWithoutKey, foreign), dueFor(Set.of("foreign")));
+    assertEquals(due, recurringStore().getRecurring(withoutKey).orElseThrow().nextFire());
+  }
+
+  /** No node may fire these, so they stay overdue and come first on every poll. */
+  @Test
+  void annotationMastersWhoseKeyIsNotNamedDoNotDelayOthers() {
+    Instant due = Instant.now().minusSeconds(60);
+    for (int i = 0; i < 40; i++) {
+      annotationMaster("foreign-" + i, 4, due);
+    }
+    UUID declared = annotationMaster("declared", 2, due);
+
+    // One scan with limit 2 looks at no more than 32 masters.
+    var scan = claimNaming(Set.of("declared"), 2, null, master -> true);
+
+    assertEquals(List.of(declared), ids(scan));
+    assertNull(scan.resumeAfter(), "nothing is left to look at");
+  }
+
+  /** More keys than any database takes as parameters of one statement. */
+  @Test
+  void claimAcceptsManyKeysAndKeepsTheClaimOrder() {
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    List<UUID> expected = new ArrayList<>();
+    expected.add(annotationMaster(manyKey(2199), 4, due));
+    expected.add(annotationMaster(manyKey(0), 4, due.plusSeconds(1)));
+    expected.add(master("code", 3, due, List.of()));
+    expected.add(annotationMaster(manyKey(500), 3, due.plusSeconds(1)));
+    expected.add(annotationMaster(manyKey(499), 2, due));
+    expected.add(annotationMaster(manyKey(1000), 2, due.plusSeconds(1)));
+    expected.add(annotationMaster(manyKey(999), 2, due.plusSeconds(2)));
+    annotationMaster("foreign", 4, due);
+
+    List<UUID> fired = new ArrayList<>();
+    for (int poll = 0; poll < expected.size() && fired.size() < expected.size(); poll++) {
+      var scan = claimNaming(manyKeys(), 2, null, master -> true);
+      fired.addAll(ids(scan));
+      recurringStore()
+          .commitRecurringExecutions(
+              scan.claims().stream()
+                  .map(
+                      claim ->
+                          new RecurringExecutionPlan(
+                              claim, List.of(), Instant.now().plusSeconds(3600)))
+                  .toList());
+    }
+
+    assertEquals(expected, fired);
+  }
+
+  @Test
+  void scansWithManyKeysLookAtEveryMasterOnce() {
+    Instant due = Instant.now().minusSeconds(60);
+    Set<UUID> expected = new HashSet<>();
+    for (int i = 0; i < 36; i++) {
+      expected.add(annotationMaster(manyKey(i * 61), 2 + i % 3, due.plusSeconds(i % 5)));
+    }
+    for (int i = 0; i < 4; i++) {
+      expected.add(master("code-" + i, 2 + i % 3, due, List.of()));
+    }
+
+    List<UUID> seen = new ArrayList<>();
+    RecurringScanPosition position = null;
+    for (int scans = 0; scans == 0 || position != null && scans < 20; scans++) {
+      var scan =
+          claimNaming(
+              manyKeys(),
+              1,
+              position,
+              master -> {
+                seen.add(master.id());
+                return false;
+              });
+      position = scan.resumeAfter();
+    }
+
+    assertNull(position, "the last scan reaches the end");
+    assertEquals(expected.size(), seen.size(), "a master was seen twice or not at all");
+    assertEquals(expected, Set.copyOf(seen));
+  }
+
+  /** An overdue master that no claim returns would keep the scheduler polling without a pause. */
+  @Test
+  void earliestNextFireSkipsAnnotationMastersWhoseKeyIsNotNamed() {
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    annotationMaster("foreign", 2, now.minusSeconds(60));
+    annotationMaster(null, 2, now.minusSeconds(60));
+
+    assertEquals(Optional.empty(), recurringStore().findEarliestRecurringNextFire(Set.of()));
+    assertEquals(Optional.empty(), recurringStore().findEarliestRecurringNextFire(manyKeys()));
+
+    annotationMaster(manyKey(2199), 2, now.plusSeconds(100));
+    annotationMaster(manyKey(0), 2, now.plusSeconds(200));
+    master("code", 2, now.plusSeconds(300), List.of());
+
+    assertEquals(
+        Optional.of(now.plusSeconds(300)),
+        recurringStore().findEarliestRecurringNextFire(Set.of()));
+    assertEquals(
+        Optional.of(now.plusSeconds(200)),
+        recurringStore().findEarliestRecurringNextFire(Set.of(manyKey(0))));
+    assertEquals(
+        Optional.of(now.plusSeconds(100)),
+        recurringStore().findEarliestRecurringNextFire(manyKeys()));
+  }
+
+  @Test
+  void annotationKeysAreThoseOfTheLiveTaggedMasters() {
+    Instant fire = Instant.now().plusSeconds(60);
+    assertEquals(Set.of(), recurringStore().findRecurringAnnotationKeys());
+    annotationMaster("active", 2, fire);
+    assertTrue(recurringStore().pauseRecurring(annotationMaster("paused", 2, fire)));
+    annotationMaster(null, 2, fire);
+    master("code", 2, fire, List.of("billing"));
+    recurringStore()
+        .cancelRecurringAndArchive(annotationMaster("canceled", 2, fire), ArchiveReason.CANCELED);
+
+    assertEquals(Set.of("active", "paused"), recurringStore().findRecurringAnnotationKeys());
+  }
+
   /**
    * Tag rows attached to a recurring master are removed when the master is canceled. The SQL stores
    * do not carry a {@code fk_job_tag_job} foreign key because tags are polymorphic across {@code
@@ -1235,6 +1373,71 @@ public abstract class AbstractRecurringJobStoreContract {
         null,
         false,
         RecurringMisfirePolicy.defaults());
+  }
+
+  private UUID annotationMaster(String businessKey, int priority, Instant nextFire) {
+    return master(
+        businessKey, priority, nextFire, List.of(RecurringJobStore.ANNOTATION_TAG, "sig:1"));
+  }
+
+  private UUID master(String businessKey, int priority, Instant nextFire, List<String> tags) {
+    UUID id = UuidV7Factory.create();
+    recurringStore()
+        .createRecurring(
+            new RecurringJobDefinition(
+                id,
+                "0 * * * * ?",
+                "UTC",
+                nextFire,
+                false,
+                null,
+                priority,
+                0,
+                BackoffPolicy.NONE,
+                0,
+                0,
+                noopPayload(),
+                null,
+                null,
+                businessKey,
+                null,
+                null,
+                Instant.now(),
+                null,
+                false,
+                RecurringMisfirePolicy.defaults()),
+            tags);
+    return id;
+  }
+
+  private static String manyKey(int number) {
+    return "key-%04d".formatted(number);
+  }
+
+  private static Set<String> manyKeys() {
+    return IntStream.range(0, 2200)
+        .mapToObj(AbstractRecurringJobStoreContract::manyKey)
+        .collect(Collectors.toSet());
+  }
+
+  private Set<UUID> dueFor(Set<String> annotationKeys) {
+    var scan = claimNaming(annotationKeys, 20, null, master -> true);
+    scan.claims().forEach(recurringStore()::releaseClaim);
+    return Set.copyOf(ids(scan));
+  }
+
+  private RecurringClaimScan claimNaming(
+      Set<String> annotationKeys,
+      int limit,
+      RecurringScanPosition resumeAfter,
+      Predicate<RecurringJobDefinition> accept) {
+    return recurringStore()
+        .claimRecurringExecutions(
+            limit, "node", NodeTagFilter.NONE, annotationKeys, resumeAfter, accept);
+  }
+
+  private static List<UUID> ids(RecurringClaimScan scan) {
+    return scan.claims().stream().map(claim -> claim.definition().id()).toList();
   }
 
   private JobEntity queueJobWithBusinessKey(String businessKey) {

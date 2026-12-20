@@ -215,7 +215,7 @@ public class RatchetOptions {
     builder.recurring.batchLimit = recurring.batchLimit();
     builder.recurring.pollMs = recurring.pollMs();
     builder.recurring.maxPollMs = recurring.maxPollMs();
-    builder.recurring.startupGraceSeconds = recurring.startupGraceSeconds();
+    builder.recurring.deleteUndeclaredOnStartup = recurring.deleteUndeclaredOnStartup();
     builder.recurring.convergenceWindowSeconds = recurring.convergenceWindowSeconds();
     builder.recurring.leaseTtlSeconds = recurring.leaseTtlSeconds();
 
@@ -740,17 +740,18 @@ public class RatchetOptions {
    * @param pollMs nominal poll interval in milliseconds between materialization runs
    * @param maxPollMs maximum poll interval in milliseconds when no recurring work is due; must be
    *     {@code >= pollMs}
-   * @param startupGraceSeconds delay in seconds before the materializer begins its first run after
-   *     startup, giving the cluster time to converge on recurring registrations
-   * @param convergenceWindowSeconds rolling window in seconds during which competing recurring
-   *     registrations are reconciled; {@code 0} disables convergence reconciliation
+   * @param deleteUndeclaredOnStartup whether a starting node deletes the stored {@code @Recurring}
+   *     schedules that its own code does not declare. Leave this off when nodes with different code
+   *     share a store, for example during a rolling deployment.
+   * @param convergenceWindowSeconds when deletion is on, spares schedules created less than this
+   *     many seconds before the node started
    * @param leaseTtlSeconds recurring scheduler lease lifetime in seconds
    */
   public record RecurringOptions(
       int batchLimit,
       long pollMs,
       long maxPollMs,
-      long startupGraceSeconds,
+      boolean deleteUndeclaredOnStartup,
       long convergenceWindowSeconds,
       long leaseTtlSeconds) {
 
@@ -1463,7 +1464,7 @@ public class RatchetOptions {
     private int batchLimit = 20;
     private long pollMs = 1000L;
     private long maxPollMs = 60000L;
-    private long startupGraceSeconds = 60L;
+    private boolean deleteUndeclaredOnStartup = false;
     private long convergenceWindowSeconds = 0L;
 
     private long leaseTtlSeconds = 300L;
@@ -1490,8 +1491,18 @@ public class RatchetOptions {
       return this;
     }
 
-    public RecurringBuilder startupGraceSeconds(long startupGraceSeconds) {
-      this.startupGraceSeconds = atLeast("startupGraceSeconds", startupGraceSeconds, 0L);
+    /**
+     * Sets whether a starting node deletes the stored {@code @Recurring} schedules that its own
+     * code does not declare or has disabled. The default is {@code false}: these schedules stay
+     * stored, and the node does not fire them.
+     *
+     * <p>Turn this on only if all nodes on the store always run the same code. Otherwise an old
+     * node that restarts during a rolling deployment deletes the schedules of the new version, and
+     * applications that share a store delete each other's schedules. {@link
+     * #convergenceWindowSeconds} spares only the schedules created shortly before the start.
+     */
+    public RecurringBuilder deleteUndeclaredOnStartup(boolean deleteUndeclaredOnStartup) {
+      this.deleteUndeclaredOnStartup = deleteUndeclaredOnStartup;
       return this;
     }
 
@@ -1507,7 +1518,7 @@ public class RatchetOptions {
           batchLimit,
           pollMs,
           maxPollMs,
-          startupGraceSeconds,
+          deleteUndeclaredOnStartup,
           convergenceWindowSeconds,
           leaseTtlSeconds);
     }

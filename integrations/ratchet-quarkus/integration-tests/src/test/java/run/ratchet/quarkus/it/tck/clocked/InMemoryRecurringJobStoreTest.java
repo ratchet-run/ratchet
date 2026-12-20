@@ -23,14 +23,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobStore;
 
 class InMemoryRecurringJobStoreTest {
+  private static final Instant NEXT_FIRE = Instant.parse("2026-12-12T12:00:00Z");
+
   @Test
   void preservingUpdateRetainsAReplacementMadeAfterTheRead() {
     var store = new InMemoryJobStore(Clock.systemUTC());
@@ -83,8 +88,24 @@ class InMemoryRecurringJobStoreTest {
     assertTrue(store.getRecurring(id).isEmpty());
   }
 
+  @Test
+  void annotationDefinitionsCountOnlyForNodesThatNameThem() {
+    var store = new InMemoryJobStore(Clock.systemUTC());
+    var id = UUID.randomUUID();
+    store.createRecurring(
+        definition(id, "0 0 * * * ?", null), List.of(RecurringJobStore.ANNOTATION_TAG));
+
+    assertEquals(Set.of("billing"), store.findRecurringAnnotationKeys());
+    assertEquals(Optional.empty(), store.findEarliestRecurringNextFire(Set.of("other")));
+    assertEquals(Optional.of(NEXT_FIRE), store.findEarliestRecurringNextFire(Set.of("billing")));
+
+    store.replaceRecurringTags(store.getRecurring(id).orElseThrow(), List.of());
+    assertEquals(Set.of(), store.findRecurringAnnotationKeys());
+    assertEquals(Optional.of(NEXT_FIRE), store.findEarliestRecurringNextFire(Set.of()));
+  }
+
   private static RecurringJobDefinition definition(UUID id, String cron, String executionTarget) {
-    return definition(id, cron, executionTarget, Instant.parse("2026-12-12T12:00:00Z"));
+    return definition(id, cron, executionTarget, NEXT_FIRE);
   }
 
   private static RecurringJobDefinition definition(

@@ -163,12 +163,11 @@ public final class RatchetConfigKeys {
       longKey("ratchet.recurring.poll-ms", "RATCHET_RECURRING_POLL_MS", 1000L, 1L);
   public static final RatchetConfigKey<Long> RECURRING_MAX_POLL_MS =
       longKey("ratchet.recurring.max-poll-ms", "RATCHET_RECURRING_MAX_POLL_MS", 60000L, 1L);
-  public static final RatchetConfigKey<Long> RECURRING_STARTUP_GRACE_SECONDS =
-      longKey(
-          "ratchet.recurring.startup-grace-seconds",
-          "RATCHET_RECURRING_STARTUP_GRACE_SECONDS",
-          60L,
-          0L);
+  public static final RatchetConfigKey<Boolean> RECURRING_DELETE_UNDECLARED_ON_STARTUP =
+      boolKey(
+          "ratchet.recurring.delete-undeclared-on-startup",
+          "RATCHET_RECURRING_DELETE_UNDECLARED_ON_STARTUP",
+          false);
   public static final RatchetConfigKey<Long> RECURRING_CONVERGENCE_WINDOW_SECONDS =
       longKey(
           "ratchet.recurring.convergence-window-seconds",

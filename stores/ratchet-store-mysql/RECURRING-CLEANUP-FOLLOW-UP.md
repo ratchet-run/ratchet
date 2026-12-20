@@ -1,7 +1,8 @@
 # Recurring orphan cleanup: database follow-up
 
-Registration publishes its discovered keys once; cleanup retries within the same
-10-attempt registration budget, with a 500 ms managed scheduling delay.
+Registration publishes the keys it has stored after every attempt. The optional
+cleanup starts when every method is registered. It retries within the first 10
+attempts, with a 500 ms managed scheduling delay.
 
 ## Transaction documentation
 

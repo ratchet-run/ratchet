@@ -42,14 +42,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
-import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.RatchetOptions;
@@ -67,7 +65,8 @@ import run.ratchet.store.spi.RecurringJobStore;
 
 /**
  * Scans CDI beans for {@link Recurring}-annotated methods and registers them as recurring jobs at
- * startup, then cleans up orphaned jobs whose annotations have been removed.
+ * startup. This node fires only the schedules that it has registered. If the cleanup is turned on,
+ * it also deletes stored schedules whose annotations have been removed.
  *
  * @see Recurring
  * @see RecurringMethodValidator
@@ -81,15 +80,14 @@ public class RecurringJobProcessor {
   private static final String ORPHAN_CLEANUP_ACTION = "recurring-annotation-orphan-cleanup";
   private static final Duration ORPHAN_CLEANUP_LEASE_TTL = Duration.ofMinutes(5);
   private static final long REGISTRATION_RETRY_DELAY_MS = 500;
-  private static final int MAX_REGISTRATION_ATTEMPTS = 10;
+  private static final long SLOW_RETRY_DELAY_MS = 60_000;
+  private static final int FAST_ATTEMPTS = 10;
   private static final Method RECURRING_INVOKE_METHOD = RecurringMethodInvoker.invocationMethod();
   private static final String RECURRING_INVOKE_DESCRIPTOR =
       MethodDescriptors.of(RECURRING_INVOKE_METHOD);
 
   private static final CronParser CRON_PARSER =
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
-
-  private final Map<String, String> registeredJobIds = new ConcurrentHashMap<>();
 
   private final InvocationSubmissionService invocationSubmissionService;
   private final JobBatchStatusStore jobBatchStatusStore;
@@ -111,8 +109,12 @@ public class RecurringJobProcessor {
   @Inject private ExecutorProvider executorProvider;
   @Inject private Instance<RecurringJobStore> recurringJobStoreInstance;
 
-  // Guarded by this: publication arms the grace gate; cleanup may need subsequent attempts.
-  private boolean registrationPublished;
+  // Guarded by this. Each attempt publishes all keys confirmed so far.
+  private final Set<String> registeredKeys = new LinkedHashSet<>();
+  private List<RecurringMethodRegistration> registrations;
+  private int registrationAttempts;
+  private boolean undeclaredReported;
+  private boolean registrationComplete;
   private boolean cleanupCompleted;
   private List<DeclaredRecurringMethod> declarations;
 
@@ -357,7 +359,7 @@ public class RecurringJobProcessor {
     // the recurring-master INSERT is rolled back on connection return and silently lost. Defer
     // registration to the managed scheduled executor, whose tasks run post-deployment with a proper
     // component context, and retry until every master is confirmed committed.
-    scheduleDeferredRegistration(scheduler, 1);
+    scheduleDeferredRegistration(scheduler, 0);
   }
 
   void onRuntimeStart(
@@ -385,11 +387,18 @@ public class RecurringJobProcessor {
     }
   }
 
+  private boolean stopped() {
+    return registrationState != null && registrationState.isStopped();
+  }
+
   private synchronized void registerInline() {
+    if (stopped()) return;
     try {
-      registerRecurringJobs();
+      if (!registerRecurringJobs()) {
+        reportRegistrationFailure(false, null);
+      }
     } catch (RuntimeException e) {
-      if (!registrationPublished) {
+      if (!registrationComplete) {
         throw e;
       }
       log.warn(
@@ -398,109 +407,164 @@ public class RecurringJobProcessor {
   }
 
   private synchronized void scheduleDeferredRegistration(
-      ScheduledExecutorService scheduler, int attempt) {
+      ScheduledExecutorService scheduler, int completedAttempts) {
+    if (stopped()) return;
+    int attempt = completedAttempts + 1;
     try {
       scheduler.schedule(
           () -> attemptDeferredRegistration(scheduler, attempt),
-          REGISTRATION_RETRY_DELAY_MS,
+          attempt <= FAST_ATTEMPTS ? REGISTRATION_RETRY_DELAY_MS : SLOW_RETRY_DELAY_MS,
           TimeUnit.MILLISECONDS);
     } catch (RejectedExecutionException e) {
-      log.warnf(
-          e,
-          "%s; scheduling rejected for attempt %s/%s",
-          registrationPublished
-              ? "Orphan cleanup abandoned"
-              : "@Recurring registration and orphan cleanup abandoned",
-          attempt,
-          MAX_REGISTRATION_ATTEMPTS);
+      if (registrationComplete) {
+        log.warnf(
+            e,
+            "Orphan cleanup abandoned; scheduling rejected for attempt %s/%s",
+            attempt,
+            FAST_ATTEMPTS);
+      } else {
+        reportRegistrationFailure(false, e);
+      }
+      return;
+    }
+    if (completedAttempts > 0 && completedAttempts % FAST_ATTEMPTS == 0) {
+      reportRegistrationFailure(true, null);
     }
   }
 
   private synchronized void attemptDeferredRegistration(
       ScheduledExecutorService scheduler, int attempt) {
+    if (stopped()) return;
     try {
       if (registerRecurringJobs()) {
         return;
       }
-      log.infof(
-          "@Recurring registration not yet committed (attempt %s/%s)",
-          attempt, MAX_REGISTRATION_ATTEMPTS);
+      log.infof("@Recurring registration not yet complete (attempt %s)", attempt);
     } catch (RuntimeException e) {
-      log.warnf(
-          e,
-          "%s attempt %s/%s failed",
-          registrationPublished ? "Orphan cleanup" : "@Recurring registration",
-          attempt,
-          MAX_REGISTRATION_ATTEMPTS);
+      if (registrationComplete) {
+        log.warnf(e, "Orphan cleanup attempt %s/%s failed", attempt, FAST_ATTEMPTS);
+      } else {
+        log.logf(
+            attempt <= FAST_ATTEMPTS ? Logger.Level.WARN : Logger.Level.DEBUG,
+            e,
+            "@Recurring registration attempt %s failed",
+            attempt);
+      }
     }
-    if (attempt < MAX_REGISTRATION_ATTEMPTS) {
-      scheduleDeferredRegistration(scheduler, attempt + 1);
-    } else {
-      log.warnf(
-          "%s after %s registration attempts",
-          registrationPublished
-              ? "Orphan cleanup abandoned"
-              : "@Recurring registration and orphan cleanup abandoned",
-          attempt);
+    if (registrationComplete && attempt >= FAST_ATTEMPTS) {
+      log.warnf("Orphan cleanup abandoned after %s registration attempts", attempt);
+      return;
+    }
+    scheduleDeferredRegistration(scheduler, attempt);
+  }
+
+  private void reportRegistrationFailure(boolean retry, Exception failure) {
+    String schedules = "any @Recurring schedule";
+    if (registrations != null && !registrations.isEmpty()) {
+      List<String> missing =
+          registrations.stream()
+              .map(RecurringMethodRegistration::jobId)
+              .filter(key -> !registeredKeys.contains(key))
+              .toList();
+      schedules = "the @Recurring schedules " + summarizeKeys(missing);
+    }
+    log.errorf(
+        failure,
+        "This node does not fire %s, because registration failed. %s",
+        schedules,
+        retry ? "Ratchet tries again every 60 seconds." : "Restart the node to try again.");
+  }
+
+  private static String summarizeKeys(List<String> keys) {
+    int limit = 20;
+    String listed = keys.stream().sorted().limit(limit).toList().toString();
+    return keys.size() <= limit ? listed : listed + " and " + (keys.size() - limit) + " more";
+  }
+
+  private void reportUndeclaredSchedules(RecurringJobStore store) {
+    if (store == null || undeclaredReported) return;
+    try {
+      List<String> undeclared = new ArrayList<>(store.findRecurringAnnotationKeys());
+      undeclared.removeAll(declaredJobIds);
+      if (!undeclared.isEmpty()) {
+        log.infof(
+            """
+            The store holds @Recurring schedules %s that this node's code does not declare \
+            or has disabled. This node does not fire them, but a node with another \
+            application or version can. Before you remove one with \
+            cancelRecurringJobByBusinessKey, check that no running node declares it.\
+            """,
+            summarizeKeys(undeclared));
+      }
+      undeclaredReported = true;
+    } catch (RuntimeException e) {
+      log.debug("Could not list stored @Recurring schedules", e);
     }
   }
 
   /**
-   * Registers every discovered {@code @Recurring} method. The recurring submit path reconciles
-   * existing masters by business key, so registration is idempotent across retries and restarts
-   * while still applying annotation changes.
+   * Registers the discovered {@code @Recurring} methods that are not registered yet, and publishes
+   * the ones that the store confirms. The recurring submit path reconciles existing masters by
+   * business key, so registration is idempotent across retries and restarts while still applying
+   * annotation changes.
    *
-   * @return {@code true} once every discovered master is confirmed present in the store (or the
-   *     store does not advertise the recurring capability) and cleanup has completed or been
-   *     skipped for lease contention, so the caller can stop retrying
+   * @return {@code true} once every valid method is registered and cleanup has completed or been
+   *     skipped, so the caller can stop retrying; {@code false} if the store does not confirm a
+   *     method although there was no error
+   * @throws IllegalStateException if methods could not be registered, after all were tried; the
+   *     first failure is the cause and the others are suppressed
    */
   public synchronized boolean registerRecurringJobs() {
-    if (registrationPublished) {
-      completeCleanup();
-      return true;
+    if (cleanupCutoff == null) {
+      // Retries can go on for a long time. Cleanup still spares what was created since the start.
+      cleanupCutoff =
+          effective().instant().minusSeconds(options.recurring().convergenceWindowSeconds());
     }
-    Instant startTime = effective().instant();
-    log.info("Starting registration of @Recurring annotated jobs");
-
     List<DeclaredRecurringMethod> snapshot = declarationSnapshot();
     RecurringJobStore store = resolveRecurringJobStore();
-    List<RecurringMethodRegistration> registrations = new ArrayList<>();
-    for (DeclaredRecurringMethod declaration : snapshot) {
-      prepareRecurringMethod(declaration).ifPresent(registrations::add);
-    }
-    Set<String> registeredIds =
-        registrations.stream()
-            .map(RecurringMethodRegistration::jobId)
-            .collect(Collectors.toCollection(LinkedHashSet::new));
-    IllegalStateException registrationFailure = null;
-    for (RecurringMethodRegistration registration : registrations) {
-      try {
-        registerJob(registration);
-      } catch (Exception e) {
-        log.errorf(
-            e,
-            "@Recurring registration error: %s.%s",
-            registration.beanClass().getName(),
-            registration.methodName());
-        if (registrationFailure == null) {
-          registrationFailure = new IllegalStateException("Failed to register @Recurring jobs", e);
-        } else {
-          registrationFailure.addSuppressed(e);
+    reportUndeclaredSchedules(store);
+    if (!registrationComplete) {
+      if (registrations == null) {
+        log.info("Starting registration of @Recurring annotated jobs");
+        registrations =
+            snapshot.stream().map(this::prepareRecurringMethod).flatMap(Optional::stream).toList();
+      }
+      registrationAttempts++;
+      IllegalStateException registrationFailure = null;
+      for (RecurringMethodRegistration registration : registrations) {
+        String key = registration.jobId();
+        if (registeredKeys.contains(key)) continue;
+        try {
+          registerJob(registration);
+          if (store == null || store.findRecurringByBusinessKey(key).isPresent()) {
+            registeredKeys.add(key);
+          }
+        } catch (Exception e) {
+          log.logf(
+              registrationAttempts <= FAST_ATTEMPTS ? Logger.Level.ERROR : Logger.Level.DEBUG,
+              e,
+              "@Recurring registration error: %s.%s",
+              registration.beanClass().getName(),
+              registration.methodName());
+          if (registrationFailure == null) {
+            registrationFailure =
+                new IllegalStateException("Failed to register @Recurring jobs", e);
+          } else {
+            registrationFailure.addSuppressed(e);
+          }
         }
       }
-    }
-    if (registrationFailure != null) {
-      throw registrationFailure;
-    }
+      if (registrationState != null) {
+        registrationState.publish(Set.copyOf(registeredKeys));
+      }
+      if (registrationFailure != null) throw registrationFailure;
+      if (registeredKeys.size() < registrations.size()) return false;
 
-    boolean committed =
-        store == null
-            || registrations.stream()
-                .allMatch(r -> store.findRecurringByBusinessKey(r.jobId()).isPresent());
-    if (committed) {
-      finalizeRegistration(startTime, registeredIds);
+      registrationComplete = true;
+      log.infof("Completed registration of %s recurring jobs", registeredKeys.size());
     }
-    return committed;
+    completeCleanup();
+    return true;
   }
 
   private RecurringJobStore resolveRecurringJobStore() {
@@ -511,20 +575,8 @@ public class RecurringJobProcessor {
     return recurringJobStoreInstance.get();
   }
 
-  private void finalizeRegistration(Instant startTime, Set<String> registeredIds) {
-    // Called under the registration monitor, so overlapping startup callbacks cannot clean up
-    // concurrently. Freeze the cutoff before publishing; retries only repeat cleanup.
-    cleanupCutoff = startTime.minusSeconds(options.recurring().convergenceWindowSeconds());
-    if (registrationState != null) {
-      registrationState.markRegistrationComplete(Set.copyOf(registeredIds));
-    }
-    registrationPublished = true;
-    log.infof("Completed registration of %s recurring jobs", registeredJobIds.size());
-    completeCleanup();
-  }
-
   private void completeCleanup() {
-    if (cleanupCompleted) {
+    if (cleanupCompleted || !options.recurring().deleteUndeclaredOnStartup()) {
       return;
     }
     cleanupOrphanedRecurringJobs();
@@ -536,7 +588,8 @@ public class RecurringJobProcessor {
     // Cleanup is destructive: it cancels stored schedules that this node's code does not declare.
     // The lease only stops two nodes cleaning up at the same moment; it is released after each run.
     // The convergence window spares schedules that a peer registered in the last N seconds. Neither
-    // stops a node with an older version from canceling schedules that only newer nodes declare.
+    // stops a node with an older version from canceling schedules that only newer nodes declare, so
+    // cleanup is off by default.
     // A null coordinator is the explicit single-node/test path. Clustered deployments must wire a
     // StartupCoordinator so destructive orphan cleanup is lease-guarded.
     boolean leaseAcquired = startupCoordinator == null;
@@ -655,8 +708,10 @@ public class RecurringJobProcessor {
         CRON_PARSER.parse(annotation.cron()).validate();
       } catch (IllegalArgumentException e) {
         log.errorf(
-            "Invalid cron expression '%s' for @Recurring method %s.%s: %s."
-                + " Keeping any schedule already stored under id '%s'.",
+            """
+            Invalid cron expression '%s' for @Recurring method %s.%s: %s. \
+            Keeping any schedule already stored under id '%s'. This node does not fire it.\
+            """,
             annotation.cron(), beanClass.getName(), methodName, e.getMessage(), jobId);
         return Optional.empty();
       }
@@ -666,8 +721,10 @@ public class RecurringJobProcessor {
         zone = ZoneId.of(annotation.zone());
       } catch (ZoneRulesException | IllegalArgumentException e) {
         log.errorf(
-            "Invalid timezone '%s' for @Recurring method %s.%s: %s."
-                + " Keeping any schedule already stored under id '%s'.",
+            """
+            Invalid timezone '%s' for @Recurring method %s.%s: %s. \
+            Keeping any schedule already stored under id '%s'. This node does not fire it.\
+            """,
             annotation.zone(), beanClass.getName(), methodName, e.getMessage(), jobId);
         return Optional.empty();
       }
@@ -686,7 +743,10 @@ public class RecurringJobProcessor {
     } catch (Exception e) {
       log.errorf(
           e,
-          "Skipping @Recurring method %s.%s. Keeping any schedule already stored under id '%s'.",
+          """
+          Skipping @Recurring method %s.%s. \
+          Keeping any schedule already stored under id '%s'. This node does not fire it.\
+          """,
           beanClass.getName(),
           methodName,
           jobId);
@@ -733,8 +793,7 @@ public class RecurringJobProcessor {
     tags.add("sig:" + signature.hashCode());
     builder.withTags(tags);
 
-    JobHandle handle = builder.submit();
-    registeredJobIds.put(jobId, String.valueOf(handle.id()));
+    builder.submit();
 
     log.infof("Registered recurring job: %s with cron: %s", jobId, annotation.cron());
   }

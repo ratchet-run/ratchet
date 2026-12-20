@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -152,7 +153,8 @@ class MysqlRepeatableReadClaimTest {
       em.getTransaction().begin();
       assertTrue(
           store
-              .claimRecurringExecutions(10, "reader", NodeTagFilter.NONE, null, master -> true)
+              .claimRecurringExecutions(
+                  10, "reader", NodeTagFilter.NONE, Set.of(), null, master -> true)
               .claims()
               .isEmpty());
       var insert =

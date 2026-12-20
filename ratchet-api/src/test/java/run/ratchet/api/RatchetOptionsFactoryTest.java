@@ -812,7 +812,7 @@ class RatchetOptionsFactoryTest {
                     Map.entry("ratchet.recurring.batch-limit", "15"),
                     Map.entry("ratchet.recurring.poll-ms", "16"),
                     Map.entry("ratchet.recurring.max-poll-ms", "17"),
-                    Map.entry("ratchet.recurring.startup-grace-seconds", "18"),
+                    Map.entry("ratchet.recurring.delete-undeclared-on-startup", "true"),
                     Map.entry("ratchet.recurring.convergence-window-seconds", "19"),
                     Map.entry("ratchet.retry-buffer.drain-interval-ms", "200"),
                     Map.entry("ratchet.timeout.soft-timeout-percent", "42"),
@@ -859,7 +859,7 @@ class RatchetOptionsFactoryTest {
     assertEquals(15, options.recurring().batchLimit());
     assertEquals(16L, options.recurring().pollMs());
     assertEquals(17L, options.recurring().maxPollMs());
-    assertEquals(18L, options.recurring().startupGraceSeconds());
+    assertTrue(options.recurring().deleteUndeclaredOnStartup());
     assertEquals(19L, options.recurring().convergenceWindowSeconds());
     assertEquals(200L, options.retryBuffer().drainIntervalMs());
     assertEquals(42, options.timeout().softTimeoutPercent());

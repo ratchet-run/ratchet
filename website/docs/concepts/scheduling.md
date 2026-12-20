@@ -121,7 +121,31 @@ scheduler.scheduleRecurring(
 
 When you register a schedule whose id or business key is already stored, Ratchet updates the stored schedule. The new definition and the new tags replace the old ones, also when only the tags changed. You can move a schedule from an `@Recurring` method to the programmatic API, or back, by keeping the same id.
 
-When you move a schedule to the programmatic API, the startup cleanup of removed `@Recurring` methods may run before your code registers it. Ratchet then deletes the stored schedule, and your code creates a new one. A schedule that was paused is no longer paused after that.
+When you move a schedule to the programmatic API, it does not fire until your code has registered it.
+
+#### Which nodes fire an `@Recurring` schedule
+
+A node fires the `@Recurring` schedules that its own code declares, and only after it has stored them at startup. Nodes with different code can therefore share a store, for example during a rolling deployment or when several applications use one database. A node that restarts with the old version leaves the schedules of the new version alone.
+
+Schedules from the programmatic API can fire on every node. Both kinds create ordinary jobs, and any node can claim such a job. A node that does not have the class gives the job back, see [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If two versions declare the same id with different settings, the node that registered last decides the settings.
+
+If Ratchet cannot store the schedule of a method at startup, the result depends on the platform. On Jakarta EE and Quarkus, the node logs an error and fires its other schedules. It tries again after half a second, and after ten attempts every 60 seconds. On Spring Boot and Micronaut, the application does not start.
+
+Where Ratchet has no managed scheduled executor, it tries only once. If the store reports an error, the start fails. If there is no error but the schedule is not in the store afterwards, Ratchet logs an error, and the schedule does not fire until you restart the node.
+
+#### Removing an `@Recurring` method
+
+When you remove or disable a method, or change its id, its schedule stays stored and still appears in queries. It does not fire once no running node declares it.
+
+At startup, each node logs the stored schedules that its own code does not declare. Another node can still fire them, for example during a rolling deployment or when they belong to another application. Canceling a schedule stops it for all nodes, so first check that no running node declares its id. Then cancel it:
+
+```java
+scheduler.cancelRecurringJobByBusinessKey("nightly-cleanup");
+```
+
+If the method comes back later with the same cron expression and time zone, the stored schedule continues from where it stopped. Its [misfire policy](#downtime-and-misfires) decides how many of the missed runs Ratchet makes up, so a schedule that returns after weeks can create several jobs at once. If the cron expression or the time zone is different, Ratchet drops the missed runs and starts with the first run after the registration.
+
+Ratchet can also delete such schedules itself at startup. This is off by default. Turn it on with [`ratchet.recurring.delete-undeclared-on-startup`](../deployment/configuration-reference.md#cleanup-of-recurring-schedules) only when all nodes on the store run the same code and you never deploy them one by one. Otherwise an old node that restarts deletes the schedules of the new version.
 
 #### Downtime and misfires
 
@@ -197,7 +221,7 @@ A limit of 1 suits work that must run for every fire time, one run after another
 - A stuck run blocks the others. The permit stays in use until the method returns. The job timeout interrupts a stuck method, but a method that ignores the interrupt keeps the permit.
 - Recovery can still cause an overlap. If a node stops sending heartbeats, Ratchet frees its permits. If that node is still running the method, another run can start. Make external side effects idempotent.
 
-If the limit does not exist when Ratchet registers an `@Recurring` method, the registration fails. Spring Boot and Micronaut applications then do not start. Jakarta EE servers and Quarkus log the error, try again for about five seconds and then give up. A new schedule is not stored in that case, and a schedule that is already stored keeps its old settings. The same happens if the name is not valid or the store does not support resource limits.
+If the limit does not exist when Ratchet registers an `@Recurring` method, the registration fails. Spring Boot and Micronaut applications then do not start. Jakarta EE servers and Quarkus log the error and keep trying, every 60 seconds after the first ten attempts. Until one attempt succeeds, a new schedule is not stored, a stored one keeps its old settings, and this node does not fire it. The same happens if the name is not valid or the store does not support resource limits.
 
 If you change or remove the resource, the stored schedule is updated at the next registration. Runs that already exist keep the resource they were created with.
 

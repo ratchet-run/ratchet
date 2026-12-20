@@ -69,7 +69,7 @@ SQL stores use `SKIP LOCKED`, and the MongoDB store uses atomic document updates
 
 ## StartupCoordinator
 
-Destructive startup tasks are coordinated separately from wakeups. Ratchet's default `StartupCoordinator` uses a store-backed lease so only one node performs recurring-annotation orphan cleanup during startup:
+Destructive startup tasks are coordinated separately from wakeups. Ratchet's default `StartupCoordinator` uses a store-backed lease so only one node at a time runs the optional [cleanup of recurring schedules](../deployment/configuration-reference.md#cleanup-of-recurring-schedules):
 
 ```java
 @Incubating
@@ -268,15 +268,21 @@ Ratchet handles this through the `RecurringScheduler`, which uses:
 
 1. **Business key uniqueness:** Each recurring job's business key (from `@Recurring.id()` or the programmatic `withBusinessKey()`) is active-unique. Only one active (PENDING/RUNNING) job can exist with a given business key.
 2. **Distributed locking:** The recurring scheduler acquires a lock before scheduling the next execution, preventing race conditions between nodes.
-3. **Orphan annotation maintenance:** The `RecurringAnnotationMaintenanceService` cleans up recurring jobs from removed `@Recurring` annotations on redeployment.
+3. **Declared schedules:** A node fires an `@Recurring` schedule only if its own code declares it. Nodes with different code can share a store.
 
 ### Redeployment Handling
 
-When a new version is deployed with changed `@Recurring` annotations:
+When you deploy a new version with changed `@Recurring` methods, node by node:
 
-1. New recurring jobs are registered for new/modified annotations
-2. Old recurring jobs for removed annotations are canceled via `cancelRecurringJobByBusinessKey()`
-3. The business key ensures at-most-one active instance during the transition
+1. **Added method:** The new nodes store the schedule and fire it. Old nodes do not fire it and do not delete it, also when one of them restarts.
+2. **Changed method:** Each node stores its own settings at startup, so the node that registers last decides them.
+3. **Removed method:** Old nodes fire the schedule until the last one stops. After that the schedule stays stored but does not fire, and you can cancel it. See [Removing an `@Recurring` method](./scheduling.md#removing-an-recurring-method).
+
+If a node cannot store one of its schedules at startup, for example because the store refuses it, the result depends on the platform. A Spring Boot or Micronaut application refuses to start, so a faulty version stops at the first node. On Jakarta EE and Quarkus, the node keeps running, fires its other schedules and tries again. See [Which nodes fire an `@Recurring` schedule](./scheduling.md#which-nodes-fire-an-recurring-schedule).
+
+Nodes with a Ratchet version before 0.7.0 still delete the schedules that they do not declare, every time one of them starts.
+
+Each node plans its own scans for due schedules, and only one node scans at a time. A node that finds another one scanning tries again after `ratchet.recurring.poll-ms`.
 
 ```java
 // Cancel recurring jobs by tag (e.g., during feature toggle)

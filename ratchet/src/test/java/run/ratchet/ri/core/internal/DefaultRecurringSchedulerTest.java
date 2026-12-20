@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -35,12 +36,17 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -59,7 +65,8 @@ class DefaultRecurringSchedulerTest {
   @Test
   void calculateNextDelay_usesInjectedClock() throws Exception {
     RecurringJobStore jobCrudStore = mock(RecurringJobStore.class);
-    when(jobCrudStore.findEarliestRecurringNextFire()).thenReturn(Optional.of(NOW.plusSeconds(10)));
+    when(jobCrudStore.findEarliestRecurringNextFire(any()))
+        .thenReturn(Optional.of(NOW.plusSeconds(10)));
 
     DefaultRecurringScheduler scheduler = scheduler(jobCrudStore);
 
@@ -69,7 +76,7 @@ class DefaultRecurringSchedulerTest {
   @Test
   void calculateNextDelay_noRecurringJobsUsesMaxPoll() throws Exception {
     RecurringJobStore jobCrudStore = mock(RecurringJobStore.class);
-    when(jobCrudStore.findEarliestRecurringNextFire()).thenReturn(Optional.empty());
+    when(jobCrudStore.findEarliestRecurringNextFire(any())).thenReturn(Optional.empty());
 
     DefaultRecurringScheduler scheduler = scheduler(jobCrudStore);
 
@@ -142,6 +149,7 @@ class DefaultRecurringSchedulerTest {
             singletonLeaseService,
             nodeIdentityProvider,
             recurringJobExecutor,
+            new RecurringRegistrationState(),
             pollerScheduler,
             Clock.fixed(NOW, ZoneOffset.UTC),
             ttlSeconds);
@@ -181,6 +189,7 @@ class DefaultRecurringSchedulerTest {
             leases,
             () -> "node-1",
             jobs,
+            new RecurringRegistrationState(),
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
@@ -212,6 +221,7 @@ class DefaultRecurringSchedulerTest {
             leases,
             () -> "node-1",
             jobs,
+            new RecurringRegistrationState(),
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
@@ -238,6 +248,7 @@ class DefaultRecurringSchedulerTest {
             leases,
             () -> "node-1",
             mock(RecurringJobExecutor.class),
+            new RecurringRegistrationState(),
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
@@ -267,6 +278,7 @@ class DefaultRecurringSchedulerTest {
             leases,
             () -> "node-1",
             mock(RecurringJobExecutor.class),
+            new RecurringRegistrationState(),
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
@@ -305,6 +317,7 @@ class DefaultRecurringSchedulerTest {
             singletonLeaseService,
             nodeIdentityProvider,
             recurringJobExecutor,
+            new RecurringRegistrationState(),
             pollerScheduler,
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
@@ -327,13 +340,77 @@ class DefaultRecurringSchedulerTest {
     verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
   }
 
+  /** Registration can publish on another thread while the scheduler starts. */
+  @Test
+  @Timeout(30)
+  void init_publicationDuringTheStartLeavesOneScanPlanned() throws Exception {
+    List<ScheduledFuture<?>> planned = new ArrayList<>();
+    var executor = mock(ScheduledExecutorService.class);
+    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+        .thenAnswer(
+            call -> {
+              var scan = mock(ScheduledFuture.class);
+              when(scan.cancel(false)).thenAnswer(cancel -> planned.remove(scan));
+              planned.add(scan);
+              return scan;
+            });
+    AtomicReference<Thread> publisher = new AtomicReference<>();
+    var state =
+        new RecurringRegistrationState() {
+          @Override
+          public void schedulerStarted(Runnable wakeUp) {
+            super.schedulerStarted(wakeUp);
+            var thread = new Thread(() -> publish(Set.of("daily")));
+            publisher.set(thread);
+            thread.start();
+            while (thread.getState() != Thread.State.TERMINATED
+                && thread.getState() != Thread.State.BLOCKED) {
+              Thread.onSpinWait();
+            }
+          }
+        };
+
+    scheduler(mock(RecurringJobStore.class), state).init(executor);
+    publisher.get().join();
+
+    assertEquals(1, planned.size());
+  }
+
+  /** The next attempt publishes the same keys, so nothing else plans a scan. */
+  @Test
+  void kick_rejectedByTheExecutorKeepsThePlannedScan() {
+    var plannedScan = mock(ScheduledFuture.class);
+    var executor = mock(ScheduledExecutorService.class);
+    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+        .thenReturn(plannedScan)
+        .thenThrow(new RejectedExecutionException("busy"));
+    var state = new RecurringRegistrationState();
+    DefaultRecurringScheduler scheduler = scheduler(mock(RecurringJobStore.class), state);
+    scheduler.init(executor);
+
+    assertThrows(RejectedExecutionException.class, () -> state.publish(Set.of("daily")));
+    state.publish(Set.of("daily"));
+
+    assertEquals(Set.of("daily"), state.firableKeys());
+    verify(plannedScan, never()).cancel(anyBoolean());
+
+    scheduler.stop();
+    verify(plannedScan).cancel(false);
+  }
+
   private static DefaultRecurringScheduler scheduler(RecurringJobStore recurringJobStore) {
+    return scheduler(recurringJobStore, new RecurringRegistrationState());
+  }
+
+  private static DefaultRecurringScheduler scheduler(
+      RecurringJobStore recurringJobStore, RecurringRegistrationState registrationState) {
     DefaultRecurringScheduler scheduler =
         new DefaultRecurringScheduler(
             recurringJobStore,
             mock(SingletonLeaseService.class),
             mock(NodeIdentityProvider.class),
             mock(RecurringJobExecutor.class),
+            registrationState,
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);

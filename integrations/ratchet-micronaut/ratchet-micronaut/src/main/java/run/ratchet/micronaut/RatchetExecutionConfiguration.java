@@ -188,6 +188,7 @@ class RatchetExecutionConfiguration {
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
       RecurringJobExecutor recurringJobExecutor,
+      RecurringRegistrationState registrationState,
       PollerScheduler pollerScheduler,
       Clock clock) {
     return new DefaultRecurringScheduler(
@@ -195,6 +196,7 @@ class RatchetExecutionConfiguration {
         singletonLeaseService,
         nodeIdentityProvider,
         recurringJobExecutor,
+        registrationState,
         pollerScheduler,
         clock,
         options.recurring().leaseTtlSeconds());

@@ -271,8 +271,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public Optional<Instant> findEarliestRecurringNextFire() {
-    return recurringJobs.findEarliestRecurringNextFire();
+  public Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
+    return recurringJobs.findEarliestRecurringNextFire(annotationKeys);
+  }
+
+  @Override
+  public Set<String> findRecurringAnnotationKeys() {
+    return recurringJobs.findRecurringAnnotationKeys();
   }
 
   @Override
@@ -1310,10 +1315,12 @@ class MongoJobStoreImpl implements MongoJobStore {
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
-    return recurringJobs.claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept);
+    return recurringJobs.claimRecurringExecutions(
+        limit, nodeId, tagFilter, annotationKeys, resumeAfter, accept);
   }
 
   @Override

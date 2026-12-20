@@ -180,8 +180,8 @@ class RatchetRuntimeConfiguration {
 
   @Singleton
   @Requires(missingBeans = RecurringRegistrationState.class)
-  RecurringRegistrationState recurringRegistrationState(RatchetOptions options, Clock clock) {
-    return new RecurringRegistrationState(options, clock);
+  RecurringRegistrationState recurringRegistrationState() {
+    return new RecurringRegistrationState();
   }
 
   @Singleton

@@ -85,15 +85,37 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     return new RecurringClaimScan(List.of(), List.of(), null);
   }
 
   @Override
-  public synchronized Optional<Instant> findEarliestRecurringNextFire() {
+  public synchronized Set<String> findRecurringAnnotationKeys() {
+    Set<String> keys = new HashSet<>();
+    for (RecurringJobDefinition definition : recurringJobs.values()) {
+      if (isAnnotationMaster(definition) && definition.businessKey() != null) {
+        keys.add(definition.businessKey());
+      }
+    }
+    return keys;
+  }
+
+  private boolean isAnnotationMaster(RecurringJobDefinition definition) {
+    return recurringTags
+        .getOrDefault(definition.id(), Set.of())
+        .contains(RecurringJobStore.ANNOTATION_TAG);
+  }
+
+  @Override
+  public synchronized Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
     Instant earliest = null;
     for (RecurringJobDefinition definition : recurringJobs.values()) {
+      String key = definition.businessKey();
+      if (isAnnotationMaster(definition) && (key == null || !annotationKeys.contains(key))) {
+        continue;
+      }
       if (definition.paused() || definition.nextFire() == null) {
         continue;
       }

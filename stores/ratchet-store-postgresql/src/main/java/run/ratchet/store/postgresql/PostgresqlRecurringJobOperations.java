@@ -23,14 +23,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
-import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.TagStore;
-import run.ratchet.store.sql.JobClaimSqlSupport;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlRecurringJobOperations;
 import run.ratchet.store.util.RecurringJobRows;
@@ -100,8 +98,8 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
 
   @Override
   @SuppressWarnings({"unchecked", "SqlSourceToSinkFlow"})
-  protected DuePage lockDue(int limit, NodeTagFilter tagFilter, RecurringScanPosition after) {
-    String tagSql = JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id");
+  protected DuePage lockDue(int limit, DueFilter filter, RecurringScanPosition after) {
+    String tagSql = filter.sql();
     // language=PostgreSQL
     String sql =
         "SELECT "
@@ -115,7 +113,7 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
             + " LIMIT ? FOR UPDATE OF r SKIP LOCKED";
     Query q = NativeQueries.create(ctx.em(), sql);
     int p = 1;
-    p = JobClaimSqlSupport.bindTagFilter(q, tagFilter, p);
+    p = filter.bind(q, p);
     q.setParameter(bindSeek(q, after, p), limit);
     List<Object[]> rows = q.getResultList();
     return new DuePage(

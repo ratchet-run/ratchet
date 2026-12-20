@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.opentest4j.TestAbortedException;
 import run.ratchet.api.NodeTagFilter;
@@ -92,7 +93,7 @@ public interface JobStoreContractFixture {
 
   default List<RecurringClaim> claimDueMasters(int limit, String nodeId, NodeTagFilter tagFilter) {
     return recurringStore()
-        .claimRecurringExecutions(limit, nodeId, tagFilter, null, master -> true)
+        .claimRecurringExecutions(limit, nodeId, tagFilter, Set.of(), null, master -> true)
         .claims();
   }
 

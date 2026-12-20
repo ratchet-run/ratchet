@@ -850,6 +850,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         int limit,
         String nodeId,
         NodeTagFilter tagFilter,
+        Set<String> annotationKeys,
         RecurringScanPosition resumeAfter,
         Predicate<RecurringJobDefinition> accept) {
       throw new UnsupportedOperationException();
@@ -861,7 +862,12 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public Optional<Instant> findEarliestRecurringNextFire() {
+    public Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Set<String> findRecurringAnnotationKeys() {
       throw new UnsupportedOperationException();
     }
 
