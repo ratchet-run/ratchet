@@ -99,23 +99,17 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     this.updateSql = updateSql;
     String payloadParameter = codec.payloadParameter();
     updatePreservingTargetSql =
-        "UPDATE scheduler_recurring_job SET"
-            + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
-            + " timeout_sec = ?,"
-            + " next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,"
-            + " cron_expr = ?, zone_id = ?,"
-            + " payload = "
-            + payloadParameter
-            + ","
-            + " on_success_payload = "
-            + payloadParameter
-            + ","
-            + " on_failure_payload = "
-            + payloadParameter
-            + ","
-            + " resource_name = ?, encrypted_payload = ?,"
-            + " misfire_policy = ?, max_catch_up_executions = ?, overlap_policy = ?"
-            + " WHERE id = ?";
+        """
+        UPDATE scheduler_recurring_job SET
+          priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?, timeout_sec = ?,
+          next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,
+          cron_expr = ?, zone_id = ?,
+          payload = %1$s, on_success_payload = %1$s, on_failure_payload = %1$s,
+          resource_name = ?, encrypted_payload = ?, misfire_policy = ?,
+          max_catch_up_executions = ?, overlap_policy = ?
+        WHERE id = ?
+        """
+            .formatted(payloadParameter);
     this.reserveBusinessKey = reserveBusinessKey;
     this.occurrenceTags = occurrenceTags;
     this.insertChildren = Objects.requireNonNull(insertChildren, "insertChildren");

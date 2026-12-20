@@ -204,13 +204,17 @@ class DialectSqlSnapshotTest {
           case MYSQL, ORACLE, SQLSERVER -> "?";
         };
     assertEquals(
-        "UPDATE scheduler_recurring_job SET priority = ?, max_retries = ?, backoff_policy = ?,"
-            + " backoff_param_ms = ?, timeout_sec = ?, next_fire = CASE WHEN cron_expr = ? AND"
-            + " zone_id = ? THEN next_fire ELSE ? END, cron_expr = ?, zone_id = ?,"
-            + " payload = %s, on_success_payload = %s, on_failure_payload = %s,"
-                .formatted(marker, marker, marker)
-            + " resource_name = ?, encrypted_payload = ?, misfire_policy = ?,"
-            + " max_catch_up_executions = ?, overlap_policy = ? WHERE id = ?",
+        """
+        UPDATE scheduler_recurring_job SET
+          priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?, timeout_sec = ?,
+          next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,
+          cron_expr = ?, zone_id = ?,
+          payload = %1$s, on_success_payload = %1$s, on_failure_payload = %1$s,
+          resource_name = ?, encrypted_payload = ?, misfire_policy = ?,
+          max_catch_up_executions = ?, overlap_policy = ?
+        WHERE id = ?
+        """
+            .formatted(marker),
         sql.getValue());
     var sequence = inOrder(query);
     sequence.verify(query).setParameter(1, 2);
