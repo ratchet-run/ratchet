@@ -148,6 +148,16 @@ public enum SqlDialectCodec {
     };
   }
 
+  String tryLockQueueRowSql() {
+    return this == SQLSERVER
+        ? """
+        SELECT job_id FROM scheduler_job_queue
+        WITH (UPDLOCK, READPAST, ROWLOCK, FORCESEEK(pk_scheduler_job_queue(job_id)))
+        WHERE job_id = ?
+        """
+        : "SELECT job_id FROM scheduler_job_queue WHERE job_id = ? FOR UPDATE SKIP LOCKED";
+  }
+
   String lockSql(String table, String id, String columns) {
     return lockSqlWhere(table, id + " = ?", columns);
   }

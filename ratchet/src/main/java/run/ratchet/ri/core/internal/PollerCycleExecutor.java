@@ -24,11 +24,10 @@ import jakarta.transaction.Transactional.TxType;
  * Runs poller callbacks without a transaction inherited from the thread that scheduled them.
  *
  * <p>The {@link TxType#NOT_SUPPORTED} boundary is load bearing. A managed scheduled executor can
- * carry the scheduling thread's JTA context into a poll cycle. Suspending it here lets each store's
- * {@code REQUIRED} claim operation start and commit its own transaction before the claimed work is
- * submitted to a managed executor. Otherwise the poll cycle can dispatch before its ambient
- * transaction commits, leaving the worker's separate transaction to read the job's previous {@code
- * PENDING} state.
+ * carry the scheduling thread's JTA context into a poll cycle. Suspending it here lets the engine
+ * or store commit each claim batch independently before the claimed work is submitted to a managed
+ * executor. Otherwise the poll cycle can dispatch before its ambient transaction commits, leaving
+ * the worker's separate transaction to read the job's previous {@code PENDING} state.
  */
 @ApplicationScoped
 @Transactional(TxType.NOT_SUPPORTED)

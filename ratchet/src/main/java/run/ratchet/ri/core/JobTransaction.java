@@ -24,7 +24,7 @@ import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
 
-/** Transaction boundary shared by a job body and its success completion. */
+/** Transaction boundary for a claim batch or for a job body and its success completion. */
 @ApplicationScoped
 public class JobTransaction {
   private static final ThreadLocal<Integer> DEPTH = new ThreadLocal<>();

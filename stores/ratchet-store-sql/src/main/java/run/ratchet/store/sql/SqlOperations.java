@@ -26,6 +26,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
+import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobAnalyticsStore;
 import run.ratchet.store.spi.JobAuditStore;
@@ -82,6 +83,8 @@ public record SqlOperations(
 
   public interface Lifecycle
       extends JobBatchStatusStore, JobRetryStore, JobPauseStore, TerminalOutcomes {
+    ClaimSettlement settleClaim(UUID jobId, String nodeId, long claimSeq);
+
     boolean releaseClaimAfter(
         UUID id,
         Instant scheduledTime,
