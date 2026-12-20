@@ -306,7 +306,9 @@ differ, the schedule stored under the interface's id no longer fires. To keep it
 `@Recurring` with that id on the method itself before you upgrade. See
 [recurring ids and annotation placement](../api-reference/annotations.md#recurring-ids-and-annotation-placement).
 
-The startup log names stored schedules that no longer fire. To delete one, see
+At startup, each node logs the stored schedules that its own code does not declare. Another node can
+still fire them, for example one with another version or application. Check that no running node
+declares the id before you delete such a schedule. See
 [Removing an `@Recurring` method](../concepts/scheduling.md#removing-an-recurring-method).
 
 ### Stop 0.6.x nodes before the first 0.7.0 node starts

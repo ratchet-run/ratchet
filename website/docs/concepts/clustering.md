@@ -276,13 +276,13 @@ When you deploy a new version with changed `@Recurring` methods, node by node:
 
 1. **Added method:** The new nodes store the schedule and fire it. Old nodes do not fire it and do not delete it, also when one of them restarts.
 2. **Changed method:** Each node stores its own settings at startup, so the node that registers last decides them.
-3. **Removed method:** Old nodes fire the schedule until the last one stops. After that the schedule stays stored but does not fire. See [Removing an `@Recurring` method](./scheduling.md#removing-an-recurring-method).
+3. **Removed method:** Old nodes fire the schedule until the last one stops. After that the schedule stays stored but does not fire, and you can cancel it. See [Removing an `@Recurring` method](./scheduling.md#removing-an-recurring-method).
 
 If a node cannot store one of its schedules at startup, for example because the store refuses it, the result depends on the platform. A Spring Boot or Micronaut application refuses to start, so a faulty version stops at the first node. On Jakarta EE and Quarkus, the node keeps running, fires its other schedules and tries again. See [Which nodes fire an `@Recurring` schedule](./scheduling.md#which-nodes-fire-an-recurring-schedule).
 
 Nodes with a Ratchet version before 0.7.0 still delete the schedules that they do not declare, every time one of them starts.
 
-The nodes take turns scanning for due schedules. When a node without the method scans first, the node that declares it scans again after `ratchet.recurring.poll-ms`.
+Each node plans its own scans for due schedules, and only one node scans at a time. A node that finds another one scanning tries again after `ratchet.recurring.poll-ms`.
 
 ```java
 // Cancel recurring jobs by tag (e.g., during feature toggle)

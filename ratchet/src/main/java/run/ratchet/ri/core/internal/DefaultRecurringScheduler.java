@@ -180,8 +180,10 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         log.debug("RecurringScheduler kick coalesced into running scan");
         return;
       }
-      cancelCurrentScheduleLocked();
+      Future<?> plannedScan = handle;
+      // If the executor rejects the new scan, the planned one must stay.
       scheduleNextLocked(config.minPollMs());
+      if (plannedScan != null) plannedScan.cancel(false);
     }
     log.debug("RecurringScheduler kicked — immediate scan scheduled");
   }
