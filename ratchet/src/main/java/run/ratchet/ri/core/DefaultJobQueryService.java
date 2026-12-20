@@ -490,7 +490,7 @@ public class DefaultJobQueryService implements JobQueryService {
         analyticsStore.countReadyJobs(now),
         analyticsStore.getRetryRateStats(since),
         analyticsStore.getAverageProcessingTime(since),
-        analyticsStore.getQueueWaitTimePercentile(0.95),
+        analyticsStore.getQueueWaitTimePercentile(0.95, since),
         analyticsStore.getOldestPendingJobTime().orElse(null),
         pendingByType,
         pendingByPriority);

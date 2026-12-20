@@ -39,8 +39,9 @@ import java.util.UUID;
  * @param executionEndTime when the current or last execution attempt ended, or null if still
  *     running or unstarted
  * @param executionDurationMs execution duration in milliseconds, or null if unavailable
- * @param queueWaitMs time from scheduled availability to execution start in milliseconds, or null
- *     if unavailable
+ * @param queueWaitMs time from when the job was last due to the start of its run, in milliseconds.
+ *     It is recorded when the job succeeds, and is null for other jobs, for batch parents, and when
+ *     the due time is not known. A pause after the due time is included
  * @param executionHistory bounded execution history for this job; never {@code null}
  * @param progress last reported progress; null if never reported or job state is unavailable. It is
  *     not reset on retry: reportedAt before executionStartTime means an earlier execution. A

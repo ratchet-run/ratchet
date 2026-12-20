@@ -732,7 +732,8 @@ class BatchServiceTest {
                 plan ->
                     plan != null
                         && parentId.equals(plan.jobId())
-                        && plan.terminalStatus() == JobStatus.SUCCEEDED));
+                        && plan.terminalStatus() == JobStatus.SUCCEEDED
+                        && plan.queueWaitMs() == null));
   }
 
   @Test

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.lang.reflect.Proxy;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
@@ -37,7 +38,8 @@ class PostgresqlJobCountOperationsTest {
 
     IllegalArgumentException thrown =
         assertThrows(
-            IllegalArgumentException.class, () -> operations.getQueueWaitTimePercentile(1.5));
+            IllegalArgumentException.class,
+            () -> operations.getQueueWaitTimePercentile(1.5, Instant.EPOCH));
 
     assertTrue(thrown.getMessage().contains("[0.0, 1.0]"));
   }

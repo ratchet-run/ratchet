@@ -176,7 +176,8 @@ public interface JobAnalyticsStore {
   Optional<Instant> getOldestPendingJobTime();
 
   /**
-   * Returns the queue wait time at the given percentile for succeeded jobs.
+   * Returns the queue wait time at the given percentile for jobs that succeeded at or after the
+   * cutoff. Jobs without a recorded wait are left out. They do not count as zero.
    *
    * <p>The value is computed with <b>discrete nearest-rank</b> semantics (equivalent to SQL {@code
    * PERCENTILE_DISC}): the result is always an actually-observed {@code queueWaitMs} value, never
@@ -185,12 +186,14 @@ public interface JobAnalyticsStore {
    * <p>Transaction attribute: {@code SUPPORTS}.
    *
    * @param percentile a fraction in the range [0.0, 1.0], e.g. 0.95 for p95
-   * @return queue wait time in milliseconds at the requested percentile, or 0 if no data
+   * @param since include only jobs that succeeded at or after this time
+   * @return queue wait time in milliseconds at the requested percentile, or 0 if no job in the
+   *     window has a recorded wait
    * @throws IllegalArgumentException if {@code percentile} is {@code NaN} or outside [0.0, 1.0].
    *     All stores reject an out-of-range percentile rather than clamping or passing it to the
    *     backend.
    */
-  long getQueueWaitTimePercentile(double percentile);
+  long getQueueWaitTimePercentile(double percentile, Instant since);
 
   /**
    * Counts jobs for one tag by status. Transaction attribute: {@code SUPPORTS}.

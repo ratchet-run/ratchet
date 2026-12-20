@@ -70,7 +70,8 @@ class TransactionalCompletionTest {
 
   private TransactionalCompletion complete(JobEntity job) {
     Instant now = Instant.now();
-    return handler.completeSuccessInCurrentTransaction(job, "result", "type", now, now, 1, 0, null);
+    return handler.completeSuccessInCurrentTransaction(
+        job, "result", "type", now, now, 1, 0L, null);
   }
 
   @Test
@@ -149,7 +150,7 @@ class TransactionalCompletionTest {
         carrier.run(
             () ->
                 callerOwned.completeSuccessInCurrentTransaction(
-                    job, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0, null));
+                    job, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0L, null));
 
     assertEquals(List.of(progress), completion.followups());
     verify(notifications).publishTerminalEvent(any());

@@ -1024,7 +1024,7 @@ class DefaultJobQueryServiceTest {
     when(analyticsStore.countReadyJobs(any())).thenReturn(3L);
     when(analyticsStore.getRetryRateStats(any())).thenReturn(0.1);
     when(analyticsStore.getAverageProcessingTime(any())).thenReturn(250.0);
-    when(analyticsStore.getQueueWaitTimePercentile(0.95)).thenReturn(500L);
+    when(analyticsStore.getQueueWaitTimePercentile(eq(0.95), any())).thenReturn(500L);
     when(analyticsStore.getOldestPendingJobTime()).thenReturn(Optional.of(oldestPending));
     when(analyticsStore.countPendingJobsByTypes())
         .thenReturn(Map.of(JobExecutionType.SINGLE, 2L, JobExecutionType.BATCH_CHILD, 3L));
@@ -1072,6 +1072,7 @@ class DefaultJobQueryServiceTest {
     verify(analyticsStore).countReadyJobs(FIXED_NOW);
     verify(analyticsStore).getRetryRateStats(FIXED_NOW.minusSeconds(3600));
     verify(analyticsStore).getAverageProcessingTime(FIXED_NOW.minusSeconds(3600));
+    verify(analyticsStore).getQueueWaitTimePercentile(0.95, FIXED_NOW.minusSeconds(3600));
   }
 
   // ── helpers ─────────────────────────────────────────────────────────────

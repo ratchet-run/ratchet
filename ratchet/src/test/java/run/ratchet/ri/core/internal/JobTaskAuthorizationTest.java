@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -327,6 +328,7 @@ class JobTaskAuthorizationTest {
     job.setId(JOB_UUID);
     job.setJobType(JobExecutionType.SINGLE);
     job.setPriority(JobPriority.NORMAL);
+    job.setScheduledTime(Instant.EPOCH);
     job.setMaxRetries(3);
     job.setPayload(
         new JobPayload(
