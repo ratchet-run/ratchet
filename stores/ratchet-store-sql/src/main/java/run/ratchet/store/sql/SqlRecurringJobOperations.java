@@ -95,7 +95,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     updatePreservingTargetSql =
         "UPDATE scheduler_recurring_job SET"
             + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
-            + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
+            + " timeout_sec = ?,"
+            + " next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,"
+            + " cron_expr = ?, zone_id = ?,"
             + " payload = "
             + payloadParameter
             + ","
@@ -450,9 +452,14 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
         definition.backoffPolicy() != null ? definition.backoffPolicy().name() : "NONE");
     query.setParameter(parameter++, definition.backoffParamMs());
     query.setParameter(parameter++, definition.timeoutSec());
+    // The row decides whether next_fire stays, because a run may have started since the caller read
+    // it. MySQL assigns from left to right, so next_fire comes before cron_expr and zone_id.
+    String zone = definition.zoneId() != null ? definition.zoneId() : "UTC";
     query.setParameter(parameter++, definition.cronExpr());
-    query.setParameter(parameter++, definition.zoneId() != null ? definition.zoneId() : "UTC");
+    query.setParameter(parameter++, zone);
     query.setParameter(parameter++, Timestamp.from(definition.nextFire()));
+    query.setParameter(parameter++, definition.cronExpr());
+    query.setParameter(parameter++, zone);
     query.setParameter(
         parameter++,
         RecurringJobRows.encryptPayloadColumn(

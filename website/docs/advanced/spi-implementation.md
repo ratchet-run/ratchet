@@ -1105,6 +1105,14 @@ change survives. Recurring support remains optional. Custom stores that provide
 the atomic update or preserve the current target under the same write lock. Use
 `updateRecurring(...)` for explicit replacement or clearing.
 
+Both update methods keep the stored `next_fire` when the stored cron expression and time zone equal
+the new ones. Otherwise they write the `nextFire` of the given definition. Decide this from the
+current row in the same atomic write. The engine reads the schedule without a lock, so another node
+can start the due run before the update. If the update wrote the old fire time back, that run would
+start a second time. Do not change whether the schedule is paused.
+`AbstractRecurringJobStoreContract` checks the fire time rule, and
+`AbstractJpaRecurringClaimConcurrencyContract` checks an update that waits for a claim to commit.
+
 ### Recurring tags
 
 Tags decide which nodes may run a recurring schedule, and the tag `recurring-annotation` marks the
