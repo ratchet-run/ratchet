@@ -302,6 +302,9 @@ Ratchet logs the first error with its stack trace. If the next runs fail with th
 Ratchet logs it again every ten minutes and sends the other repeats to the debug log. A different
 error class, or a run that works, starts this over.
 
+If the executor refuses to plan the next poll or the next recurring job scan, Ratchet logs a
+warning and tries again every five seconds.
+
 An `OutOfMemoryError` is different, as the next section explains.
 
 ## When the engine runs out of memory
@@ -327,6 +330,29 @@ that uses too much memory can cause an engine thread to fail and stop new claims
 If a supervisor restarts failed processes, consider the JVM option
 `-XX:+ExitOnOutOfMemoryError`. It exits the process even when a job runs out of memory.
 Heartbeats stop immediately and unfinished claims are subject to [orphan recovery](#orphan-recovery).
+
+## When WildFly is suspended
+
+While a WildFly server is suspended, for example with the `:suspend` operation, it skips tasks that
+come due on its managed scheduled executors. The node claims no jobs and sends no heartbeat. Jobs
+that already run go on.
+
+After the resume, the heartbeat, the poller, the recurring job scan and the other engine timers
+continue without a restart, normally within five seconds. Timers that came due during the suspension
+run then. A job that is still running past its timeout times out at that point.
+
+Other nodes see only that the heartbeat has stopped. Once the last heartbeat is older than
+`ratchet.node.orphan-grace-seconds`, they recover the node's running jobs, and a job can run twice.
+The last heartbeat can already be some time old when the suspension starts, so keep a suspension well
+below the grace period, or shut the application down instead.
+
+WildFly logs the error `WFLYEE0110: Failed to run scheduled task` for each call that it skips. Each
+waiting timer makes a call at least every five seconds, so a long suspension logs many of these
+errors. They are harmless for Ratchet's timers.
+
+This does not cover an application that replaces the `ExecutorProvider` and returns the server's own
+scheduler. There, WildFly drops a heartbeat or a job timeout that comes due during the suspension,
+and it does not come back.
 
 ## Shutdown and rolling replacement
 

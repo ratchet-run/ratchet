@@ -35,6 +35,7 @@ import run.ratchet.ri.core.SchedulerUtils;
 @ApplicationScoped
 public class DefaultPollerScheduler implements PollerScheduler {
 
+  private static final long RETRY_DELAY_MS = 5000;
   private static final Logger log = Logger.getLogger(DefaultPollerScheduler.class);
 
   private final AtomicBoolean started = new AtomicBoolean();
@@ -51,6 +52,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
   @SuppressWarnings("java:S3077")
   private volatile ScheduledExecutorService executor;
 
+  private boolean planRefused;
   private boolean cycleRunning;
   private Thread cycleThread;
   private boolean wakeupPending;
@@ -141,7 +143,6 @@ public class DefaultPollerScheduler implements PollerScheduler {
         log.debug("DefaultPollerScheduler wakeup coalesced into running poll cycle");
         return;
       }
-      cancelCurrentScheduleLocked();
       scheduleNextLocked(0);
     }
 
@@ -158,7 +159,13 @@ public class DefaultPollerScheduler implements PollerScheduler {
     if (!started.get()) {
       return;
     }
-    handle = executor.schedule(this::executePollCycle, delayMs, TimeUnit.MILLISECONDS);
+    Future<?> previous = handle;
+    // Repeat until the next plan is accepted so a refusal does not end the polls.
+    handle =
+        executor.scheduleWithFixedDelay(
+            this::executePollCycle, delayMs, RETRY_DELAY_MS, TimeUnit.MILLISECONDS);
+    planRefused = false;
+    if (previous != null) previous.cancel(false);
   }
 
   private void cancelCurrentScheduleLocked() {
@@ -171,6 +178,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
 
   @SuppressWarnings("java:S1181")
   private void executePollCycle() {
+    Future<?> current;
     synchronized (scheduleLock) {
       if (!started.get()) {
         return;
@@ -181,6 +189,7 @@ public class DefaultPollerScheduler implements PollerScheduler {
       }
       cycleRunning = true;
       cycleThread = Thread.currentThread();
+      current = handle;
       handle = null;
     }
 
@@ -199,7 +208,6 @@ public class DefaultPollerScheduler implements PollerScheduler {
         synchronized (scheduleLock) {
           started.set(false);
           wakeupPending = false;
-          handle = null;
         }
         reschedule = false;
         log.info("Poll cycle detected inactive CDI context — stopping permanently");
@@ -208,25 +216,40 @@ public class DefaultPollerScheduler implements PollerScheduler {
       log.error("Poll cycle failed", t);
     } finally {
       // The cycle can be reported idle once the worker has unwound from the CDI call.
-      finishPollCycle(nextDelayMs, reschedule);
+      finishPollCycle(current, nextDelayMs, reschedule);
     }
   }
 
-  private void finishPollCycle(long nextDelayMs, boolean reschedule) {
+  private void finishPollCycle(Future<?> current, long nextDelayMs, boolean reschedule) {
     synchronized (scheduleLock) {
       cycleRunning = false;
       cycleThread = null;
       scheduleLock.notifyAll();
       if (!reschedule || !started.get()) {
+        if (current != null) current.cancel(false);
+        // A lost CDI context stops the scheduler without stop().
+        if (!started.get()) cancelCurrentScheduleLocked();
         return;
       }
       long delayMs = wakeupPending ? 0 : nextDelayMs;
       wakeupPending = false;
       try {
         scheduleNextLocked(delayMs);
-      } catch (Exception e) {
+      } catch (RuntimeException e) {
         EngineScheduler.rethrowOutOfMemory(e);
-        log.warn("Cannot reschedule poll cycle; scheduler will restart on next deploy", e);
+        if (handle == null) {
+          handle = current;
+          current = null;
+        }
+        String message = "Could not plan the next poll; trying again in %s ms";
+        if (planRefused || ReleaseRetries.isStopping(e, executor)) {
+          log.debugf(e, message, RETRY_DELAY_MS);
+        } else {
+          planRefused = true;
+          log.warnf(e, message, RETRY_DELAY_MS);
+        }
+      } finally {
+        if (current != null) current.cancel(false);
       }
     }
   }
