@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -28,6 +29,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,8 +48,11 @@ import run.ratchet.api.JobHandle;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
@@ -64,6 +69,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -224,6 +230,24 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   @Test
+  void changedSettingsKeepTheFireTimeAdvancedAfterLookup() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START), permitStoreWithLimits("export"));
+    registration(service, JobOptions.defaults()).submit();
+    var withResource = registration(service, JobOptions.defaults()).withResource("export");
+    var withTarget = registration(service, JobOptions.defaults()).withResource("export").virtual();
+
+    for (var changed : List.of(withResource, withTarget)) {
+      Instant advanced = store.onlyDefinition().nextFire().plusSeconds(60);
+      store.advanceAfterLookup = advanced;
+      changed.submit();
+      assertEquals(advanced, store.onlyDefinition().nextFire());
+    }
+    assertEquals(2, store.updateCount());
+    assertEquals(1, store.preservedTargetUpdates);
+  }
+
+  @Test
   void tagRetryPreservesTargetSetByAnotherRegistration() {
     var store = new FakeRecurringJobStore();
     var service = newService(store, new MutableClock(START));
@@ -330,6 +354,84 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     assertEquals(RecurringMisfirePolicy.fireOnce(), store.onlyDefinition().misfirePolicy());
     assertEquals(originalNextFire, store.onlyDefinition().nextFire());
     assertEquals(1, store.updateCount());
+  }
+
+  @Test
+  void submitRecurringAddsChangesAndRemovesTheResourceWithoutResettingSchedule() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    MutableClock clock = new MutableClock(START);
+    DefaultJobCreationService service =
+        newService(store, clock, permitStoreWithLimits("export", "report"));
+    UUID id = registration(service, JobOptions.defaults()).submit().id();
+    Instant originalNextFire = store.onlyDefinition().nextFire();
+    assertNull(store.onlyDefinition().resourceName());
+    clock.advance(Duration.ofMinutes(30));
+
+    int updates = 0;
+    for (String resource : Arrays.asList("export", "report", null)) {
+      RecurringJobBuilder changed = registration(service, JobOptions.defaults());
+      assertEquals(id, changed.withResource(resource).submit().id());
+      assertEquals(resource, store.onlyDefinition().resourceName());
+      assertEquals(++updates, store.updateCount());
+
+      RecurringJobBuilder unchanged = registration(service, JobOptions.defaults());
+      assertEquals(id, unchanged.withResource(resource).submit().id());
+      assertEquals(updates, store.updateCount(), "an unchanged resource writes nothing");
+    }
+    assertEquals(originalNextFire, store.onlyDefinition().nextFire());
+    assertEquals(1, store.createCount());
+  }
+
+  @Test
+  void submitRecurringStoresTheResourceOfANewSchedule() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    DefaultJobCreationService service =
+        newService(store, new MutableClock(START), permitStoreWithLimits("export"));
+
+    registration(service, JobOptions.defaults()).withResource(" export ").submit();
+
+    assertEquals("export", store.onlyDefinition().resourceName());
+  }
+
+  @Test
+  void submitRecurringWithAnUnknownResourceKeepsTheStoredSchedule() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    DefaultJobCreationService service =
+        newService(store, new MutableClock(START), permitStoreWithLimits("export"));
+
+    assertEquals(
+        "missing",
+        assertThrows(
+                ResourceNotConfiguredException.class,
+                () -> registration(service, JobOptions.defaults()).withResource("missing").submit())
+            .resourceName());
+    assertEquals(0, store.size());
+
+    registration(service, JobOptions.defaults()).withResource("export").submit();
+    RecurringJobDefinition stored = store.onlyDefinition();
+    assertThrows(
+        ResourceNotConfiguredException.class,
+        () -> registration(service, JobOptions.defaults()).withResource("missing").submit());
+    assertEquals(stored, store.onlyDefinition());
+    assertEquals(0, store.updateCount());
+  }
+
+  @Test
+  void submitRecurringWithAResourceNeedsThePermitCapability() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    DefaultJobCreationService service = newService(store, new MutableClock(START));
+
+    assertEquals(
+        "Recurring job declares resource 'export' but the store does not advertise the"
+            + " ResourcePermitStore capability; resource concurrency gating cannot be enforced",
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> registration(service, JobOptions.defaults()).withResource("export").submit())
+            .getMessage());
+    assertEquals(0, store.size());
+
+    registration(service, JobOptions.defaults()).withResource(" ").submit();
+    assertNull(store.onlyDefinition().resourceName());
   }
 
   @Test
@@ -449,8 +551,22 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     return builder.submit();
   }
 
+  private static ResourcePermitStore permitStoreWithLimits(String... resources) {
+    ResourcePermitStore permits = mock(ResourcePermitStore.class);
+    for (String resource : resources) {
+      when(permits.findResourceLimit(resource))
+          .thenReturn(Optional.of(ResourceLimit.of(resource, 1)));
+    }
+    return permits;
+  }
+
   private static DefaultJobCreationService newService(
       RecurringJobStore recurringJobStore, Clock clock) {
+    return newService(recurringJobStore, clock, null);
+  }
+
+  private static DefaultJobCreationService newService(
+      RecurringJobStore recurringJobStore, Clock clock, ResourcePermitStore permitStore) {
     return new DefaultJobCreationService(
         mock(BatchService.class),
         mock(JobCrudStore.class),
@@ -471,7 +587,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         null,
         clock,
         true,
-        null,
+        permitStore,
         null,
         new JakartaAfterCommitRegistrar(),
         new DefaultErrorSanitizer());
@@ -596,31 +712,35 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     private void seedStoredFields(String executionTarget, Instant nextFire) {
-      RecurringJobDefinition existing = onlyDefinition();
+      var existing = onlyDefinition();
       definitionsByBusinessKey.put(
-          existing.businessKey(),
-          new RecurringJobDefinition(
-              existing.id(),
-              existing.cronExpr(),
-              existing.zoneId(),
-              nextFire,
-              existing.paused(),
-              existing.pausedAt(),
-              existing.priority(),
-              existing.maxRetries(),
-              existing.backoffPolicy(),
-              existing.backoffParamMs(),
-              existing.timeoutSec(),
-              existing.payload(),
-              existing.onSuccessPayload(),
-              existing.onFailurePayload(),
-              existing.businessKey(),
-              existing.resourceName(),
-              executionTarget,
-              existing.createdAt(),
-              existing.callerPrincipal(),
-              existing.encryptedPayload(),
-              existing.misfirePolicy()));
+          existing.businessKey(), withTargetAndNextFire(existing, executionTarget, nextFire));
+    }
+
+    private static RecurringJobDefinition withTargetAndNextFire(
+        RecurringJobDefinition definition, String executionTarget, Instant nextFire) {
+      return new RecurringJobDefinition(
+          definition.id(),
+          definition.cronExpr(),
+          definition.zoneId(),
+          nextFire,
+          definition.paused(),
+          definition.pausedAt(),
+          definition.priority(),
+          definition.maxRetries(),
+          definition.backoffPolicy(),
+          definition.backoffParamMs(),
+          definition.timeoutSec(),
+          definition.payload(),
+          definition.onSuccessPayload(),
+          definition.onFailurePayload(),
+          definition.businessKey(),
+          definition.resourceName(),
+          executionTarget,
+          definition.createdAt(),
+          definition.callerPrincipal(),
+          definition.encryptedPayload(),
+          definition.misfirePolicy());
     }
 
     private void reserveForSingleJob(String businessKey) {
@@ -659,28 +779,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
       }
       return updateRecurring(
           id,
-          new RecurringJobDefinition(
-              definition.id(),
-              definition.cronExpr(),
-              definition.zoneId(),
-              definition.nextFire(),
-              definition.paused(),
-              definition.pausedAt(),
-              definition.priority(),
-              definition.maxRetries(),
-              definition.backoffPolicy(),
-              definition.backoffParamMs(),
-              definition.timeoutSec(),
-              definition.payload(),
-              definition.onSuccessPayload(),
-              definition.onFailurePayload(),
-              definition.businessKey(),
-              definition.resourceName(),
-              existing.executionTarget(),
-              definition.createdAt(),
-              definition.callerPrincipal(),
-              definition.encryptedPayload(),
-              definition.misfirePolicy()),
+          withTargetAndNextFire(definition, existing.executionTarget(), definition.nextFire()),
           tags);
     }
 
@@ -693,7 +792,16 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
       }
       updateCount++;
       tagsById.put(id, Set.copyOf(tags));
-      definitionsByBusinessKey.put(definition.businessKey(), definition);
+      var stored = existing.get();
+      boolean sameSchedule =
+          stored.cronExpr().equals(definition.cronExpr())
+              && stored.zoneId().equals(definition.zoneId());
+      definitionsByBusinessKey.put(
+          definition.businessKey(),
+          withTargetAndNextFire(
+              definition,
+              definition.executionTarget(),
+              sameSchedule ? stored.nextFire() : definition.nextFire()));
       return true;
     }
 

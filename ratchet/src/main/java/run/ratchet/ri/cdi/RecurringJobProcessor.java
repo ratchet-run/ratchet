@@ -724,6 +724,7 @@ public class RecurringJobProcessor {
     builder.withOptions(options);
     builder.withBusinessKey(jobId);
     builder.withMisfirePolicy(RecurringAnnotationParser.misfirePolicy(annotation));
+    builder.withResource(annotation.resource());
 
     String signature =
         className + "#" + methodName + "(" + (hasJobContextParam ? "JobContext" : "") + ")";

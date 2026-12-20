@@ -504,7 +504,7 @@ Transaction attribute: SUPPORTS.
 
 ### ResourceNotConfiguredException
 
-`submit()` throws `run.ratchet.api.exception.ResourceNotConfiguredException` when a job or batch names a resource with no limit. It extends `IllegalArgumentException`, carries the name in `resourceName()`, and leaves the caller's transaction usable. That applies only to the submit's own check. If code that runs inside a submit, such as a stream that submits other jobs, hits a resource with no limit, the submit throws `IllegalStateException` with that exception as its cause, and its transaction rolls back. The same happens if a streaming batch's own resource has no limit and its stream's close handler then fails: the cause is the submit's own `ResourceNotConfiguredException`, with the close failure suppressed on it. Code that ran in the close handler may have written, so the transaction rolls back. A caller that catches only `ResourceNotConfiguredException` does not see these cases. A job whose limit is deleted after submit fails with the same exception when it is claimed, without using a retry.
+`submit()` throws `run.ratchet.api.exception.ResourceNotConfiguredException` when a job, batch or recurring job names a resource with no limit. It extends `IllegalArgumentException`, carries the name in `resourceName()`, and leaves the caller's transaction usable. That applies only to the submit's own check. If code that runs inside a submit, such as a stream that submits other jobs, hits a resource with no limit, the submit throws `IllegalStateException` with that exception as its cause, and its transaction rolls back. The same happens if a streaming batch's own resource has no limit and its stream's close handler then fails: the cause is the submit's own `ResourceNotConfiguredException`, with the close failure suppressed on it. Code that ran in the close handler may have written, so the transaction rolls back. A caller that catches only `ResourceNotConfiguredException` does not see these cases. A job whose limit is deleted after submit fails with the same exception when it is claimed, without using a retry.
 
 ## Business key lookup
 
@@ -657,7 +657,7 @@ scheduler.retryJob(jobId);
 
 ## RecurringJobBuilder
 
-Returned by `scheduleRecurring()`. The configuration methods documented below set options, tags, and the business key:
+Returned by `scheduleRecurring()`. The configuration methods documented below set options, tags, the business key and a resource:
 
 ### withOptions
 
@@ -696,6 +696,27 @@ Sets the business key for active-unique identity. While the job is active (PENDI
 After trimming, a business key may contain up to 255 printable ASCII characters (`U+0020` through
 `U+007E`). Ratchet rejects longer or non-ASCII keys instead of leaving a store to truncate or
 convert them.
+
+### withResource
+
+```java
+RecurringJobBuilder withResource(String resourceName)
+```
+
+Names a resource that each run needs a permit for. A run that finds no free permit waits for one. By default, runs of a schedule can overlap. A resource with a limit of 1 stops that. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs) for what such a limit does not do.
+
+- A null or blank name means no resource. Other names are trimmed and must be at most 100 printable ASCII characters. Anything else throws `IllegalArgumentException` here.
+- The resource needs a limit, set with [`setResourceLimit`](#setresourcelimit), before you submit. Otherwise `submit()` throws `ResourceNotConfiguredException` and writes nothing. A store without the `ResourcePermitStore` capability makes `submit()` throw `UnsupportedOperationException`.
+- If a schedule with the same business key already exists, `submit()` replaces its resource, or removes it when you name none. Runs that already exist keep the resource they were created with.
+
+```java
+scheduler.setResourceLimit(ResourceLimit.of("stock-export", 1)); // once, at start-up
+
+scheduler.scheduleRecurring("0 */5 * * * ?", ZoneId.of("UTC"), () -> stockService.export())
+    .withBusinessKey("stock-export")
+    .withResource("stock-export")
+    .submit();
+```
 
 ### submit
 

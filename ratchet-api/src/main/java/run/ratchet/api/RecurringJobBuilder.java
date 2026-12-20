@@ -18,6 +18,7 @@ package run.ratchet.api;
 import java.util.List;
 import java.util.Objects;
 import run.ratchet.api.exception.PayloadTooLargeException;
+import run.ratchet.api.exception.ResourceNotConfiguredException;
 
 /**
  * Fluent builder for configuring and submitting recurring jobs.
@@ -93,6 +94,26 @@ public interface RecurringJobBuilder {
   }
 
   /**
+   * Each run acquires a permit from the named resource before execution and waits if the resource
+   * is at capacity.
+   *
+   * <p>Set the limit with {@link ResourceLimits#setResourceLimit(ResourceLimit)} before calling
+   * {@link #submit()}. If the resource has no limit, {@code submit()} throws {@link
+   * ResourceNotConfiguredException} and writes nothing. It throws {@link
+   * UnsupportedOperationException} if the store does not advertise the {@code ResourcePermitStore}
+   * capability.
+   *
+   * <p>Registering again with the same business key replaces or clears the stored resource. The
+   * change applies to runs created after that registration.
+   *
+   * @param resourceName null or blank for no resource, otherwise trimmed
+   * @return this builder
+   * @throws IllegalArgumentException if the trimmed name is longer than 100 characters or has a
+   *     character outside printable ASCII (U+0020-U+007E)
+   */
+  RecurringJobBuilder withResource(String resourceName);
+
+  /**
    * Routes occurrences created from this recurring job to the virtual executor pool ({@link
    * ExecutorTargets#VIRTUAL}).
    *
@@ -131,6 +152,9 @@ public interface RecurringJobBuilder {
    *
    * @throws PayloadTooLargeException if the serialized recurring payload exceeds the configured
    *     limit
+   * @throws ResourceNotConfiguredException if the named resource has no limit
+   * @throws UnsupportedOperationException if a resource is named and the store does not advertise
+   *     the {@code ResourcePermitStore} capability
    */
   JobHandle submit();
 }

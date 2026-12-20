@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -310,6 +311,31 @@ class RecurringJobProcessorLeaderGateTest {
     verify(maintenance).cancelOrphanedRecurringAnnotationJobs(eq(Set.of("leader-gate-job")), any());
   }
 
+  @Test
+  void registerRecurringJobs_passesTheAnnotationResourceToTheBuilder() {
+    var invocationSubmissionService = mock(InvocationSubmissionService.class);
+    var recurringJobBuilder = mockRecurringJobBuilder();
+    var beanManager = mock(BeanManager.class);
+    Set<Bean<?>> beans = Set.of(beanFor(ResourceBean.class));
+    when(beanManager.getBeans(any(), any())).thenReturn(beans);
+    when(invocationSubmissionService.scheduleRecurringInvocation(any(), any(), any()))
+        .thenReturn(recurringJobBuilder);
+
+    new RecurringJobProcessor(
+            invocationSubmissionService,
+            mock(JobBatchStatusStore.class),
+            mock(RecurringAnnotationMaintenanceService.class),
+            beanManager,
+            mock(RecurringMethodInvoker.class),
+            null,
+            new RecurringRegistrationState())
+        .registerRecurringJobs();
+
+    var order = inOrder(recurringJobBuilder);
+    order.verify(recurringJobBuilder).withResource("nightly-export");
+    order.verify(recurringJobBuilder).submit();
+  }
+
   static Bean<?> beanFor(Class<?> beanClass) {
     var bean = mock(Bean.class);
     when(bean.getBeanClass()).thenReturn(beanClass);
@@ -369,6 +395,11 @@ class RecurringJobProcessorLeaderGateTest {
     field.setAccessible(true);
     Map<String, String> registeredJobIds = (Map<String, String>) field.get(processor);
     assertEquals(jobId.toString(), registeredJobIds.get(businessKey));
+  }
+
+  static class ResourceBean {
+    @Recurring(cron = "0 0/5 * * * ?", resource = "nightly-export")
+    public void run() {}
   }
 
   static class LeaderGateBean {

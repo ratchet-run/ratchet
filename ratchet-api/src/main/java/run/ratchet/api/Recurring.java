@@ -20,6 +20,7 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import run.ratchet.spi.SchedulerLifecycleHook;
 
 /**
  * Marks a managed bean method for recurring execution on a cron schedule. The annotation may also
@@ -102,6 +103,17 @@ public @interface Recurring {
    * <p>Values outside this range cause {@link IllegalArgumentException} during job registration.
    */
   int priority() default 5;
+
+  /**
+   * Each run needs a permit from this resource before it starts. Runs of a schedule can overlap by
+   * default. A resource with a limit of 1 keeps them from running at the same time.
+   *
+   * <p>An empty or blank name means no resource. The name follows the rules of {@link
+   * RecurringJobBuilder#withResource(String)}. Set the limit before registration. For example, set
+   * it in {@link SchedulerLifecycleHook#beforeStart()}. Without a limit, the method is not
+   * registered.
+   */
+  String resource() default "";
 
   /** Tags for filtering and categorization. */
   String[] tags() default {};
