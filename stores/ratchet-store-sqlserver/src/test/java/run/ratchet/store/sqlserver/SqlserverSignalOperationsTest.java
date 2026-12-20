@@ -26,9 +26,6 @@ import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
-import run.ratchet.api.BackoffPolicy;
-import run.ratchet.api.JobPriority;
-import run.ratchet.store.entity.JobExecutionType;
 
 class SqlserverSignalOperationsTest {
 
@@ -37,24 +34,15 @@ class SqlserverSignalOperationsTest {
   @Test
   void findTimedOutSignalJobsMapsOffsetDateTimeTimeouts() {
     OffsetDateTime timeout = OffsetDateTime.of(2026, 5, 12, 14, 30, 0, 0, ZoneOffset.UTC);
-    var operations = SqlserverSignalOperations.create(contextReturning(row(timeout, 2)));
-
-    var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10);
-
-    assertEquals(timeout.toInstant(), jobs.get(0).getSignalTimeout());
-    assertEquals(4, jobs.get(0).getRowVersion());
-    assertEquals(7, jobs.get(0).getVersion());
-  }
-
-  @Test
-  void findTimedOutSignalJobsDefaultsInvalidPriorityPersistedCode() {
     var operations =
         SqlserverSignalOperations.create(
-            contextReturning(row(OffsetDateTime.now(ZoneOffset.UTC), 99)));
+            contextReturning(new Object[] {JOB_ID, "approval", timeout, 7}));
 
-    var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10);
+    var jobs = operations.findTimedOutSignalJobs(Instant.now(), 10, null);
 
-    assertEquals(JobPriority.NORMAL, jobs.get(0).getPriority());
+    assertEquals(timeout.toInstant(), jobs.get(0).timeout());
+    assertEquals(JOB_ID, jobs.get(0).jobId());
+    assertEquals(7, jobs.get(0).version());
   }
 
   private static SqlserverStoreContext contextReturning(Object[] row) {
@@ -82,29 +70,5 @@ class SqlserverSignalOperationsTest {
                   throw new UnsupportedOperationException(method.getName());
                 });
     return new SqlserverStoreContext(em);
-  }
-
-  private static Object[] row(OffsetDateTime timeout, int priorityPersistedCode) {
-    return new Object[] {
-      JOB_ID,
-      "approval",
-      timeout,
-      "WAITING",
-      JobExecutionType.SINGLE.name(),
-      priorityPersistedCode,
-      3,
-      "business-key",
-      BackoffPolicy.FIXED.name(),
-      1000,
-      "{}",
-      "application/json",
-      null,
-      null,
-      timeout,
-      "tester",
-      "delivery-1",
-      4,
-      7
-    };
   }
 }

@@ -25,7 +25,6 @@ import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.sql.SqlSignalOperations;
-import run.ratchet.store.util.RowValues;
 
 /** Native Signal statements and value conversions for Oracle. */
 final class OracleSignalOperations implements SqlSignalOperations.Dialect {
@@ -39,8 +38,8 @@ final class OracleSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public Query prepareTimeoutScan(EntityManager em, Instant now, int limit) {
-    String sql = SqlSignalOperations.TIMEOUT_SCAN_SQL + "FETCH FIRST " + limit + " ROWS ONLY";
+  public Query prepareTimeoutScan(EntityManager em, String sql, Instant now, int limit) {
+    sql += "FETCH FIRST " + limit + " ROWS ONLY";
     return NativeQueries.create(em, sql).setParameter(1, OracleTimestamps.microTimestamp(now));
   }
 
@@ -80,10 +79,5 @@ final class OracleSignalOperations implements SqlSignalOperations.Dialect {
   @Override
   public UUID timeoutRowId(Object value) {
     return UuidRawConverter.fromBytes((byte[]) value);
-  }
-
-  @Override
-  public String timeoutRowText(Object value) {
-    return RowValues.stringOrNull(value);
   }
 }

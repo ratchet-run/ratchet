@@ -31,6 +31,7 @@ import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.ClaimState;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.tck.store.clocked.InMemoryJobStore;
 
 class InMemoryJobStoreTest {
@@ -105,7 +106,8 @@ class InMemoryJobStoreTest {
     store.save(waitingJob(NOW.minusSeconds(1)));
 
     IllegalArgumentException thrown =
-        assertThrows(IllegalArgumentException.class, () -> store.findTimedOutSignalJobs(NOW, 0));
+        assertThrows(
+            IllegalArgumentException.class, () -> store.findTimedOutSignalJobs(NOW, 0, null));
 
     assertEquals("limit must be positive: 0", thrown.getMessage());
   }
@@ -116,7 +118,7 @@ class InMemoryJobStoreTest {
     store.save(waitingJob(NOW.minusSeconds(3)));
     store.save(waitingJob(NOW.minusSeconds(2)));
 
-    List<JobEntity> timedOut = store.findTimedOutSignalJobs(NOW, 1);
+    List<ExpiredSignalWait> timedOut = store.findTimedOutSignalJobs(NOW, 1, null);
 
     assertEquals(1, timedOut.size());
   }
@@ -125,20 +127,16 @@ class InMemoryJobStoreTest {
   void signalTimeoutScanRetainsItsOriginalWaitAfterDeliveryAndAnotherWait() {
     var store = new InMemoryJobStore(Clock.fixed(NOW, ZoneOffset.UTC));
     var saved = store.save(waitingJob(NOW.minusSeconds(3)));
-    var scanned = store.findTimedOutSignalJobs(NOW, 1).get(0);
+    var scanned = store.findTimedOutSignalJobs(NOW, 1, null).get(0);
     assertEquals(
         1, store.deliverSignalById(saved.getId(), null, null, null, null, null, NOW, "delivery"));
     Assertions.assertTrue(
         store.compareAndSwapStatus(saved.getId(), JobStatus.PENDING, JobStatus.WAITING, null));
 
-    assertEquals(0, scanned.getVersion());
+    assertEquals(0, scanned.version());
     Assertions.assertFalse(
         store.retryWaitingAfterSignalTimeout(
-            scanned.getId(),
-            "old signal timeout",
-            NOW,
-            scanned.getAttempts(),
-            scanned.getVersion()));
+            scanned.jobId(), "old signal timeout", NOW, 0, scanned.version()));
     assertEquals(JobStatus.WAITING, store.getJobStatus(saved.getId()));
     assertEquals(0, store.findById(saved.getId()).orElseThrow().getAttempts());
   }

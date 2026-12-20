@@ -213,8 +213,8 @@ class InMemoryCoreContractsTest {
     waiting.setSignalTimeout(now.minusSeconds(60));
     var id = memory.create(waiting).getId();
 
-    var expired = memory.findTimedOutSignalJobs(now, 1).get(0);
-    assertEquals("approval ", expired.getSignalKey());
+    var expired = memory.findTimedOutSignalJobs(now, 1, null).get(0);
+    assertEquals("approval ", expired.signalKey());
     assertEquals(
         0,
         memory.deliverSignalByKey("approval", null, "RAW", "APPROVED", null, "user", now, "miss"));
@@ -222,7 +222,7 @@ class InMemoryCoreContractsTest {
     assertEquals(
         1,
         memory.deliverSignalByKey(
-            expired.getSignalKey(), null, "RAW", "APPROVED", null, "user", now, "match"));
+            expired.signalKey(), null, "RAW", "APPROVED", null, "user", now, "match"));
     assertEquals(JobStatus.PENDING, memory.getJobStatus(id));
   }
 
