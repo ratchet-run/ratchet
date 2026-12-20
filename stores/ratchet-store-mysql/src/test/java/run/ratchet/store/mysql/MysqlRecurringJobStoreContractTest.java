@@ -121,9 +121,9 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
           "ALTER TABLE scheduler_recurring_job_archive ADD CONSTRAINT reject_canceled "
               + "CHECK (archive_reason <> 'CANCELED')");
       try {
-        assertArchiveRejected(id, 3819);
+        assertArchiveRejected(id, MysqlTestFixture.MARIADB ? 4025 : 3819);
       } finally {
-        stmt.execute("ALTER TABLE scheduler_recurring_job_archive DROP CHECK reject_canceled");
+        stmt.execute("ALTER TABLE scheduler_recurring_job_archive DROP CONSTRAINT reject_canceled");
       }
     }
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
