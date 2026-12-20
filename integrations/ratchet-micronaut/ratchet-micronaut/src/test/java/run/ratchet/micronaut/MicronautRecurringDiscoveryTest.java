@@ -245,6 +245,18 @@ class MicronautRecurringDiscoveryTest {
     verify(builder, times(2)).submit();
   }
 
+  @Test
+  void startFailsWhenAScheduleCannotBeStored() {
+    var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+    var failure = new IllegalStateException("store unavailable");
+    when(builder.withBusinessKey("shared")).thenThrow(failure);
+
+    var thrown = assertThrows(IllegalStateException.class, () -> register("replacement", builder));
+
+    assertEquals("Failed to register @Recurring jobs", thrown.getMessage());
+    assertSame(failure, thrown.getCause());
+  }
+
   public static class ResourceTask {
     @Recurring(cron = "0 * * * * ?", resource = "nightly-export")
     public void run() {}

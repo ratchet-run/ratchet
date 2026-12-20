@@ -167,8 +167,8 @@ class RatchetRuntimeConfiguration {
 
   @Bean(destroyMethod = "")
   @ConditionalOnMissingBean
-  RecurringRegistrationState recurringRegistrationState(RatchetOptions options, Clock clock) {
-    return new RecurringRegistrationState(options, clock);
+  RecurringRegistrationState recurringRegistrationState() {
+    return new RecurringRegistrationState();
   }
 
   @Bean(destroyMethod = "")

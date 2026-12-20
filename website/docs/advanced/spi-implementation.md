@@ -1077,9 +1077,16 @@ and claim sequence of the job's live row, and is empty when the job is missing o
 
 ### Recurring claims
 
-`RecurringJobStore.claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept)` claims due
-recurring masters for one poll. Custom stores must follow these rules:
+`RecurringJobStore.claimRecurringExecutions(limit, nodeId, tagFilter, annotationKeys, resumeAfter, accept)`
+claims due recurring masters for one poll. Custom stores must follow these rules:
 
+- Leave out a master with the tag `recurring-annotation` unless `annotationKeys` contains its business
+  key. Leave out such a master also when it has no business key. A master without the tag is not affected.
+  Do this in the query, before any limit: a master that no node declares stays due forever and would
+  otherwise take the place of others. Use the same rule in `findEarliestRecurringNextFire(annotationKeys)`,
+  or the scheduler polls without a pause.
+- Accept any number of keys. The SQL stores use one statement for each 500 keys and merge the pages,
+  because SQL Server takes 2,100 parameters in one statement.
 - Decode one master at a time. When a master cannot be decoded, do not claim or change it. Add it to
   `unreadable` in the result and go on with the next one.
 - Call `accept` once for each decoded master. When it returns false, do not claim the master and do not
@@ -1093,7 +1100,12 @@ recurring masters for one poll. Custom stores must follow these rules:
   `KeyProviderUnavailableException` or a database error. Leave no lease behind.
 
 The SQL stores and the MongoDB store share `run.ratchet.store.util.RecurringScan` for these rules, and a
-custom store can use it too. `AbstractUnreadableRecurringScheduleContract` checks them.
+custom store can use it too. `AbstractUnreadableRecurringScheduleContract` and
+`AbstractRecurringJobStoreContract` check them.
+
+`findRecurringAnnotationKeys()` returns the business keys of all live masters with that tag. Read nothing
+else, so that one master that cannot be decoded does not hide the others. The engine uses the keys to log
+the schedules that the node does not declare.
 
 ### Recurring registration and execution targets
 
@@ -1105,11 +1117,20 @@ change survives. Recurring support remains optional. Custom stores that provide
 the atomic update or preserve the current target under the same write lock. Use
 `updateRecurring(...)` for explicit replacement or clearing.
 
+Both update methods keep the stored `next_fire` when the stored cron expression and time zone equal
+the new ones. Otherwise they write the `nextFire` of the given definition. Decide this from the
+current row in the same atomic write. The engine reads the schedule without a lock, so another node
+can start the due run before the update. If the update wrote the old fire time back, that run would
+start a second time. Do not change whether the schedule is paused.
+`AbstractRecurringJobStoreContract` checks the fire time rule, and
+`AbstractJpaRecurringClaimConcurrencyContract` checks an update that waits for a claim to commit.
+
 ### Recurring tags
 
-Tags decide which nodes may run a recurring schedule, and the tag `recurring-annotation` marks the
-schedules that the startup cleanup may delete. A custom `RecurringJobStore` must therefore keep the
-stored tags equal to the latest registration:
+Tags decide which nodes may run a recurring schedule. The tag `recurring-annotation` marks the schedules
+of `@Recurring` methods: only a node that declares the method fires them, and the optional startup cleanup
+may delete them. A custom `RecurringJobStore` must therefore keep the stored tags equal to the latest
+registration:
 
 - `createRecurring(...)`, `updateRecurring(...)` and `updateRecurringPreservingExecutionTarget(...)`
   receive the complete tag set. Replace the stored tags with it in the same transaction as the

@@ -30,6 +30,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
@@ -69,6 +70,7 @@ class MongoRecurringClaimLeaseTest {
                 1,
                 "reader",
                 NodeTagFilter.NONE,
+                Set.of(),
                 null,
                 master -> {
                   assertEquals(
@@ -133,7 +135,7 @@ class MongoRecurringClaimLeaseTest {
             MongoException.class,
             () ->
                 operations.claimRecurringExecutions(
-                    2, "reader", NodeTagFilter.NONE, null, master -> true)));
+                    2, "reader", NodeTagFilter.NONE, Set.of(), null, master -> true)));
     var next = fixture.claimDueMasters(2, "next", NodeTagFilter.NONE);
     assertEquals(
         List.of(first, second), next.stream().map(claim -> claim.definition().id()).toList());

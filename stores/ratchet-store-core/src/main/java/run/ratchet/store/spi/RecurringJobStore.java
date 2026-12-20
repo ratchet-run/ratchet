@@ -43,8 +43,9 @@ import run.ratchet.api.RecurringOverlapPolicy;
 public interface RecurringJobStore {
 
   /**
-   * Tag the RI puts on recurring masters registered from {@code @Recurring} annotations. Orphan
-   * annotation cleanup only considers masters carrying this tag.
+   * Tag the RI puts on recurring masters registered from {@code @Recurring} annotations. A node
+   * claims a master with this tag only when it names the business key. Orphan annotation cleanup
+   * only considers masters carrying this tag.
    */
   String ANNOTATION_TAG = "recurring-annotation";
 
@@ -67,6 +68,11 @@ public interface RecurringJobStore {
    * with {@code next_fire <= now}. Claim order is priority descending, next fire ascending, then id
    * ascending.
    *
+   * <p>A master with {@link #ANNOTATION_TAG} is due for this node only when {@code annotationKeys}
+   * contains its business key. Apply this before any limit. Such a master stays due for as long as
+   * no node declares it, so it must not take the place of another one. {@code annotationKeys} can
+   * have more entries than one statement takes parameters.
+   *
    * <p>The store decodes one master at a time. It lists failures in {@code unreadable}. It leaves
    * unreadable and rejected masters unchanged and unclaimed. Neither counts toward the limit.
    * Rejected masters are omitted from the result. A failure beyond one row, such as a key provider
@@ -80,6 +86,8 @@ public interface RecurringJobStore {
    * @param nodeId stable identity of the claiming node; never {@code null} or blank
    * @param tagFilter node-tag affinity filter applied during claim; never {@code null} (use {@link
    *     NodeTagFilter#NONE} to disable)
+   * @param annotationKeys business keys of the annotation masters this node may claim, empty for
+   *     none; never {@code null}
    * @param resumeAfter examine only masters after this position, or start at the front if null
    * @param accept runs at most once per master inside the claim transaction. It must not change
    *     stored data or call the store. An exception fails the claim.
@@ -88,6 +96,7 @@ public interface RecurringJobStore {
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept);
 
@@ -153,10 +162,20 @@ public interface RecurringJobStore {
   }
 
   /**
-   * Returns the earliest pending {@code next_fire} across all unpaused recurring masters. Used by
-   * the scheduler's adaptive sleep. Transaction attribute: {@code SUPPORTS}.
+   * Returns the earliest pending {@code next_fire} across the unpaused recurring masters that this
+   * node may claim. Used by the scheduler's adaptive sleep. Transaction attribute: {@code
+   * SUPPORTS}.
+   *
+   * @param annotationKeys the same set as for {@link #claimRecurringExecutions}. An overdue
+   *     annotation master outside this set would otherwise keep the scheduler polling.
    */
-  Optional<Instant> findEarliestRecurringNextFire();
+  Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys);
+
+  /**
+   * Returns the business keys of all live masters with {@link #ANNOTATION_TAG}, also the paused
+   * ones. Read no other field, so that a master that cannot be decoded is listed too.
+   */
+  Set<String> findRecurringAnnotationKeys();
 
   /**
    * CAS pause: flips {@code is_paused=true, paused_at=now} only when the current row is active.
@@ -197,11 +216,12 @@ public interface RecurringJobStore {
   Optional<ArchivedRecurringJob> findArchivedRecurring(UUID id);
 
   /**
-   * Node-startup cleanup. Cancels (with reason {@link ArchiveReason#CANCELED}) every recurring
-   * master tagged with {@link #ANNOTATION_TAG} whose {@code business_key} no longer appears in the
-   * supplied {@code knownBusinessKeys} set AND was created before {@code nodeStartTime}. Used to
-   * retire {@code @Recurring} annotation jobs whose backing method has been removed or renamed.
-   * Returns the number of masters canceled. Transaction attribute: {@code REQUIRED}.
+   * Optional node-startup cleanup, off by default. Cancels (with reason {@link
+   * ArchiveReason#CANCELED}) every recurring master tagged with {@link #ANNOTATION_TAG} whose
+   * {@code business_key} no longer appears in the supplied {@code knownBusinessKeys} set AND was
+   * created before {@code nodeStartTime}. Used to retire {@code @Recurring} annotation jobs whose
+   * backing method has been removed or renamed. Returns the number of masters canceled. Transaction
+   * attribute: {@code REQUIRED}.
    *
    * <p>Programmatically created masters without this tag are never touched, even when they have a
    * business key. Registration replaces the tags of a stored master, so this tag follows the latest
@@ -265,6 +285,11 @@ public interface RecurringJobStore {
    * tags in the same atomic write. The id of {@code definition} identifies the target row.
    * Transaction attribute: {@code REQUIRED}.
    *
+   * <p>Keep the stored {@code next_fire} if the stored cron expression and time zone equal the new
+   * ones. Otherwise write the {@code nextFire} of {@code definition}. Decide this from the current
+   * row, atomically with the write: a run may have started since the caller read the master, and an
+   * older fire time would start it again. Leave the paused state of the master unchanged.
+   *
    * @param id recurring master id to update; never {@code null}
    * @param definition new field values to persist (id field must equal {@code id}); never {@code
    *     null}
@@ -280,7 +305,8 @@ public interface RecurringJobStore {
    * matches the existing definition. The update must retain the exact target persisted when the
    * mutation takes effect, including any replacement made since registration read it. Perform the
    * update atomically, for example by omitting the target from the write. This operation uses the
-   * same transaction boundary as {@link #updateRecurring(UUID, RecurringJobDefinition, List)}.
+   * same transaction boundary and the same rule for {@code next_fire} as {@link
+   * #updateRecurring(UUID, RecurringJobDefinition, List)}.
    *
    * <p>Use {@link #updateRecurring(UUID, RecurringJobDefinition, List)} to replace or clear the
    * target explicitly.

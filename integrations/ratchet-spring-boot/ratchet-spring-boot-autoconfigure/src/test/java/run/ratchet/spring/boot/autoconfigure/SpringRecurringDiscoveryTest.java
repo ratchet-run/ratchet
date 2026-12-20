@@ -253,6 +253,22 @@ class SpringRecurringDiscoveryTest {
     }
   }
 
+  @Test
+  void startFailsWhenAScheduleCannotBeStored() {
+    try (var context = new AnnotationConfigApplicationContext()) {
+      context.registerBean(Base.class);
+      context.refresh();
+      var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+      var failure = new IllegalStateException("store unavailable");
+      when(builder.withBusinessKey("shared")).thenThrow(failure);
+
+      assertThatThrownBy(() -> discovery(context, builder).register())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("Failed to register @Recurring jobs")
+          .hasCause(failure);
+    }
+  }
+
   public static class ResourceTask {
     @Recurring(cron = "0 * * * * ?", resource = "nightly-export")
     public void run() {}

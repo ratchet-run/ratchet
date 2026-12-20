@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -50,7 +51,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.NodeTagFilter;
-import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.ri.core.internal.ExecutionObserver;
@@ -64,10 +64,8 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 
-// Verifies startup-grace gating in RecurringJobExecutor: orphaned masters are skipped until grace
-// expires.
 @ExtendWith(MockitoExtension.class)
-class RecurringJobExecutorGraceTest {
+class RecurringJobExecutorTest {
 
   private static final Instant FIXED_NOW = Instant.parse("2026-05-12T12:00:00Z");
   private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
@@ -126,10 +124,11 @@ class RecurringJobExecutorGraceTest {
   }
 
   private void due(RecurringJobDefinition... masters) {
-    when(recurringJobStore.claimRecurringExecutions(anyInt(), anyString(), any(), any(), any()))
+    when(recurringJobStore.claimRecurringExecutions(
+            anyInt(), anyString(), any(), any(), any(), any()))
         .thenAnswer(
             invocation -> {
-              Predicate<RecurringJobDefinition> accept = invocation.getArgument(4);
+              Predicate<RecurringJobDefinition> accept = invocation.getArgument(5);
               int limit = invocation.getArgument(0);
               List<RecurringClaim> claims = new ArrayList<>();
               for (var master : masters) {
@@ -146,7 +145,6 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   void failedCommitReleasesEveryClaimAndPreservesOriginalFailure() {
-    state.markRegistrationComplete(Set.of("first", "second"));
     var first = new RecurringClaim(recurringMaster(42L, "first"), null);
     var second = new RecurringClaim(recurringMaster(43L, "second"), null);
     due(first.definition(), second.definition());
@@ -163,29 +161,27 @@ class RecurringJobExecutorGraceTest {
     verify(recurringJobStore).releaseClaim(second);
   }
 
+  /** The store needs the keys before its limit, so the executor must not filter afterwards. */
   @Test
-  void refusesUnknownMasterWithinGrace() {
-    state.markRegistrationComplete(Set.of("known-key"));
+  void claimNamesTheKeysThatAreRegisteredNow() {
+    due();
 
-    RecurringJobDefinition orphan = recurringMaster(42L, "orphan-key");
-    due(orphan);
+    executor.process(10, "node-A");
+    state.publish(Set.of("first", "second"));
+    executor.process(10, "node-A");
+    state.publish(Set.of());
+    executor.process(10, "node-A");
 
-    int fired = executor.process(10, "node-A");
-
-    assertEquals(0, fired, "orphaned master must not fire during startup grace");
-
-    assertEquals(List.of(orphan), refused);
-    verify(recurringJobStore, never()).releaseClaim(any(RecurringClaim.class));
-    verify(plannedMasters, never()).advanceNextFire(any(UUID.class), any(Instant.class));
-    verify(plannedMasters, never()).cancelRecurringAndArchive(any(UUID.class), any());
-    verify(plannedChildren, never()).bulkInsert(any());
+    var keys = ArgumentCaptor.<Set<String>>captor();
+    verify(recurringJobStore, times(3))
+        .claimRecurringExecutions(
+            eq(10), eq("node-A"), eq(NodeTagFilter.NONE), keys.capture(), any(), any());
+    assertEquals(List.of(Set.of(), Set.of("first", "second"), Set.of()), keys.getAllValues());
   }
 
   @Test
   @SuppressWarnings("unchecked")
-  void firesKnownMasterWithinGrace() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
+  void firesDueMaster() {
     RecurringJobDefinition known = recurringMaster(7L, "known-key");
     due(known);
 
@@ -201,8 +197,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void childOccurrenceDoesNotInheritMasterBusinessKey() {
-    state.markRegistrationComplete(Set.of("recurring-master-key"));
-
     RecurringJobDefinition known = recurringMaster(21L, "recurring-master-key");
     due(known);
 
@@ -218,8 +212,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void childOccurrenceUsesCanonicalRouteForStoredExecutionTarget() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
     String storedTarget = "\u2003virtual  ";
     RecurringJobDefinition known =
         recurringMasterWithExecutionTarget(17L, "known-key", storedTarget);
@@ -237,8 +229,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void childOccurrenceInheritsCallerPrincipalFromMaster() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
     RecurringJobDefinition known =
         recurringMasterWithCallerPrincipal(18L, "known-key", "audit-actor");
     due(known);
@@ -252,73 +242,7 @@ class RecurringJobExecutorGraceTest {
   }
 
   @Test
-  void firesAnyMasterAfterGraceExpires() {
-    state =
-        new RecurringRegistrationState(
-            RatchetOptions.builder()
-                .recurring(recurring -> recurring.startupGraceSeconds(0))
-                .build());
-    executor =
-        new RecurringJobExecutor(
-            jobBulkStore,
-            recurringJobStore,
-            state,
-            () -> NodeTagFilter.NONE,
-            observer,
-            FIXED_CLOCK);
-    state.markRegistrationComplete(Set.of("known-key"));
-
-    RecurringJobDefinition unknown = recurringMaster(99L, "unknown-key");
-    due(unknown);
-
-    int fired = executor.process(10, "node-A");
-
-    assertEquals(1, fired, "after grace expires, the gate is open even for unknown keys");
-  }
-
-  @Test
-  void refusesEachOrphanedMasterIndependently() {
-    state.markRegistrationComplete(Set.of("known"));
-
-    RecurringJobDefinition orphan1 = recurringMaster(1L, "orphan-1");
-    RecurringJobDefinition orphan2 = recurringMaster(2L, "orphan-2");
-    RecurringJobDefinition known = recurringMaster(3L, "known");
-    due(orphan1, orphan2, known);
-
-    int fired = executor.process(10, "node-A");
-
-    assertEquals(1, fired);
-    verify(plannedChildren).bulkInsert(any());
-    verify(plannedMasters).advanceNextFire(eq(known.id()), any(Instant.class));
-    assertEquals(List.of(orphan1, orphan2), refused);
-    verify(recurringJobStore, never()).releaseClaim(any(RecurringClaim.class));
-  }
-
-  @Test
-  void firesProgrammaticMasterWithNullBusinessKey() {
-    state.markRegistrationComplete(Set.of("annotation-only-key"));
-
-    RecurringJobDefinition programmatic = recurringMaster(50L, null);
-    due(programmatic);
-
-    int fired = executor.process(10, "node-A");
-
-    assertEquals(1, fired, "programmatic recurring jobs (null businessKey) must fire freely");
-  }
-
-  @Test
-  void firesAllMastersBeforeRegistrationCompletes() {
-    RecurringJobDefinition orphan = recurringMaster(11L, "any-key");
-    due(orphan);
-
-    int fired = executor.process(10, "node-A");
-
-    assertEquals(1, fired, "before registration the gate is permissive (programmatic-only mode)");
-  }
-
-  @Test
   void noMastersClaimedReturnsZero() {
-    state.markRegistrationComplete(Set.of("any"));
     due();
 
     int fired = executor.process(10, "node-A");
@@ -330,8 +254,6 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   void malformedCronSkipsMasterAndContinuesBatch() {
-    state.markRegistrationComplete(Set.of("bad-key", "known-key"));
-
     RecurringJobDefinition malformed = recurringMaster(12L, "bad-key", "not a cron");
     RecurringJobDefinition known = recurringMaster(13L, "known-key");
     due(malformed, known);
@@ -348,8 +270,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void defaultMisfirePolicyPreservesElevenExecutionCatchUp() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
     RecurringJobDefinition stale =
         recurringMasterWithFire(14L, "known-key", "0/1 * * * * ?", FIXED_NOW.minusSeconds(3600));
     due(stale);
@@ -369,8 +289,6 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   void skipMisfireDiscardsBacklogAndAdvancesToFuture() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
     RecurringJobDefinition stale =
         recurringMasterWithMisfirePolicy(
             15L,
@@ -394,7 +312,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void fireOnceMisfireCreatesOnlyOldestDueOccurrence() {
-    state.markRegistrationComplete(Set.of("known-key"));
     Instant oldestDue = FIXED_NOW.minusSeconds(3600);
     RecurringJobDefinition stale =
         recurringMasterWithMisfirePolicy(
@@ -416,7 +333,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void boundedCatchUpHonorsConfiguredTotalLimit() {
-    state.markRegistrationComplete(Set.of("known-key"));
     Instant oldestDue = FIXED_NOW.minusSeconds(3600);
     RecurringJobDefinition stale =
         recurringMasterWithMisfirePolicy(
@@ -440,7 +356,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void scheduleThatSkipsPlansOnlyTheOldestRunOfABacklog() {
-    state.markRegistrationComplete(Set.of("known-key"));
     Instant oldestDue = FIXED_NOW.minusSeconds(3600);
     due(skippingMaster(22L, "0/1 * * * * ?", oldestDue));
 
@@ -457,7 +372,6 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   void countsOnlyTheSchedulesWhoseRunTheStoreSkipped() {
-    state.markRegistrationComplete(Set.of("known-key"));
     var skipped = skippingMaster(23L, "0 * * * * ?", FIXED_NOW);
     var started = skippingMaster(24L, "0 * * * * ?", FIXED_NOW);
     due(skipped, started);
@@ -472,7 +386,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void skipPolicyStillRunsOneDueOccurrenceWithoutBacklog() {
-    state.markRegistrationComplete(Set.of("known-key"));
     Instant onlyDue = FIXED_NOW.minusSeconds(10);
     RecurringJobDefinition stale =
         recurringMasterWithMisfirePolicy(
@@ -500,7 +413,6 @@ class RecurringJobExecutorGraceTest {
             () -> NodeTagFilter.NONE,
             observer,
             Clock.fixed(now, ZoneOffset.UTC));
-    state.markRegistrationComplete(Set.of("known-key"));
     RecurringJobDefinition master =
         recurringMasterInZone(
             22L,
@@ -530,7 +442,6 @@ class RecurringJobExecutorGraceTest {
             () -> NodeTagFilter.NONE,
             observer,
             Clock.fixed(now, ZoneOffset.UTC));
-    state.markRegistrationComplete(Set.of("known-key"));
     RecurringJobDefinition master =
         recurringMasterInZone(
             23L,
@@ -564,7 +475,6 @@ class RecurringJobExecutorGraceTest {
             () -> NodeTagFilter.NONE,
             observer,
             Clock.fixed(Instant.parse(now), ZoneOffset.UTC));
-    state.markRegistrationComplete(Set.of("known-key"));
     // One child exhausts the catch-up budget, forcing the fresh-from-now overdue path.
     RecurringJobDefinition master =
         recurringMasterInZone(
@@ -595,7 +505,6 @@ class RecurringJobExecutorGraceTest {
             () -> NodeTagFilter.NONE,
             observer,
             Clock.fixed(Instant.parse("2026-11-01T07:50:00Z"), ZoneOffset.UTC));
-    state.markRegistrationComplete(Set.of("known-key"));
     RecurringJobDefinition master =
         recurringMasterInZone(
             25L,
@@ -626,8 +535,6 @@ class RecurringJobExecutorGraceTest {
   @Test
   @SuppressWarnings("unchecked")
   void exhaustedMasterIsArchivedAndFinalChildIsBulkInserted() {
-    state.markRegistrationComplete(Set.of("known-key"));
-
     RecurringJobDefinition exhausted =
         recurringMasterWithFire(19L, "known-key", "0 0 12 12 5 ? 2026", FIXED_NOW);
     due(exhausted);

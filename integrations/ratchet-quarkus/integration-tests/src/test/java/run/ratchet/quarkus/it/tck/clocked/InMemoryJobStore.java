@@ -85,15 +85,37 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     return new RecurringClaimScan(List.of(), List.of(), null);
   }
 
   @Override
-  public synchronized Optional<Instant> findEarliestRecurringNextFire() {
+  public synchronized Set<String> findRecurringAnnotationKeys() {
+    Set<String> keys = new HashSet<>();
+    for (RecurringJobDefinition definition : recurringJobs.values()) {
+      if (isAnnotationMaster(definition) && definition.businessKey() != null) {
+        keys.add(definition.businessKey());
+      }
+    }
+    return keys;
+  }
+
+  private boolean isAnnotationMaster(RecurringJobDefinition definition) {
+    return recurringTags
+        .getOrDefault(definition.id(), Set.of())
+        .contains(RecurringJobStore.ANNOTATION_TAG);
+  }
+
+  @Override
+  public synchronized Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
     Instant earliest = null;
     for (RecurringJobDefinition definition : recurringJobs.values()) {
+      String key = definition.businessKey();
+      if (isAnnotationMaster(definition) && (key == null || !annotationKeys.contains(key))) {
+        continue;
+      }
       if (definition.paused() || definition.nextFire() == null) {
         continue;
       }
@@ -151,32 +173,33 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
     if (!id.equals(definition.id())) {
       throw new IllegalArgumentException("recurring definition id must match update id");
     }
+    boolean sameSchedule =
+        existing.cronExpr().equals(definition.cronExpr())
+            && existing.zoneId().equals(definition.zoneId());
     putRecurring(
-        preserveTarget
-            ? new RecurringJobDefinition(
-                id,
-                definition.cronExpr(),
-                definition.zoneId(),
-                definition.nextFire(),
-                definition.paused(),
-                definition.pausedAt(),
-                definition.priority(),
-                definition.maxRetries(),
-                definition.backoffPolicy(),
-                definition.backoffParamMs(),
-                definition.timeoutSec(),
-                definition.payload(),
-                definition.onSuccessPayload(),
-                definition.onFailurePayload(),
-                definition.businessKey(),
-                definition.resourceName(),
-                existing.executionTarget(),
-                definition.createdAt(),
-                definition.callerPrincipal(),
-                definition.encryptedPayload(),
-                definition.misfirePolicy(),
-                definition.overlapPolicy())
-            : definition);
+        new RecurringJobDefinition(
+            id,
+            definition.cronExpr(),
+            definition.zoneId(),
+            sameSchedule ? existing.nextFire() : definition.nextFire(),
+            definition.paused(),
+            definition.pausedAt(),
+            definition.priority(),
+            definition.maxRetries(),
+            definition.backoffPolicy(),
+            definition.backoffParamMs(),
+            definition.timeoutSec(),
+            definition.payload(),
+            definition.onSuccessPayload(),
+            definition.onFailurePayload(),
+            definition.businessKey(),
+            definition.resourceName(),
+            preserveTarget ? existing.executionTarget() : definition.executionTarget(),
+            definition.createdAt(),
+            definition.callerPrincipal(),
+            definition.encryptedPayload(),
+            definition.misfirePolicy(),
+            definition.overlapPolicy()));
     recurringTags.put(id, new HashSet<>(tags));
     return true;
   }

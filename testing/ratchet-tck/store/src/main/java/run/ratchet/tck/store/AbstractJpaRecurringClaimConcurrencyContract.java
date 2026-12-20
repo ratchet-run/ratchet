@@ -215,6 +215,7 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
                           recurringStore()
                               .updateRecurring(
                                   id, definition(id, "0 0 * * * ?", fire), List.of("reports")))
+                  .orTimeout(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                   .join();
               var tags = List.of("billing");
               var current = recurringStore().replaceRecurringTags(read, tags).orElseThrow();
@@ -225,6 +226,37 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
 
     assertEquals(1L, recurringStore().countRecurring(JobFilter.builder().tags("billing").build()));
     assertEquals(0L, recurringStore().countRecurring(JobFilter.builder().tags("reports").build()));
+  }
+
+  @Test
+  void anUpdateThatWaitedForAClaimKeepsTheFireTimeOfTheClaim() throws Exception {
+    for (boolean preserveTarget : List.of(false, true)) {
+      UUID id = UuidV7Factory.create();
+      Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+      Instant next = due.plusSeconds(3600);
+      recurringStore().createRecurring(definition(id, "0 * * * * ?", due), List.of());
+
+      var read = recurringStore().getRecurring(id).orElseThrow();
+      boolean updated =
+          callWhileAnotherTransactionHoldsTheMaster(
+              () -> {
+                var claim = fixture().claimDueMasters(1, "node", NodeTagFilter.NONE).get(0);
+                recurringStore()
+                    .commitRecurringExecutions(
+                        List.of(new RecurringExecutionPlan(claim, List.of(), next)));
+              },
+              () ->
+                  preserveTarget
+                      ? recurringStore()
+                          .updateRecurringPreservingExecutionTarget(id, read, List.of())
+                      : recurringStore().updateRecurring(id, read, List.of()));
+
+      assertTrue(updated);
+      assertEquals(
+          next,
+          recurringStore().getRecurring(id).orElseThrow().nextFire(),
+          "preserveTarget=" + preserveTarget);
+    }
   }
 
   /**

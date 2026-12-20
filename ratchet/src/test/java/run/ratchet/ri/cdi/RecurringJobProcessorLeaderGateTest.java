@@ -16,7 +16,6 @@
 package run.ratchet.ri.cdi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,6 +26,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -41,7 +41,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -70,6 +69,10 @@ class RecurringJobProcessorLeaderGateTest {
 
   private static final Instant FIXED_NOW = Instant.parse("2026-05-12T12:00:00Z");
   private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+  private static final RatchetOptions CLEANUP_ON =
+      RatchetOptions.builder()
+          .recurring(recurring -> recurring.deleteUndeclaredOnStartup(true))
+          .build();
 
   @Test
   void cleanup_skippedWhenStartupLeaseNotAcquired() throws Exception {
@@ -96,7 +99,8 @@ class RecurringJobProcessorLeaderGateTest {
             beanManager,
             mock(RecurringMethodInvoker.class),
             coordinator,
-            registrationState);
+            registrationState,
+            CLEANUP_ON);
 
     processor.registerRecurringJobs();
 
@@ -115,10 +119,32 @@ class RecurringJobProcessorLeaderGateTest {
         invocationCaptor.getValue());
     verify(recurringJobBuilder).withBusinessKey("leader-gate-job");
     verify(recurringJobBuilder).submit();
-    assertTrue(registrationState.shouldFire("leader-gate-job"));
-    assertFalse(registrationState.shouldFire("unknown-recurring-job"));
+    assertEquals(Set.of("leader-gate-job"), registrationState.firableKeys());
     verify(maintenance, never()).cancelOrphanedRecurringAnnotationJobs(anySet(), any());
     verify(coordinator, never()).release("recurring-annotation-orphan-cleanup");
+  }
+
+  /** Nodes with other code use the same store, so a starting node must not delete by default. */
+  @Test
+  void cleanup_isOffByDefault() {
+    var maintenance = mock(RecurringAnnotationMaintenanceService.class);
+    var beanManager = mock(BeanManager.class);
+    when(beanManager.getBeans(any(), any())).thenReturn(Collections.emptySet());
+    var coordinator = mock(StartupCoordinator.class);
+
+    var processor =
+        new RecurringJobProcessor(
+            mock(InvocationSubmissionService.class),
+            mock(JobBatchStatusStore.class),
+            maintenance,
+            beanManager,
+            mock(RecurringMethodInvoker.class),
+            coordinator,
+            new RecurringRegistrationState());
+
+    assertTrue(processor.registerRecurringJobs());
+
+    verifyNoInteractions(maintenance, coordinator);
   }
 
   @Test
@@ -174,7 +200,9 @@ class RecurringJobProcessorLeaderGateTest {
             coordinator,
             new RecurringRegistrationState(),
             RatchetOptions.builder()
-                .recurring(recurring -> recurring.convergenceWindowSeconds(120))
+                .recurring(
+                    recurring ->
+                        recurring.deleteUndeclaredOnStartup(true).convergenceWindowSeconds(120))
                 .build(),
             Set.of(),
             FIXED_CLOCK);
@@ -204,7 +232,8 @@ class RecurringJobProcessorLeaderGateTest {
             beanManager,
             mock(RecurringMethodInvoker.class),
             null,
-            new RecurringRegistrationState());
+            new RecurringRegistrationState(),
+            CLEANUP_ON);
 
     processor.registerRecurringJobs();
 
@@ -230,7 +259,8 @@ class RecurringJobProcessorLeaderGateTest {
             beanManager,
             mock(RecurringMethodInvoker.class),
             coordinator,
-            new RecurringRegistrationState());
+            new RecurringRegistrationState(),
+            CLEANUP_ON);
 
     assertThrows(IllegalStateException.class, processor::registerRecurringJobs);
 
@@ -262,7 +292,8 @@ class RecurringJobProcessorLeaderGateTest {
             beanManager,
             mock(RecurringMethodInvoker.class),
             null,
-            new RecurringRegistrationState());
+            new RecurringRegistrationState(),
+            CLEANUP_ON);
 
     assertThrows(IllegalStateException.class, processor::registerRecurringJobs);
 
@@ -295,7 +326,8 @@ class RecurringJobProcessorLeaderGateTest {
             beanManager,
             mock(RecurringMethodInvoker.class),
             null,
-            registrationState);
+            registrationState,
+            CLEANUP_ON);
     var store = mock(RecurringJobStore.class);
     when(store.findRecurringByBusinessKey("leader-gate-job"))
         .thenReturn(Optional.of(recurringDefinition(existingId, "leader-gate-job")));
@@ -307,8 +339,7 @@ class RecurringJobProcessorLeaderGateTest {
         .scheduleRecurringInvocation(eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any());
     verify(recurringJobBuilder).withBusinessKey("leader-gate-job");
     verify(recurringJobBuilder).submit();
-    assertRegisteredJobId(processor, "leader-gate-job", existingId);
-    assertTrue(registrationState.shouldFire("leader-gate-job"));
+    assertEquals(Set.of("leader-gate-job"), registrationState.firableKeys());
     verify(maintenance).cancelOrphanedRecurringAnnotationJobs(eq(Set.of("leader-gate-job")), any());
   }
 
@@ -389,15 +420,6 @@ class RecurringJobProcessorLeaderGateTest {
     Field field = RecurringJobProcessor.class.getDeclaredField("recurringJobStoreInstance");
     field.setAccessible(true);
     field.set(processor, instance);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static void assertRegisteredJobId(
-      RecurringJobProcessor processor, String businessKey, UUID jobId) throws Exception {
-    Field field = RecurringJobProcessor.class.getDeclaredField("registeredJobIds");
-    field.setAccessible(true);
-    Map<String, String> registeredJobIds = (Map<String, String>) field.get(processor);
-    assertEquals(jobId.toString(), registeredJobIds.get(businessKey));
   }
 
   static class OverlapBean {

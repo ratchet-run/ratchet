@@ -149,7 +149,7 @@ public class MaintenanceService {
 ### Lifecycle
 
 1. At application startup, Ratchet scans managed beans for `@Recurring` methods.
-2. Ratchet registers each enabled method using its `id` as the business key. If a method is not valid, for example because its cron expression cannot be parsed, Ratchet logs the error, skips the method and keeps any schedule already stored under that id.
+2. Ratchet registers each enabled method using its `id` as the business key. If a method is not valid, for example because its cron expression cannot be parsed, Ratchet logs the error, skips the method and keeps any schedule already stored under that id. If the method is valid but its schedule cannot be stored, for example because its resource has no limit, Spring Boot and Micronaut applications do not start. Jakarta EE servers and Quarkus start, log the error and keep trying. A schedule already stored under that id keeps its settings, and this node does not fire it until an attempt succeeds.
 3. The scheduler creates individual job instances at each scheduled execution time, applying the persisted misfire policy when at least two occurrences are overdue.
 4. If a job with the same business key is already active (PENDING/RUNNING), it is replaced.
 

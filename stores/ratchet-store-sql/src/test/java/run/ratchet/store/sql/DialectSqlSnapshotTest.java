@@ -205,7 +205,8 @@ class DialectSqlSnapshotTest {
         };
     assertEquals(
         "UPDATE scheduler_recurring_job SET priority = ?, max_retries = ?, backoff_policy = ?,"
-            + " backoff_param_ms = ?, timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
+            + " backoff_param_ms = ?, timeout_sec = ?, next_fire = CASE WHEN cron_expr = ? AND"
+            + " zone_id = ? THEN next_fire ELSE ? END, cron_expr = ?, zone_id = ?,"
             + " payload = %s, on_success_payload = %s, on_failure_payload = %s,"
                 .formatted(marker, marker, marker)
             + " resource_name = ?, encrypted_payload = ?, misfire_policy = ?,"
@@ -220,16 +221,18 @@ class DialectSqlSnapshotTest {
     sequence.verify(query).setParameter(6, "0 * * * * ?");
     sequence.verify(query).setParameter(7, "UTC");
     sequence.verify(query).setParameter(8, Timestamp.from(NOW));
-    sequence.verify(query).setParameter(9, (Object) null);
-    sequence.verify(query).setParameter(10, (Object) null);
+    sequence.verify(query).setParameter(9, "0 * * * * ?");
+    sequence.verify(query).setParameter(10, "UTC");
     sequence.verify(query).setParameter(11, (Object) null);
-    sequence.verify(query).setParameter(12, "resource-a");
-    sequence.verify(query).setParameter(13, false);
-    sequence.verify(query).setParameter(14, "CATCH_UP");
-    sequence.verify(query).setParameter(15, 4);
-    sequence.verify(query).setParameter(16, "SKIP");
-    verify(query).setParameter(eq(17), argThat(value -> JOB.equals(RowValues.uuidOrNull(value))));
-    verify(query, times(17)).setParameter(anyInt(), nullable(Object.class));
+    sequence.verify(query).setParameter(12, (Object) null);
+    sequence.verify(query).setParameter(13, (Object) null);
+    sequence.verify(query).setParameter(14, "resource-a");
+    sequence.verify(query).setParameter(15, false);
+    sequence.verify(query).setParameter(16, "CATCH_UP");
+    sequence.verify(query).setParameter(17, 4);
+    sequence.verify(query).setParameter(18, "SKIP");
+    verify(query).setParameter(eq(19), argThat(value -> JOB.equals(RowValues.uuidOrNull(value))));
+    verify(query, times(19)).setParameter(anyInt(), nullable(Object.class));
     sequence.verify(query).executeUpdate();
   }
 

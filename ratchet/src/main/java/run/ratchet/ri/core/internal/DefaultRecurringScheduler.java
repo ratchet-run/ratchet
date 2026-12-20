@@ -59,6 +59,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   private final SingletonLeaseService singletonLeaseService;
   private final NodeIdentityProvider nodeIdentityProvider;
   private final RecurringJobExecutor recurringJobExecutor;
+  private final RecurringRegistrationState registrationState;
   private final PollerScheduler pollerScheduler;
   private final Clock clock;
 
@@ -79,6 +80,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     this.singletonLeaseService = null;
     this.nodeIdentityProvider = null;
     this.recurringJobExecutor = null;
+    this.registrationState = null;
     this.pollerScheduler = null;
     this.clock = null;
     this.leaseTtl = null;
@@ -91,6 +93,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
       RecurringJobExecutor recurringJobExecutor,
+      RecurringRegistrationState registrationState,
       PollerScheduler pollerScheduler,
       Clock clock,
       RatchetOptions options) {
@@ -99,6 +102,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         singletonLeaseService,
         nodeIdentityProvider,
         recurringJobExecutor,
+        registrationState,
         pollerScheduler,
         clock,
         options.recurring().leaseTtlSeconds());
@@ -110,6 +114,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       SingletonLeaseService singletonLeaseService,
       NodeIdentityProvider nodeIdentityProvider,
       RecurringJobExecutor recurringJobExecutor,
+      RecurringRegistrationState registrationState,
       PollerScheduler pollerScheduler,
       Clock clock,
       long leaseTtlSeconds) {
@@ -119,6 +124,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     this.singletonLeaseService = singletonLeaseService;
     this.nodeIdentityProvider = nodeIdentityProvider;
     this.recurringJobExecutor = recurringJobExecutor;
+    this.registrationState = registrationState;
     this.pollerScheduler = pollerScheduler;
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
   }
@@ -149,7 +155,11 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     executor = scheduler;
     Config snapshot = config;
     currentDelayMs = snapshot.minPollMs();
-    scheduleNext(snapshot.minPollMs());
+    synchronized (scheduleLock) {
+      // A wake-up from another thread waits for the first scan to be planned, and replaces it.
+      registrationState.schedulerStarted(this::kick);
+      scheduleNextLocked(snapshot.minPollMs());
+    }
     log.infof(
         "RecurringScheduler started (minPoll=%s ms, maxPoll=%s ms)",
         snapshot.minPollMs(), snapshot.maxPollMs());
@@ -179,6 +189,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   @Override
   public void stop() {
     started.set(false);
+    registrationState.schedulerStopped();
     synchronized (scheduleLock) {
       wakeupPending = false;
       cancelCurrentScheduleLocked();
@@ -318,7 +329,8 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       return snapshot.minPollMs();
     }
 
-    Optional<Instant> earliestNextFire = recurringJobStore.findEarliestRecurringNextFire();
+    Optional<Instant> earliestNextFire =
+        recurringJobStore.findEarliestRecurringNextFire(registrationState.firableKeys());
 
     if (earliestNextFire.isEmpty()) {
       return snapshot.maxPollMs();
@@ -351,12 +363,6 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       leaseValid.set(false);
       EngineScheduler.rethrowOutOfMemory(e);
       log.warnf(e, "RecurringScheduler lease renewal failed for %s", lease.name());
-    }
-  }
-
-  private void scheduleNext(long delayMs) {
-    synchronized (scheduleLock) {
-      scheduleNextLocked(delayMs);
     }
   }
 

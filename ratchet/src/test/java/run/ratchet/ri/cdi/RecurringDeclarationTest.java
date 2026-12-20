@@ -234,7 +234,7 @@ class RecurringDeclarationTest {
   @SuppressWarnings("unchecked")
   private Set<String> idsRegistered() {
     ArgumentCaptor<Set<String>> ids = ArgumentCaptor.forClass(Set.class);
-    verify(state).markRegistrationComplete(ids.capture());
+    verify(state).publish(ids.capture());
     return ids.getValue();
   }
 
@@ -283,7 +283,9 @@ class RecurringDeclarationTest {
         invoker,
         null,
         state,
-        RatchetOptions.defaults(),
+        RatchetOptions.builder()
+            .recurring(recurring -> recurring.deleteUndeclaredOnStartup(true))
+            .build(),
         Set.of(),
         Clock.fixed(Instant.parse("2026-05-12T12:00:00Z"), ZoneOffset.UTC));
   }

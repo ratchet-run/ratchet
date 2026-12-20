@@ -86,8 +86,8 @@ public final class RatchetOptionsFactory {
                     .batchLimit(config.get(RatchetConfigKeys.RECURRING_BATCH_LIMIT))
                     .pollMs(config.get(RatchetConfigKeys.RECURRING_POLL_MS))
                     .maxPollMs(config.get(RatchetConfigKeys.RECURRING_MAX_POLL_MS))
-                    .startupGraceSeconds(
-                        config.get(RatchetConfigKeys.RECURRING_STARTUP_GRACE_SECONDS))
+                    .deleteUndeclaredOnStartup(
+                        config.get(RatchetConfigKeys.RECURRING_DELETE_UNDECLARED_ON_STARTUP))
                     .convergenceWindowSeconds(
                         config.get(RatchetConfigKeys.RECURRING_CONVERGENCE_WINDOW_SECONDS))
                     .leaseTtlSeconds(config.get(RatchetConfigKeys.RECURRING_LEASE_TTL_SECONDS)))

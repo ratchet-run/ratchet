@@ -294,13 +294,36 @@ GROUP BY business_key
 HAVING COUNT(*) > 1;
 ```
 
-**Solution:** Ratchet handles this automatically during startup via `RecurringAnnotationMaintenanceService`, which cancels orphaned recurring jobs whose `@Recurring` annotations no longer exist. Startup cleanup only cancels masters Ratchet registered from `@Recurring` annotations, so programmatic masters with a business key keep running until you cancel them. If you are scheduling recurring jobs programmatically, always set a business key:
+**Solution:** Schedules from `@Recurring` methods always have a business key, so they need no change. If you are scheduling recurring jobs programmatically, always set a business key:
 
 ```java
 scheduler.scheduleRecurring("0 */5 * * * ?", ZoneId.of("UTC"), myService::cleanup)
     .withBusinessKey("cleanup-job")
     .submit();
 ```
+
+## An `@Recurring` schedule is stored but does not fire
+
+A node fires an `@Recurring` schedule only if its own code declares the method and the node has stored
+the schedule at startup. Look for these log messages of `RecurringJobProcessor`:
+
+| Log message | Meaning | What to do |
+|---|---|---|
+| INFO, the store holds `@Recurring` schedules that this node's code does not declare or has disabled | The method was removed, disabled or given another id, or the schedule belongs to another version or application | Nothing, if another node declares it. Otherwise cancel it as shown below |
+| ERROR, this node does not fire the `@Recurring` schedules, because registration failed | The store refused the schedule or was not reachable at startup. An error before it has the cause | Remove the cause. The message says whether Ratchet tries again every 60 seconds or you have to restart the node. Spring Boot and Micronaut applications do not start in this case |
+| ERROR, invalid cron expression, invalid time zone or skipped method | The annotation or the method is not valid | Correct it and deploy again |
+
+```java
+scheduler.cancelRecurringJobByBusinessKey("nightly-report");
+```
+
+The messages also name a schedule that you moved from an `@Recurring` method to the programmatic API, until
+your code registers it again. This can happen after the upgrade to 0.7.0, because earlier versions did not
+record the move.
+
+If schedules disappear from the store when a node starts, look for nodes with a Ratchet version before
+0.7.0, and for `ratchet.recurring.delete-undeclared-on-startup=true`. Both delete the schedules that the
+starting node does not declare.
 
 ## Recurring schedule cannot be read or cannot run
 

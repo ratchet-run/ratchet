@@ -251,7 +251,12 @@ public abstract class AbstractUnreadableRecurringScheduleContract
     var scan =
         recurringStore()
             .claimRecurringExecutions(
-                1, "node", NodeTagFilter.NONE, null, definition -> definition.id().equals(good));
+                1,
+                "node",
+                NodeTagFilter.NONE,
+                Set.of(),
+                null,
+                definition -> definition.id().equals(good));
 
     assertEquals(Set.of(good), ids(scan));
     assertEquals(List.of(), scan.unreadable());
@@ -303,7 +308,8 @@ public abstract class AbstractUnreadableRecurringScheduleContract
     assertAll(
         () ->
             assertDoesNotThrow(
-                () -> recurringStore().findEarliestRecurringNextFire(), "earliest next fire"),
+                () -> recurringStore().findEarliestRecurringNextFire(Set.of()),
+                "earliest next fire"),
         () -> assertEquals(1, recurringStore().countRecurring(filter), "count"),
         () -> assertTrue(recurringStore().pauseRecurring(bad), "pause"),
         () -> assertTrue(recurringStore().resumeRecurring(bad), "resume"),
@@ -339,7 +345,7 @@ public abstract class AbstractUnreadableRecurringScheduleContract
   private RecurringClaimScan claim(int limit, RecurringScanPosition resumeAfter) {
     return recurringStore()
         .claimRecurringExecutions(
-            limit, "node", NodeTagFilter.NONE, resumeAfter, definition -> true);
+            limit, "node", NodeTagFilter.NONE, Set.of(), resumeAfter, definition -> true);
   }
 
   private static Set<UUID> ids(RecurringClaimScan scan) {

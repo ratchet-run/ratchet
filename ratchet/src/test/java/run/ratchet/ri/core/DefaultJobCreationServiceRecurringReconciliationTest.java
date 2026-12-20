@@ -231,6 +231,24 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   @Test
+  void changedSettingsKeepTheFireTimeAdvancedAfterLookup() {
+    var store = new FakeRecurringJobStore();
+    var service = newService(store, new MutableClock(START), permitStoreWithLimits("export"));
+    registration(service, JobOptions.defaults()).submit();
+    var withResource = registration(service, JobOptions.defaults()).withResource("export");
+    var withTarget = registration(service, JobOptions.defaults()).withResource("export").virtual();
+
+    for (var changed : List.of(withResource, withTarget)) {
+      Instant advanced = store.onlyDefinition().nextFire().plusSeconds(60);
+      store.advanceAfterLookup = advanced;
+      changed.submit();
+      assertEquals(advanced, store.onlyDefinition().nextFire());
+    }
+    assertEquals(2, store.updateCount());
+    assertEquals(1, store.preservedTargetUpdates);
+  }
+
+  @Test
   void tagRetryPreservesTargetSetByAnotherRegistration() {
     var store = new FakeRecurringJobStore();
     var service = newService(store, new MutableClock(START));
@@ -756,32 +774,36 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     private void seedStoredFields(String executionTarget, Instant nextFire) {
-      RecurringJobDefinition existing = onlyDefinition();
+      var existing = onlyDefinition();
       definitionsByBusinessKey.put(
-          existing.businessKey(),
-          new RecurringJobDefinition(
-              existing.id(),
-              existing.cronExpr(),
-              existing.zoneId(),
-              nextFire,
-              existing.paused(),
-              existing.pausedAt(),
-              existing.priority(),
-              existing.maxRetries(),
-              existing.backoffPolicy(),
-              existing.backoffParamMs(),
-              existing.timeoutSec(),
-              existing.payload(),
-              existing.onSuccessPayload(),
-              existing.onFailurePayload(),
-              existing.businessKey(),
-              existing.resourceName(),
-              executionTarget,
-              existing.createdAt(),
-              existing.callerPrincipal(),
-              existing.encryptedPayload(),
-              existing.misfirePolicy(),
-              existing.overlapPolicy()));
+          existing.businessKey(), withTargetAndNextFire(existing, executionTarget, nextFire));
+    }
+
+    private static RecurringJobDefinition withTargetAndNextFire(
+        RecurringJobDefinition definition, String executionTarget, Instant nextFire) {
+      return new RecurringJobDefinition(
+          definition.id(),
+          definition.cronExpr(),
+          definition.zoneId(),
+          nextFire,
+          definition.paused(),
+          definition.pausedAt(),
+          definition.priority(),
+          definition.maxRetries(),
+          definition.backoffPolicy(),
+          definition.backoffParamMs(),
+          definition.timeoutSec(),
+          definition.payload(),
+          definition.onSuccessPayload(),
+          definition.onFailurePayload(),
+          definition.businessKey(),
+          definition.resourceName(),
+          executionTarget,
+          definition.createdAt(),
+          definition.callerPrincipal(),
+          definition.encryptedPayload(),
+          definition.misfirePolicy(),
+          definition.overlapPolicy());
     }
 
     private void reserveForSingleJob(String businessKey) {
@@ -820,29 +842,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
       }
       return updateRecurring(
           id,
-          new RecurringJobDefinition(
-              definition.id(),
-              definition.cronExpr(),
-              definition.zoneId(),
-              definition.nextFire(),
-              definition.paused(),
-              definition.pausedAt(),
-              definition.priority(),
-              definition.maxRetries(),
-              definition.backoffPolicy(),
-              definition.backoffParamMs(),
-              definition.timeoutSec(),
-              definition.payload(),
-              definition.onSuccessPayload(),
-              definition.onFailurePayload(),
-              definition.businessKey(),
-              definition.resourceName(),
-              existing.executionTarget(),
-              definition.createdAt(),
-              definition.callerPrincipal(),
-              definition.encryptedPayload(),
-              definition.misfirePolicy(),
-              definition.overlapPolicy()),
+          withTargetAndNextFire(definition, existing.executionTarget(), definition.nextFire()),
           tags);
     }
 
@@ -855,7 +855,16 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
       }
       updateCount++;
       tagsById.put(id, Set.copyOf(tags));
-      definitionsByBusinessKey.put(definition.businessKey(), definition);
+      var stored = existing.get();
+      boolean sameSchedule =
+          stored.cronExpr().equals(definition.cronExpr())
+              && stored.zoneId().equals(definition.zoneId());
+      definitionsByBusinessKey.put(
+          definition.businessKey(),
+          withTargetAndNextFire(
+              definition,
+              definition.executionTarget(),
+              sameSchedule ? stored.nextFire() : definition.nextFire()));
       return true;
     }
 
@@ -904,6 +913,7 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         int limit,
         String nodeId,
         NodeTagFilter tagFilter,
+        Set<String> annotationKeys,
         RecurringScanPosition resumeAfter,
         Predicate<RecurringJobDefinition> accept) {
       throw new UnsupportedOperationException();
@@ -915,7 +925,12 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
     }
 
     @Override
-    public Optional<Instant> findEarliestRecurringNextFire() {
+    public Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Set<String> findRecurringAnnotationKeys() {
       throw new UnsupportedOperationException();
     }
 

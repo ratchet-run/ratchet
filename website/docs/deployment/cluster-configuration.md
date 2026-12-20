@@ -105,7 +105,7 @@ public interface StartupCoordinator {
 }
 ```
 
-The default `StoreBackedStartupCoordinator` uses `scheduler_lock`, so no extra cluster configuration is required for recurring-annotation orphan cleanup.
+The default `StoreBackedStartupCoordinator` uses `scheduler_lock`, so the [cleanup of recurring schedules](./configuration-reference.md#cleanup-of-recurring-schedules) needs no extra cluster configuration. That cleanup is off by default.
 
 ### Redis-based coordinator
 

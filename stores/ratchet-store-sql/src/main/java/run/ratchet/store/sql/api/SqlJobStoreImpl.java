@@ -248,8 +248,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public Optional<Instant> findEarliestRecurringNextFire() {
-    return operations.recurringJobs().findEarliestRecurringNextFire();
+  public Optional<Instant> findEarliestRecurringNextFire(Set<String> annotationKeys) {
+    return operations.recurringJobs().findEarliestRecurringNextFire(annotationKeys);
+  }
+
+  @Override
+  public Set<String> findRecurringAnnotationKeys() {
+    return operations.recurringJobs().findRecurringAnnotationKeys();
   }
 
   @Override
@@ -1229,12 +1234,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
       int limit,
       String nodeId,
       NodeTagFilter tagFilter,
+      Set<String> annotationKeys,
       RecurringScanPosition resumeAfter,
       Predicate<RecurringJobDefinition> accept) {
     nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
     return operations
         .recurringJobs()
-        .claimRecurringExecutions(limit, nodeId, tagFilter, resumeAfter, accept);
+        .claimRecurringExecutions(limit, nodeId, tagFilter, annotationKeys, resumeAfter, accept);
   }
 
   @Override

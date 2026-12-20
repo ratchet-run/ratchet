@@ -107,7 +107,8 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
     schedules().updateOne(eq("_id", bad), set(field, List.of(17)));
     UUID good = create(null, 2);
     var scan =
-        recurringStore().claimRecurringExecutions(20, "n", NodeTagFilter.NONE, null, d -> true);
+        recurringStore()
+            .claimRecurringExecutions(20, "n", NodeTagFilter.NONE, Set.of(), null, d -> true);
     assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
     assertEquals(good, scan.claims().get(0).definition().id());
   }
@@ -125,7 +126,8 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
     UUID good = create(null, 2);
 
     var first =
-        recurringStore().claimRecurringExecutions(1, "n", NodeTagFilter.NONE, null, d -> true);
+        recurringStore()
+            .claimRecurringExecutions(1, "n", NodeTagFilter.NONE, Set.of(), null, d -> true);
     assertEquals(List.of(), first.claims());
     assertEquals(
         bad,
@@ -133,7 +135,8 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
 
     var second =
         recurringStore()
-            .claimRecurringExecutions(1, "n", NodeTagFilter.NONE, first.resumeAfter(), d -> true);
+            .claimRecurringExecutions(
+                1, "n", NodeTagFilter.NONE, Set.of(), first.resumeAfter(), d -> true);
     assertEquals(good, second.claims().get(0).definition().id());
   }
 

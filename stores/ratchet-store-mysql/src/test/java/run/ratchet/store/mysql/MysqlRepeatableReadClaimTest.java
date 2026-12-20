@@ -157,7 +157,8 @@ class MysqlRepeatableReadClaimTest {
       em.getTransaction().begin();
       assertTrue(
           store
-              .claimRecurringExecutions(10, "reader", NodeTagFilter.NONE, null, master -> true)
+              .claimRecurringExecutions(
+                  10, "reader", NodeTagFilter.NONE, Set.of(), null, master -> true)
               .claims()
               .isEmpty());
       var insert =
@@ -494,7 +495,8 @@ class MysqlRepeatableReadClaimTest {
       em.getTransaction().begin();
       var claim =
           store
-              .claimRecurringExecutions(10, "node", NodeTagFilter.NONE, null, master -> true)
+              .claimRecurringExecutions(
+                  10, "node", NodeTagFilter.NONE, Set.of(), null, master -> true)
               .claims()
               .get(0);
       assertEquals(

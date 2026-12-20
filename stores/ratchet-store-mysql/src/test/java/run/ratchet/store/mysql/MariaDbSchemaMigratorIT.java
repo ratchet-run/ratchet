@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import jakarta.persistence.Persistence;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -112,15 +113,22 @@ class MariaDbSchemaMigratorIT {
         assertEquals(original.payload(), recurring.getRecurring(id).orElseThrow().payload());
 
         var replacement = definition(id, "東京", "replacement", original.payload());
+        Instant advanced = original.nextFire().plusSeconds(60);
+        recurring.advanceNextFire(id, advanced);
         assertTrue(recurring.updateRecurring(id, replacement, List.of("billing")));
         var updated = recurring.getRecurring(id).orElseThrow();
+        assertEquals(advanced, updated.nextFire());
         assertEquals(replacement.payload(), updated.payload());
         assertEquals(original.payload(), updated.onSuccessPayload());
         assertEquals("replacement", updated.executionTarget());
 
+        em.createNativeQuery("UPDATE scheduler_recurring_job SET cron_expr = '0 15 * * * ?'")
+            .executeUpdate();
         assertTrue(
             recurring.updateRecurringPreservingExecutionTarget(id, original, List.of("billing")));
         var preserved = recurring.getRecurring(id).orElseThrow();
+        assertEquals(original.cronExpr(), preserved.cronExpr());
+        assertEquals(original.nextFire(), preserved.nextFire());
         assertEquals(original.payload(), preserved.payload());
         assertNull(preserved.onSuccessPayload());
         assertEquals("replacement", preserved.executionTarget());
@@ -138,7 +146,8 @@ class MariaDbSchemaMigratorIT {
 
   private static RecurringJobDefinition definition(
       UUID id, String argument, String target, JobPayload onSuccess) {
-    Instant now = Instant.now();
+    // The MySQL driver sends whole seconds to this MariaDB version.
+    Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
     return new RecurringJobDefinition(
         id,
         "0 * * * * ?",
