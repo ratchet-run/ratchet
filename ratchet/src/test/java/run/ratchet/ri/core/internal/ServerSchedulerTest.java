@@ -136,6 +136,27 @@ class ServerSchedulerTest {
   }
 
   @Test
+  void shutdownCancelsEveryPlanWhenTheServerRefusesToCancel() {
+    var server = mock(ScheduledExecutorService.class);
+    when(server.scheduleWithFixedDelay(any(), anyLong(), anyLong(), any()))
+        .thenAnswer(
+            call -> {
+              var handle = mock(ScheduledFuture.class);
+              when(handle.cancel(false)).thenThrow(new IllegalStateException("server is stopping"));
+              return handle;
+            });
+    var scheduler = new ServerScheduler(server);
+    var plans =
+        List.of(
+            scheduler.schedule(() -> {}, 1, HOURS),
+            scheduler.schedule(() -> {}, 1, HOURS),
+            scheduler.schedule(() -> {}, 1, HOURS));
+    var failure = assertThrows(IllegalStateException.class, scheduler::shutdown);
+    assertEquals(2, failure.getSuppressed().length);
+    for (var plan : plans) assertTrue(plan.isCancelled());
+  }
+
+  @Test
   void shutdownBeforeServerReturnsCancelsBothHandles() {
     var server = mock(ScheduledExecutorService.class);
     var scheduler = new ServerScheduler(server);
