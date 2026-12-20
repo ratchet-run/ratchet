@@ -62,6 +62,7 @@ countRecurring(JobFilter) REQUIRED
 countStuckJobs(Instant) REQUIRED
 countUnfinishedBatchChildren(UUID) REQUIRED
 create(JobEntity) REQUIRED
+createBatch(BatchCreation) REQUIRED inherited-default
 createOrAdvance(PartitionGenerationWrite) REQUIRED
 createRecurring(RecurringJobDefinition,List) REQUIRED
 currentClaim(UUID) REQUIRES_NEW

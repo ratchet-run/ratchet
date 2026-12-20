@@ -38,13 +38,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.converter.PayloadSerializerHolder;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
 /** Base contract tests for {@code BatchStore}, including batch metrics. */
@@ -54,6 +59,112 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     Object expectedValue = PayloadSerializerHolder.get().deserialize(expected, Object.class);
     Object actualValue = PayloadSerializerHolder.get().deserialize(actual, Object.class);
     assertEquals(expectedValue, actualValue);
+  }
+
+  @Test
+  void createBatchStoresEverythingOrLeavesEveryWriteToTheCaller() {
+    var creation = newBatchCreation();
+    var parent = creation.parent();
+    if (!batchStore().createBatch(creation)) {
+      assertBatchAbsent(creation);
+      assertTrue(store().findOriginalJobIdByIdempotencyKey(parent.getIdempotencyKey()).isEmpty());
+      return;
+    }
+
+    assertEquals(
+        JobExecutionType.BATCH_PARENT, store().findById(parent.getId()).orElseThrow().getJobType());
+    assertEquals(2, batchStore().findBatchById(parent.getId()).orElseThrow().getTotalItems());
+    assertEquals(
+        parent.getId(),
+        store().findOriginalJobIdByIdempotencyKey(parent.getIdempotencyKey()).orElseThrow());
+    for (var child : creation.children()) {
+      var saved = store().findById(child.getId()).orElseThrow();
+      assertEquals(JobExecutionType.BATCH_CHILD, saved.getJobType());
+      assertEquals(parent.getId(), saved.getDependsOn());
+    }
+    for (var callback : creation.callbacks()) {
+      var saved = store().findById(callback.getId()).orElseThrow();
+      assertEquals(JobExecutionType.WORKFLOW_BRANCH, saved.getJobType());
+      assertEquals(parent.getId(), saved.getDependsOn());
+      var condition =
+          workflowConditionStore().findConditionById(creation.conditions().get(0).getId());
+      assertNotNull(condition);
+      assertEquals(parent.getId(), condition.getParentJobId());
+      assertEquals(callback.getId(), condition.getChildJobId());
+      assertEquals(WorkflowCondition.ConditionType.BATCH_SUCCESS, condition.getConditionType());
+    }
+  }
+
+  @Test
+  void aHeldParentKeyLeavesNoPartOfTheNewBatch() {
+    var original = newBatchCreation();
+    if (!batchStore().createBatch(original)) {
+      assertBatchAbsent(original);
+      return;
+    }
+    var creation = newBatchCreation();
+    String key = original.parent().getIdempotencyKey();
+    creation.parent().setIdempotencyKey(key);
+
+    assertThrows(DuplicateIdempotencyKeyException.class, () -> batchStore().createBatch(creation));
+
+    assertBatchAbsent(creation);
+    assertEquals(
+        original.parent().getId(), store().findOriginalJobIdByIdempotencyKey(key).orElseThrow());
+  }
+
+  private BatchCreation newBatchCreation() {
+    var parent = newBatchParentJob();
+    parent.setId(UUID.randomUUID());
+    parent.setIdempotencyKey(UUID.randomUUID().toString());
+    var batch = new BatchEntity();
+    batch.setId(parent.getId());
+    batch.setTotalItems(2);
+    batch.setCompletedItems(0);
+    batch.setFailedItems(0);
+    batch.setCompletionProcessed(false);
+    var children =
+        List.of(
+            dependentJob(parent, JobExecutionType.BATCH_CHILD),
+            dependentJob(parent, JobExecutionType.BATCH_CHILD));
+    if (store().capability(WorkflowConditionStore.class).isEmpty()) {
+      return new BatchCreation(parent, batch, List.of(), List.of(), children);
+    }
+    var callback = dependentJob(parent, JobExecutionType.WORKFLOW_BRANCH);
+    var condition = new WorkflowConditionEntity();
+    condition.setId(UUID.randomUUID());
+    condition.setCreatedAt(Instant.now());
+    condition.setParentJobId(parent.getId());
+    condition.setChildJobId(callback.getId());
+    condition.setConditionType(WorkflowCondition.ConditionType.BATCH_SUCCESS);
+    condition.setConditionPriority(0);
+    condition.setDefinitionOrder(0);
+    return new BatchCreation(parent, batch, List.of(callback), List.of(condition), children);
+  }
+
+  private JobEntity dependentJob(JobEntity parent, JobExecutionType type) {
+    var job = newPendingJob();
+    job.setId(UUID.randomUUID());
+    job.setIdempotencyKey(UUID.randomUUID().toString());
+    job.setJobType(type);
+    job.setDependsOn(parent.getId());
+    return job;
+  }
+
+  private void assertBatchAbsent(BatchCreation creation) {
+    assertTrue(store().findById(creation.parent().getId()).isEmpty());
+    assertTrue(batchStore().findBatchById(creation.parent().getId()).isEmpty());
+    for (var child : creation.children()) {
+      assertTrue(store().findById(child.getId()).isEmpty());
+      assertTrue(store().findOriginalJobIdByIdempotencyKey(child.getIdempotencyKey()).isEmpty());
+    }
+    for (var callback : creation.callbacks()) {
+      assertTrue(store().findById(callback.getId()).isEmpty());
+      assertTrue(store().findOriginalJobIdByIdempotencyKey(callback.getIdempotencyKey()).isEmpty());
+    }
+    for (var condition : creation.conditions()) {
+      assertNull(workflowConditionStore().findConditionById(condition.getId()));
+    }
   }
 
   @Test

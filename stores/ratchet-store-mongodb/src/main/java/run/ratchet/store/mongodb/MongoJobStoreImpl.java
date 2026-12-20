@@ -72,6 +72,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.RatchetConfigurationException;
 import run.ratchet.store.context.StoreKeyValidation;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.dto.JobClaimDto;
@@ -710,6 +711,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public boolean claimFold(UUID batchId, Instant now, Instant staleBefore) {
     return batches.claimFold(batchId, now, staleBefore);
+  }
+
+  @Override
+  public boolean createBatch(BatchCreation creation) {
+    return crud.createBatch(creation, batches, auxiliary);
   }
 
   @Override

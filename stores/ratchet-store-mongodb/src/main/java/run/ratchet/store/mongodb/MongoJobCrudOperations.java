@@ -105,6 +105,7 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -767,6 +768,34 @@ final class MongoJobCrudOperations {
 
   private static Object fieldValue(Document document, String field) {
     return document == null ? null : document.get(field);
+  }
+
+  boolean createBatch(
+      BatchCreation creation, MongoBatchOperations batches, MongoAuxiliaryOperations auxiliary) {
+    JobWriteSupport.requireOrdinaryJob(creation.parent());
+    creation.callbacks().forEach(JobWriteSupport::requireOrdinaryJob);
+    creation.children().forEach(JobWriteSupport::requireOrdinaryJob);
+    List<Document> docs = prepareBulkDocuments(creation.children());
+    return ctx.reportingTransientFailures(
+        "create batch",
+        () -> {
+          try (ClientSession session = ctx.startSession()) {
+            return session.withTransaction(
+                () -> {
+                  create(session, creation.parent());
+                  batches.saveBatch(session, creation.batch());
+                  creation.callbacks().forEach(callback -> create(session, callback));
+                  creation
+                      .conditions()
+                      .forEach(condition -> auxiliary.saveCondition(session, condition));
+                  if (!docs.isEmpty()) {
+                    insertPreparedDocuments(session, creation.children(), docs);
+                  }
+                  return true;
+                },
+                TRANSACTION_OPTIONS);
+          }
+        });
   }
 
   void bulkInsert(List<JobEntity> jobList) {
