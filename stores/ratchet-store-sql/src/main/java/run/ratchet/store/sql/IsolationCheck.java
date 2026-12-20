@@ -36,16 +36,9 @@ import run.ratchet.store.util.IsolationCheckFailedException;
  * <h2>Why per-store callers</h2>
  *
  * <p>This helper accepts the detection query and expected value as parameters because each database
- * vendor has a different syntax (and MySQL 5.7 vs 8.0 use different system variable names). Callers
- * pass a list of queries to try in order; the first non-throwing result wins. This allows the MySQL
- * caller to gracefully fall back from {@code @@SESSION.transaction_isolation} (8.0+) to
- * {@code @@SESSION.tx_isolation} (5.7) without any if/else branching here.
- *
- * <p>Critical correctness gotcha: the original {@code @@tx_isolation} system variable was
- * deprecated in MySQL 5.7.20 and removed in MySQL 8.0. Querying it on MySQL 8+ throws "Unknown
- * system variable 'tx_isolation'". An exception-swallowing isolation check would silently treat
- * that as "OK" — the exact opposite of what's intended. The fall-through query strategy here
- * preserves the spirit of "skip on detection failure" only if BOTH queries fail.
+ * vendor has a different syntax. Callers pass a list of queries to try in order; the first
+ * non-throwing result wins. A query that fails can mark a surrounding transaction for rollback, so
+ * a store whose servers differ should read the value itself and call {@link #verifyValue}.
  */
 public final class IsolationCheck {
 
