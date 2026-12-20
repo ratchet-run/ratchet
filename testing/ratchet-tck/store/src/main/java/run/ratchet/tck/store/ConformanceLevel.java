@@ -81,12 +81,13 @@ public enum ConformanceLevel {
 
   ADVANCED(
       "Advanced",
-      "Bulk operations, business-key uniqueness, and the dual-write storage invariant are core. The"
-          + " optional contracts apply only to stores that advertise the capability: archival,"
-          + " distributed locks, resource permits, indexed properties, and — for SQL stores —"
-          + " schema conformance, schema migration, JPA recurring-claim concurrency, and JTA"
-          + " transaction boundaries. The read-only database contract applies to stores whose test"
-          + " database can be made read-only and writable again.",
+      """
+      Bulk operations, business-key uniqueness, and the dual-write storage invariant are core. The \
+      optional contracts apply only to stores that advertise the capability: archival, \
+      distributed locks, resource permits, indexed properties, and — for SQL stores — \
+      schema conformance, schema migration, JPA recurring-claim concurrency, and JTA \
+      transaction boundaries. The read-only database contract applies to stores whose test \
+      database can be made read-only and writable again.""",
       List.of(
           "AbstractJobBulkStoreContract",
           "AbstractActiveBusinessKeyContract",

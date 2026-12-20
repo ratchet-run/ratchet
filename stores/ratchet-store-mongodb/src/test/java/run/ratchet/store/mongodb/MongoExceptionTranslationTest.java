@@ -83,6 +83,8 @@ import org.bson.UuidRepresentation;
 import org.bson.codecs.UuidCodec;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
@@ -663,7 +665,7 @@ class MongoExceptionTranslationTest {
   void batchClaimPreservesConfiguredTimeoutAndJournal() {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
 
-    assertTrue(fixture.claim().isEmpty());
+    assertEquals(1, fixture.claim().size());
 
     assertEquals(List.of(fixture.configured.withW("majority")), fixture.writeConcerns);
     assertEquals(1, fixture.readBacks);
@@ -795,7 +797,7 @@ class MongoExceptionTranslationTest {
   @Test
   void aBatchWhoseEveryClaimWasRefusedReportsTheRefusal() {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
-    fixture.bulkFailure = blockedClaims(0);
+    fixture.bulkFailure = blockedClaims(1, 0);
 
     var thrown = assertThrows(RatchetTransientStoreException.class, fixture::claim);
 
@@ -803,24 +805,25 @@ class MongoExceptionTranslationTest {
     assertEquals(0, fixture.readBacks);
   }
 
-  @Test
-  void aBatchThatClaimedOneJobBeforeTheRefusalKeepsIt() {
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void aBatchWithOneRefusedClaimKeepsTheOtherJob(int refused) {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
-    fixture.bulkFailure = blockedClaims(1);
-    var claimed = testJob();
-    claimed.setId(fixture.id);
-    claimed.setStatus(JobStatus.RUNNING);
-    fixture.claimed = List.of(DocumentMapper.toDocument(claimed));
+    fixture.candidates = List.of(fixture.id, UUID.randomUUID());
+    fixture.bulkFailure = blockedClaims(2, refused);
 
-    assertEquals(List.of(fixture.id), fixture.claim().stream().map(JobEntity::getId).toList());
+    var claimed = fixture.claim().stream().map(JobEntity::getId).toList();
 
+    assertEquals(List.of(fixture.candidates.get(1 - refused)), claimed);
+    assertEquals(1, fixture.readBacks);
     assertEquals(0, fixture.releases);
   }
 
-  private static MongoBulkWriteException blockedClaims(int claimed) {
+  private static MongoBulkWriteException blockedClaims(int writes, int refused) {
+    int claimed = writes - 1;
     return new MongoBulkWriteException(
         BulkWriteResult.acknowledged(0, claimed, 0, claimed, List.of(), List.of()),
-        List.of(new BulkWriteError(371, "User writes blocked", new BsonDocument(), claimed)),
+        List.of(new BulkWriteError(371, "User writes blocked", new BsonDocument(), refused)),
         null,
         new ServerAddress(),
         new HashSet<>());
@@ -871,7 +874,7 @@ class MongoExceptionTranslationTest {
     BsonDocument pickupUpdate;
     BsonDocument releaseFilter;
     BsonDocument releaseUpdate;
-    List<Document> claimed = List.of();
+    List<UUID> candidates = List.of(id);
     int readBacks;
     int releases;
     final MongoCollection<Document> jobs =
@@ -885,7 +888,10 @@ class MongoExceptionTranslationTest {
                   yield proxy;
                 }
                 case "aggregate" ->
-                    aggregateIterable(cursor(List.of(new Document(ID, id)), new AtomicBoolean()));
+                    aggregateIterable(
+                        cursor(
+                            candidates.stream().map(job -> new Document(ID, job)).toList(),
+                            new AtomicBoolean()));
                 case "bulkWrite" -> {
                   assertEquals(configured.withW("majority"), activeConcern);
                   List<?> writes = (List<?>) args[0];
@@ -912,7 +918,7 @@ class MongoExceptionTranslationTest {
                     if (releaseFailure != null) throw releaseFailure;
                     yield BulkWriteResult.acknowledged(0, 1, 0, 1, List.of(), List.of());
                   }
-                  assertEquals(1, writes.size());
+                  assertEquals(candidates.size(), writes.size());
                   claimOp = (UpdateOneModel<?>) writes.get(0);
                   if (bulkFailure != null) {
                     throw bulkFailure;
@@ -930,21 +936,53 @@ class MongoExceptionTranslationTest {
                 case "find" -> {
                   if (claimOp == null) {
                     BsonDocument batchFilter =
-                        bson(new Document(ID, new Document("$in", List.of(id))));
+                        bson(new Document(ID, new Document("$in", candidates)));
                     BsonDocument pickupFilter =
                         bson(
                             new Document(
                                 "$and",
                                 List.of(new Document(ID, id), new Document("status", "PENDING"))));
                     assertTrue(List.of(batchFilter, pickupFilter).contains(bson((Bson) args[0])));
-                    yield retryDocuments(List.of(new Document(ID, id).append("version", 7)));
+                    yield retryDocuments(
+                        candidates.stream()
+                            .map(job -> new Document(ID, job).append("version", 7))
+                            .toList());
                   }
                   readBacks++;
-                  yield findIterable(cursor(claimed, new AtomicBoolean()));
+                  BsonDocument claim = bson(claimOp.getUpdate()).getDocument("$set");
+                  assertEquals(
+                      bson(
+                          new Document(
+                              "$and",
+                              List.of(
+                                  new Document(ID, new Document("$in", candidates)),
+                                  new Document("claim_token", claim.getBinary("claim_token")),
+                                  new Document("status", "RUNNING")))),
+                      bson((Bson) args[0]));
+                  yield findIterable(cursor(claimedJobs(), new AtomicBoolean()));
                 }
                 default -> defaultValue(method);
               };
             });
+
+    /** The jobs whose write in the batch was not refused. */
+    private List<Document> claimedJobs() {
+      var claimed = new ArrayList<>(candidates);
+      if (bulkFailure != null) {
+        for (BulkWriteError refused : bulkFailure.getWriteErrors()) {
+          claimed.remove(candidates.get(refused.getIndex()));
+        }
+      }
+      return claimed.stream()
+          .map(
+              id -> {
+                JobEntity job = testJob();
+                job.setId(id);
+                job.setStatus(JobStatus.RUNNING);
+                return DocumentMapper.toDocument(job);
+              })
+          .toList();
+    }
 
     boolean pickUp() {
       MongoStoreContext ctx = contextWithJobs(jobs);
@@ -954,7 +992,7 @@ class MongoExceptionTranslationTest {
 
     List<JobEntity> claim() {
       return new MongoJobClaimOperations(contextWithJobs(jobs))
-          .claimNextBatch(1, "node-1", NodeTagFilter.NONE);
+          .claimNextBatch(candidates.size(), "node-1", NodeTagFilter.NONE);
     }
   }
 

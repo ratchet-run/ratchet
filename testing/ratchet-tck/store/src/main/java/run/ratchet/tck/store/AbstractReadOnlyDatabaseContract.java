@@ -24,9 +24,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -90,13 +88,83 @@ public abstract class AbstractReadOnlyDatabaseContract {
   void reportsEveryRefusedWriteAsTransient() throws Exception {
     JobEntity claim = claim();
     fixture().persist(fixture().newPendingJob());
-    Map<String, Runnable> writes = writes(claim);
+    UUID id = claim.getId();
+    long claimSeq = claim.getClaimSeq();
+    int attempts = claim.getAttempts();
+    Instant now = Instant.now();
+    JobCompletionPlan success = success(claim, UUID.randomUUID());
+    ClaimRetry retry = new ClaimRetry(id, claimSeq, attempts, false, "failed", now, null);
 
     setReadOnly(true);
 
     assertAll(
-        writes.entrySet().stream()
-            .map(write -> () -> assertRefused(write.getKey(), write.getValue())));
+        () -> assertRefused("upsertHeartbeat", () -> store().upsertHeartbeat(NODE, now)),
+        () -> assertRefused("create", () -> store().create(fixture().newPendingJob())),
+        () -> assertRefused("claimNextBatchOptimized", this::claimNext),
+        () -> assertRefused("commitCompletion", () -> store().commitCompletion(success)),
+        () -> assertRefused("retryClaim", () -> store().retryClaim(retry)),
+        () ->
+            assertRefused(
+                "releaseClaim",
+                () -> store().releaseClaim(id, "not started", now, attempts, claimSeq)),
+        () -> assertRefused("cancelJob", () -> store().cancelJob(id)));
+  }
+
+  @Test
+  void reportsRefusedHistoryWritesAsTransient() throws Exception {
+    ClaimExecutionAuditStore history = fixture().claimExecutionAuditStore();
+    JobEntity claim = claim();
+    UUID id = claim.getId();
+    long claimSeq = claim.getClaimSeq();
+    int attempts = claim.getAttempts();
+    Instant now = Instant.now();
+    UUID execution = UUID.randomUUID();
+    FailedExecution failed =
+        new FailedExecution(execution, id, 1, NODE, now, now, "Error", "not started", true);
+
+    setReadOnly(true);
+
+    assertAll(
+        () ->
+            assertRefused(
+                "beginClaimExecution",
+                () -> history.beginClaimExecution(execution, id, claimSeq, NODE, 1, now)),
+        () ->
+            assertRefused(
+                "releaseClaimWithFailedExecution",
+                () ->
+                    history.releaseClaimWithFailedExecution(
+                        failed, "not started", now, attempts, claimSeq)));
+  }
+
+  @Test
+  void reportsARefusedClaimStateWriteAsTransient() throws Exception {
+    TransactionalCompletionStore transactional = fixture().transactionalCompletionStore();
+    JobEntity claim = claim();
+
+    setReadOnly(true);
+
+    assertRefused(
+        "writeClaimState",
+        () ->
+            fixture()
+                .inOwnerTransaction(
+                    () ->
+                        transactional.writeClaimState(
+                            claim.getId(), "read.only", "{}", claim.getClaimSeq(), null)));
+  }
+
+  @Test
+  void reportsRefusedLockWritesAsTransient() throws Exception {
+    LockStore locks = fixture().lockStore();
+    Duration lease = Duration.ofMinutes(5);
+    assertTrue(locks.tryLock(LOCK, lease, NODE));
+
+    setReadOnly(true);
+
+    assertAll(
+        () -> assertRefused("tryLock", () -> locks.tryLock("other", lease, NODE)),
+        () -> assertRefused("renewLock", () -> locks.renewLock(LOCK, lease, NODE)));
   }
 
   @Test
@@ -112,17 +180,27 @@ public abstract class AbstractReadOnlyDatabaseContract {
     // for the finished job would make its body run again.
     assertAll(
         () -> assertAnswersOrRefused(false, () -> wasCommitted(running, token)),
-        () -> assertAnswersOrRefused(true, () -> wasCommitted(done, token)),
-        () -> {
-          var transactional = store().capability(TransactionalCompletionStore.class);
-          if (transactional.isEmpty()) return;
-          assertAnswersOrRefused(
-              TerminalOutcome.ROLLED_BACK,
-              () -> transactional.get().terminalOutcome(running.getId(), running.getClaimSeq()));
-          assertAnswersOrRefused(
-              TerminalOutcome.COMMITTED,
-              () -> transactional.get().terminalOutcome(done.getId(), done.getClaimSeq()));
-        });
+        () -> assertAnswersOrRefused(true, () -> wasCommitted(done, token)));
+  }
+
+  @Test
+  void reportsARefusedOutcomeReadAsTransient() throws Exception {
+    TransactionalCompletionStore transactional = fixture().transactionalCompletionStore();
+    JobEntity running = claim();
+    JobEntity done = claim();
+    assertTrue(store().commitCompletion(success(done, UUID.randomUUID())).committed());
+
+    setReadOnly(true);
+
+    assertAll(
+        () ->
+            assertAnswersOrRefused(
+                TerminalOutcome.ROLLED_BACK,
+                () -> transactional.terminalOutcome(running.getId(), running.getClaimSeq())),
+        () ->
+            assertAnswersOrRefused(
+                TerminalOutcome.COMMITTED,
+                () -> transactional.terminalOutcome(done.getId(), done.getClaimSeq())));
   }
 
   @Test
@@ -187,67 +265,6 @@ public abstract class AbstractReadOnlyDatabaseContract {
             null,
             null)
         .withCommitToken(token);
-  }
-
-  /** What a node writes while it runs a job. */
-  private Map<String, Runnable> writes(JobEntity claim) {
-    UUID id = claim.getId();
-    long claimSeq = claim.getClaimSeq();
-    int attempts = claim.getAttempts();
-    Instant now = Instant.now();
-    Map<String, Runnable> writes = new LinkedHashMap<>();
-    writes.put("upsertHeartbeat", () -> store().upsertHeartbeat(NODE, now));
-    writes.put("create", () -> store().create(fixture().newPendingJob()));
-    writes.put("claimNextBatchOptimized", this::claimNext);
-    writes.put(
-        "commitCompletion", () -> store().commitCompletion(success(claim, UUID.randomUUID())));
-    writes.put(
-        "retryClaim",
-        () ->
-            store().retryClaim(new ClaimRetry(id, claimSeq, attempts, false, "failed", now, null)));
-    writes.put(
-        "releaseClaim", () -> store().releaseClaim(id, "not started", now, attempts, claimSeq));
-    writes.put("cancelJob", () -> store().cancelJob(id));
-    store()
-        .capability(ClaimExecutionAuditStore.class)
-        .ifPresent(
-            audit -> {
-              UUID execution = UUID.randomUUID();
-              writes.put(
-                  "beginClaimExecution",
-                  () -> audit.beginClaimExecution(execution, id, claimSeq, NODE, 1, now));
-              writes.put(
-                  "releaseClaimWithFailedExecution",
-                  () ->
-                      audit.releaseClaimWithFailedExecution(
-                          new FailedExecution(
-                              execution, id, 1, NODE, now, now, "Error", "not started", true),
-                          "not started",
-                          now,
-                          attempts,
-                          claimSeq));
-            });
-    store()
-        .capability(TransactionalCompletionStore.class)
-        .ifPresent(
-            transactional ->
-                writes.put(
-                    "writeClaimState",
-                    () ->
-                        fixture()
-                            .inOwnerTransaction(
-                                () ->
-                                    transactional.writeClaimState(
-                                        id, "read.only", "{}", claimSeq, null))));
-    store()
-        .capability(LockStore.class)
-        .ifPresent(
-            locks -> {
-              assertTrue(locks.tryLock(LOCK, Duration.ofMinutes(5), NODE));
-              writes.put("tryLock", () -> locks.tryLock("other", Duration.ofMinutes(5), NODE));
-              writes.put("renewLock", () -> locks.renewLock(LOCK, Duration.ofMinutes(5), NODE));
-            });
-    return writes;
   }
 
   private void assertRefused(String operation, Runnable write) {

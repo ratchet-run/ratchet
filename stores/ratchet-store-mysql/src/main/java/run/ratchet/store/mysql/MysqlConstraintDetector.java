@@ -90,11 +90,12 @@ class MysqlConstraintDetector implements ConstraintDetector {
   }
 
   private static boolean isReadOnlyOption(SQLException sql) {
-    // Other options such as --secure-file-priv also give 1290.
+    // Other options such as --secure-file-priv also give 1290. The server can translate the text
+    // around the option, but not the option itself.
     if (sql.getErrorCode() != SERVER_OPTION_ERROR_CODE) return false;
     String message = sql.getMessage();
     return message != null
-        && (message.contains("--read-only option") || message.contains("--super-read-only option"));
+        && (message.contains("--read-only") || message.contains("--super-read-only"));
   }
 
   @Override

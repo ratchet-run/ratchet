@@ -557,8 +557,9 @@ This is used primarily for idempotency key enforcement: when a duplicate key is 
 After a failover, connections can still reach a database that answers but refuses every write. The
 stores treat the errors below like a lost connection and throw `RatchetTransientStoreException`. A
 job whose body has finished [keeps its success](./execution-model.md#when-the-success-write-has-to-wait)
-until the database accepts it. A job that has not started is given back without using an attempt.
-Your own code gets the same exception when it submits a job in that time.
+until the database accepts it. A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries)
+is different: it rolls back and can run its body again. A job that has not started is given back
+without using an attempt. Your own code gets the same exception when it submits a job in that time.
 
 | Store | Error | Meaning |
 |-------|-------|---------|

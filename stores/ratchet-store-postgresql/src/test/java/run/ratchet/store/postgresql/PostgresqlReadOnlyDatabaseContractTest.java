@@ -43,7 +43,12 @@ class PostgresqlReadOnlyDatabaseContractTest extends AbstractReadOnlyDatabaseCon
     awaitReadOnly(readOnly);
   }
 
-  /** The server reloads its configuration in the background. */
+  /**
+   * Waits until every open session uses the new value. The server tells its open sessions about the
+   * reload one after another, and starts no new session until it has told them all. A session
+   * reloads before it runs its next statement. So once a new session shows the value, one more
+   * connection proves that the server has told every session.
+   */
   private void awaitReadOnly(boolean readOnly) throws Exception {
     String expected = readOnly ? "on" : "off";
     for (int i = 0; i < 100; i++) {
@@ -52,8 +57,7 @@ class PostgresqlReadOnlyDatabaseContractTest extends AbstractReadOnlyDatabaseCon
           var setting = statement.executeQuery("SHOW default_transaction_read_only")) {
         setting.next();
         if (expected.equals(setting.getString(1))) {
-          // Sessions that were already open take the new value a moment later.
-          Thread.sleep(200);
+          fixture.openConnection().close();
           return;
         }
       }
