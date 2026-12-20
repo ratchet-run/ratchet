@@ -41,6 +41,7 @@ import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -136,7 +137,8 @@ public abstract class AbstractBusinessKeyReservationContract implements JobStore
             Instant.now(),
             null,
             false,
-            RecurringMisfirePolicy.defaults()),
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW),
         List.of());
     JobEntity loser = jobWithBusinessKey(key);
 

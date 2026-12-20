@@ -26,6 +26,7 @@ import java.util.function.UnaryOperator;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 
 /**
  * Dedicated SPI for recurring-master persistence. Recurring masters live in their own table /
@@ -91,13 +92,29 @@ public interface RecurringJobStore {
       Predicate<RecurringJobDefinition> accept);
 
   /**
-   * Atomically inserts every child and advances or archives its master. Any stale claim or child
-   * insertion failure must roll back the entire batch, including tag writes. Every child must
+   * Returns whether {@link #commitRecurringExecutions} follows the policy. The engine refuses to
+   * register a schedule whose policy the store does not support.
+   */
+  default boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+    return policy == RecurringOverlapPolicy.ALLOW;
+  }
+
+  /**
+   * Atomically inserts every admitted child and advances or archives its master. Any stale claim or
+   * child insertion failure must roll back the entire batch, including tag writes. Every child must
    * receive the union of its supplied tags and its own master's persisted tags before the master
    * advances or is archived. SQL callers must retain the claim transaction. Custom stores must
    * implement this composite; separate enqueue/advance calls are not a fallback.
+   *
+   * <p>If {@link RecurringExecutionPlan#skipsWhileRunActive()} is true for a plan, look for a run
+   * of the same schedule that is not terminal. Do that in the same transaction, after the ownership
+   * check, with a read that sees every run committed before the claim. If there is one, insert no
+   * child, but still advance or archive the master.
+   *
+   * @return the ids of the schedules whose child was not inserted because an earlier run is active;
+   *     empty if there are none
    */
-  void commitRecurringExecutions(List<RecurringExecutionPlan> plans);
+  Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans);
 
   /** Releases only this claim; lease stores must compare the opaque token before clearing it. */
   default void releaseClaim(RecurringClaim claim) {

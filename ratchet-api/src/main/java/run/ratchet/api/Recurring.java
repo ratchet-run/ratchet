@@ -98,6 +98,14 @@ public @interface Recurring {
   String name() default "";
 
   /**
+   * What happens when the method is due while an earlier run of it is still active. By default,
+   * another run starts. {@link RecurringOverlapPolicy#SKIP} starts none, and needs a store that
+   * supports it. The method can still overlap in some cases, for example when a canceled run
+   * ignores the interrupt.
+   */
+  RecurringOverlapPolicy overlapPolicy() default RecurringOverlapPolicy.ALLOW;
+
+  /**
    * Execution priority on a 1-10 scale where 1 is lowest and 10 is highest. Default is 5.
    *
    * <p>Values outside this range cause {@link IllegalArgumentException} during job registration.

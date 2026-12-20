@@ -94,6 +94,21 @@ public interface RecurringJobBuilder {
   }
 
   /**
+   * Sets what happens when the schedule is due while an earlier run of it is still active. The
+   * default is {@link RecurringOverlapPolicy#ALLOW}. With {@link RecurringOverlapPolicy#SKIP}, a
+   * catch-up also starts one run at most.
+   *
+   * <p>If a schedule with the same business key already exists, {@link #submit()} replaces its
+   * policy. It throws {@link UnsupportedOperationException} and writes nothing if the store does
+   * not support {@code SKIP}.
+   *
+   * @param overlapPolicy the policy to store with the schedule
+   * @return this builder
+   * @throws NullPointerException if overlapPolicy is null
+   */
+  RecurringJobBuilder withOverlapPolicy(RecurringOverlapPolicy overlapPolicy);
+
+  /**
    * Each run acquires a permit from the named resource before execution and waits if the resource
    * is at capacity.
    *

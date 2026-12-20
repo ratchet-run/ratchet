@@ -45,6 +45,7 @@ import run.ratchet.spi.MetricsCollector;
  *   <li>{@code ratchet.jobs.started} — counter, tagged by type and priority
  *   <li>{@code ratchet.jobs.completed} — counter, tagged by type
  *   <li>{@code ratchet.jobs.target_missing} — counter, tagged by type
+ *   <li>{@code ratchet.recurring.skipped} — counter, no tags
  *   <li>{@code ratchet.jobs.failed} — counter, tagged by type and exception family
  *   <li>{@code ratchet.jobs.duration} — timer, tagged by type
  *   <li>{@code ratchet.store.finalization.retries} — counter, tagged by type
@@ -146,6 +147,11 @@ public class MicrometerMetricsCollector implements MetricsCollector {
   @Override
   public void jobTargetMissing(UUID jobId, JobType type) {
     counter("ratchet.jobs.target_missing", "type", type.name()).increment();
+  }
+
+  @Override
+  public void recurringRunSkipped(UUID recurringJobId) {
+    counter("ratchet.recurring.skipped").increment();
   }
 
   @Override

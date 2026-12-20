@@ -130,6 +130,17 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void recurringRunSkippedCountsSkippedRuns() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);
+
+    collector.recurringRunSkipped(UUID.randomUUID());
+    collector.recurringRunSkipped(UUID.randomUUID());
+
+    assertEquals(2.0, registry.get("ratchet.recurring.skipped").counter().count());
+  }
+
+  @Test
   void encryptionEnvelopeVersionSkewPublishesBoundedVersionGap() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

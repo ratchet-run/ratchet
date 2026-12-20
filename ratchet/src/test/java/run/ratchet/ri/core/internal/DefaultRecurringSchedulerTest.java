@@ -77,6 +77,17 @@ class DefaultRecurringSchedulerTest {
   }
 
   @Test
+  void calculateNextDelay_scheduleLeftDueWaitsForMinPoll() throws Exception {
+    RecurringJobStore jobCrudStore = mock(RecurringJobStore.class);
+    when(jobCrudStore.findEarliestRecurringNextFire())
+        .thenReturn(Optional.of(NOW.minusSeconds(60)));
+
+    DefaultRecurringScheduler scheduler = scheduler(jobCrudStore);
+
+    assertEquals(1000L, calculateNextDelay(scheduler, 0));
+  }
+
+  @Test
   void calculateNextDelay_processedJobsUsesMinPoll() throws Exception {
     DefaultRecurringScheduler scheduler = scheduler(mock(RecurringJobStore.class));
 

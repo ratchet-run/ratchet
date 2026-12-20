@@ -150,6 +150,7 @@ final class MongoFieldNames {
   static final String TIMEOUT_SEC = "timeout_sec";
   static final String MISFIRE_POLICY = "misfire_policy";
   static final String MAX_CATCH_UP_EXECUTIONS = "max_catch_up_executions";
+  static final String OVERLAP_POLICY = "overlap_policy";
 
   // Signal-waiting jobs
   static final String SIGNAL_KEY = "signal_key";

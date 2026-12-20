@@ -40,6 +40,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
@@ -230,5 +231,10 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
         .commitRecurringExecutions(
             List.of(new RecurringExecutionPlan(newClaim, List.of(), due.plusSeconds(3600))));
     assertTrue(recurringStore().getRecurring(id).orElseThrow().nextFire().isAfter(Instant.now()));
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

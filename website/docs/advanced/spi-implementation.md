@@ -1122,6 +1122,35 @@ stored tags equal to the latest registration:
 `AbstractJpaRecurringClaimConcurrencyContract` also checks the race between the cleanup and a takeover,
 and the race between two registrations.
 
+### Skipping overlapping runs
+
+A schedule with `RecurringOverlapPolicy.SKIP` starts no run while an earlier one is active. Only the
+store can decide this safely, so `RecurringJobStore` has two parts for it:
+
+- `supportsOverlapPolicy(policy)` returns true only for `ALLOW` unless you override it. When it returns false for
+  `SKIP`, the engine refuses to register such a schedule and throws `UnsupportedOperationException`.
+  Return true only if your store follows the rules below.
+- `commitRecurringExecutions(plans)` returns the ids of the schedules whose run it did not create
+  because an earlier run is active. Return an empty set when there are none. The engine counts and
+  logs them.
+
+Store `RecurringJobDefinition.overlapPolicy()` with the schedule, and read a schedule without a stored
+value as `ALLOW`. For each plan whose `skipsWhileRunActive()` is true:
+
+- Check that the claim is still valid first. Then look for a job with the same
+  `recurringMasterId` that is not `SUCCEEDED`, `FAILED` or `CANCELED`. Do both in the transaction that
+  inserts the runs.
+- The check must see every run that was committed before the claim. A plain read at an isolation level
+  such as `REPEATABLE READ` can miss one. The bundled MySQL store compares the `next_fire` of the locked row with
+  the one its snapshot shows, and leaves the schedule for the next poll when they differ.
+- If you find an active run, insert nothing for this plan. Still advance or archive the schedule, and
+  still commit the other plans.
+- Give this check an index. Finished runs of a schedule stay in the job table until they are
+  archived, and there can be many of them.
+
+`AbstractRecurringJobStoreContract` checks these rules, and
+`AbstractJpaRecurringClaimConcurrencyContract` checks the race between two nodes on SQL stores.
+
 ### LockStore is a best-effort lease
 
 `LockStore` coordinates cluster work with expiring leases. It is not a strict-exclusive lock and it

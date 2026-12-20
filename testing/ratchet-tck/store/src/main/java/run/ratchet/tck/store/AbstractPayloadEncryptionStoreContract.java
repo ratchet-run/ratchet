@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.spi.EncryptionContext;
@@ -231,7 +232,8 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
             Instant.now(),
             null,
             true,
-            RecurringMisfirePolicy.defaults());
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW);
 
     recurringStore().createRecurring(master, List.of());
     RecurringJobDefinition reloaded = recurringStore().getRecurring(id).orElseThrow();

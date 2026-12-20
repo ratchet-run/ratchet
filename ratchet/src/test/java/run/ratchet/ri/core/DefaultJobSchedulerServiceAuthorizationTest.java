@@ -44,6 +44,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.JobAuthorizationException;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JakartaAfterCommitRegistrar;
@@ -279,7 +280,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
             Instant.parse("2026-05-19T00:00:00Z"),
             OWNER,
             false,
-            RecurringMisfirePolicy.defaults());
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW);
     when(recurringJobStore.getRecurring(JOB_ID)).thenReturn(Optional.of(def));
 
     service.cancelJob(JOB_ID);

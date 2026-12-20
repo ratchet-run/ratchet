@@ -29,6 +29,7 @@ Marks a method for cron-scheduled recurring execution. Annotated methods are aut
     backoffDelayMs = 1000,
     misfirePolicy = RecurringMisfirePolicy.Action.CATCH_UP,
     maxCatchUpExecutions = 11,
+    overlapPolicy = RecurringOverlapPolicy.ALLOW,
     timeoutSeconds = 3600,
     tags = {"maintenance", "nightly"}
 )
@@ -49,6 +50,7 @@ Marks a method for cron-scheduled recurring execution. Annotated methods are aut
 | `backoffDelayMs` | `long` | `1000` | No | Base delay in milliseconds for backoff calculations. |
 | `misfirePolicy` | `RecurringMisfirePolicy.Action` | `CATCH_UP` | No | Backlog action: `SKIP`, `FIRE_ONCE`, or bounded `CATCH_UP`. A backlog means at least two cron occurrences are overdue. |
 | `maxCatchUpExecutions` | `int` | `11` | No | Maximum total overdue occurrences created by `CATCH_UP`. It is ignored and has no effect for `SKIP` or `FIRE_ONCE`. |
+| `overlapPolicy` | `RecurringOverlapPolicy` | `ALLOW` | No | What happens when the method is due while an earlier run of it is still active. `ALLOW` starts another run. `SKIP` starts none. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs). |
 | `timeoutSeconds` | `long` | `3600` | No | Maximum execution time in seconds (default: 1 hour). |
 | `resource` | `String` | `""` | No | Resource that each run needs a permit for. Runs of a schedule can overlap by default, and a resource with a limit of 1 stops that. Set the limit before Ratchet registers the method. The name follows the same rule as [`withResource`](./job-builder#withresource). See [Overlapping runs](../concepts/scheduling.md#overlapping-runs). |
 | `tags` | `String[]` | `{}` | No | Tags for filtering and categorization. |

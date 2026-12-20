@@ -26,6 +26,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 
 class RecurringAnnotationParserTest {
 
@@ -80,6 +81,11 @@ class RecurringAnnotationParserTest {
       @Override
       public boolean enabled() {
         return true;
+      }
+
+      @Override
+      public RecurringOverlapPolicy overlapPolicy() {
+        return RecurringOverlapPolicy.ALLOW;
       }
 
       @Override
@@ -159,6 +165,11 @@ class RecurringAnnotationParserTest {
       @Override
       public boolean enabled() {
         return enabled;
+      }
+
+      @Override
+      public RecurringOverlapPolicy overlapPolicy() {
+        return RecurringOverlapPolicy.ALLOW;
       }
 
       @Override

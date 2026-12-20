@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job
     encrypted_payload     BOOLEAN                                                           NOT NULL DEFAULT FALSE,
     misfire_policy        ENUM ('SKIP','FIRE_ONCE','CATCH_UP')                              NOT NULL DEFAULT 'CATCH_UP',
     max_catch_up_executions INT                                                             NOT NULL DEFAULT 11,
+    overlap_policy        ENUM ('ALLOW','SKIP')                                             NOT NULL DEFAULT 'ALLOW',
     PRIMARY KEY (id),
     CONSTRAINT chk_rec_priority CHECK (priority BETWEEN 0 AND 4),
     CONSTRAINT chk_rec_misfire_policy CHECK (
@@ -201,7 +202,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job
     -- Lookup/relationship indexes.
     INDEX idx_job_depends_on (depends_on),
     INDEX idx_job_superseded_by (superseded_by),
-    INDEX idx_job_recurring_master_id (recurring_master_id),
+    INDEX idx_job_recurring_terminal (recurring_master_id, terminal_status),
     -- Indexed for the key-rotation drain check (SELECT ... WHERE encryption_key_id = ? AND status...).
     INDEX idx_job_encryption_key_id (encryption_key_id),
     -- business_key is observability-only here; uniqueness is in scheduler_business_key_reservation.

@@ -27,6 +27,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 
 class RecurringJobDefinitionTest {
@@ -56,7 +57,8 @@ class RecurringJobDefinitionTest {
             Instant.EPOCH,
             null,
             false,
-            RecurringMisfirePolicy.skip());
+            RecurringMisfirePolicy.skip(),
+            RecurringOverlapPolicy.ALLOW);
     var components = RecurringJobDefinition.class.getRecordComponents();
     var constructor =
         RecurringJobDefinition.class.getConstructor(
@@ -79,6 +81,7 @@ class RecurringJobDefinitionTest {
             case "payload" -> new JobPayload("OtherTask", "run", "()V", true, List.of(), null);
             case "onSuccessPayload", "onFailurePayload" -> payload;
             case "misfirePolicy" -> RecurringMisfirePolicy.fireOnce();
+            case "overlapPolicy" -> RecurringOverlapPolicy.SKIP;
             case "cronExpr",
                 "zoneId",
                 "businessKey",

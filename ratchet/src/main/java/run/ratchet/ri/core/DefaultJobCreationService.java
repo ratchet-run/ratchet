@@ -47,6 +47,7 @@ import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRange;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.SerializableFunction;
 import run.ratchet.api.SerializablePredicate;
 import run.ratchet.api.WorkflowBranch;
@@ -1304,6 +1305,11 @@ public class DefaultJobCreationService
       throw new UnsupportedOperationException(
           "Recurring job submission requires a store advertising the RecurringJobStore capability");
     }
+    if (builder.overlapPolicy() == RecurringOverlapPolicy.SKIP
+        && !recurringJobStore.supportsOverlapPolicy(builder.overlapPolicy())) {
+      throw new UnsupportedOperationException(
+          "Recurring job uses overlap policy SKIP but the store does not support it");
+    }
     String resourceName = builder.resourceName();
     requireResourcePermitCapability(resourceName, "Recurring job declares resource");
     requireResourceLimit(resourceName);
@@ -1366,7 +1372,8 @@ public class DefaultJobCreationService
             base,
             callerPrincipal,
             builder.encryptedPayload(),
-            builder.misfirePolicy());
+            builder.misfirePolicy(),
+            builder.overlapPolicy());
 
     RecurringJobDefinition saved;
     try {
@@ -1478,7 +1485,8 @@ public class DefaultJobCreationService
         existing.createdAt(),
         existing.callerPrincipal(),
         candidate.encryptedPayload(),
-        candidate.misfirePolicy());
+        candidate.misfirePolicy(),
+        candidate.overlapPolicy());
   }
 
   private static boolean recurringDefinitionsMatch(

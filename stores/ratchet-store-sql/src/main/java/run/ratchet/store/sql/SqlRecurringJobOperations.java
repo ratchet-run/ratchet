@@ -21,7 +21,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -33,6 +35,7 @@ import java.util.function.Predicate;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
@@ -106,7 +109,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             + payloadParameter
             + ","
             + " resource_name = ?, encrypted_payload = ?,"
-            + " misfire_policy = ?, max_catch_up_executions = ?"
+            + " misfire_policy = ?, max_catch_up_executions = ?, overlap_policy = ?"
             + " WHERE id = ?";
     this.reserveBusinessKey = reserveBusinessKey;
     this.occurrenceTags = occurrenceTags;
@@ -260,11 +263,11 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
             WHERE r.id IN (%s) AND %s FOR UPDATE SKIP LOCKED
             """
                 .formatted(selectColumns, indexHint, placeholders, eligibility));
-    List<UUID> order = new ArrayList<>();
+    Map<UUID, Instant> discoveredFires = new LinkedHashMap<>();
     p = 1;
     for (Object[] row : discovered) {
       UUID id = RowValues.uuidOrNull(row[0]);
-      order.add(id);
+      discoveredFires.put(id, RowValues.instantOrNull(row[2]));
       locked.setParameter(p++, codec.uuid(id));
     }
     JobClaimSqlSupport.bindTagFilter(locked, tagFilter, p);
@@ -277,8 +280,21 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
                 ((Number) tail[1]).intValue(),
                 RowValues.instantOrNull(tail[2]),
                 RowValues.uuidOrNull(tail[0]));
-    return new DuePage(
-        JobClaimSqlSupport.reorderById(rows, order, row -> RowValues.uuidOrNull(row[0])), last);
+    var ordered =
+        JobClaimSqlSupport.reorderById(
+            rows, new ArrayList<>(discoveredFires.keySet()), row -> RowValues.uuidOrNull(row[0]));
+    // At REPEATABLE READ, the check for an active run reads the same snapshot as the discovery
+    // above. Every commit that creates a run moves next_fire, so if it is unchanged, the snapshot
+    // shows every run. Otherwise leave the schedule for the next poll.
+    ordered.removeIf(
+        row -> {
+          if (!RecurringOverlapPolicy.SKIP.name().equals(RowValues.stringOrNull(row[22]))) {
+            return false;
+          }
+          var position = RecurringJobRows.position(row);
+          return !position.nextFire().equals(discoveredFires.get(position.id()));
+        });
+    return new DuePage(ordered, last);
   }
 
   @Override
@@ -408,7 +424,8 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     query.setParameter(parameter++, definition.callerPrincipal());
     query.setParameter(parameter++, active);
     query.setParameter(parameter++, definition.misfirePolicy().action().name());
-    query.setParameter(parameter, definition.misfirePolicy().maxCatchUpExecutions());
+    query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
+    query.setParameter(parameter, definition.overlapPolicy().name());
     try {
       query.executeUpdate();
       if (definition.businessKey() != null) {
@@ -474,6 +491,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     query.setParameter(parameter++, active);
     query.setParameter(parameter++, definition.misfirePolicy().action().name());
     query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
+    query.setParameter(parameter++, definition.overlapPolicy().name());
     query.setParameter(parameter, codec.uuid(id));
     // MySQL can report zero rows for an update that changes nothing (useAffectedRows=true).
     if (query.executeUpdate() == 0 && lockRecurring(id).isEmpty()) {
@@ -541,11 +559,33 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public final void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+  public final boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+    return true;
+  }
+
+  @Override
+  public final Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
     for (RecurringExecutionPlan plan : plans) {
       assertClaimCurrent(plan.claim());
     }
-    List<JobEntity> children = plans.stream().flatMap(plan -> plan.children().stream()).toList();
+    Set<UUID> skipped = new HashSet<>();
+    List<JobEntity> children = new ArrayList<>();
+    for (RecurringExecutionPlan plan : plans) {
+      UUID id = plan.claim().definition().id();
+      if (plan.skipsWhileRunActive()
+          && !NativeQueries.create(
+                  context.em(),
+                  "SELECT job_id FROM scheduler_job WHERE recurring_master_id = ? AND terminal_status"
+                      + " IS NULL")
+              .setParameter(1, codec.uuid(id))
+              .setMaxResults(1)
+              .getResultList()
+              .isEmpty()) {
+        skipped.add(id);
+      } else {
+        children.addAll(plan.children());
+      }
+    }
     if (!children.isEmpty()) {
       insertChildren.accept(children);
     }
@@ -563,6 +603,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
         advanceNextFire(id, plan.nextFire());
       }
     }
+    return skipped;
   }
 
   /** MySQL acquires its tag guard buckets before copying tags or archiving exhausted masters. */

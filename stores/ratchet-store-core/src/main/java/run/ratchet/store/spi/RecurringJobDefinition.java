@@ -21,6 +21,7 @@ import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 
 /**
@@ -65,6 +66,8 @@ import run.ratchet.store.entity.JobPayload;
  *     on_failure_payload} templates are encrypted at rest when it (or the global switch) is on
  * @param misfirePolicy persisted policy for handling a backlog of missed cron occurrences; never
  *     {@code null}
+ * @param overlapPolicy what happens when a run is due while an earlier run is active; never {@code
+ *     null}
  */
 @Incubating
 public record RecurringJobDefinition(
@@ -88,10 +91,12 @@ public record RecurringJobDefinition(
     Instant createdAt,
     String callerPrincipal,
     boolean encryptedPayload,
-    RecurringMisfirePolicy misfirePolicy) {
+    RecurringMisfirePolicy misfirePolicy,
+    RecurringOverlapPolicy overlapPolicy) {
 
   public RecurringJobDefinition {
     Objects.requireNonNull(misfirePolicy, "misfirePolicy must not be null");
+    Objects.requireNonNull(overlapPolicy, "overlapPolicy must not be null");
   }
 
   /**
@@ -113,6 +118,7 @@ public record RecurringJobDefinition(
         && Objects.equals(resourceName(), other.resourceName())
         && Objects.equals(executionTarget(), other.executionTarget())
         && encryptedPayload() == other.encryptedPayload()
-        && Objects.equals(misfirePolicy(), other.misfirePolicy());
+        && Objects.equals(misfirePolicy(), other.misfirePolicy())
+        && overlapPolicy() == other.overlapPolicy();
   }
 }

@@ -16,7 +16,7 @@ Ratchet provides a `MetricsCollector` SPI that receives callbacks during the job
 |------|-----------|
 | Job execution | `jobStarted`, `jobCompleted`, `jobFailed`, `jobTargetMissing` |
 | Success finalization | `successFinalizationRetried`, `successFinalizationMinimal`, `successFinalizationStuck` |
-| Claim and admission | `claimTransientFailure`, `jobsClaimed`, `gateRejected` |
+| Claim and admission | `claimTransientFailure`, `jobsClaimed`, `gateRejected`, `recurringRunSkipped` |
 | Wakeups and routing | `localWakeup`, `executionTargetFallback`, `clusterWakeupPublished`, `clusterWakeupReceived` |
 | Callbacks and signals | `callbackFailed`, `signalWaiting`, `signalDelivered`, `signalTimedOut`, `signalCancelled` |
 | Store health | `storeOperation` |
@@ -91,6 +91,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed, incremented by the claimed batch size |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
+| `ratchet.recurring.skipped` | Counter | | Runs of recurring jobs that Ratchet did not create, because the [overlap policy](../concepts/scheduling.md#overlapping-runs) is `SKIP` and an earlier run was still active |
 | `ratchet.wakeup.local` | Counter | `source` | Direct local poller wakeups after new work |
 | `ratchet.execution.target.fallback` | Counter | `requested_target`, `effective_target` | Requested executor target was unavailable and Ratchet used a fallback pool |
 | `ratchet.wakeup.cluster.publish` | Counter | `transport`, `outcome` | Cluster wakeup publish attempts |
@@ -312,6 +313,7 @@ Use the metrics to set up alerts for common operational issues:
 | `ratchet.encryption.integrity.violations` is non-zero | Investigate an encryption downgrade or un-upgraded writer |
 | `ratchet.encryption.envelope.version_skew` persists after a rollout | Find and upgrade the lagging node |
 | `ratchet.jobs.target_missing` rises after a rollout | Find the node with the old application version, or the job whose class was removed |
+| `ratchet.recurring.skipped` keeps rising | Find the recurring job whose runs take longer than the time between its fire times, or whose run is paused |
 
 ## Best practices
 

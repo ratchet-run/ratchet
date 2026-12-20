@@ -104,9 +104,11 @@ CREATE TABLE scheduler_recurring_job
     encrypted_payload  BIT              NOT NULL DEFAULT 0,
     misfire_policy     VARCHAR(16)      NOT NULL DEFAULT 'CATCH_UP',
     max_catch_up_executions INT          NOT NULL DEFAULT 11,
+    overlap_policy     VARCHAR(16)      NOT NULL DEFAULT 'ALLOW',
     CONSTRAINT pk_scheduler_recurring_job PRIMARY KEY (id),
     CONSTRAINT chk_rec_priority CHECK (priority BETWEEN 0 AND 4),
     CONSTRAINT chk_rec_backoff_policy CHECK (backoff_policy IN ('NONE', 'FIXED', 'EXPONENTIAL')),
+    CONSTRAINT chk_rec_overlap_policy CHECK (overlap_policy IN ('ALLOW', 'SKIP')),
     CONSTRAINT chk_rec_misfire_policy CHECK (
         (misfire_policy = 'CATCH_UP' AND max_catch_up_executions >= 1)
         OR (misfire_policy IN ('SKIP', 'FIRE_ONCE') AND max_catch_up_executions = 0)
@@ -278,7 +280,7 @@ CREATE INDEX idx_job_superseded_by ON scheduler_job (superseded_by);
 CREATE INDEX idx_job_business_key ON scheduler_job (business_key);
 CREATE INDEX idx_job_created_at ON scheduler_job (created_at);
 CREATE INDEX idx_job_terminal ON scheduler_job (terminal_status, terminated_at);
-CREATE INDEX idx_job_recurring_master_id ON scheduler_job (recurring_master_id);
+CREATE INDEX idx_job_recurring_terminal ON scheduler_job (recurring_master_id, terminal_status);
 CREATE INDEX idx_job_encryption_key_id ON scheduler_job (encryption_key_id);
 
 -- 5. scheduler_job_tag

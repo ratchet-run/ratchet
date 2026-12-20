@@ -36,6 +36,7 @@ import run.ratchet.api.BusinessKeyHolder;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -969,7 +970,8 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
             Instant.now(),
             null,
             false,
-            RecurringMisfirePolicy.defaults()),
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW),
         List.of());
     return id;
   }

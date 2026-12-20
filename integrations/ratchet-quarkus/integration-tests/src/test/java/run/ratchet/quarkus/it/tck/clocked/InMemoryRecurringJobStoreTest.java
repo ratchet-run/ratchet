@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.spi.RecurringJobDefinition;
 
 class InMemoryRecurringJobStoreTest {
@@ -88,6 +89,7 @@ class InMemoryRecurringJobStoreTest {
         Instant.parse("2026-12-12T11:00:00Z"),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 }

@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -51,6 +52,7 @@ import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.store.entity.JobEntity;
@@ -101,7 +103,7 @@ class RecurringJobExecutorGraceTest {
                   plannedMasters.advanceNextFire(plan.claim().definition().id(), plan.nextFire());
                 }
               }
-              return null;
+              return Set.of();
             })
         .when(recurringJobStore)
         .commitRecurringExecutions(any());
@@ -437,6 +439,38 @@ class RecurringJobExecutorGraceTest {
 
   @Test
   @SuppressWarnings("unchecked")
+  void scheduleThatSkipsPlansOnlyTheOldestRunOfABacklog() {
+    state.markRegistrationComplete(Set.of("known-key"));
+    Instant oldestDue = FIXED_NOW.minusSeconds(3600);
+    due(skippingMaster(22L, "0/1 * * * * ?", oldestDue));
+
+    assertEquals(1, executor.process(10, "node-A"));
+
+    ArgumentCaptor<List<JobEntity>> children = ArgumentCaptor.forClass(List.class);
+    verify(plannedChildren).bulkInsert(children.capture());
+    assertEquals(
+        List.of(oldestDue), children.getValue().stream().map(JobEntity::getScheduledTime).toList());
+    ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+    verify(plannedMasters).advanceNextFire(eq(new UUID(0L, 22L)), next.capture());
+    assertTrue(next.getValue().isAfter(FIXED_NOW));
+  }
+
+  @Test
+  void countsOnlyTheSchedulesWhoseRunTheStoreSkipped() {
+    state.markRegistrationComplete(Set.of("known-key"));
+    var skipped = skippingMaster(23L, "0 * * * * ?", FIXED_NOW);
+    var started = skippingMaster(24L, "0 * * * * ?", FIXED_NOW);
+    due(skipped, started);
+    Mockito.doReturn(Set.of(skipped.id())).when(recurringJobStore).commitRecurringExecutions(any());
+
+    assertEquals(2, executor.process(10, "node-A"));
+
+    verify(observer).recordRecurringRunSkipped(skipped.id());
+    verifyNoMoreInteractions(observer);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
   void skipPolicyStillRunsOneDueOccurrenceWithoutBacklog() {
     state.markRegistrationComplete(Set.of("known-key"));
     Instant onlyDue = FIXED_NOW.minusSeconds(10);
@@ -667,7 +701,18 @@ class RecurringJobExecutorGraceTest {
         FIXED_NOW,
         callerPrincipal,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
+  }
+
+  private static RecurringJobDefinition skippingMaster(long id, String cron, Instant nextFire) {
+    return recurringMaster(
+        id,
+        "known-key",
+        cron,
+        nextFire,
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.SKIP);
   }
 
   private static RecurringJobDefinition recurringMasterWithMisfirePolicy(
@@ -676,6 +721,17 @@ class RecurringJobExecutorGraceTest {
       String cron,
       Instant nextFire,
       RecurringMisfirePolicy misfirePolicy) {
+    return recurringMaster(
+        id, businessKey, cron, nextFire, misfirePolicy, RecurringOverlapPolicy.ALLOW);
+  }
+
+  private static RecurringJobDefinition recurringMaster(
+      long id,
+      String businessKey,
+      String cron,
+      Instant nextFire,
+      RecurringMisfirePolicy misfirePolicy,
+      RecurringOverlapPolicy overlapPolicy) {
     return new RecurringJobDefinition(
         new UUID(0L, id),
         cron,
@@ -697,7 +753,8 @@ class RecurringJobExecutorGraceTest {
         FIXED_NOW,
         null,
         false,
-        misfirePolicy);
+        misfirePolicy,
+        overlapPolicy);
   }
 
   private static RecurringJobDefinition recurringMasterInZone(
@@ -735,6 +792,7 @@ class RecurringJobExecutorGraceTest {
         FIXED_NOW,
         null,
         false,
-        policy);
+        policy,
+        RecurringOverlapPolicy.ALLOW);
   }
 }

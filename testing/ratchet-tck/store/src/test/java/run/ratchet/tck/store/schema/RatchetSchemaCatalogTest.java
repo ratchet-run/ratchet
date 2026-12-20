@@ -161,6 +161,17 @@ class RatchetSchemaCatalogTest {
   }
 
   @Test
+  void schedulerRecurringJobIncludesTheOverlapPolicy() {
+    Column policy =
+        table("scheduler_recurring_job").columns().stream()
+            .filter(column -> column.name().equals("overlap_policy"))
+            .findFirst()
+            .orElseThrow();
+
+    assertFalse(policy.nullable(), "schedules of older versions read as ALLOW");
+  }
+
+  @Test
   void schedulerJobDeclaresRecurringMasterAndTraceContext() {
     Table job = table("scheduler_job");
     List<String> columns = job.columns().stream().map(Column::name).toList();
@@ -177,8 +188,8 @@ class RatchetSchemaCatalogTest {
         "recurring_master_id must remain unconstrained so lineage survives master archival");
 
     assertEquals(
-        List.of("recurring_master_id"),
-        index(job, "idx_job_recurring_master_id").columns(),
+        List.of("recurring_master_id", "terminal_status"),
+        index(job, "idx_job_recurring_terminal").columns(),
         "recurring master index should match DDL");
   }
 
@@ -197,7 +208,7 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        31,
+        32,
         RatchetSchemaCatalog.CURRENT_VERSION,
         "catalog version should include live tag normalization");
   }

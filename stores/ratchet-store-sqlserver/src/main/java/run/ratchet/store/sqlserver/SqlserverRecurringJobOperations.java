@@ -47,7 +47,7 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
           + " zone_id, next_fire, is_paused, paused_at, payload,"
           + " on_success_payload, on_failure_payload, business_key, resource_name,"
           + " execution_target, created_at, caller_principal, encrypted_payload,"
-          + " misfire_policy, max_catch_up_executions";
+          + " misfire_policy, max_catch_up_executions, overlap_policy";
 
   // language=SQL Server
   private static final String INSERT_DEFINITION =
@@ -56,9 +56,9 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
           + " cron_expr, zone_id, next_fire, is_paused, paused_at, payload,"
           + " on_success_payload, on_failure_payload, business_key, resource_name,"
           + " execution_target, created_at, caller_principal, encrypted_payload,"
-          + " misfire_policy, max_catch_up_executions)"
+          + " misfire_policy, max_catch_up_executions, overlap_policy)"
           + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-          + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+          + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
   // language=SQL Server
   private static final String UPDATE_DEFINITION =
@@ -68,7 +68,7 @@ final class SqlserverRecurringJobOperations extends SqlRecurringJobOperations {
           + " payload = ?,"
           + " on_success_payload = ?, on_failure_payload = ?,"
           + " resource_name = ?, execution_target = ?, encrypted_payload = ?,"
-          + " misfire_policy = ?, max_catch_up_executions = ?"
+          + " misfire_policy = ?, max_catch_up_executions = ?, overlap_policy = ?"
           + " WHERE id = ?";
 
   private final SqlserverStoreContext ctx;

@@ -27,10 +27,12 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.DriverManager;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -45,11 +47,14 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
@@ -187,7 +192,8 @@ class MysqlRepeatableReadClaimTest {
                           Instant.now(),
                           null,
                           false,
-                          RecurringMisfirePolicy.defaults());
+                          RecurringMisfirePolicy.defaults(),
+                          RecurringOverlapPolicy.ALLOW);
                   var id = writerStore.createRecurring(definition, List.of());
                   writer.getTransaction().commit();
                   return id;
@@ -451,6 +457,85 @@ class MysqlRepeatableReadClaimTest {
     } catch (InvocationTargetException e) {
       throw e.getCause();
     }
+  }
+
+  @Test
+  void openCommitOfAScheduleThatSkipsBlocksNeitherEnqueueNorEarlierRuns() throws Exception {
+    var workers = Executors.newSingleThreadExecutor();
+    var em = emf.createEntityManager();
+    try {
+      var store = store(em);
+      var definition =
+          new RecurringJobDefinition(
+              UuidV7Factory.create(),
+              "0 * * * * ?",
+              "UTC",
+              Instant.now().minusSeconds(1).truncatedTo(ChronoUnit.MILLIS),
+              false,
+              null,
+              2,
+              0,
+              BackoffPolicy.NONE,
+              0,
+              0,
+              fixture.newPendingJob().getPayload(),
+              null,
+              null,
+              null,
+              null,
+              null,
+              Instant.now(),
+              null,
+              false,
+              RecurringMisfirePolicy.defaults(),
+              RecurringOverlapPolicy.SKIP);
+      fixture.recurringStore().createRecurring(definition, List.of());
+      var active = fixture.store().create(runOf(definition)).getId();
+      em.getTransaction().begin();
+      var claim =
+          store
+              .claimRecurringExecutions(10, "node", NodeTagFilter.NONE, null, master -> true)
+              .claims()
+              .get(0);
+      assertEquals(
+          Set.of(definition.id()),
+          store.commitRecurringExecutions(
+              List.of(
+                  new RecurringExecutionPlan(
+                      claim, List.of(runOf(definition)), Instant.now().plusSeconds(60)))));
+      var other =
+          workers.submit(
+              () -> {
+                var writer = emf.createEntityManager();
+                try {
+                  var writerStore = store(writer);
+                  writer.getTransaction().begin();
+                  writer
+                      .createNativeQuery("SET SESSION innodb_lock_wait_timeout=1")
+                      .executeUpdate();
+                  writerStore.create(fixture.newPendingJob());
+                  assertTrue(writerStore.cancelJob(active));
+                  writer.getTransaction().commit();
+                  return true;
+                } finally {
+                  if (writer.getTransaction().isActive()) writer.getTransaction().rollback();
+                  writer.close();
+                }
+              });
+      assertTrue(other.get(5, TimeUnit.SECONDS));
+    } finally {
+      if (em.getTransaction().isActive()) em.getTransaction().rollback();
+      em.close();
+      workers.shutdownNow();
+      assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  private JobEntity runOf(RecurringJobDefinition schedule) {
+    var run = fixture.newPendingJob();
+    run.setId(UuidV7Factory.create());
+    run.setRecurringMasterId(schedule.id());
+    return run;
   }
 
   private void enqueueWhileClaimIsOpen(boolean populated) throws Exception {

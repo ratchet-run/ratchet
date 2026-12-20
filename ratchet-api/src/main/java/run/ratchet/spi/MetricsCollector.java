@@ -55,6 +55,15 @@ public interface MetricsCollector {
   }
 
   /**
+   * Called when a recurring schedule starts no run because an earlier run of it is still active.
+   *
+   * @param recurringJobId the id of the schedule
+   */
+  default void recurringRunSkipped(UUID recurringJobId) {
+    // default no-op
+  }
+
+  /**
    * Called when a job fails.
    *
    * @param jobId job that failed; never {@code null}

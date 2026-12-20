@@ -29,9 +29,11 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -562,6 +564,64 @@ public abstract class AbstractSchemaMigratorContract {
     assertEquals(
         List.of(version),
         repeated.applied().stream().map(SchemaMigrator.MigrationScript::version).toList());
+  }
+
+  @Test
+  void recurringOverlapPolicyMigrationIsIdempotentOnRepeat() throws Exception {
+    resetDatabase();
+    String version = appliedVersion(newMigrator().migrate(), "recurring_overlap_policy");
+    assertOverlapPolicySchema();
+    try (Connection connection = newJdbcConnection();
+        var statement =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      statement.setString(1, version);
+      statement.executeUpdate();
+    }
+    var repeated = newMigrator().migrate();
+    assertEquals(
+        List.of(version),
+        repeated.applied().stream().map(SchemaMigrator.MigrationScript::version).toList());
+    assertOverlapPolicySchema();
+  }
+
+  private void assertOverlapPolicySchema() throws SQLException {
+    try (Connection connection = newJdbcConnection()) {
+      var metadata = connection.getMetaData();
+      boolean upper = metadata.storesUpperCaseIdentifiers();
+      try (ResultSet columns =
+          metadata.getColumns(
+              connection.getCatalog(),
+              connection.getSchema(),
+              upper ? "SCHEDULER_RECURRING_JOB" : "scheduler_recurring_job",
+              upper ? "OVERLAP_POLICY" : "overlap_policy")) {
+        assertTrue(columns.next(), "overlap_policy must exist after migration");
+        assertEquals(0, columns.getInt("NULLABLE"), "overlap_policy must be NOT NULL");
+        assertTrue(
+            columns.getString("COLUMN_DEF").contains("ALLOW"),
+            "existing schedules and inserts of older nodes must keep overlapping runs");
+      }
+      Map<String, List<String>> indexes = new HashMap<>();
+      try (ResultSet rows =
+          metadata.getIndexInfo(
+              connection.getCatalog(),
+              connection.getSchema(),
+              upper ? "SCHEDULER_JOB" : "scheduler_job",
+              false,
+              true)) {
+        while (rows.next()) {
+          if (rows.getString("INDEX_NAME") != null) {
+            indexes
+                .computeIfAbsent(
+                    rows.getString("INDEX_NAME").toLowerCase(Locale.ROOT), key -> new ArrayList<>())
+                .add(rows.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
+          }
+        }
+      }
+      assertEquals(
+          List.of("recurring_master_id", "terminal_status"),
+          indexes.get("idx_job_recurring_terminal"));
+      assertFalse(indexes.containsKey("idx_job_recurring_master_id"));
+    }
   }
 
   @Test

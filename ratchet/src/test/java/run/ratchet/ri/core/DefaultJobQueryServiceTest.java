@@ -61,6 +61,7 @@ import run.ratchet.api.JobType;
 import run.ratchet.api.QueueHealthSnapshot;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.JobAuthorizationException;
 import run.ratchet.ri.security.CallerPrincipalProvider;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
@@ -389,7 +390,8 @@ class DefaultJobQueryServiceTest {
             Instant.parse("2026-05-19T00:00:00Z"),
             "alice",
             false,
-            RecurringMisfirePolicy.defaults());
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW);
     when(recurringJobStore.searchRecurring(any(), eq(10), eq(0))).thenReturn(List.of(def));
 
     JobPage<JobSummary> page = service.getRecurringMasters(10, 0);
@@ -1179,7 +1181,8 @@ class DefaultJobQueryServiceTest {
         Instant.parse("2026-05-19T00:00:00Z"),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private static RecurringJobDefinition recurringDefWithPrincipal(UUID id, String principal) {
@@ -1204,7 +1207,8 @@ class DefaultJobQueryServiceTest {
         Instant.parse("2026-05-19T00:00:00Z"),
         principal,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private static RecurringJobDefinition recurringDefWithBusinessKey(UUID id, String businessKey) {
@@ -1229,6 +1233,7 @@ class DefaultJobQueryServiceTest {
         Instant.parse("2026-05-19T00:00:00Z"),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 }

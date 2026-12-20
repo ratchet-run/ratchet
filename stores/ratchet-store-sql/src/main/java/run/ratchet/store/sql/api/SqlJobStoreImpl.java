@@ -38,6 +38,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
@@ -1237,8 +1238,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
-    operations.recurringJobs().commitRecurringExecutions(plans);
+  public boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+    return operations.recurringJobs().supportsOverlapPolicy(policy);
+  }
+
+  @Override
+  public Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+    return operations.recurringJobs().commitRecurringExecutions(plans);
   }
 
   @Override

@@ -23,6 +23,7 @@ import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.nin;
 import static com.mongodb.client.model.Filters.nor;
+import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.ARCHIVED_AT;
@@ -44,10 +45,13 @@ import static run.ratchet.store.mongodb.MongoFieldNames.MISFIRE_POLICY;
 import static run.ratchet.store.mongodb.MongoFieldNames.NEXT_FIRE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ON_FAILURE_PAYLOAD;
 import static run.ratchet.store.mongodb.MongoFieldNames.ON_SUCCESS_PAYLOAD;
+import static run.ratchet.store.mongodb.MongoFieldNames.OVERLAP_POLICY;
 import static run.ratchet.store.mongodb.MongoFieldNames.PAUSED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.PAYLOAD;
 import static run.ratchet.store.mongodb.MongoFieldNames.PRIORITY_FIELD;
+import static run.ratchet.store.mongodb.MongoFieldNames.RECURRING_MASTER_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.RESOURCE_NAME;
+import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TIMEOUT_SEC;
 import static run.ratchet.store.mongodb.MongoFieldNames.ZONE_ID;
@@ -63,6 +67,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -79,8 +84,10 @@ import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringClaim;
@@ -129,7 +136,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
           EXECUTION_TARGET,
           "encrypted_payload",
           MISFIRE_POLICY,
-          MAX_CATCH_UP_EXECUTIONS);
+          MAX_CATCH_UP_EXECUTIONS,
+          OVERLAP_POLICY);
 
   private final MongoStoreContext ctx;
   private final MongoBusinessKeyReservations reservations;
@@ -270,13 +278,20 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+  public boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+    return true;
+  }
+
+  @Override
+  public Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
     if (plans.isEmpty()) {
-      return;
+      return Set.of();
     }
     try (ClientSession session = ctx.startSession()) {
-      session.withTransaction(
+      return session.withTransaction(
           () -> {
+            Set<UUID> skipped = new HashSet<>();
+            List<JobEntity> children = new ArrayList<>();
             var tagsByMaster = new HashMap<UUID, List<String>>();
             for (RecurringExecutionPlan plan : plans) {
               RecurringClaim claim = plan.claim();
@@ -289,7 +304,22 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
               if (doc == null) {
                 throw new RatchetTransientStoreException("Recurring claim is stale");
               }
-              tagsByMaster.put(claim.definition().id(), doc.getList(TAGS, String.class, List.of()));
+              UUID id = claim.definition().id();
+              if (plan.skipsWhileRunActive()
+                  && ctx.jobs()
+                          .find(
+                              session,
+                              and(
+                                  eq(RECURRING_MASTER_ID, id),
+                                  Filters.in(STATUS, MongoStoreContext.ACTIVE_STATUSES)))
+                          .projection(include(ID))
+                          .first()
+                      != null) {
+                skipped.add(id);
+              } else {
+                children.addAll(plan.children());
+              }
+              tagsByMaster.put(id, doc.getList(TAGS, String.class, List.of()));
               if (plan.nextFire() == null) {
                 archive(session, doc, ArchiveReason.EXHAUSTED);
                 reservations.releaseByOwner(session, claim.definition().id());
@@ -309,11 +339,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                 throw new RatchetTransientStoreException("Recurring claim is stale");
               }
             }
-            crud.insertRecurringChildren(
-                session,
-                plans.stream().flatMap(plan -> plan.children().stream()).toList(),
-                tagsByMaster);
-            return true;
+            crud.insertRecurringChildren(session, children, tagsByMaster);
+            return skipped;
           },
           TRANSACTION_OPTIONS);
     }
@@ -528,6 +555,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                 set(RESOURCE_NAME, d.resourceName()),
                 set(MISFIRE_POLICY, d.misfirePolicy().action().name()),
                 set(MAX_CATCH_UP_EXECUTIONS, d.misfirePolicy().maxCatchUpExecutions()),
+                set(OVERLAP_POLICY, d.overlapPolicy().name()),
                 set("encrypted_payload", active),
                 set(CLAIM_TOKEN, null),
                 set(CLAIM_EXPIRES_AT, UNCLAIMED)));

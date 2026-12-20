@@ -35,13 +35,14 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSummary;
 import run.ratchet.api.RecurringJobBuilder;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.testsuite.app.ResourceTestJob;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
-/** A resource with a limit of 1 keeps the runs of one schedule apart. */
+/** Runs of one schedule overlap, unless a resource makes them wait or the schedule skips them. */
 class RecurringResourceIT extends BaseRatchetIT {
 
   private static final String RESOURCE = "recurring-res";
@@ -94,6 +95,26 @@ class RecurringResourceIT extends BaseRatchetIT {
       stopAndDrain(schedule);
     }
     assertTrue(ResourceTestJob.getCompletedCount() >= 3, "waiting runs start after the first");
+    assertEquals(1, ResourceTestJob.getMaxConcurrentSeen(), "runs of the schedule overlapped");
+  }
+
+  @Test
+  void runsOfOneSchedule_shouldBeSkippedWhileOneIsActive() {
+    ResourceTestJob.closeGate();
+    UUID schedule = slowSchedule().withOverlapPolicy(RecurringOverlapPolicy.SKIP).submit().id();
+    try {
+      awaitAtMostThirtySeconds(() -> ResourceTestJob.getGatedRunning() == 1);
+      await()
+          .during(Duration.ofSeconds(4))
+          .atMost(Duration.ofSeconds(10))
+          .until(() -> runs(JobStatus.PENDING, JobStatus.RUNNING).size() == 1);
+      assertEquals(0, ResourceTestJob.getCompletedCount());
+
+      ResourceTestJob.openGate();
+      awaitAtMostThirtySeconds(() -> ResourceTestJob.getCompletedCount() >= 2);
+    } finally {
+      stopAndDrain(schedule);
+    }
     assertEquals(1, ResourceTestJob.getMaxConcurrentSeen(), "runs of the schedule overlapped");
   }
 

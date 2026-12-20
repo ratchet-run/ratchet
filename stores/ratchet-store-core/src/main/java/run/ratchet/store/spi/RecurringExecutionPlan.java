@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import run.ratchet.api.Incubating;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobEntity;
 
 /**
@@ -30,10 +31,18 @@ public record RecurringExecutionPlan(
   public RecurringExecutionPlan {
     Objects.requireNonNull(claim, "claim");
     children = List.copyOf(children);
+    if (claim.definition().overlapPolicy() == RecurringOverlapPolicy.SKIP && children.size() > 1) {
+      throw new IllegalArgumentException("Overlap policy SKIP allows at most one child");
+    }
     for (JobEntity child : children) {
       if (!claim.definition().id().equals(child.getRecurringMasterId())) {
         throw new IllegalArgumentException("Recurring child must reference its claimed master");
       }
     }
+  }
+
+  /** Whether the store must look for an active run before it inserts the child of this plan. */
+  public boolean skipsWhileRunActive() {
+    return !children.isEmpty() && claim.definition().overlapPolicy() == RecurringOverlapPolicy.SKIP;
   }
 }

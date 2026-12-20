@@ -161,6 +161,15 @@ class ExecutionObserverTest {
   }
 
   @Test
+  void recordRecurringRunSkipped_forwardsToMetricsCollector() {
+    UUID schedule = UUID.randomUUID();
+
+    observer.recordRecurringRunSkipped(schedule);
+
+    verify(metricsCollector).recurringRunSkipped(schedule);
+  }
+
+  @Test
   void startExecution_delegatesToExecutionStoreWithAttemptAndNode() {
     UUID jobId = new UUID(0L, 46L);
     JobExecutionEntity saved = JobExecutionEntity.start(jobId, 4, "node-a");

@@ -140,7 +140,7 @@ The delay is computed once, at submission: the job is persisted now and stays in
 
 - Cron is **Quartz syntax** (6–7 fields with `?` and `L`/`W` support), not the 5-field Unix crontab. `0 0 2 * * ?` is daily at 2 AM, and the leading field is seconds.
 - Schedules default to **UTC**. Set `zone` per job when a schedule has to track a wall clock through DST.
-- Runs of one schedule **can overlap** when a run takes longer than the time to the next fire. Give the schedule a resource with a limit of 1 to make runs wait for each other. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs).
+- Runs of one schedule **can overlap** when a run takes longer than the time to the next fire. Give the schedule a resource with a limit of 1 to make runs wait for each other, or set the overlap policy `SKIP` to start no run while one is active. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs).
 - A recurring job is regular, not real-time. Fire times are honored at the resolution of the poll cycle, so a 15-minute schedule is reliable; a "run at exactly 14:30:00.000" guarantee is not what this is.
 
 ## Why run it through Ratchet
