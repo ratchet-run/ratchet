@@ -23,15 +23,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.spi.EncryptionKey;
+import run.ratchet.spi.KeyProvider;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.spi.ExpiredSignalWait;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /**
  * TCK contracts for {@link run.ratchet.store.spi.SignalStore} (composed into {@link
@@ -45,6 +55,7 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
   @BeforeEach
   @AfterEach
   void cleanup() {
+    EncryptionHolder.disable();
     cleanupStore();
   }
 
@@ -232,11 +243,11 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     waiting.setSignalTimeout(now.minusSeconds(10));
     var id = persist(waiting).getId();
     var scanned =
-        signalStore().findTimedOutSignalJobs(now, 32).stream()
-            .filter(j -> id.equals(j.getId()))
+        signalStore().findTimedOutSignalJobs(now, 32, null).stream()
+            .filter(j -> id.equals(j.jobId()))
             .findFirst()
             .orElseThrow();
-    int version = scanned.getVersion();
+    int version = scanned.version();
     assertFalse(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 1, version));
     assertTrue(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 0, version));
     assertFalse(store().retryWaitingAfterSignalTimeout(id, "timeout", now, 0, version));
@@ -256,13 +267,13 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
     waiting.setSignalTimeout(now.minusSeconds(10));
     var id = persist(waiting).getId();
-    JobEntity scanned =
-        signalStore().findTimedOutSignalJobs(now, 32).stream()
-            .filter(j -> id.equals(j.getId()))
+    var scanned =
+        signalStore().findTimedOutSignalJobs(now, 32, null).stream()
+            .filter(j -> id.equals(j.jobId()))
             .findFirst()
             .orElseThrow();
-    int oldVersion = scanned.getVersion();
-    var terminal = timeoutPlan(scanned, scanned.getAttempts());
+    int oldVersion = scanned.version();
+    var terminal = timeoutPlan(id, oldVersion, store().findById(id).orElseThrow().getAttempts());
     assertEquals(1, signalStore().deliverSignalById(id, null, null, null, null, null, now, null));
     assertTrue(store().tryPickUpJob(id, "current-owner"));
     assertFalse(store().retryWaitingAfterSignalTimeout(id, "stale", now, 0, oldVersion));
@@ -278,14 +289,14 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     var nextWait = store().findById(id).orElseThrow();
     assertEquals(JobStatus.WAITING, nextWait.getStatus());
     assertEquals(0, nextWait.getAttempts());
-    assertFalse(store().commitCompletion(timeoutPlan(nextWait, 1)).committed());
-    assertTrue(store().commitCompletion(timeoutPlan(nextWait, 0)).committed());
+    assertFalse(store().commitCompletion(timeoutPlan(id, nextWait.getVersion(), 1)).committed());
+    assertTrue(store().commitCompletion(timeoutPlan(id, nextWait.getVersion(), 0)).committed());
     assertEquals(JobStatus.FAILED, store().findById(id).orElseThrow().getStatus());
   }
 
-  private static JobCompletionPlan timeoutPlan(JobEntity waiting, int expectedAttempts) {
+  private static JobCompletionPlan timeoutPlan(UUID id, int version, int expectedAttempts) {
     return new JobCompletionPlan(
-        waiting.getId(),
+        id,
         JobStatus.WAITING,
         JobStatus.FAILED,
         null,
@@ -303,7 +314,102 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
         expectedAttempts,
         List.of(),
         UUID.randomUUID(),
-        waiting.getVersion());
+        version);
+  }
+
+  @Test
+  void findTimedOutSignalJobs_returnsAJobThatCannotBeDecrypted() {
+    assertScanWithoutKeys(new RemovedKey());
+  }
+
+  @Test
+  void findTimedOutSignalJobs_doesNotCallTheKeyService() {
+    assertScanWithoutKeys(new UnavailableKeys());
+  }
+
+  private void assertScanWithoutKeys(KeyProvider keys) {
+    Instant now = Instant.now();
+    install(new SingleKeyProvider());
+    var job = newWaitingJob("encrypted", now.minusSeconds(20));
+    job.setEncryptedPayload(true);
+    job.setPayload(
+        new JobPayload(
+            "com.example.Svc", "charge", "(Ljava/lang/String;)V", true, List.of("secret"), null));
+    UUID encrypted = persist(job).getId();
+    EncryptionHolder.disable();
+    UUID readable = persist(newWaitingJob("readable", now.minusSeconds(10))).getId();
+    install(keys);
+
+    assertThrows(RuntimeException.class, () -> store().findById(encrypted));
+    assertTrue(store().findById(readable).isPresent());
+    assertEquals(
+        List.of(encrypted, readable),
+        signalStore().findTimedOutSignalJobs(now, 2, null).stream()
+            .map(ExpiredSignalWait::jobId)
+            .toList());
+  }
+
+  @Test
+  void findTimedOutSignalJobs_goesOnBehindAPosition() {
+    Instant now = Instant.now();
+    Instant deadline =
+        now.minusSeconds(10)
+            .truncatedTo(ChronoUnit.SECONDS)
+            .plusNanos(123_456_789)
+            .truncatedTo(ChronoUnit.MICROS);
+    UUID first = persist(newWaitingJob("first", deadline.minusSeconds(1))).getId();
+    var expected = new HashSet<UUID>();
+    expected.add(first);
+    for (int i = 0; i < 5; i++) {
+      expected.add(persist(newWaitingJob("tie-" + i, deadline)).getId());
+    }
+
+    var seen = new ArrayList<UUID>();
+    ExpiredSignalWait after = null;
+    for (int i = 0; i < 4; i++) {
+      var page = signalStore().findTimedOutSignalJobs(now, 2, after);
+      assertEquals(i == 3 ? 0 : 2, page.size());
+      if (page.isEmpty()) {
+        break;
+      }
+      page.forEach(wait -> seen.add(wait.jobId()));
+      after = page.get(1);
+      if (i == 0) {
+        assertEquals(1, deliverSignalById(after.jobId(), null, null, now));
+      }
+    }
+    assertEquals(first, seen.get(0));
+    assertEquals(6, seen.size());
+    assertEquals(expected, new HashSet<>(seen));
+  }
+
+  private static void install(KeyProvider keys) {
+    EncryptionHolder.install(
+        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, keys, false);
+  }
+
+  private static final class RemovedKey implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new KeyNotFoundException(keyId);
+    }
+  }
+
+  private static final class UnavailableKeys implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      throw new KeyProviderUnavailableException("The key service is down");
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new KeyProviderUnavailableException("The key service is down");
+    }
   }
 
   @Test
@@ -314,14 +420,14 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     JobEntity expired = persist(newWaitingJob("expired-key", pastDeadline));
     persist(newWaitingJob("future-key", futureDeadline));
 
-    List<JobEntity> timedOut =
-        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE);
+    List<ExpiredSignalWait> timedOut =
+        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE, null);
 
     assertTrue(
-        timedOut.stream().anyMatch(j -> j.getId().equals(expired.getId())),
+        timedOut.stream().anyMatch(j -> j.jobId().equals(expired.getId())),
         "expired WAITING job must appear in timeout scan");
     assertFalse(
-        timedOut.stream().anyMatch(j -> j.getStatus() != JobStatus.WAITING),
+        timedOut.stream().anyMatch(j -> store().getJobStatus(j.jobId()) != JobStatus.WAITING),
         "only WAITING jobs should be returned");
   }
 
@@ -329,15 +435,15 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
   void findTimedOutSignalJobs_probeDoesNotConsumeWork() {
     Instant cutoff = Instant.now();
     persist(newWaitingJob("probe-future", cutoff.plusSeconds(3600)));
-    assertTrue(signalStore().findTimedOutSignalJobs(cutoff, 1).isEmpty());
+    assertTrue(signalStore().findTimedOutSignalJobs(cutoff, 1, null).isEmpty());
 
     JobEntity expired = persist(newWaitingJob("probe-expired", cutoff.minusSeconds(30)));
     persist(newWaitingJob("probe-expired-second", cutoff.minusSeconds(20)));
-    assertEquals(1, signalStore().findTimedOutSignalJobs(cutoff, 1).size());
+    assertEquals(1, signalStore().findTimedOutSignalJobs(cutoff, 1, null).size());
 
-    List<JobEntity> batch = signalStore().findTimedOutSignalJobs(cutoff, 500);
+    List<ExpiredSignalWait> batch = signalStore().findTimedOutSignalJobs(cutoff, 500, null);
     assertEquals(2, batch.size(), "a probe must leave all expired jobs available for the scan");
-    assertTrue(batch.stream().anyMatch(job -> job.getId().equals(expired.getId())));
+    assertTrue(batch.stream().anyMatch(job -> job.jobId().equals(expired.getId())));
   }
 
   @Test
@@ -346,7 +452,7 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     persist(newWaitingJob("expired-limit-2", Instant.now().minusSeconds(20)));
     persist(newWaitingJob("expired-limit-3", Instant.now().minusSeconds(10)));
 
-    List<JobEntity> timedOut = signalStore().findTimedOutSignalJobs(Instant.now(), 2);
+    List<ExpiredSignalWait> timedOut = signalStore().findTimedOutSignalJobs(Instant.now(), 2, null);
 
     assertEquals(2, timedOut.size(), "timeout scan must honor the requested batch limit");
   }
@@ -357,29 +463,12 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     // the same IllegalArgumentException regardless of backend.
     assertThrows(
         IllegalArgumentException.class,
-        () -> signalStore().findTimedOutSignalJobs(Instant.now(), 0),
+        () -> signalStore().findTimedOutSignalJobs(Instant.now(), 0, null),
         "limit == 0 must be rejected, not clamped");
     assertThrows(
         IllegalArgumentException.class,
-        () -> signalStore().findTimedOutSignalJobs(Instant.now(), -5),
+        () -> signalStore().findTimedOutSignalJobs(Instant.now(), -5, null),
         "negative limit must be rejected");
-  }
-
-  @Test
-  void findTimedOutSignalJobs_hydratesRetryBackoffMetadata() {
-    JobEntity expired = newWaitingJob("expired-backoff", Instant.now().minusSeconds(10));
-    expired.setBackoffPolicy(BackoffPolicy.FIXED);
-    expired.setBackoffParamMs(1234);
-    JobEntity saved = persist(expired);
-
-    JobEntity timedOut =
-        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE).stream()
-            .filter(j -> j.getId().equals(saved.getId()))
-            .findFirst()
-            .orElseThrow();
-
-    assertEquals(BackoffPolicy.FIXED, timedOut.getBackoffPolicy());
-    assertEquals(1234, timedOut.getBackoffParamMs());
   }
 
   @Test
@@ -387,11 +476,11 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     Instant futureDeadline = Instant.now().plusSeconds(3600);
     persist(newWaitingJob("future", futureDeadline));
 
-    List<JobEntity> timedOut =
-        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE);
+    List<ExpiredSignalWait> timedOut =
+        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE, null);
 
     assertFalse(
-        timedOut.stream().anyMatch(j -> "future".equals(j.getSignalKey())),
+        timedOut.stream().anyMatch(j -> "future".equals(j.signalKey())),
         "job with future deadline must not appear in timeout scan");
   }
 
@@ -401,11 +490,11 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
     JobEntity job = persist(newWaitingJob("delivered", pastDeadline));
     deliverSignalById(job.getId(), null, null, Instant.now());
 
-    List<JobEntity> timedOut =
-        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE);
+    List<ExpiredSignalWait> timedOut =
+        signalStore().findTimedOutSignalJobs(Instant.now(), Integer.MAX_VALUE, null);
 
     assertFalse(
-        timedOut.stream().anyMatch(j -> j.getId().equals(job.getId())),
+        timedOut.stream().anyMatch(j -> j.jobId().equals(job.getId())),
         "already-delivered (PENDING) job must not appear in timeout scan");
   }
 

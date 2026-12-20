@@ -878,9 +878,9 @@ Preserve validation and encryption behavior, and increment only the state versio
 
 ### Attempt-fenced retry charge
 
-`SignalStore.findTimedOutSignalJobs` must return each WAITING job's queue version
-(`JobEntity.getVersion()`) from the same read as its deadline. The timeout scanner rechecks this
-version and the deadline before planning an outcome. Implement
+Each `ExpiredSignalWait` carries the live queue version. The scanner reloads the job and checks
+that it is still WAITING with the same version and deadline. It takes the attempt count from the
+reloaded job. Implement
 `JobRetryStore.retryWaitingAfterSignalTimeout(id, error, scheduledTime, expectedAttempts, expectedVersion)`
 as one conditional update: match WAITING, the queue version and the previous attempt count,
 charge one retry and reschedule using the same paused-parent routing as other retries. If signal
@@ -1089,6 +1089,23 @@ and claim sequence of the job's live row, and is empty when the job is missing o
   never change it.
 
 `AbstractJobClaimStoreContract` checks the values; the transaction boundary is below.
+
+### Expired signal waits
+
+Implement `SignalStore.findTimedOutSignalJobs(now, limit, after)` as follows.
+
+- Return at most `limit` waits for WAITING jobs with a deadline at or before `now`.
+  Throw `IllegalArgumentException` if the limit is zero or negative.
+- Order by earliest deadline, then by job ID. Use the same ID order on every call.
+- Start at the front if `after` is null. Otherwise start strictly after its deadline and ID
+  in that order, even if the job has changed or disappeared.
+- Read only the four fields of `ExpiredSignalWait`. Keep the stored spelling of the signal key.
+  Read the live queue version (`JobEntity.getVersion()`) together with the status and deadline.
+- Include unreadable jobs. Never decode payloads, callbacks, params or other job data.
+  Ratchet logs the job ID and continues with the other waits.
+- Use the `SUPPORTS` transaction attribute. Throw a `RuntimeException` if the store cannot read.
+
+Run `AbstractSignalStoreContract` to check the implementation.
 
 ### Recurring claims
 

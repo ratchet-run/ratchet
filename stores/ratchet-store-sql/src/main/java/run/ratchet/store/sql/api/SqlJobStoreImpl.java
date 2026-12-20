@@ -67,6 +67,7 @@ import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
@@ -1158,8 +1159,9 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
-    return operations.signals().findTimedOutSignalJobs(now, limit);
+  public List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after) {
+    return operations.signals().findTimedOutSignalJobs(now, limit, after);
   }
 
   @Override

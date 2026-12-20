@@ -17,8 +17,14 @@ package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
+import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
+import static com.mongodb.client.model.Filters.nor;
+import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Filters.type;
+import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.Sorts.ascending;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
@@ -46,11 +52,14 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import org.bson.BsonType;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.SignalStore;
 
 /**
@@ -71,7 +80,8 @@ final class MongoSignalOperations implements SignalStore {
   }
 
   @Override
-  public List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
+  public List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after) {
     if (limit <= 0) {
       throw new IllegalArgumentException("limit must be positive: " + limit);
     }
@@ -79,12 +89,31 @@ final class MongoSignalOperations implements SignalStore {
         and(
             eq(STATUS, JobStatus.WAITING.name()),
             ne(SIGNAL_TIMEOUT, null),
-            lte(SIGNAL_TIMEOUT, Date.from(now)));
+            lte(SIGNAL_TIMEOUT, Date.from(now)),
+            // An array of dates has no single place in the scan order.
+            nor(type(SIGNAL_TIMEOUT, BsonType.ARRAY)));
+    if (after != null) {
+      Date date = Date.from(after.timeout());
+      filter =
+          and(
+              filter,
+              gte(SIGNAL_TIMEOUT, date),
+              or(gt(SIGNAL_TIMEOUT, date), gt("_id", after.jobId())));
+    }
 
-    List<JobEntity> result = new ArrayList<>();
+    List<ExpiredSignalWait> result = new ArrayList<>();
     for (Document doc :
-        ctx.jobs().find(filter).sort(ascending(SIGNAL_TIMEOUT, "_id")).limit(limit)) {
-      result.add(DocumentMapper.toJobEntity(doc));
+        ctx.jobs()
+            .find(filter)
+            .projection(include(SIGNAL_KEY, SIGNAL_TIMEOUT, VERSION))
+            .sort(ascending(SIGNAL_TIMEOUT, "_id"))
+            .limit(limit)) {
+      result.add(
+          new ExpiredSignalWait(
+              doc.get("_id", UUID.class),
+              doc.get(SIGNAL_KEY) instanceof String key ? key : null,
+              doc.getDate(SIGNAL_TIMEOUT).toInstant(),
+              doc.get(VERSION) instanceof Number version ? version.intValue() : 0));
     }
     return result;
   }
