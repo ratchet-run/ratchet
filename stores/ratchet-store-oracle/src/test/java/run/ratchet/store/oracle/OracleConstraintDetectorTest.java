@@ -35,6 +35,8 @@ import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -215,6 +217,17 @@ class OracleConstraintDetectorTest {
     Exception wrapped =
         new RuntimeException("hibernate", new SQLRecoverableException("connection reset"));
     assertTrue(detector.isTransientConnectionFailure(wrapped));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "16000, true, ORA-16000: database or pluggable database open for read-only access",
+    "1456, false, ORA-01456: may not perform insert operation inside a READ ONLY transaction",
+    "372, false, ORA-00372: file 12 cannot be modified at this time"
+  })
+  void detectsAReadOnlyDatabase(int errorCode, boolean transientFailure, String message) {
+    assertEquals(
+        transientFailure, detector.isTransientConnectionFailure(ora(message, "72000", errorCode)));
   }
 
   @Test

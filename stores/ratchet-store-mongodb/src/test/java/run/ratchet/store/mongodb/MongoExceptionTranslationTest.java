@@ -33,6 +33,7 @@ import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
+import com.mongodb.MongoQueryException;
 import com.mongodb.MongoSocketException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteConcernException;
@@ -82,6 +83,8 @@ import org.bson.UuidRepresentation;
 import org.bson.codecs.UuidCodec;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
@@ -314,6 +317,28 @@ class MongoExceptionTranslationTest {
     var thrown =
         assertThrows(
             RatchetTransientStoreException.class, () -> crud.currentClaim(UUID.randomUUID()));
+
+    assertSame(failure, thrown.getCause());
+  }
+
+  @Test
+  void theStatusReadBeforeTheBodyReportsAServerThatIsNoLongerPrimary() {
+    var failure =
+        new MongoQueryException(
+            new BsonDocument("ok", new BsonInt32(0)).append("code", new BsonInt32(13436)),
+            new ServerAddress());
+    MongoCollection<Document> jobs =
+        mongoCollection(
+            (proxy, method, args) -> {
+              if (method.getName().startsWith("withRead")) return proxy;
+              if ("find".equals(method.getName())) throw failure;
+              return defaultValue(method);
+            });
+    var crud = new MongoJobCrudOperations(contextWithJobs(jobs));
+
+    var thrown =
+        assertThrows(
+            RatchetTransientStoreException.class, () -> crud.getJobStatus(UUID.randomUUID()));
 
     assertSame(failure, thrown.getCause());
   }
@@ -640,7 +665,7 @@ class MongoExceptionTranslationTest {
   void batchClaimPreservesConfiguredTimeoutAndJournal() {
     ClaimWriteFixture fixture = new ClaimWriteFixture();
 
-    assertTrue(fixture.claim().isEmpty());
+    assertEquals(1, fixture.claim().size());
 
     assertEquals(List.of(fixture.configured.withW("majority")), fixture.writeConcerns);
     assertEquals(1, fixture.readBacks);
@@ -769,6 +794,41 @@ class MongoExceptionTranslationTest {
     assertEquals(0, fixture.releases);
   }
 
+  @Test
+  void aBatchWhoseEveryClaimWasRefusedReportsTheRefusal() {
+    ClaimWriteFixture fixture = new ClaimWriteFixture();
+    fixture.bulkFailure = blockedClaims(1, 0);
+
+    var thrown = assertThrows(RatchetTransientStoreException.class, fixture::claim);
+
+    assertSame(fixture.bulkFailure, thrown.getCause());
+    assertEquals(0, fixture.readBacks);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void aBatchWithOneRefusedClaimKeepsTheOtherJob(int refused) {
+    ClaimWriteFixture fixture = new ClaimWriteFixture();
+    fixture.candidates = List.of(fixture.id, UUID.randomUUID());
+    fixture.bulkFailure = blockedClaims(2, refused);
+
+    var claimed = fixture.claim().stream().map(JobEntity::getId).toList();
+
+    assertEquals(List.of(fixture.candidates.get(1 - refused)), claimed);
+    assertEquals(1, fixture.readBacks);
+    assertEquals(0, fixture.releases);
+  }
+
+  private static MongoBulkWriteException blockedClaims(int writes, int refused) {
+    int claimed = writes - 1;
+    return new MongoBulkWriteException(
+        BulkWriteResult.acknowledged(0, claimed, 0, claimed, List.of(), List.of()),
+        List.of(new BulkWriteError(371, "User writes blocked", new BsonDocument(), refused)),
+        null,
+        new ServerAddress(),
+        new HashSet<>());
+  }
+
   private static MongoWriteConcernException pickupFailure() {
     return new MongoWriteConcernException(
         new WriteConcernError(64, "WriteConcernFailed", "majority timeout", new BsonDocument()),
@@ -814,6 +874,7 @@ class MongoExceptionTranslationTest {
     BsonDocument pickupUpdate;
     BsonDocument releaseFilter;
     BsonDocument releaseUpdate;
+    List<UUID> candidates = List.of(id);
     int readBacks;
     int releases;
     final MongoCollection<Document> jobs =
@@ -827,7 +888,10 @@ class MongoExceptionTranslationTest {
                   yield proxy;
                 }
                 case "aggregate" ->
-                    aggregateIterable(cursor(List.of(new Document(ID, id)), new AtomicBoolean()));
+                    aggregateIterable(
+                        cursor(
+                            candidates.stream().map(job -> new Document(ID, job)).toList(),
+                            new AtomicBoolean()));
                 case "bulkWrite" -> {
                   assertEquals(configured.withW("majority"), activeConcern);
                   List<?> writes = (List<?>) args[0];
@@ -854,7 +918,7 @@ class MongoExceptionTranslationTest {
                     if (releaseFailure != null) throw releaseFailure;
                     yield BulkWriteResult.acknowledged(0, 1, 0, 1, List.of(), List.of());
                   }
-                  assertEquals(1, writes.size());
+                  assertEquals(candidates.size(), writes.size());
                   claimOp = (UpdateOneModel<?>) writes.get(0);
                   if (bulkFailure != null) {
                     throw bulkFailure;
@@ -872,21 +936,53 @@ class MongoExceptionTranslationTest {
                 case "find" -> {
                   if (claimOp == null) {
                     BsonDocument batchFilter =
-                        bson(new Document(ID, new Document("$in", List.of(id))));
+                        bson(new Document(ID, new Document("$in", candidates)));
                     BsonDocument pickupFilter =
                         bson(
                             new Document(
                                 "$and",
                                 List.of(new Document(ID, id), new Document("status", "PENDING"))));
                     assertTrue(List.of(batchFilter, pickupFilter).contains(bson((Bson) args[0])));
-                    yield retryDocuments(List.of(new Document(ID, id).append("version", 7)));
+                    yield retryDocuments(
+                        candidates.stream()
+                            .map(job -> new Document(ID, job).append("version", 7))
+                            .toList());
                   }
                   readBacks++;
-                  yield findIterable(cursor(List.of(), new AtomicBoolean()));
+                  BsonDocument claim = bson(claimOp.getUpdate()).getDocument("$set");
+                  assertEquals(
+                      bson(
+                          new Document(
+                              "$and",
+                              List.of(
+                                  new Document(ID, new Document("$in", candidates)),
+                                  new Document("claim_token", claim.getBinary("claim_token")),
+                                  new Document("status", "RUNNING")))),
+                      bson((Bson) args[0]));
+                  yield findIterable(cursor(claimedJobs(), new AtomicBoolean()));
                 }
                 default -> defaultValue(method);
               };
             });
+
+    /** The jobs whose write in the batch was not refused. */
+    private List<Document> claimedJobs() {
+      var claimed = new ArrayList<>(candidates);
+      if (bulkFailure != null) {
+        for (BulkWriteError refused : bulkFailure.getWriteErrors()) {
+          claimed.remove(candidates.get(refused.getIndex()));
+        }
+      }
+      return claimed.stream()
+          .map(
+              id -> {
+                JobEntity job = testJob();
+                job.setId(id);
+                job.setStatus(JobStatus.RUNNING);
+                return DocumentMapper.toDocument(job);
+              })
+          .toList();
+    }
 
     boolean pickUp() {
       MongoStoreContext ctx = contextWithJobs(jobs);
@@ -896,7 +992,7 @@ class MongoExceptionTranslationTest {
 
     List<JobEntity> claim() {
       return new MongoJobClaimOperations(contextWithJobs(jobs))
-          .claimNextBatch(1, "node-1", NodeTagFilter.NONE);
+          .claimNextBatch(candidates.size(), "node-1", NodeTagFilter.NONE);
     }
   }
 

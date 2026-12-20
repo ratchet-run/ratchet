@@ -295,7 +295,8 @@ final class MongoJobLifecycleOperations
 
   @Override
   public JobCompletionResult commitCompletion(JobCompletionPlan plan) {
-    return MongoCompletionOperations.commit(ctx, reservations, plan);
+    return ctx.reportingTransientFailures(
+        "commit completion", () -> MongoCompletionOperations.commit(ctx, reservations, plan));
   }
 
   @Override

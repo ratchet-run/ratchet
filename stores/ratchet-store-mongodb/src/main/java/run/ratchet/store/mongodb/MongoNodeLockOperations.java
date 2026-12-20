@@ -97,6 +97,10 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     requireLockName(name);
     requirePositiveDuration(ttl, "ttl");
     Objects.requireNonNull(nodeId, "nodeId");
+    return ctx.reportingTransientFailures("try lock", () -> acquireLock(name, ttl, nodeId));
+  }
+
+  private boolean acquireLock(String name, Duration ttl, String nodeId) {
     Instant nowInstant = lockClock.get();
     Date now = DocumentMapper.toDate(nowInstant);
     Date expiresAt = DocumentMapper.toDate(nowInstant.plus(ttl));
@@ -125,7 +129,7 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
   public void unlock(String name, String nodeId) {
     requireLockName(name);
     Objects.requireNonNull(nodeId, "nodeId");
-    ctx.locks().deleteOne(leaseOwner(name, nodeId));
+    ctx.reportingTransientFailures("unlock", () -> ctx.locks().deleteOne(leaseOwner(name, nodeId)));
   }
 
   int deleteLease(ClientSession session, String name, String storedOwner) {
@@ -141,6 +145,10 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     requireLockName(name);
     requirePositiveDuration(extension, "extension");
     Objects.requireNonNull(nodeId, "nodeId");
+    return ctx.reportingTransientFailures("renew lock", () -> extendLock(name, extension, nodeId));
+  }
+
+  private boolean extendLock(String name, Duration extension, String nodeId) {
     Date newExpiry = DocumentMapper.toDate(lockClock.get().plus(extension));
     UpdateResult result =
         ctx.locks()
@@ -155,11 +163,14 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
   @Override
   public void upsertHeartbeat(String nodeId, Instant ts) {
     Date tsDate = DocumentMapper.toDate(ts);
-    ctx.nodes()
-        .updateOne(
-            eq(ID, nodeId),
-            combine(set(HEARTBEAT_TS, tsDate), setOnInsert(STARTED_AT, tsDate)),
-            new UpdateOptions().upsert(true));
+    ctx.reportingTransientFailures(
+        "upsert heartbeat",
+        () ->
+            ctx.nodes()
+                .updateOne(
+                    eq(ID, nodeId),
+                    combine(set(HEARTBEAT_TS, tsDate), setOnInsert(STARTED_AT, tsDate)),
+                    new UpdateOptions().upsert(true)));
   }
 
   @Override

@@ -26,6 +26,9 @@ class PostgresqlConstraintDetector implements ConstraintDetector {
   private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
   private static final String SQLSTATE_DEADLOCK = "40P01";
   private static final String SQLSTATE_SERIALIZATION_FAILURE = "40001";
+  // A standby and default_transaction_read_only give the same code and text as an
+  // application transaction started READ ONLY.
+  private static final String SQLSTATE_READ_ONLY_SQL_TRANSACTION = "25006";
   private static final String SQLSTATE_ADMIN_SHUTDOWN = "57P01";
   private static final String SQLSTATE_CRASH_SHUTDOWN = "57P02";
   private static final String SQLSTATE_CANNOT_CONNECT_NOW = "57P03";
@@ -96,6 +99,7 @@ class PostgresqlConstraintDetector implements ConstraintDetector {
       if (current instanceof SQLException sql) {
         String sqlState = sql.getSQLState();
         if ((sqlState != null && sqlState.startsWith("08"))
+            || SQLSTATE_READ_ONLY_SQL_TRANSACTION.equals(sqlState)
             || SQLSTATE_ADMIN_SHUTDOWN.equals(sqlState)
             || SQLSTATE_CRASH_SHUTDOWN.equals(sqlState)
             || SQLSTATE_CANNOT_CONNECT_NOW.equals(sqlState)) {

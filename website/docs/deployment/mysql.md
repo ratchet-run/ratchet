@@ -355,6 +355,7 @@ mysql -u root -p ratchet < ratchet-backup.sql
 
 ## See Also
 
+- [Read-only databases](/concepts/persistence#read-only-databases) after a failover
 - [PostgreSQL Deployment](/deployment/postgresql)
 - [Database Setup](/deployment/database-setup)
 - [Runtime setup](/deployment/installation)

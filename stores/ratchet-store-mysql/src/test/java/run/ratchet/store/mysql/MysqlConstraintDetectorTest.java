@@ -37,6 +37,8 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -247,6 +249,28 @@ class MysqlConstraintDetectorTest {
     Exception wrapped = new RuntimeException("hibernate", new CJCommunicationsException("reset"));
 
     assertTrue(detector.isTransientConnectionFailure(wrapped));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "1290, true, The MySQL server is running with the --read-only option so it cannot execute this",
+    "1290, true, The MySQL server is running with the --super-read-only option so it cannot execute",
+    "1290, true, The MariaDB server is running with the --read-only option so it cannot execute",
+    "1290, true, Der MySQL-Server läuft mit der Option --super-read-only und kann diese Anweisung",
+    "1290, true, MySQL är startad med --super-read-only. Pga av detta kan du inte använda detta",
+    "1290, true, MariaDB服务器使用--read-only选项运行，因此无法执行此语句",
+    "1290, false, The MySQL server is running with the --secure-file-priv option so it cannot",
+    "1290, false, Der MySQL-Server läuft mit der Option --secure-file-priv und kann diese Anweisung",
+    "1290, false, ",
+    "1836, true, Running in read-only mode",
+    "1792, false, Cannot execute statement in a READ ONLY transaction.",
+    "1036, false, Table 'scheduler_job' is read only"
+  })
+  void detectsAReadOnlyServer(int errorCode, boolean transientFailure, String message) {
+    Exception wrapped =
+        new RuntimeException("hibernate", new SQLException(message, "HY000", errorCode));
+
+    assertEquals(transientFailure, detector.isTransientConnectionFailure(wrapped));
   }
 
   @Test

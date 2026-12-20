@@ -78,7 +78,7 @@ final class AttemptRelease {
     return recordInlineRelease(worker::warnRejectedOwnerWrite);
   }
 
-  void forOpenCircuit(@Nullable Runnable afterAccepted) {
+  void withoutCharge(@Nullable Runnable afterAccepted) {
     Runnable rejected =
         logged(
             () -> {

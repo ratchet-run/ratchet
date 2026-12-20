@@ -48,6 +48,7 @@ class OracleConstraintDetector implements ConstraintDetector {
           12537, // ORA-12537 TNS connection closed
           12541, // ORA-12541 no listener
           12570, // ORA-12570 TNS packet reader failure
+          16000, // ORA-16000 database open for read-only access
           17002); // ojdbc: network adapter could not establish the connection
 
   @Override

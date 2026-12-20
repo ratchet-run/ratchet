@@ -68,6 +68,20 @@ public abstract class AbstractStoreContext {
 
   public abstract ConstraintDetector constraintDetector();
 
+  /** Runs {@code action}; any failure the detector does not call transient keeps its own type. */
+  public final <T> T reportingTransientFailures(String operation, Supplier<T> action) {
+    try {
+      return action.get();
+    } catch (RatchetTransientStoreException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      var translated =
+          TransientStoreExceptions.translateOrNull(
+              dialectLabel(), constraintDetector(), operation, e);
+      throw translated != null ? translated : e;
+    }
+  }
+
   public RuntimeException translateTransientStoreException(String operation, RuntimeException e) {
     if (e instanceof RatchetTransientStoreException) {
       // A nested operation already translated this. Re-running the detector would walk its cause

@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.mongodb;
 
+import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
 import com.mongodb.MongoNodeIsRecoveringException;
@@ -22,6 +23,7 @@ import com.mongodb.MongoNotPrimaryException;
 import com.mongodb.MongoSocketException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteException;
+import java.util.Set;
 import run.ratchet.store.ConstraintDetector;
 
 /** MongoDB-specific constraint violation detector. */
@@ -30,6 +32,20 @@ class MongoConstraintDetector implements ConstraintDetector {
   private static final String ACTIVE_BUSINESS_KEY_INDEX = "idx_job_active_business_key";
   private static final int DUPLICATE_KEY_CODE = 11000;
   private static final int WRITE_CONFLICT_CODE = 112;
+
+  private static final Set<Integer> TRANSIENT_ERROR_CODES =
+      Set.of(
+          // A find can report not-primary and recovering codes as MongoQueryException.
+          10107,
+          13435,
+          10058,
+          189,
+          11600,
+          11602,
+          13436,
+          91,
+          134, // ReadConcernMajorityNotAvailableYet
+          371); // UserWritesBlocked
 
   private static MongoWriteException findWriteException(Throwable t) {
     while (t != null) {
@@ -123,8 +139,16 @@ class MongoConstraintDetector implements ConstraintDetector {
         return true;
       }
       if (current instanceof MongoException mongoException
-          && mongoException.hasErrorLabel("RetryableWriteError")) {
+          && (mongoException.hasErrorLabel("RetryableWriteError")
+              || TRANSIENT_ERROR_CODES.contains(mongoException.getCode()))) {
         return true;
+      }
+      if (current instanceof MongoBulkWriteException bulk) {
+        var concern = bulk.getWriteConcernError();
+        if (concern != null && TRANSIENT_ERROR_CODES.contains(concern.getCode())) return true;
+        for (var error : bulk.getWriteErrors()) {
+          if (TRANSIENT_ERROR_CODES.contains(error.getCode())) return true;
+        }
       }
       current = current.getCause();
     }
