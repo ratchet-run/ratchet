@@ -63,6 +63,7 @@ import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ArchivedRecurringJob;
+import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -120,6 +121,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public Optional<ClaimState> currentClaim(UUID jobId) {
     return operations.jobs().currentClaim(jobId);
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public ClaimSettlement settleClaim(UUID jobId, String nodeId, long claimSeq) {
+    nodeId = StoreKeyValidation.requireStoredKey(nodeId, "node id");
+    return operations.lifecycle().settleClaim(jobId, nodeId, claimSeq);
   }
 
   @Override

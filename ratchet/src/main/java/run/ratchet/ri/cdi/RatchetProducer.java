@@ -30,6 +30,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.DrainController;
+import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.internal.DefaultNodeIdentityProvider;
@@ -81,6 +82,7 @@ import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.NodeStore;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.spi.TransactionalCompletionStore;
 
 /**
  * CDI producer for Ratchet beans that require configuration values mixed with injectable
@@ -255,6 +257,8 @@ public class RatchetProducer {
   @ApplicationScoped
   public Poller poller(
       JobClaimStore jobClaimStore,
+      JobTransaction jobTransaction,
+      Instance<TransactionalCompletionStore> completionStore,
       JobExecutionCoordinator jobExecutionCoordinator,
       NodeIdentityProvider nodeIdProvider,
       PoolRegistry poolRegistry,
@@ -266,6 +270,8 @@ public class RatchetProducer {
     int batchSize = options.polling().batchSize();
     return new Poller(
         jobClaimStore,
+        jobTransaction,
+        completionStore.isResolvable() ? completionStore.get() : null,
         jobExecutionCoordinator,
         nodeIdProvider,
         poolRegistry,

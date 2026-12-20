@@ -68,6 +68,10 @@ LIMIT :batchSize;
 
 Each polling cycle assigns disjoint claims through the database. Every claim advances a sequence that fences completion and retry writes from older executions. Recovery can overlap job bodies, so delivery remains at least once and external side effects need idempotency.
 
+With a SQL store, a node can lose the reply to a claim's commit and not know which jobs it claimed. If the store implements `TransactionalCompletionStore` and joins the engine's transaction, the node puts those jobs back in the queue, usually within seconds. They had not started, so this does not count as a crash.
+
+Without that support, the jobs can stay `RUNNING` until the node stops and orphan recovery takes them back. When a store implements the interface but does not join the transaction, the node logs `Lost claim commits cannot be recovered`. See [Recovering a claim after a lost commit reply](../advanced/spi-implementation.md#recovering-a-claim-after-a-lost-commit-reply).
+
 ### Optimized Claiming
 
 Ratchet provides two claim paths:

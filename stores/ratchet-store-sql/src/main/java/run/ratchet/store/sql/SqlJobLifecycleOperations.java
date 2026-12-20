@@ -22,6 +22,7 @@ import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.JobPauseStore;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.util.BulkRetryFilters;
@@ -187,6 +188,11 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
   @Override
   public boolean cancelJob(UUID id) {
     return terminals.cancelJob(id);
+  }
+
+  @Override
+  public ClaimSettlement settleClaim(UUID id, String nodeId, long claimSeq) {
+    return resetAndCancel.settleClaim(id, nodeId, claimSeq);
   }
 
   @Override

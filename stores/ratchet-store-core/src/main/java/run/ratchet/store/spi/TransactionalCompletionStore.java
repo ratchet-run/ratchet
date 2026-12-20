@@ -25,7 +25,7 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.util.ExtensionValidation;
 
-/** Optional SQL capability for completing a job in the transaction that ran its body. */
+/** Optional SQL capability for transactional completion and resolving uncertain claim commits. */
 @Incubating
 public interface TransactionalCompletionStore {
   /**
@@ -38,6 +38,19 @@ public interface TransactionalCompletionStore {
    * non-RUNNING job returns SUPERSEDED.
    */
   TerminalOutcome terminalOutcome(UUID jobId, long claimSeq);
+
+  /**
+   * Checks a claim whose commit failed for the caller. The job must never have been dispatched. In
+   * a new transaction ({@code REQUIRES_NEW}), lock the queue row without waiting and decide from
+   * the latest committed state. Return BUSY if another transaction holds the row, possibly while
+   * the claim commits. The caller must try again later.
+   *
+   * <p>For a RUNNING row with this node and sequence, reset to PENDING as in {@code
+   * resetRunningJob}, keeping the sequence, incrementing the version and counting no crash. Return
+   * RELEASED. Return NOT_HELD for a rollback, prior release, newer claim, finished job or missing
+   * job.
+   */
+  ClaimSettlement settleClaim(UUID jobId, String nodeId, long claimSeq);
 
   /**
    * Requires an existing transaction and throws IllegalStateException if the store's entity manager
