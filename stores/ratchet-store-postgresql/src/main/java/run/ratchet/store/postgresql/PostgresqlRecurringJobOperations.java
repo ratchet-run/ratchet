@@ -62,14 +62,18 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
 
   // language=PostgreSQL
   private static final String UPDATE_DEFINITION =
-      "UPDATE scheduler_recurring_job SET"
-          + " priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,"
-          + " timeout_sec = ?, cron_expr = ?, zone_id = ?, next_fire = ?,"
-          + " payload = CAST(? AS JSONB),"
-          + " on_success_payload = CAST(? AS JSONB), on_failure_payload = CAST(? AS JSONB),"
-          + " resource_name = ?, execution_target = ?, encrypted_payload = ?,"
-          + " misfire_policy = ?, max_catch_up_executions = ?"
-          + " WHERE id = ?";
+      """
+      UPDATE scheduler_recurring_job SET
+        priority = ?, max_retries = ?, backoff_policy = ?, backoff_param_ms = ?,
+        timeout_sec = ?,
+        next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,
+        cron_expr = ?, zone_id = ?,
+        payload = CAST(? AS JSONB), on_success_payload = CAST(? AS JSONB),
+        on_failure_payload = CAST(? AS JSONB),
+        resource_name = ?, execution_target = ?, encrypted_payload = ?, misfire_policy = ?,
+        max_catch_up_executions = ?
+      WHERE id = ?
+      """;
 
   private final PostgresqlStoreContext ctx;
   private final PostgresqlBusinessKeyReservations reservations;

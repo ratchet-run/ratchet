@@ -28,6 +28,7 @@ import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.DefaultPollingStrategyProvider;
 import run.ratchet.ri.core.DrainController;
+import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobClaimStore;
@@ -50,6 +51,8 @@ public final class PollerFixture {
     poller =
         new Poller(
             store,
+            new JobTransaction(),
+            null,
             mock(JobExecutionCoordinator.class),
             () -> "node",
             pools,

@@ -221,7 +221,7 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
       throw new IllegalStateException(
           "Subclass must start the Testcontainers container before constructing the fixture");
     }
-    String cacheKey = persistenceUnitName() + "@" + containerString(container, "getJdbcUrl");
+    String cacheKey = persistenceUnitName() + "@" + jdbcUrl(container);
     this.emf = EMF_CACHE.computeIfAbsent(cacheKey, k -> createEntityManagerFactory(container));
     this.threadEm = ThreadLocal.withInitial(emf::createEntityManager);
     this.emProxy = newThreadLocalEmProxy();
@@ -376,9 +376,14 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
     runInTransaction(() -> threadEm.get().createNativeQuery(sql).executeUpdate());
   }
 
+  /** Called during construction for the EMF only. Direct inspection uses the container URL. */
+  protected String jdbcUrl(Object container) {
+    return containerString(container, "getJdbcUrl");
+  }
+
   private EntityManagerFactory createEntityManagerFactory(Object container) {
     Map<String, Object> overrides = new HashMap<>();
-    overrides.put("jakarta.persistence.jdbc.url", containerString(container, "getJdbcUrl"));
+    overrides.put("jakarta.persistence.jdbc.url", jdbcUrl(container));
     overrides.put("jakarta.persistence.jdbc.user", containerString(container, "getUsername"));
     overrides.put("jakarta.persistence.jdbc.password", containerString(container, "getPassword"));
     overrides.put(

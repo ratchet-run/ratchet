@@ -107,8 +107,10 @@ scheduler.scheduleRecurring(
 1. The recurring master job stores the cron expression and timezone
 2. `RecurringScheduler` calculates the next fire time from the cron expression
 3. When the fire time arrives, a new SINGLE job is created for that execution
-4. After the execution completes, the next fire time is recalculated
+4. The next fire time is calculated when that job is created, not when it finishes
 5. This continues until the recurring job is canceled
+
+A run that takes longer than the time between two fire times can overlap the next run. See [Overlapping runs](./scheduling.md#overlapping-runs) to prevent that.
 
 The `@Recurring` annotation supports these properties:
 
@@ -124,6 +126,7 @@ The `@Recurring` annotation supports these properties:
 | `backoffDelayMs` | `1000` | Base delay for backoff |
 | `timeoutSeconds` | `3600` | Max execution time |
 | `enabled` | `true` | Whether the recurring job is registered at startup |
+| `resource` | `""` | Resource that each run needs a permit for |
 | `tags` | `{}` | Tags for filtering |
 
 ## BATCH jobs

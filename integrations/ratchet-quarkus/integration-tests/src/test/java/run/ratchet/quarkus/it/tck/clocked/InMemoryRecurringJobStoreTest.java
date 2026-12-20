@@ -57,6 +57,23 @@ class InMemoryRecurringJobStoreTest {
   }
 
   @Test
+  void updatesKeepTheFireTimeUnlessTheScheduleChanges() {
+    var store = new InMemoryJobStore(Clock.systemUTC());
+    var id = UUID.randomUUID();
+    var read = definition(id, "0 0 * * * ?", ExecutorTargets.VIRTUAL);
+    Instant advanced = read.nextFire().plusSeconds(3600);
+    store.createRecurring(definition(id, read.cronExpr(), null, advanced), List.of());
+
+    assertTrue(store.updateRecurring(id, read, List.of()));
+    assertEquals(advanced, store.getRecurring(id).orElseThrow().nextFire());
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, read, List.of()));
+    assertEquals(advanced, store.getRecurring(id).orElseThrow().nextFire());
+
+    assertTrue(store.updateRecurring(id, definition(id, "0 15 * * * ?", null), List.of()));
+    assertEquals(read.nextFire(), store.getRecurring(id).orElseThrow().nextFire());
+  }
+
+  @Test
   void preservingUpdateDoesNotCreateAMissingDefinition() {
     var store = new InMemoryJobStore(Clock.systemUTC());
     var id = UUID.randomUUID();
@@ -67,11 +84,16 @@ class InMemoryRecurringJobStoreTest {
   }
 
   private static RecurringJobDefinition definition(UUID id, String cron, String executionTarget) {
+    return definition(id, cron, executionTarget, Instant.parse("2026-12-12T12:00:00Z"));
+  }
+
+  private static RecurringJobDefinition definition(
+      UUID id, String cron, String executionTarget, Instant nextFire) {
     return new RecurringJobDefinition(
         id,
         cron,
         "UTC",
-        Instant.parse("2026-12-12T12:00:00Z"),
+        nextFire,
         false,
         null,
         2,

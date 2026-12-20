@@ -253,6 +253,23 @@ class SpringRecurringDiscoveryTest {
     }
   }
 
+  public static class ResourceTask {
+    @Recurring(cron = "0 * * * * ?", resource = "nightly-export")
+    public void run() {}
+  }
+
+  @Test
+  void registrationPassesTheResourceOfTheAnnotation() {
+    try (var context = new AnnotationConfigApplicationContext()) {
+      context.registerBean(ResourceTask.class);
+      context.refresh();
+      var builder = mock(RecurringJobBuilder.class, RETURNS_SELF);
+      discovery(context, builder).register();
+      verify(builder).withResource("nightly-export");
+      verify(builder).submit();
+    }
+  }
+
   private static void proxyUnexposedBean(AnnotationConfigApplicationContext context) {
     context
         .getBeanFactory()

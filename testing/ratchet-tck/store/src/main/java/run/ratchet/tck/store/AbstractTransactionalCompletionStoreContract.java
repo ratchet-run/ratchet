@@ -29,10 +29,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +44,9 @@ import run.ratchet.api.WorkflowCondition;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStateStore.VersionedState;
 import run.ratchet.store.spi.TerminalOutcome;
@@ -58,6 +62,104 @@ public abstract class AbstractTransactionalCompletionStoreContract
   @AfterEach
   void cleanStore() {
     cleanupStore();
+  }
+
+  @Test
+  void settlementReturnsClaimWithoutCountingAnotherCrash() {
+    var first = runningJob();
+    UUID id = first.getId();
+    assertEquals(1, store().resetOrphanJobsForNode(first.getPickedBy(), 3, 500).reset());
+    assertTrue(store().tryPickUpJob(id, "owner"));
+    var job = store().findById(id).orElseThrow();
+    assertEquals(
+        ClaimSettlement.RELEASED,
+        transactionalCompletionStore().settleClaim(id, "owner", job.getClaimSeq()));
+    var pending = store().findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, pending.getStatus());
+    assertEquals(job.getClaimSeq(), pending.getClaimSeq());
+    assertEquals(job.getVersion() + 1, pending.getVersion());
+    assertTrue(store().tryPickUpJob(id, "peer"));
+    // The orphan scan exposes the crash count when the existing budget is exhausted.
+    var recovery = store().resetOrphanJobsBefore(Instant.now().plusSeconds(1), 1, 500);
+    assertEquals(1, recovery.exhausted().size());
+    assertEquals(1, recovery.exhausted().get(0).crashCount());
+  }
+
+  @Test
+  void settlementLeavesOtherClaimsAndInactiveJobsAlone() {
+    var job = runningJob();
+    UUID id = job.getId();
+    String node = job.getPickedBy();
+    long seq = job.getClaimSeq();
+    assertNotHeld(id, "peer", seq);
+    assertNotHeld(id, node, seq + 1);
+    assertTrue(store().resetRunningJob(id, node, seq));
+    assertNotHeld(id, node, seq);
+    assertTrue(store().tryPickUpJob(id, node));
+    assertNotHeld(id, node, seq);
+    Instant now = Instant.now();
+    assertTrue(store().markJobSucceededMinimal(id, now, now, 0L, 0L));
+    assertNotHeld(id, node, seq + 1);
+    assertNotHeld(UUID.randomUUID(), node, seq);
+  }
+
+  private void assertNotHeld(UUID id, String node, long seq) {
+    var before = store().findById(id);
+    assertEquals(
+        ClaimSettlement.NOT_HELD, transactionalCompletionStore().settleClaim(id, node, seq));
+    var after = store().findById(id);
+    assertEquals(before, after);
+    before.ifPresent(
+        job -> {
+          var current = after.orElseThrow();
+          assertEquals(job.getStatus(), current.getStatus());
+          assertEquals(job.getVersion(), current.getVersion());
+          assertEquals(job.getPickedBy(), current.getPickedBy());
+          assertEquals(job.getClaimSeq(), current.getClaimSeq());
+        });
+  }
+
+  @Test
+  void settlementSkipsOpenClaimThenReleasesCommittedClaim() {
+    checkOpenClaim(true);
+  }
+
+  @Test
+  void settlementSkipsOpenClaimThenRecognizesRollback() {
+    checkOpenClaim(false);
+  }
+
+  private void checkOpenClaim(boolean commit) {
+    requireOwnerTransaction();
+    UUID id = persist(newPendingJob()).getId();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Runnable claim =
+          () -> {
+            var claimed =
+                store().claimNextBatchOptimized(JobExecutionType.SINGLE, 1, "owner").get(0);
+            assertEquals(id, claimed.id());
+            assertEquals(1, claimed.claimSeq());
+            var result =
+                pool.submit(() -> transactionalCompletionStore().settleClaim(id, "owner", 1));
+            try {
+              assertEquals(ClaimSettlement.BUSY, result.get(5, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(e);
+            } catch (ExecutionException | TimeoutException e) {
+              throw new AssertionError(e);
+            }
+          };
+      if (commit) inOwnerTransaction(claim);
+      else inRolledBackOwnerTransaction(claim);
+      assertEquals(
+          commit ? ClaimSettlement.RELEASED : ClaimSettlement.NOT_HELD,
+          transactionalCompletionStore().settleClaim(id, "owner", 1));
+    } finally {
+      pool.shutdownNow();
+      terminate(pool);
+    }
   }
 
   @Test

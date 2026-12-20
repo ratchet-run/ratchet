@@ -136,6 +136,20 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
   }
 
   @Test
+  void updatesStoreTextThatLooksLikeAFieldPath() {
+    UUID id = UuidV7Factory.create();
+    var master = definition(id, "0 * * * * ?", Instant.now().plusSeconds(60));
+    recurringStore().createRecurring(master, List.of());
+
+    var tags = List.of("$cron_expr", "$$ROOT");
+    assertTrue(recurringStore().updateRecurring(id, definitionWithResource(id, "$zone_id"), tags));
+
+    assertEquals("$zone_id", recurringStore().getRecurring(id).orElseThrow().resourceName());
+    var rows = fixture.database().getCollection("scheduler_recurring_job");
+    assertEquals(tags, rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+  }
+
+  @Test
   void everyTagWriteStoresEachTagOnce() {
     UUID id = UuidV7Factory.create();
     var rows = fixture.database().getCollection("scheduler_recurring_job");
