@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,6 +38,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.event.ChainCompletedEvent;
 import run.ratchet.api.event.ChainFailedEvent;
@@ -49,8 +51,11 @@ import run.ratchet.api.exception.PayloadTooLargeException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.CompletionReads;
+import run.ratchet.ri.core.ConditionCodeUnavailableException;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
+import run.ratchet.ri.core.internal.WorkflowCompletionPlan.UndecidedRoute;
 import run.ratchet.ri.payload.RuntimeArguments;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.spi.SerializedJobResult;
@@ -82,6 +87,7 @@ import run.ratchet.store.util.PayloadEncryptor;
 public class WorkflowScheduler extends ChainScheduler {
 
   private static final Logger log = Logger.getLogger(WorkflowScheduler.class);
+  private static final ThreadLocal<CheckedConditions> CHECKED_CONDITIONS = new ThreadLocal<>();
 
   private final WorkflowConditionStore conditionStore;
   private final WorkflowConditionEvaluator conditionEvaluator;
@@ -224,6 +230,40 @@ public class WorkflowScheduler extends ChainScheduler {
     return child.getPayload() != null && child.getPayload().runtimeArgIndexes() != null;
   }
 
+  /**
+   * Returns the first class or method that the parent's conditions name and this node does not
+   * have.
+   *
+   * <p>Call it before the parent's work starts. {@link #planCompletion} on the same thread then
+   * uses the same rows, so a job without conditions costs one read, as it did without this check.
+   * The rows cannot be stale: they are stored before the parent can be claimed and never change.
+   * The caller must call {@link #forgetConditions} when the work ends.
+   */
+  public Optional<TargetLookup> findMissingConditionTarget(UUID parentJobId) {
+    forgetConditions();
+    if (conditionStore == null) return Optional.empty();
+    List<WorkflowConditionEntity> rows;
+    try {
+      rows =
+          List.copyOf(
+              successConditions(CompletionReads.plain(jobCrudStore, conditionStore), parentJobId));
+    } catch (RuntimeException failure) {
+      // The completion reads the rows again and decides this case.
+      if (AttemptCompletions.cannotDecode(failure)) return Optional.empty();
+      throw failure;
+    }
+    CHECKED_CONDITIONS.set(new CheckedConditions(parentJobId, rows));
+    for (WorkflowConditionEntity row : rows) {
+      Optional<TargetLookup> missing = conditionEvaluator.findMissingTarget(row, parentJobId);
+      if (missing.isPresent()) return missing;
+    }
+    return Optional.empty();
+  }
+
+  public static void forgetConditions() {
+    CHECKED_CONDITIONS.remove();
+  }
+
   private static List<WorkflowConditionEntity> successConditions(CompletionReads reads, UUID id) {
     try {
       return reads.findConditionsByParentJobId(id);
@@ -254,16 +294,21 @@ public class WorkflowScheduler extends ChainScheduler {
     Map<UUID, DependencyTransition> mutations = new LinkedHashMap<>();
     List<Object> events = new ArrayList<>();
     if (cancelAll) {
-      planCanceledChain(parent, Set.of(), mutations, events, reads);
+      planCanceledChain(parent, Set.of(), mutations, events, reads, null);
       return new WorkflowCompletionPlan(new ArrayList<>(mutations.values()), events, false);
     }
+    CheckedConditions checked = CHECKED_CONDITIONS.get();
     List<WorkflowConditionEntity> conditions =
-        parent.getStatus() == JobStatus.SUCCEEDED
-            ? successConditions(reads, parent.getId())
-            : reads.findConditionsByParentJobId(parent.getId());
+        checked != null && checked.parentId().equals(parent.getId())
+            ? checked.rows()
+            : parent.getStatus() == JobStatus.SUCCEEDED
+                ? successConditions(reads, parent.getId())
+                : reads.findConditionsByParentJobId(parent.getId());
     Map<UUID, JobEntity> children = loadChildJobs(conditions, reads);
     Set<UUID> conditionalIds =
         conditions.stream().map(WorkflowConditionEntity::getChildJobId).collect(Collectors.toSet());
+    UndecidedRoute undecided = null;
+    WorkflowConditionEntity broken = null;
     WorkflowConditionEntity selected = null;
     for (WorkflowConditionEntity condition : conditions) {
       boolean matched;
@@ -273,6 +318,21 @@ public class WorkflowScheduler extends ChainScheduler {
           | UnsupportedEnvelopeVersionException
           | RatchetTransientStoreException deferrable) {
         throw deferrable;
+      } catch (ConditionCodeUnavailableException failure) {
+        if (failure.missingCode() == null) {
+          log.warnf(failure, "Condition %s cannot be evaluated", condition.getId());
+        }
+        broken = condition;
+        undecided =
+            new UndecidedRoute(
+                "Cannot decide which workflow branch of job "
+                    + parent.getId()
+                    + " runs: the condition of branch "
+                    + condition.getChildJobId()
+                    + " cannot be loaded: "
+                    + failure.getMessage(),
+                failure.missingCode());
+        break;
       } catch (RuntimeException permanentFailure) {
         log.warnf(permanentFailure, "Condition %s cannot be evaluated", condition.getId());
         continue;
@@ -296,19 +356,23 @@ public class WorkflowScheduler extends ChainScheduler {
         break;
       }
     }
+    String error = null;
     UUID selectedId = selected == null ? null : selected.getChildJobId();
     for (WorkflowConditionEntity condition : conditions) {
       JobEntity child = children.get(condition.getChildJobId());
+      if (condition == broken) error = undecided.error();
       if (!Objects.equals(selectedId, condition.getChildJobId()) && isUnstarted(child)) {
         mutations.put(
             child.getId(),
-            transition(child, JobStatus.CANCELED, child.getScheduledTime(), child.getJobType()));
+            transition(
+                child, JobStatus.CANCELED, child.getScheduledTime(), child.getJobType(), error));
       }
     }
     boolean newWork = selected != null;
     if (parent.getStatus() == JobStatus.FAILED || parent.getStatus() == JobStatus.CANCELED) {
-      planCanceledChain(parent, conditionalIds, mutations, events, reads);
+      planCanceledChain(parent, conditionalIds, mutations, events, reads, undecided);
     } else {
+      if (undecided != null) events.add(chainFailure(parent, reads, undecided.error()));
       List<JobEntity> linearChildren =
           findAllDependants(parent.getId(), reads).stream()
               .filter(child -> !conditionalIds.contains(child.getId()))
@@ -343,7 +407,8 @@ public class WorkflowScheduler extends ChainScheduler {
         }
       }
     }
-    return new WorkflowCompletionPlan(new ArrayList<>(mutations.values()), events, newWork);
+    return new WorkflowCompletionPlan(
+        new ArrayList<>(mutations.values()), events, newWork, undecided);
   }
 
   private DependencyTransition release(
@@ -408,7 +473,8 @@ public class WorkflowScheduler extends ChainScheduler {
         change.scheduledTime(),
         change.jobType(),
         payload,
-        JobEncryption.keyId(active));
+        JobEncryption.keyId(active),
+        null);
   }
 
   private static DependencyTransition unbound(
@@ -422,7 +488,8 @@ public class WorkflowScheduler extends ChainScheduler {
       Set<UUID> skipped,
       Map<UUID, DependencyTransition> mutations,
       List<Object> events,
-      CompletionReads reads) {
+      CompletionReads reads,
+      @Nullable UndecidedRoute undecided) {
     Deque<UUID> pending = new ArrayDeque<>();
     Set<UUID> visited = new HashSet<>();
     pending.push(parent.getId());
@@ -445,19 +512,28 @@ public class WorkflowScheduler extends ChainScheduler {
         pending.push(child.getId());
       }
     }
-    if (canceled || parent.getJobType() == JobExecutionType.CHAIN_STEP) {
+    if (canceled || parent.getJobType() == JobExecutionType.CHAIN_STEP || undecided != null) {
+      String reason =
+          parent.getLastError() != null ? parent.getLastError() : parent.getStatus().name();
       events.add(
-          new ChainFailedEvent(
-              parent.getId(),
-              parent.getBusinessKey(),
-              parent.getRecurringMasterId(),
-              parent.getPublicJobType(),
-              parent.getPriority(),
-              parent.getPickedBy(),
-              findRootJobId(parent, reads),
-              parent.getLastError() != null ? parent.getLastError() : parent.getStatus().name()));
+          chainFailure(
+              parent, reads, undecided == null ? reason : reason + "; " + undecided.error()));
     }
   }
+
+  private ChainFailedEvent chainFailure(JobEntity parent, CompletionReads reads, String error) {
+    return new ChainFailedEvent(
+        parent.getId(),
+        parent.getBusinessKey(),
+        parent.getRecurringMasterId(),
+        parent.getPublicJobType(),
+        parent.getPriority(),
+        parent.getPickedBy(),
+        findRootJobId(parent, reads),
+        error);
+  }
+
+  private record CheckedConditions(UUID parentId, List<WorkflowConditionEntity> rows) {}
 
   private static boolean isUnstarted(JobEntity child) {
     return child != null
@@ -466,6 +542,15 @@ public class WorkflowScheduler extends ChainScheduler {
 
   private static DependencyTransition transition(
       JobEntity child, JobStatus status, Instant scheduledTime, JobExecutionType type) {
+    return transition(child, status, scheduledTime, type, null);
+  }
+
+  private static DependencyTransition transition(
+      JobEntity child,
+      JobStatus status,
+      Instant scheduledTime,
+      JobExecutionType type,
+      @Nullable String error) {
     return new DependencyTransition(
         child.getId(),
         child.getStatus(),
@@ -473,7 +558,10 @@ public class WorkflowScheduler extends ChainScheduler {
         child.getScheduledTime(),
         status,
         scheduledTime,
-        type);
+        type,
+        null,
+        null,
+        error);
   }
 
   public void publishTerminalEvent(Object event) {
@@ -482,6 +570,10 @@ public class WorkflowScheduler extends ChainScheduler {
 
   /** Publish the plan's notifications only after its store composite has committed. */
   public void publishCompletion(WorkflowCompletionPlan plan) {
+    if (plan.undecided() != null) {
+      AfterCommitActions.runOrWarn(
+          afterCommitRegistrar, "workflow route", () -> log.error(plan.undecided().error()));
+    }
     plan.events().forEach(this::publishAfterCommit);
   }
 

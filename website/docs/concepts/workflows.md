@@ -311,6 +311,25 @@ When a job completes, the `WorkflowScheduler`:
 
 The `WorkflowConditionEvaluator` handles the actual evaluation by loading the stored predicate payload and invoking it with the appropriate context (`JobResult`, return value, or `BatchContext`).
 
+### When a condition throws
+
+If a condition is loaded and then throws an exception, Ratchet logs the error and treats the condition as not
+matched. It goes on with the next condition, so a later branch can run. Catch exceptions inside the
+condition if you want another result.
+
+### When a condition cannot be loaded
+
+A node may not have the class or method of a condition, for example an old node during a rolling
+deployment. Ratchet does not treat that as "not matched", because another branch would then run by mistake.
+The job waits for a node that has the code, for 1 hour by default, before its body runs. A finished batch stays
+open in the same way.
+
+After that time the body runs anyway. If an earlier condition matches, its branch runs. If Ratchet reaches the
+condition that it cannot load, the route is undecided: no conditional branch runs, and the branches that could not
+be decided are canceled with an error that names the job, the branch and the missing code. The job keeps its own
+result, and its `.then()` steps still run. `retryJob` does not bring the canceled branches back.
+See [Jobs and batches with workflow conditions](../deployment/rolling-upgrades.md#jobs-and-batches-with-workflow-conditions).
+
 ### Serialization of conditions
 
 All condition expressions must be `Serializable` because Ratchet analyzes them at submission time and stores a portable `JobPayload` descriptor in the `WorkflowConditionEntity`. The expression must reduce to one public method call:

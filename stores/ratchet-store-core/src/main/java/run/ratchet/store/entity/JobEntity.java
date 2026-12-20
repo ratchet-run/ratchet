@@ -794,9 +794,10 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   }
 
   /**
-   * Returns when a node first found that it does not have this job's class, method or callback, or
-   * null. The store owns this time: {@link JobRetryStore#releaseClaimForMissingTarget} writes it,
-   * and saving an entity ignores it.
+   * Returns when a node first found that it does not have this job's class, method, callback or
+   * workflow condition, or null. The store owns this time. {@link
+   * JobRetryStore#releaseClaimForMissingTarget} and {@link JobRetryStore#markMissingTarget} write
+   * it, and saving an entity ignores it.
    */
   public Instant getTargetMissingSince() {
     return targetMissingSince;

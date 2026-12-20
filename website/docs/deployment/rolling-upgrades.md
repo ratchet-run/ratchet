@@ -18,6 +18,8 @@ these is missing on the node:
 - the job's class or method
 - the bean class or method of a recurring job
 - the class or method of the job's `onSuccess` or `onFailure` callback
+- the class or method of a [workflow condition](../concepts/workflows.md#when-a-condition-cannot-be-loaded)
+  on the job, such as `when(...)` or `whenResult(...)`
 
 The job goes back to `PENDING` and is due again after 30 to 40 seconds. Ratchet charges no attempt,
 takes no resource permit, writes no execution history and publishes no start event.
@@ -28,7 +30,8 @@ from that time. Restarts, other nodes and normal retries do not extend it. Chang
 [`ratchet.execution.missing-target-grace-seconds`](./configuration-reference.md#missing-job-code).
 After the limit, the next node that claims the job and does not have its class or method fails it,
 and the job goes to the dead-letter queue. A run of a recurring job follows its retry policy first. If
-only a callback is missing, the job runs and the callback fails.
+only a callback is missing, the job runs and the callback fails. If only the class of a workflow condition
+is missing, the job runs and keeps its result, but its [route is not decided](#jobs-and-batches-with-workflow-conditions).
 
 Ratchet clears the stored time when a node that has the code starts the job. It also clears it when
 you retry a failed job with `retryJob`, so that job can wait for another hour.
@@ -48,14 +51,39 @@ afterwards. If you cannot do that, give the new jobs a tag that the old nodes ex
 limit above the time that your deployment takes. If you rename or delete a job class, keep the old
 class until no stored job uses it.
 
+### Jobs and batches with workflow conditions
+
+Ratchet looks up the code of every condition before the job's body runs, so a job can also wait for a
+condition that would not have been needed. After the limit the body runs on a node without the class,
+and the conditions are then evaluated in their usual order:
+
+- If a condition before the missing one matches, its branch runs.
+- When Ratchet reaches the condition that it cannot load, it stops. It cannot know which branch is the
+  right one, so no conditional branch runs. Each branch from that condition on is canceled, and its
+  last error names the job, the branch and the missing code. Ratchet logs the same text as an error and
+  publishes one `ChainFailedEvent`. Steps added with `.then()` still run.
+
+`retryJob` does not bring the canceled branches back. Submit their work as new jobs.
+
+A batch is completed by the node that runs its last item, and that node can be an old one. If the node
+does not have the class of a `thenWhenBatch(...)` condition, it leaves the batch open. The
+[batch recovery scan](../concepts/batches.md#batch-recovery) tries again. Each node runs its first scan within a minute
+after it starts and then one every 15 minutes
+([`ratchet.batch.recovery-interval-seconds`](./configuration-reference.md)). The first node that has the
+class completes the batch. The same limit of 1 hour applies, counted from the first node that could not load the
+condition.
+
+In two cases Ratchet does not wait and the route is undecided at once: when another node ends a job whose
+node crashed too often, and when the condition's class exists but a class that it needs is missing.
+
 ### Storage change in 0.7.0
 
 The stored time is a new nullable column, `scheduler_job_queue.target_missing_since`. It is added by
 `V031__target_missing_since.sql` on MySQL, V025 on PostgreSQL, V027 on Oracle and V028 on SQL Server.
 Adding it does not rewrite existing rows on the tables that Ratchet creates. If you changed the
 MySQL table to `ROW_FORMAT=COMPRESSED`, MySQL rebuilds the whole table instead, so plan the time and
-the disk space for that. MongoDB needs no migration. A custom store must implement `JobRetryStore.releaseClaimForMissingTarget` and
-`JobRetryStore.clearMissingTarget`; see
+the disk space for that. MongoDB needs no migration. A custom store must implement `JobRetryStore.releaseClaimForMissingTarget`,
+`JobRetryStore.markMissingTarget` and `JobRetryStore.clearMissingTarget`; see
 [Release a claim whose code is missing](../advanced/spi-implementation.md#release-a-claim-whose-code-is-missing).
 
 ## Old nodes refuse a newer schema

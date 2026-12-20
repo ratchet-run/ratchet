@@ -211,9 +211,28 @@ With `0` it does not wait at all.
 The job then fails with the same reason and goes to the dead-letter queue. The warning appears at most once every ten
 minutes for the same class or method on each node.
 
+The same happens when the missing class or method belongs to a callback or to a workflow condition of the job. Those
+two do not fail the job after the limit; see [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes).
+
 **Solution:** During a deployment, wait for the new nodes or see
 [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If the class was
 renamed or removed, deploy a version that has it and retry the job with `retryJob`, or cancel the job.
+
+### Workflow branches canceled because a condition cannot be loaded
+
+**Symptom:** A job or batch finished, but none of its conditional branches ran. The log has an error, and the canceled
+branches have the same text as their last error:
+
+```
+Cannot decide which workflow branch of job <id> runs: the condition of branch <id> cannot be loaded: Class com.myapp.NewRules cannot be loaded: com.myapp.NewRules
+```
+
+The job waited for a node with the class until the limit passed, or the class exists but a class that it needs is
+missing. In the second case the text ends with the type of the error, and a warning in the log has the stack
+trace. Ratchet released no branch, because it could not know which one was right.
+
+**Solution:** Deploy a version that has the class and submit the work of the branch as a new job. `retryJob` does not
+bring the canceled branches back.
 
 ### Method is not public
 

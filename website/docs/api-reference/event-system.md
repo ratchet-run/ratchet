@@ -474,6 +474,8 @@ public class ChainCompletedEvent extends AbstractJobSchedulerEvent {
 
 Fired when a workflow chain fails. When the step that ends the chain was cancelled, `getErrorMessage()` returns `Job was canceled`, unless that step kept the error of an earlier failed attempt. A step that was retried keeps that error, and `getErrorMessage()` returns it.
 
+It is also fired when Ratchet [cannot load a workflow condition](../concepts/workflows.md#when-a-condition-cannot-be-loaded) and therefore releases no conditional branch. `getErrorMessage()` then names the job, the branch and the missing code. The job itself can have succeeded, and its `.then()` steps still run.
+
 ```java
 public class ChainFailedEvent extends AbstractJobSchedulerEvent {
     public UUID getParentJobId()

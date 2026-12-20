@@ -552,6 +552,7 @@ public class InMemoryJobStore implements JobStore {
     for (var change : plan.dependencies()) {
       JobEntity dependent = jobs.get(change.jobId());
       transitionStatus(dependent, change.status());
+      if (change.errorMessage() != null) dependent.setLastError(change.errorMessage());
       if (change.status() != JobStatus.CANCELED) {
         dependent.setScheduledTime(change.scheduledTime());
         dependent.setJobType(change.jobType());
@@ -1420,6 +1421,14 @@ public class InMemoryJobStore implements JobStore {
       Instant missingSince) {
     if (!releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq)) return false;
     JobEntity job = jobs.get(id);
+    if (job.getTargetMissingSince() == null) job.setTargetMissingSince(missingSince);
+    return true;
+  }
+
+  @Override
+  public synchronized boolean markMissingTarget(UUID id, Instant missingSince) {
+    JobEntity job = jobs.get(id);
+    if (job == null || job.getStatus().isTerminal()) return false;
     if (job.getTargetMissingSince() == null) job.setTargetMissingSince(missingSince);
     return true;
   }

@@ -112,6 +112,12 @@ class PostExecutionHandlerTest {
             batchService, workflowScheduler, deadLetterService, pollerScheduler, jobTerminalStore);
   }
 
+  @Test
+  void batchChildrenNeverCheckWorkflowConditions() {
+    assertTrue(handler.findMissingConditionTarget(job(JobExecutionType.BATCH_CHILD)).isEmpty());
+    verifyNoInteractions(workflowScheduler);
+  }
+
   private void useCompletionTransaction() {
     handler =
         new PostExecutionHandler(

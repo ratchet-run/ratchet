@@ -560,6 +560,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return lifecycle.markMissingTarget(id, missingSince);
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return lifecycle.clearMissingTarget(id, claimSeq);
   }
