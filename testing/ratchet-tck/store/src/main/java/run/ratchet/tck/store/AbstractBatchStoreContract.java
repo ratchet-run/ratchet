@@ -30,7 +30,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.function.Function;
@@ -176,8 +178,6 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     batchStore().saveBatch(batch);
     assertReducerJsonEquals(
         reducer, batchStore().findBatchById(parent.getId()).orElseThrow().getReducer());
-    assertReducerJsonEquals(
-        reducer, batchStore().findBatchesByIds(List.of(parent.getId())).get(0).getReducer());
     Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
     assertTrue(batchStore().claimFold(parent.getId(), now, now.minusSeconds(300)));
     assertFalse(batchStore().claimFold(parent.getId(), now.plusSeconds(1), now.minusSeconds(300)));
@@ -483,7 +483,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     assertEquals(1, batch.getFailedItems());
     assertEquals(1, batch.getCompletedItems());
     assertTrue(batch.getCompletionProcessed());
-    assertFalse(batchStore().findRecoverableBatchIds(100).contains(parent.getId()));
+    assertFalse(batchStore().findRecoverableBatchIds(null, 100).contains(parent.getId()));
     assertEquals(JobStatus.PENDING, store().getJobStatus(parent.getId()));
   }
 
@@ -572,13 +572,56 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   }
 
   @Test
+  void findRecoverableBatchIds_pagesThroughOnlyUnprocessedFinishedBatches() {
+    Set<UUID> finished = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      UUID id = persist(newBatchParentJob()).getId();
+      persistBatch(id, 1);
+      batchStore().incrementCompletedAtomic(id);
+      finished.add(id);
+    }
+    UUID open = persist(newBatchParentJob()).getId();
+    UUID unfinished = persist(newBatchParentJob()).getId();
+    UUID processed = persist(newBatchParentJob()).getId();
+    persistBatch(open, BatchEntity.OPEN_TOTAL_ITEMS);
+    persistBatch(unfinished, 2);
+    batchStore().incrementFailedAtomic(unfinished);
+    persistBatch(processed, 1);
+    batchStore().incrementCompletedAtomic(processed);
+    assertTrue(batchStore().markBatchCompleteIfReady(processed));
+
+    Set<UUID> created = new HashSet<>(finished);
+    created.addAll(List.of(open, unfinished, processed));
+    for (int limit : List.of(1, 2)) {
+      Set<UUID> seen =
+          readBatchPages(after -> batchStore().findRecoverableBatchIds(after, limit), limit);
+      seen.retainAll(created);
+      assertEquals(finished, seen);
+    }
+  }
+
+  protected static Set<UUID> readBatchPages(Function<UUID, List<UUID>> query, int limit) {
+    Set<UUID> seen = new HashSet<>();
+    UUID after = null;
+    while (true) {
+      List<UUID> page = query.apply(after);
+      if (page.isEmpty()) return seen;
+      assertTrue(page.size() <= limit);
+      for (UUID id : page) {
+        assertTrue(seen.add(id), "Repeated batch id " + id);
+        after = id;
+      }
+    }
+  }
+
+  @Test
   void findRecoverableBatchIds_exposesUnprocessedCompletedBatches() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 2);
     batchStore().incrementCompletedAtomic(parent.getId());
     batchStore().incrementCompletedAtomic(parent.getId());
 
-    List<UUID> recoverable = batchStore().findRecoverableBatchIds(10);
+    List<UUID> recoverable = batchStore().findRecoverableBatchIds(null, 10);
 
     assertTrue(
         recoverable.contains(parent.getId()),
@@ -606,7 +649,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
         batchStore().markBatchCompleteIfReady(parent.getId()),
         "Second markBatchCompleteIfReady must no-op once completion is processed");
     assertFalse(
-        batchStore().findRecoverableBatchIds(10).contains(parent.getId()),
+        batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()),
         "Finalized batch must leave the recoverable set so recovery cannot re-finalize it");
   }
 
@@ -668,25 +711,13 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   }
 
   @Test
-  void findBatchesByIds_returnsRequestedBatches() {
-    var parent1 = persist(newBatchParentJob());
-    persistBatch(parent1.getId(), 5);
-    var parent2 = persist(newBatchParentJob());
-    persistBatch(parent2.getId(), 3);
-
-    var batches = batchStore().findBatchesByIds(List.of(parent1.getId(), parent2.getId()));
-
-    assertEquals(2, batches.size(), "findBatchesByIds should return both requested batches");
-  }
-
-  @Test
   void openBatch_isNeverReadyWhileItsChildrenFinish() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
     assertTrue(batchStore().findBatchById(parent.getId()).orElseThrow().isOpen());
 
     // The scan must not see the batch before a child has finished, or after one has.
-    assertFalse(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    assertFalse(batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()));
     batchStore().incrementCompletedAtomic(parent.getId());
     batchStore().incrementFailedAtomic(parent.getId());
 
@@ -694,7 +725,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
         batchStore().markBatchCompleteIfReady(parent.getId()),
         "A batch that is still open must not complete");
     assertFalse(
-        batchStore().findRecoverableBatchIds(10).contains(parent.getId()),
+        batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()),
         "Recovery must leave an open batch alone");
     assertEquals(
         Boolean.FALSE,
@@ -731,7 +762,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
         Boolean.FALSE,
         batchStore().findBatchById(parent.getId()).orElseThrow().getCompletionProcessed(),
         "The seal itself completes nothing");
-    assertTrue(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    assertTrue(batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()));
     assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
   }
 
@@ -766,7 +797,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(1, batch.getCompletedItems());
     assertEquals(1, batch.getFailedItems());
-    assertFalse(batchStore().findRecoverableBatchIds(10).contains(parent.getId()));
+    assertFalse(batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()));
     assertFalse(batchStore().markBatchCompleteIfReady(parent.getId()));
   }
 
@@ -1003,6 +1034,6 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     assertTrue(batchStore().findBatchById(id).orElseThrow().isOpen());
     assertFalse(batchStore().updateBatchTotalItems(id, 0));
     assertFalse(batchStore().markBatchCompleteIfReady(id));
-    assertFalse(batchStore().findRecoverableBatchIds(10).contains(id));
+    assertFalse(batchStore().findRecoverableBatchIds(null, 10).contains(id));
   }
 }

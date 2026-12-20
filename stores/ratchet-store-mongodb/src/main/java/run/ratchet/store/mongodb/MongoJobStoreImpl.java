@@ -729,11 +729,6 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return batches.findBatchesByIds(batchIds);
-  }
-
-  @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
     return batches.incrementCompletedAtomic(batchId);
   }
@@ -774,8 +769,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<UUID> findCancelledOpenBatchIds(int limit) {
-    return batches.findCancelledOpenBatchIds(limit);
+  public List<UUID> findCancelledOpenBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findCancelledOpenBatchIds(afterBatchId, limit);
   }
 
   @Override
@@ -784,8 +779,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    return batches.findRecoverableBatchIds(limit);
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findRecoverableBatchIds(afterBatchId, limit);
   }
 
   @Override

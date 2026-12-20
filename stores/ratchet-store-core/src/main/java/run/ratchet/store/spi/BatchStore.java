@@ -119,8 +119,14 @@ public interface BatchStore {
   /**
    * Finds cancelled parents whose cascade needs repair. SUPPORTS; never locks or changes rows. SQL
    * cascades are transactional and need no repair.
+   *
+   * <p>Ids are in the store's own ascending order, which may differ between stores. A page may
+   * contain fewer than {@code limit} ids. Only an empty page ends the scan.
+   *
+   * @param afterBatchId exclusive cursor, or null for the first page
+   * @param limit maximum number of batch ids to return
    */
-  default List<UUID> findCancelledOpenBatchIds(int limit) {
+  default List<UUID> findCancelledOpenBatchIds(@Nullable UUID afterBatchId, int limit) {
     return List.of();
   }
 
@@ -155,19 +161,15 @@ public interface BatchStore {
   /**
    * Finds batches that are complete but whose completion flow has not yet been processed.
    *
-   * @param limit maximum number of batch ids to return; implementations may return fewer
+   * <p>Ids are in the store's own ascending order, which may differ between stores. A page may
+   * contain fewer than {@code limit} ids. Only an empty page ends the scan.
+   *
+   * @param afterBatchId exclusive cursor, or null for the first page
+   * @param limit maximum number of batch ids to return
    * @return at most {@code limit} recoverable batch ids
    *     <p>Transaction attribute: {@code SUPPORTS}.
    */
-  List<UUID> findRecoverableBatchIds(int limit);
-
-  /**
-   * Batch-loads batch rows by id. Transaction attribute: {@code SUPPORTS}.
-   *
-   * <p>Callers should keep {@code batchIds} sized for one backend {@code IN} predicate; stores may
-   * split larger lists internally.
-   */
-  List<BatchEntity> findBatchesByIds(List<UUID> batchIds);
+  List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit);
 
   /**
    * Finds batches that were never sealed and whose parent has not ended, in ascending id order

@@ -50,6 +50,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -145,7 +146,10 @@ class BatchServiceTest {
   void recoveryRepairsCancelledOpenBatchInOwnTransactionAndContinuesAfterFailure() {
     UUID first = UUID.randomUUID();
     UUID second = UUID.randomUUID();
-    when(batchStore.findCancelledOpenBatchIds(100)).thenReturn(List.of(first, second));
+    UUID unreadable = UUID.randomUUID();
+    when(batchStore.findCancelledOpenBatchIds(null, 100)).thenReturn(List.of(unreadable, first));
+    when(batchStore.findCancelledOpenBatchIds(first, 100)).thenReturn(List.of(second));
+    when(jobCrudStore.findById(unreadable)).thenThrow(new IllegalStateException("read failed"));
     JobEntity broken = parent(first);
     JobEntity repairable = parent(second);
     broken.setStatus(JobStatus.CANCELED);
@@ -157,7 +161,8 @@ class BatchServiceTest {
     when(batchStore.cancelBatchChildren(second)).thenReturn(2);
     assertEquals(1, batchService.recoverStuckBatches());
     verify(batchStore).closeBatch(second);
-    verify(batchCompletionTransaction, times(2)).complete(any());
+    verify(batchStore).findCancelledOpenBatchIds(second, 100);
+    verify(batchCompletionTransaction, times(3)).complete(any());
   }
 
   @ParameterizedTest
@@ -551,10 +556,9 @@ class BatchServiceTest {
   @Test
   void recoveredBatchReportsTheTimeSinceItWasCreated() {
     UUID parentId = UUID.randomUUID();
-    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(parentId));
-    when(batchStore.findBatchesByIds(List.of(parentId)))
-        .thenReturn(List.of(batch(parentId, 2, 2, 0)));
-    when(jobCrudStore.findByIds(List.of(parentId))).thenReturn(List.of(parent(parentId)));
+    when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(parentId));
+    when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
+    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
 
     assertEquals(1, batchService.recoverStuckBatches());
 
@@ -1017,49 +1021,59 @@ class BatchServiceTest {
   }
 
   @Test
-  void recoverStuckBatchesBulkLoadsCompletedParents() {
-    UUID firstId = new UUID(0L, 101L);
-    UUID secondId = new UUID(0L, 102L);
-    BatchEntity firstBatch = batch(firstId, 2, 2, 0);
-    BatchEntity secondBatch = batch(secondId, 3, 3, 0);
-    JobEntity firstParent = parent(firstId);
-    JobEntity secondParent = parent(secondId);
-
-    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(firstId, secondId));
-    when(batchStore.findBatchesByIds(List.of(firstId, secondId)))
-        .thenReturn(List.of(firstBatch, secondBatch));
-    when(jobCrudStore.findByIds(List.of(firstId, secondId)))
-        .thenReturn(List.of(firstParent, secondParent));
-    when(jobTerminalStore.commitCompletion(
-            ArgumentMatchers.argThat(
-                plan ->
-                    plan != null
-                        && firstId.equals(plan.jobId())
-                        && plan.terminalStatus() == JobStatus.SUCCEEDED)))
-        .thenReturn(JobCompletionResult.joined(null));
-    when(jobTerminalStore.commitCompletion(
-            ArgumentMatchers.argThat(
-                plan ->
-                    plan != null
-                        && secondId.equals(plan.jobId())
-                        && plan.terminalStatus() == JobStatus.SUCCEEDED)))
-        .thenReturn(JobCompletionResult.joined(null));
+  void recoveryCompletesEachFinishedBatchInItsOwnTransaction() {
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(first, second));
+    for (UUID id : List.of(first, second)) {
+      when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, 1, 1, 0)));
+      when(jobCrudStore.findById(id)).thenReturn(Optional.of(parent(id)));
+    }
 
     assertEquals(2, batchService.recoverStuckBatches());
 
-    verify(jobCrudStore).findByIds(List.of(firstId, secondId));
-    verify(jobCrudStore, never()).findById(firstId);
-    verify(jobCrudStore, never()).findById(secondId);
-    verify(batchCompletionTransaction, times(2)).complete(any());
+    InOrder order = inOrder(batchCompletionTransaction, batchStore, jobCrudStore, jobTerminalStore);
+    for (UUID id : List.of(first, second)) {
+      order.verify(batchCompletionTransaction).complete(any());
+      order.verify(batchStore).findBatchById(id);
+      order.verify(jobCrudStore).findById(id);
+      order
+          .verify(jobTerminalStore)
+          .commitCompletion(ArgumentMatchers.argThat(plan -> id.equals(plan.jobId())));
+    }
+  }
+
+  @Test
+  void leaseLossStopsBeforeTheNextPageAndAllLaterScans() {
+    var leases = mock(SingletonLeaseService.class);
+    batchService.configureSubmissionLeases(leases, id -> false);
+    BooleanSupplier held = mock(BooleanSupplier.class);
+    when(held.getAsBoolean()).thenReturn(true, true, false);
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    when(batchStore.findCancelledOpenBatchIds(null, 100)).thenReturn(List.of(first));
+    when(batchStore.findCancelledOpenBatchIds(first, 100)).thenReturn(List.of(second));
+
+    assertEquals(0, batchService.recoverStuckBatches(held));
+
+    InOrder order = inOrder(held, batchStore, jobCrudStore);
+    for (UUID cursor : new UUID[] {null, first}) {
+      order.verify(held).getAsBoolean();
+      order.verify(batchStore).findCancelledOpenBatchIds(cursor, 100);
+      order.verify(jobCrudStore).findById(cursor == null ? first : second);
+    }
+    order.verify(held).getAsBoolean();
+    order.verifyNoMoreInteractions();
+    verifyNoInteractions(leases);
   }
 
   @Test
   void recoveryDecidesAgainAfterAConditionCouldNotBeRead() {
     UUID batchId = new UUID(0L, 203L);
     BatchEntity batch = batch(batchId, 1, 1, 0);
-    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(batchId));
-    when(batchStore.findBatchesByIds(List.of(batchId))).thenReturn(List.of(batch));
-    when(jobCrudStore.findByIds(List.of(batchId))).thenAnswer(call -> List.of(parent(batchId)));
+    when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(batchId));
+    when(batchStore.findBatchById(batchId)).thenReturn(Optional.of(batch));
+    when(jobCrudStore.findById(batchId)).thenAnswer(call -> Optional.of(parent(batchId)));
     var planned = workflowScheduler.planCompletion(parent(batchId), false);
     when(workflowScheduler.planCompletion(any(), ArgumentMatchers.eq(false)))
         .thenThrow(new RatchetTransientStoreException("read failed"))
@@ -1076,7 +1090,7 @@ class BatchServiceTest {
   }
 
   @Test
-  void recoverStuckBatchesContinuesAfterOneBatchCompletionFails() {
+  void recoveryPagesPastUnreadableAndFailingFinishedBatches() {
     UUID failingId = new UUID(0L, 201L);
     UUID succeedingId = new UUID(0L, 202L);
     BatchEntity failingBatch = batch(failingId, 1, 1, 0);
@@ -1084,11 +1098,14 @@ class BatchServiceTest {
     JobEntity failingParent = parent(failingId);
     JobEntity succeedingParent = parent(succeedingId);
 
-    when(batchStore.findRecoverableBatchIds(100)).thenReturn(List.of(failingId, succeedingId));
-    when(batchStore.findBatchesByIds(List.of(failingId, succeedingId)))
-        .thenReturn(List.of(failingBatch, succeedingBatch));
-    when(jobCrudStore.findByIds(List.of(failingId, succeedingId)))
-        .thenReturn(List.of(failingParent, succeedingParent));
+    UUID unreadable = UUID.randomUUID();
+    when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(unreadable, failingId));
+    when(batchStore.findRecoverableBatchIds(failingId, 100)).thenReturn(List.of(succeedingId));
+    when(batchStore.findBatchById(unreadable)).thenThrow(new IllegalStateException("read failed"));
+    when(batchStore.findBatchById(failingId)).thenReturn(Optional.of(failingBatch));
+    when(batchStore.findBatchById(succeedingId)).thenReturn(Optional.of(succeedingBatch));
+    when(jobCrudStore.findById(failingId)).thenReturn(Optional.of(failingParent));
+    when(jobCrudStore.findById(succeedingId)).thenReturn(Optional.of(succeedingParent));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -1105,6 +1122,8 @@ class BatchServiceTest {
         .thenReturn(JobCompletionResult.joined(null));
 
     assertEquals(1, batchService.recoverStuckBatches());
+    verify(batchStore).findBatchById(unreadable);
+    verify(batchStore).findRecoverableBatchIds(succeedingId, 100);
 
     verify(jobTerminalStore)
         .commitCompletion(

@@ -178,7 +178,7 @@ class OpenBatchRecoveryTest {
       assertEquals(BatchEntity.ABANDONED_TOTAL_ITEMS, batch.getTotalItems());
       assertTrue(batch.getCompletionProcessed());
       assertTrue(store.findUnsealedBatchIds(null, 100).isEmpty());
-      assertTrue(store.findCancelledOpenBatchIds(100).isEmpty());
+      assertTrue(store.findCancelledOpenBatchIds(null, 100).isEmpty());
     }
   }
 

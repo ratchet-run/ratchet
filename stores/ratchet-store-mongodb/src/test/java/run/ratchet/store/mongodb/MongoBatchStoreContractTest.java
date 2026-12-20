@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -41,10 +42,25 @@ class MongoBatchStoreContractTest extends AbstractBatchStoreContract {
     var active = persist(newBatchParentJob());
     persistBatch(active.getId(), 4);
     assertTrue(store().cancelJob(cancelled.getId()));
-    assertEquals(List.of(cancelled.getId()), batchStore().findCancelledOpenBatchIds(1));
+    assertEquals(List.of(cancelled.getId()), batchStore().findCancelledOpenBatchIds(null, 1));
     assertEquals(JobStatus.PENDING, store().getJobStatus(active.getId()));
     batchStore().closeBatch(cancelled.getId());
-    assertTrue(batchStore().findCancelledOpenBatchIds(100).isEmpty());
+    assertTrue(batchStore().findCancelledOpenBatchIds(null, 100).isEmpty());
+  }
+
+  @Test
+  void pagesThroughCancelledOpenBatchesOnly() {
+    UUID first = openBatch();
+    UUID active = openBatch();
+    UUID second = openBatch();
+    UUID closed = openBatch();
+    UUID third = openBatch();
+    for (UUID id : List.of(first, second, closed, third)) assertTrue(store().cancelJob(id));
+    batchStore().closeBatch(closed);
+
+    Set<UUID> seen = readBatchPages(after -> batchStore().findCancelledOpenBatchIds(after, 1), 1);
+    seen.retainAll(Set.of(first, active, second, closed, third));
+    assertEquals(Set.of(first, second, third), seen);
   }
 
   @AfterAll
