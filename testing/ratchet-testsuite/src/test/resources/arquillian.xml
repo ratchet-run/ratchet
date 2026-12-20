@@ -10,12 +10,17 @@
     <property name="deploymentExportPath">target/deployments</property>
   </engine>
 
+  <!--
+    The suite deploys more than 110 applications into one server. WildFly 39 keeps about 17 MB of
+    each one after its undeploy, for a reason not found yet. With 2 GB, the last deployments failed
+    with "Java heap space".
+  -->
   <container qualifier="wildfly-managed" default="true">
     <configuration>
       <property name="jbossHome">${project.build.directory}/wildfly-${wildfly.version}</property>
       <property name="serverConfig">standalone.xml</property>
       <property name="javaVmArguments">
-        -Xms512m -Xmx2048m
+        -Xms512m -Xmx3072m
         -Duser.timezone=UTC
         -Djboss.socket.binding.port-offset=20000
         ${jacoco.it.argLine}
