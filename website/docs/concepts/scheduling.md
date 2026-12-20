@@ -143,7 +143,7 @@ At startup, each node logs the stored schedules that its own code does not decla
 scheduler.cancelRecurringJobByBusinessKey("nightly-cleanup");
 ```
 
-If the method comes back later, the stored schedule continues from where it stopped. Its [misfire policy](#downtime-and-misfires) decides how many of the missed runs Ratchet makes up, so a schedule that returns after weeks can create several jobs at once.
+If the method comes back later with the same cron expression and time zone, the stored schedule continues from where it stopped. Its [misfire policy](#downtime-and-misfires) decides how many of the missed runs Ratchet makes up, so a schedule that returns after weeks can create several jobs at once. If the cron expression or the time zone is different, Ratchet drops the missed runs and starts with the first run after the registration.
 
 Ratchet can also delete such schedules itself at startup. This is off by default. Turn it on with [`ratchet.recurring.delete-undeclared-on-startup`](../deployment/configuration-reference.md#cleanup-of-recurring-schedules) only when all nodes on the store run the same code and you never deploy them one by one. Otherwise an old node that restarts deletes the schedules of the new version.
 
