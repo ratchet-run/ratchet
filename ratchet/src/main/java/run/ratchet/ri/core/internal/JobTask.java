@@ -30,7 +30,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
@@ -1766,8 +1765,21 @@ public class JobTask implements Callable<Void> {
     return delayMs >= terminalRetryMaxDelayMs / 2 ? terminalRetryMaxDelayMs : delayMs * 2;
   }
 
-  private long queueWaitMs(Instant start) {
-    return job.getPickedAt() != null ? Duration.between(job.getPickedAt(), start).toMillis() : 0;
+  /**
+   * The time from when the job was last due to the start of this run, or null when the due time is
+   * not known. A waiting job is due once its signal arrives. Never negative, because node clocks
+   * can differ.
+   */
+  private @Nullable Long queueWaitMs(Instant start) {
+    Instant due = job.getScheduledTime();
+    if (due == null) {
+      return null;
+    }
+    Instant signaled = job.getSignalDeliveredAt();
+    if (signaled != null && signaled.isAfter(due)) {
+      due = signaled;
+    }
+    return Math.max(0L, Duration.between(due, start).toMillis());
   }
 
   void handleSupersededSuccess() {
@@ -1784,7 +1796,7 @@ public class JobTask implements Callable<Void> {
         start,
         outcome.end(),
         executionMs,
-        () -> queueWaitMs(start),
+        queueWaitMs(start),
         outcome.result().json(),
         outcome.result().type());
   }
@@ -1797,8 +1809,7 @@ public class JobTask implements Callable<Void> {
   void reportSuccess(AttemptSuccess success, Instant start, Object jobResult) {
     Instant endTime = effective().instant();
     long executionMs = Duration.between(start, endTime).toMillis();
-    long queueMs =
-        job.getPickedAt() != null ? Duration.between(job.getPickedAt(), start).toMillis() : 0;
+    Long queueMs = queueWaitMs(start);
 
     SerializedJobResult serializedResult = serializeResult(jobResult);
     if (serializedResult == null) return;
@@ -1858,8 +1869,12 @@ public class JobTask implements Callable<Void> {
   }
 
   void publishOrdinarySuccess(
-      Instant start, Instant end, long executionMs, long queueMs, SerializedJobResult result) {
-    publishSuccess(start, end, executionMs, () -> queueMs, result.json(), result.type());
+      Instant start,
+      Instant end,
+      long executionMs,
+      @Nullable Long queueMs,
+      SerializedJobResult result) {
+    publishSuccess(start, end, executionMs, queueMs, result.json(), result.type());
     log.debugf("Job %s succeeded in %s ms", job.getId(), executionMs);
   }
 
@@ -1867,7 +1882,7 @@ public class JobTask implements Callable<Void> {
       Instant start,
       Instant end,
       long executionMs,
-      LongSupplier queueWait,
+      @Nullable Long queueWaitMs,
       String resultJson,
       String resultType) {
     observabilityFacade.recordJobSuccess(job, executionMs);
@@ -1879,7 +1894,7 @@ public class JobTask implements Callable<Void> {
     job.setExecutionStartTime(start);
     job.setExecutionEndTime(end);
     job.setExecutionDurationMs(executionMs);
-    job.setQueueWaitMs(queueWait.getAsLong());
+    job.setQueueWaitMs(queueWaitMs);
     callbackInvoker.invokeOnSuccess(job);
   }
 
