@@ -136,8 +136,12 @@ db.scheduler_recurring_job_archive.createIndex(
 );
 
 // ── scheduler_batch ──────────────────────────────────────────────────────────
+// Replace the single-field index of versions before 0.7.0 while keeping its name.
+db.scheduler_batch.getIndexes().filter(i => i.name === "idx_batch_completion_processed" &&
+    JSON.stringify(i.key) !== JSON.stringify({completion_processed: 1, _id: 1}))
+    .forEach(i => db.scheduler_batch.dropIndex(i.name));
 db.scheduler_batch.createIndex(
-  { completion_processed: 1 },
+  { completion_processed: 1, _id: 1 },
   { name: "idx_batch_completion_processed" }
 );
 

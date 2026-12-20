@@ -537,6 +537,27 @@ class MongoIndexConformanceTest {
   }
 
   @Test
+  void initializeReplacesSingleFieldOpenBatchIndexWithRecoveryPagingIndex() {
+    var batches = database.getCollection("scheduler_batch");
+    batches.dropIndex("idx_batch_completion_processed");
+    batches.createIndex(
+        Indexes.ascending("completion_processed"),
+        new IndexOptions().name("idx_batch_completion_processed"));
+
+    var initializer = new MongoCollectionInitializer(database, client);
+    initializer.initialize();
+
+    Document index =
+        batches.listIndexes().into(new ArrayList<>()).stream()
+            .filter(
+                candidate -> "idx_batch_completion_processed".equals(candidate.getString("name")))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(new Document("completion_processed", 1).append("_id", 1), index.get("key"));
+    assertDoesNotThrow(initializer::validate);
+  }
+
+  @Test
   void validationRejectsIncompatibleOptionalIndexThatInitializeCannotCreate() {
     var jobs = database.getCollection("scheduler_job");
     jobs.dropIndex("idx_job_tags");

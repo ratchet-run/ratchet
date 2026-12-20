@@ -356,6 +356,23 @@ db.scheduler_job.createIndex(
 );
 ```
 
+### Rebuild the MongoDB batch index in 0.7.0
+
+Batch recovery reads the open batches page by page in id order. On MongoDB, the index
+`idx_batch_completion_processed` on `scheduler_batch` therefore gets `_id` as its second key. When the
+store starts, it drops the old single-field index and builds the new one under the same name.
+`scheduler_batch` keeps the record of every batch, including finished ones, so on a large installation
+the build takes time. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, a node refuses to
+start while the old index is still there. To rebuild it yourself, run this in `mongosh`:
+
+```javascript
+db.scheduler_batch.dropIndex("idx_batch_completion_processed");
+db.scheduler_batch.createIndex(
+  { completion_processed: 1, _id: 1 },
+  { name: "idx_batch_completion_processed" }
+);
+```
+
 ### Migrate stored job tags
 
 With writers stopped, migrate one-off and recurring tags before registering recurring jobs or

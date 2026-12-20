@@ -30,6 +30,7 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
@@ -38,6 +39,8 @@ import org.bson.conversions.Bson;
 import org.junit.jupiter.api.Test;
 
 class MongoCollectionInitializerTest {
+  private static final Bson KEYS = Indexes.ascending("depends_on", "_id");
+
   @Test
   @SuppressWarnings("unchecked")
   void missingLegacyIndexDuringConcurrentReplacementIsRetried() {
@@ -49,7 +52,8 @@ class MongoCollectionInitializerTest {
         .thenReturn("idx_job_depends_on");
     doThrow(commandFailure(27)).when(collection).dropIndex("idx_job_depends_on");
 
-    assertDoesNotThrow(() -> initializer.createDependsOnIndex(collection));
+    assertDoesNotThrow(
+        () -> initializer.createReshapedIndex(collection, KEYS, "idx_job_depends_on"));
 
     verify(collection).dropIndex("idx_job_depends_on");
     verify(collection, times(2)).createIndex(any(Bson.class), any(IndexOptions.class));
@@ -65,7 +69,9 @@ class MongoCollectionInitializerTest {
         .thenThrow(commandFailure(86));
     doThrow(commandFailure(13)).when(collection).dropIndex("idx_job_depends_on");
 
-    assertThrows(MongoCommandException.class, () -> initializer.createDependsOnIndex(collection));
+    assertThrows(
+        MongoCommandException.class,
+        () -> initializer.createReshapedIndex(collection, KEYS, "idx_job_depends_on"));
     verify(collection).createIndex(any(Bson.class), any(IndexOptions.class));
   }
 
