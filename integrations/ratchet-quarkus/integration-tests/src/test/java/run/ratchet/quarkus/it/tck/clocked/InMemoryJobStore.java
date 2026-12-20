@@ -173,31 +173,32 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
     if (!id.equals(definition.id())) {
       throw new IllegalArgumentException("recurring definition id must match update id");
     }
+    boolean sameSchedule =
+        existing.cronExpr().equals(definition.cronExpr())
+            && existing.zoneId().equals(definition.zoneId());
     putRecurring(
-        preserveTarget
-            ? new RecurringJobDefinition(
-                id,
-                definition.cronExpr(),
-                definition.zoneId(),
-                definition.nextFire(),
-                definition.paused(),
-                definition.pausedAt(),
-                definition.priority(),
-                definition.maxRetries(),
-                definition.backoffPolicy(),
-                definition.backoffParamMs(),
-                definition.timeoutSec(),
-                definition.payload(),
-                definition.onSuccessPayload(),
-                definition.onFailurePayload(),
-                definition.businessKey(),
-                definition.resourceName(),
-                existing.executionTarget(),
-                definition.createdAt(),
-                definition.callerPrincipal(),
-                definition.encryptedPayload(),
-                definition.misfirePolicy())
-            : definition);
+        new RecurringJobDefinition(
+            id,
+            definition.cronExpr(),
+            definition.zoneId(),
+            sameSchedule ? existing.nextFire() : definition.nextFire(),
+            definition.paused(),
+            definition.pausedAt(),
+            definition.priority(),
+            definition.maxRetries(),
+            definition.backoffPolicy(),
+            definition.backoffParamMs(),
+            definition.timeoutSec(),
+            definition.payload(),
+            definition.onSuccessPayload(),
+            definition.onFailurePayload(),
+            definition.businessKey(),
+            definition.resourceName(),
+            preserveTarget ? existing.executionTarget() : definition.executionTarget(),
+            definition.createdAt(),
+            definition.callerPrincipal(),
+            definition.encryptedPayload(),
+            definition.misfirePolicy()));
     recurringTags.put(id, new HashSet<>(tags));
     return true;
   }

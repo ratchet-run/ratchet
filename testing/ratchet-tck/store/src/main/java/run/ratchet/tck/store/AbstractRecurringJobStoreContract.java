@@ -586,6 +586,59 @@ public abstract class AbstractRecurringJobStoreContract {
   }
 
   /**
+   * A registration reads the schedule before it writes. If a node starts the due run in between,
+   * the fire time that was read would start the same occurrence again.
+   */
+  @Test
+  void updatesThatKeepCronAndZoneKeepTheStoredFireTime() {
+    for (boolean preserveTarget : List.of(false, true)) {
+      UUID id = UuidV7Factory.create();
+      Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+      var read = definition(id, "0 * * * * ?", due);
+      recurringStore().createRecurring(read, List.of());
+      Instant next = due.plusSeconds(3600);
+      var claim = jobFixture().claimDueMasters(1, "node", NodeTagFilter.NONE).get(0);
+      recurringStore()
+          .commitRecurringExecutions(List.of(new RecurringExecutionPlan(claim, List.of(), next)));
+
+      var changed =
+          definitionWithMisfirePolicy(id, "0 * * * * ?", due, RecurringMisfirePolicy.skip());
+      assertTrue(update(id, changed, preserveTarget));
+
+      var stored = recurringStore().getRecurring(id).orElseThrow();
+      assertEquals(next, stored.nextFire(), "preserveTarget=" + preserveTarget);
+      assertEquals(RecurringMisfirePolicy.skip(), stored.misfirePolicy());
+    }
+  }
+
+  @Test
+  void updatesThatChangeCronOrZoneStoreTheGivenFireTime() {
+    for (boolean preserveTarget : List.of(false, true)) {
+      for (var schedule :
+          List.of(List.of("0 15 * * * ?", "UTC"), List.of("0 * * * * ?", "Asia/Tokyo"))) {
+        UUID id = UuidV7Factory.create();
+        Instant fire = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+        var read = definition(id, "0 * * * * ?", fire);
+        recurringStore().createRecurring(read, List.of());
+
+        var changed = withSchedule(read, schedule.get(0), schedule.get(1), fire.minusSeconds(60));
+        assertTrue(update(id, changed, preserveTarget));
+
+        var stored = recurringStore().getRecurring(id).orElseThrow();
+        assertEquals(schedule, List.of(stored.cronExpr(), stored.zoneId()));
+        assertEquals(
+            changed.nextFire(), stored.nextFire(), schedule + ", preserveTarget=" + preserveTarget);
+      }
+    }
+  }
+
+  private boolean update(UUID id, RecurringJobDefinition definition, boolean preserveTarget) {
+    return preserveTarget
+        ? recurringStore().updateRecurringPreservingExecutionTarget(id, definition, List.of())
+        : recurringStore().updateRecurring(id, definition, List.of());
+  }
+
+  /**
    * A fired run needs a permit of the stored resource, so an update must also be able to clear it.
    */
   @Test
@@ -1450,7 +1503,7 @@ public abstract class AbstractRecurringJobStoreContract {
         RecurringMisfirePolicy.defaults());
   }
 
-  private RecurringJobDefinition definitionWithResource(UUID id, String resourceName) {
+  protected RecurringJobDefinition definitionWithResource(UUID id, String resourceName) {
     return new RecurringJobDefinition(
         id,
         "0 * * * * ?",
@@ -1473,6 +1526,32 @@ public abstract class AbstractRecurringJobStoreContract {
         null,
         false,
         RecurringMisfirePolicy.defaults());
+  }
+
+  private static RecurringJobDefinition withSchedule(
+      RecurringJobDefinition original, String cron, String zone, Instant nextFire) {
+    return new RecurringJobDefinition(
+        original.id(),
+        cron,
+        zone,
+        nextFire,
+        original.paused(),
+        original.pausedAt(),
+        original.priority(),
+        original.maxRetries(),
+        original.backoffPolicy(),
+        original.backoffParamMs(),
+        original.timeoutSec(),
+        original.payload(),
+        original.onSuccessPayload(),
+        original.onFailurePayload(),
+        original.businessKey(),
+        original.resourceName(),
+        original.executionTarget(),
+        original.createdAt(),
+        original.callerPrincipal(),
+        original.encryptedPayload(),
+        original.misfirePolicy());
   }
 
   private RecurringJobDefinition definitionWithMisfirePolicy(
