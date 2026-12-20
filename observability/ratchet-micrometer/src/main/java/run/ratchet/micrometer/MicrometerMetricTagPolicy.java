@@ -69,7 +69,7 @@ public final class MicrometerMetricTagPolicy {
         .allowValues("source", "job_submit", "cluster_listener")
         .allowValues("transport", "jms", "none", "postgresql", "hazelcast", "infinispan")
         .allowValues("outcome", "success", "failure", "skipped", "delivered", "ignored_self")
-        .allowValues("outcome", "empty", "hit", "miss", "updated", "transient_failure")
+        .allowValues("outcome", "empty", "hit", "miss", "updated", "busy", "transient_failure")
         .allowValues(
             "outcome",
             "parse_failure",
@@ -90,6 +90,7 @@ public final class MicrometerMetricTagPolicy {
             "reset_running_job",
             "reset_running_jobs",
             "schedule_retry",
+            "settle_claim",
             "update_status")
         .allowValue("breaker", "store.claim")
         .allowValue("service", "store.claim")
