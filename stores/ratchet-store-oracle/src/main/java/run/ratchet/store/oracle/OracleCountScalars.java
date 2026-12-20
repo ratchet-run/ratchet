@@ -39,11 +39,6 @@ final class OracleCountScalars extends SqlCountScalars {
   }
 
   @Override
-  protected Instant oldestTime(Object value) {
-    return value instanceof Timestamp ts ? ts.toInstant() : null;
-  }
-
-  @Override
   protected long countJobsByStatusSince(JobStatus status, Instant since) {
     if (OracleJobRowMapper.isLiveStatus(status)) {
       // language=Oracle

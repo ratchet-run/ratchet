@@ -65,8 +65,13 @@ public interface JobAnalyticsStore {
   long countActiveJobs(JobExecutionType jobType);
 
   /**
-   * Counts jobs ready to execute at or before the supplied instant. Transaction attribute: {@code
-   * SUPPORTS}.
+   * Counts pending jobs that wait for a worker and were due at or before the supplied instant.
+   *
+   * <p>Only the types that workers claim count: {@code SINGLE}, {@code BATCH_CHILD}, {@code
+   * CHAIN_STEP} and {@code WORKFLOW_BRANCH}. The parent of an open batch is pending too, but no
+   * worker claims it.
+   *
+   * <p>Transaction attribute: {@code SUPPORTS}.
    */
   long countReadyJobs(Instant now);
 
@@ -171,7 +176,13 @@ public interface JobAnalyticsStore {
   double getAverageBatchSize(Instant since);
 
   /**
-   * Returns the scheduled time of the oldest pending job. Transaction attribute: {@code SUPPORTS}.
+   * Returns the earliest scheduled time of the pending jobs that wait for a worker. The same types
+   * count as in {@link #countReadyJobs(Instant)}.
+   *
+   * <p>The time can be in the future. Then no job is due yet, and the engine reports no waiting
+   * job.
+   *
+   * <p>Transaction attribute: {@code SUPPORTS}.
    */
   Optional<Instant> getOldestPendingJobTime();
 

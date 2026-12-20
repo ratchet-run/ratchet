@@ -70,16 +70,20 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.poller.breaker.state` | Gauge | `breaker` | Poller claim-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.circuit.breaker.state` | Gauge | `service`, `profile` | Application circuit-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.queue.jobs` | Gauge | `status` | Current jobs by status: `PENDING`, `RUNNING`, `WAITING`, `PAUSED`, `FAILED`, `SUCCEEDED`, `CANCELED` |
-| `ratchet.queue.ready` | Gauge | — | Pending jobs whose scheduled run time has passed |
+| `ratchet.queue.ready` | Gauge | — | Pending jobs that are due and wait for a worker. Open batches do not count. |
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
 | `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the time from when a job was due to when its run started, in milliseconds, for jobs that succeeded in the last hour and have a recorded wait; zero when there are none. See [what the wait includes](../advanced/metrics-collection.md#queue-wait). |
-| `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
+| `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the scheduled run time of the oldest job in `ratchet.queue.ready`; zero when there is none |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained plaintext. The read succeeds, but the writer or rollout needs investigation. |
 | `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A newer envelope reached this node. `next`, `multiple_versions_ahead`, and `not_newer` keep the diagnostic bounded; Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. |
 
-Queue-health gauges read `JobQueryService.getQueueHealth()`, which runs several aggregate store queries. The snapshot is cached for 15 seconds per node, and values are zero when the store lacks the `JobAnalyticsStore` capability. A failed refresh keeps the previous snapshot and waits 15 seconds before retrying; values are `NaN` until the first successful fetch. The oldest pending age is calculated at each read. To disable these gauges and their queries, add this filter before the scheduler starts:
+Queue-health gauges read `JobQueryService.getQueueHealth()`, which runs several aggregate store queries. The snapshot is cached for 15 seconds per node, and values are zero when the store lacks the `JobAnalyticsStore` capability. A failed refresh keeps the previous snapshot and waits 15 seconds before retrying; values are `NaN` until the first successful fetch. The oldest pending age is calculated at each read.
+
+Each batch has a parent job that no worker ever runs. It is `PENDING` while the batch is open and not paused. `ratchet.queue.jobs`, `ratchet.queue.pending.type` and `ratchet.queue.pending.priority` count it as pending. `ratchet.queue.ready` and `ratchet.queue.oldest.pending.age` leave it out, so a batch adds only its items that wait for a worker.
+
+To disable these gauges and their queries, add this filter before the scheduler starts:
 
 ```java
 registry.config().meterFilter(
