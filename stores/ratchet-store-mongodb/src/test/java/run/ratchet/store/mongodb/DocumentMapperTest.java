@@ -33,6 +33,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
@@ -249,6 +250,21 @@ class DocumentMapperTest {
   }
 
   @Test
+  void readsARecurringDocumentWithoutAnOverlapPolicyAsAllow() {
+    Document doc =
+        DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.defaults()));
+    assertEquals("ALLOW", doc.getString("overlap_policy"));
+    doc.put("overlap_policy", "SKIP");
+    assertEquals(
+        RecurringOverlapPolicy.SKIP, DocumentMapper.toRecurringJobDefinition(doc).overlapPolicy());
+
+    doc.remove("overlap_policy");
+
+    assertEquals(
+        RecurringOverlapPolicy.ALLOW, DocumentMapper.toRecurringJobDefinition(doc).overlapPolicy());
+  }
+
+  @Test
   void recurringDocumentCanonicalizesNewTargetAndPreservesStoredSpelling() {
     String target = "a".repeat(64);
     String padded = " " + target + " ";
@@ -435,7 +451,8 @@ class DocumentMapperTest {
         Instant.parse("2026-01-01T00:00:00Z"),
         null,
         false,
-        misfirePolicy);
+        misfirePolicy,
+        RecurringOverlapPolicy.ALLOW);
   }
 
   @Test

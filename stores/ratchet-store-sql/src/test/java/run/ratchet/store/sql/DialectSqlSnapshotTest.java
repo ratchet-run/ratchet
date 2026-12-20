@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -41,6 +42,7 @@ import org.mockito.ArgumentCaptor;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.OutboxEvent;
 import run.ratchet.store.dto.OutboxEventType;
@@ -48,6 +50,8 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.RecurringClaim;
+import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.RowValues;
@@ -187,39 +191,8 @@ class DialectSqlSnapshotTest {
     when(context.em()).thenReturn(em);
     when(em.createNativeQuery(anyString())).thenReturn(query);
     when(query.executeUpdate()).thenReturn(1);
-    BiConsumer<String, UUID> reserve = (key, id) -> {};
-    Consumer<List<JobEntity>> insertChildren = jobs -> {};
-    var recurring =
-        mock(
-            SqlRecurringJobOperations.class,
-            withSettings()
-                .useConstructor(
-                    context, dialect, "id", "", "", reserve, mock(TagStore.class), insertChildren)
-                .defaultAnswer(CALLS_REAL_METHODS));
-    var misfire = RecurringMisfirePolicy.catchUp(4);
-    var definition =
-        new RecurringJobDefinition(
-            JOB,
-            "0 * * * * ?",
-            "UTC",
-            NOW,
-            false,
-            null,
-            2,
-            3,
-            BackoffPolicy.FIXED,
-            42,
-            21,
-            null,
-            null,
-            null,
-            null,
-            "resource-a",
-            "virtual",
-            NOW,
-            null,
-            false,
-            misfire);
+    var recurring = recurringOperations(context, dialect, jobs -> {});
+    var definition = recurringDefinition(RecurringOverlapPolicy.SKIP);
 
     assertTrue(recurring.updateRecurringPreservingExecutionTarget(JOB, definition, List.of()));
 
@@ -237,7 +210,8 @@ class DialectSqlSnapshotTest {
           next_fire = CASE WHEN cron_expr = ? AND zone_id = ? THEN next_fire ELSE ? END,
           cron_expr = ?, zone_id = ?,
           payload = %1$s, on_success_payload = %1$s, on_failure_payload = %1$s,
-          resource_name = ?, encrypted_payload = ?, misfire_policy = ?, max_catch_up_executions = ?
+          resource_name = ?, encrypted_payload = ?, misfire_policy = ?,
+          max_catch_up_executions = ?, overlap_policy = ?
         WHERE id = ?
         """
             .formatted(marker),
@@ -258,11 +232,86 @@ class DialectSqlSnapshotTest {
     sequence.verify(query).setParameter(13, (Object) null);
     sequence.verify(query).setParameter(14, "resource-a");
     sequence.verify(query).setParameter(15, false);
-    sequence.verify(query).setParameter(16, misfire.action().name());
+    sequence.verify(query).setParameter(16, "CATCH_UP");
     sequence.verify(query).setParameter(17, 4);
-    verify(query).setParameter(eq(18), argThat(value -> JOB.equals(RowValues.uuidOrNull(value))));
-    verify(query, times(18)).setParameter(anyInt(), nullable(Object.class));
+    sequence.verify(query).setParameter(18, "SKIP");
+    verify(query).setParameter(eq(19), argThat(value -> JOB.equals(RowValues.uuidOrNull(value))));
+    verify(query, times(19)).setParameter(anyInt(), nullable(Object.class));
     sequence.verify(query).executeUpdate();
+  }
+
+  @ParameterizedTest
+  @EnumSource(SqlDialectCodec.class)
+  void onlyARunOfAScheduleThatSkipsReadsTheEarlierRuns(SqlDialectCodec dialect) {
+    for (var policy : RecurringOverlapPolicy.values()) {
+      boolean skips = policy == RecurringOverlapPolicy.SKIP;
+      var context = mock(AbstractSqlStoreContext.class);
+      var em = mock(EntityManager.class);
+      var query = mock(Query.class, RETURNS_SELF);
+      when(context.em()).thenReturn(em);
+      when(em.createNativeQuery(anyString())).thenReturn(query);
+      when(query.getResultList()).thenReturn(List.of(JOB));
+      var inserted = new ArrayList<JobEntity>();
+      var recurring = recurringOperations(context, dialect, inserted::addAll);
+      var run = new JobEntity();
+      run.setId(CHILD);
+      run.setRecurringMasterId(JOB);
+      var claim = new RecurringClaim(recurringDefinition(policy), null);
+
+      assertEquals(
+          skips ? Set.of(JOB) : Set.of(),
+          recurring.commitRecurringExecutions(
+              List.of(new RecurringExecutionPlan(claim, List.of(run), NOW.plusSeconds(60)))));
+
+      assertEquals(skips ? List.of() : List.of(run), inserted);
+      var statements = ArgumentCaptor.forClass(String.class);
+      verify(em, atLeastOnce()).createNativeQuery(statements.capture());
+      assertEquals(
+          skips ? 1 : 0,
+          statements.getAllValues().stream()
+              .filter(sql -> sql.contains("terminal_status IS NULL"))
+              .count(),
+          policy.name());
+    }
+  }
+
+  private static SqlRecurringJobOperations recurringOperations(
+      AbstractSqlStoreContext context,
+      SqlDialectCodec dialect,
+      Consumer<List<JobEntity>> insertChildren) {
+    BiConsumer<String, UUID> reserve = (key, id) -> {};
+    return mock(
+        SqlRecurringJobOperations.class,
+        withSettings()
+            .useConstructor(
+                context, dialect, "id", "", "", reserve, mock(TagStore.class), insertChildren)
+            .defaultAnswer(CALLS_REAL_METHODS));
+  }
+
+  private static RecurringJobDefinition recurringDefinition(RecurringOverlapPolicy overlapPolicy) {
+    return new RecurringJobDefinition(
+        JOB,
+        "0 * * * * ?",
+        "UTC",
+        NOW,
+        false,
+        null,
+        2,
+        3,
+        BackoffPolicy.FIXED,
+        42,
+        21,
+        null,
+        null,
+        null,
+        null,
+        "resource-a",
+        "virtual",
+        NOW,
+        null,
+        false,
+        RecurringMisfirePolicy.catchUp(4),
+        overlapPolicy);
   }
 
   private static String record(SqlDialectCodec dialect) {

@@ -33,6 +33,7 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.spi.RecurringJobDefinition;
@@ -69,7 +70,8 @@ class RecurringScheduleLogTest {
             Instant.EPOCH,
             null,
             false,
-            RecurringMisfirePolicy.defaults());
+            RecurringMisfirePolicy.defaults(),
+            RecurringOverlapPolicy.ALLOW);
     var cause = new IllegalArgumentException("secret");
     log.unusable(master, cause);
     nanos.set(Duration.ofMinutes(10).toNanos() - 1);

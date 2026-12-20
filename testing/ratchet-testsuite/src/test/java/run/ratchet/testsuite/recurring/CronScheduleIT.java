@@ -70,6 +70,7 @@ class CronScheduleIT extends BaseRatchetIT {
 
   @Test
   void scheduleRecurring_shouldFireAtCronRate() {
+    Instant submitted = Instant.now();
     // Fire every second (Quartz cron format: sec min hour day month day-of-week)
     JobHandle handle =
         jobService.scheduleRecurring("*/1 * * * * ?", ZoneOffset.UTC, CronTestJobs::tick).submit();
@@ -87,9 +88,10 @@ class CronScheduleIT extends BaseRatchetIT {
     var def = recurringJobStore.getRecurring(handle.id()).orElseThrow();
     assertEquals(handle.id(), def.id());
     assertNotNull(def.nextFire());
+    // The next fire can already be due here, because the poller runs at most once a second.
     assertTrue(
-        def.nextFire().isAfter(Instant.now()),
-        "Next fire should be scheduled in the future but was " + def.nextFire());
+        def.nextFire().isAfter(submitted.plusSeconds(2)),
+        "Two ticks should move the next fire by two seconds but it was " + def.nextFire());
   }
 
   @Test

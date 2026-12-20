@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -47,6 +49,7 @@ import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
@@ -145,7 +148,8 @@ public abstract class AbstractRecurringJobStoreContract {
             original.createdAt(),
             original.callerPrincipal(),
             original.encryptedPayload(),
-            original.misfirePolicy());
+            original.misfirePolicy(),
+            original.overlapPolicy());
     recurringStore().createRecurring(large, List.of());
     assertEquals(payload, recurringStore().getRecurring(large.id()).orElseThrow().payload());
   }
@@ -241,6 +245,224 @@ public abstract class AbstractRecurringJobStoreContract {
     assertTrue(jobFixture().store().findById(first.getId()).isEmpty());
     assertEquals(due, recurringStore().getRecurring(id).orElseThrow().nextFire());
     assertTrue(recurringStore().findArchivedRecurring(id).isEmpty());
+  }
+
+  @Test
+  void overlapPolicyIsStoredUpdatedAndClaimed() {
+    assumeStoreCanSkip();
+    UUID id = UuidV7Factory.create();
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    var allow = definition(id, "0 * * * * ?", due);
+    var skip = withOverlapPolicy(allow, RecurringOverlapPolicy.SKIP);
+    var store = recurringStore();
+
+    store.createRecurring(skip, List.of());
+    assertEquals(RecurringOverlapPolicy.SKIP, store.getRecurring(id).orElseThrow().overlapPolicy());
+
+    assertTrue(store.updateRecurring(id, allow, List.of()));
+    assertEquals(
+        RecurringOverlapPolicy.ALLOW, store.getRecurring(id).orElseThrow().overlapPolicy());
+
+    assertTrue(store.updateRecurringPreservingExecutionTarget(id, skip, List.of()));
+    assertEquals(RecurringOverlapPolicy.SKIP, store.getRecurring(id).orElseThrow().overlapPolicy());
+    assertEquals(RecurringOverlapPolicy.SKIP, claimOnly(id).definition().overlapPolicy());
+  }
+
+  @Test
+  void replaceRecurringTagsLeavesAChangedOverlapPolicyAlone() {
+    assumeStoreCanSkip();
+    UUID id = createSkippingSchedule();
+    var stored = recurringStore().getRecurring(id).orElseThrow();
+    var expected = withOverlapPolicy(stored, RecurringOverlapPolicy.ALLOW);
+
+    assertEquals(
+        stored, recurringStore().replaceRecurringTags(expected, List.of("billing")).orElseThrow());
+    assertEquals(0L, countTagged("billing"));
+  }
+
+  /** A run is active until its job is terminal, whatever it waits for. */
+  @Test
+  void aScheduleThatSkipsStartsNoRunWhileAnEarlierRunIsNotTerminal() {
+    assumeStoreCanSkip();
+    for (JobStatus status :
+        List.of(JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED, JobStatus.WAITING)) {
+      UUID schedule = createSkippingSchedule();
+      JobEntity earlier = runOf(schedule);
+      if (status == JobStatus.WAITING) {
+        earlier.setStatus(JobStatus.WAITING);
+        earlier.setSignalKey("overlap-" + schedule);
+        earlier.setSignalTimeout(Instant.now().plusSeconds(600));
+      }
+      earlier.setId(null);
+      UUID active = jobFixture().persist(earlier).getId();
+      var jobs = jobFixture().store();
+      if (status == JobStatus.RUNNING) {
+        assertTrue(jobs.compareAndSwapStatus(active, JobStatus.PENDING, status, null));
+      } else if (status == JobStatus.PAUSED) {
+        assertTrue(jobs.transitionToPaused(active, JobStatus.PENDING));
+      }
+      JobEntity skipped = runOf(schedule);
+      Instant next = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+
+      assertEquals(Set.of(schedule), commitRun(schedule, skipped, next), status.name());
+
+      assertTrue(jobs.findById(skipped.getId()).isEmpty(), status.name());
+      assertTrue(
+          jobs.findOriginalJobIdByIdempotencyKey(skipped.getIdempotencyKey()).isEmpty(),
+          status.name());
+      assertEquals(next, recurringStore().getRecurring(schedule).orElseThrow().nextFire());
+      assertEquals(status, jobs.findById(active).orElseThrow().getStatus());
+    }
+  }
+
+  @Test
+  void aScheduleThatSkipsStartsTheNextRunOnceTheEarlierOneIsTerminal() {
+    assumeStoreCanSkip();
+    for (JobStatus status : List.of(JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELED)) {
+      UUID schedule = createSkippingSchedule();
+      JobEntity earlier = runOf(schedule);
+      assertEquals(Set.of(), commitRun(schedule, earlier, Instant.now().minusSeconds(30)));
+      finish(earlier.getId(), status);
+      JobEntity next = runOf(schedule);
+
+      assertEquals(
+          Set.of(), commitRun(schedule, next, Instant.now().plusSeconds(3600)), status.name());
+
+      assertTrue(jobFixture().store().findById(next.getId()).isPresent(), status.name());
+    }
+  }
+
+  @Test
+  void aRetriedRunIsActiveAgainForAScheduleThatSkips() {
+    assumeStoreCanSkip();
+    UUID schedule = createSkippingSchedule();
+    JobEntity earlier = runOf(schedule);
+    commitRun(schedule, earlier, Instant.now().minusSeconds(30));
+    finish(earlier.getId(), JobStatus.FAILED);
+    assertTrue(jobFixture().store().resetFailedToPending(earlier.getId()));
+
+    assertEquals(
+        Set.of(schedule), commitRun(schedule, runOf(schedule), Instant.now().plusSeconds(3600)));
+  }
+
+  /** A node with an older version can write back the fire time it read before a run started. */
+  @Test
+  void aScheduleThatSkipsDoesNotStartTheSameOccurrenceTwiceWhenItsFireTimeGoesBack() {
+    assumeStoreCanSkip();
+    UUID schedule = createSkippingSchedule();
+    var registered = recurringStore().getRecurring(schedule).orElseThrow();
+    assertEquals(Set.of(), commitRun(schedule, runOf(schedule), Instant.now().plusSeconds(3600)));
+    recurringStore().advanceNextFire(schedule, registered.nextFire());
+    JobEntity again = runOf(schedule);
+
+    assertEquals(Set.of(schedule), commitRun(schedule, again, Instant.now().plusSeconds(3600)));
+
+    assertTrue(jobFixture().store().findById(again.getId()).isEmpty());
+  }
+
+  @Test
+  void aSkippedLastRunStillEndsTheSchedule() {
+    assumeStoreCanSkip();
+    UUID schedule = createSkippingSchedule();
+    commitRun(schedule, runOf(schedule), Instant.now().minusSeconds(30));
+    JobEntity skipped = runOf(schedule);
+
+    assertEquals(Set.of(schedule), commitRun(schedule, skipped, null));
+
+    assertTrue(jobFixture().store().findById(skipped.getId()).isEmpty());
+    assertTrue(recurringStore().getRecurring(schedule).isEmpty());
+    assertEquals(
+        ArchiveReason.EXHAUSTED,
+        recurringStore().findArchivedRecurring(schedule).orElseThrow().archiveReason());
+  }
+
+  @Test
+  void aSkippedRunDoesNotHoldBackTheOtherSchedulesOfTheCommit() {
+    assumeStoreCanSkip();
+    UUID busy = createSkippingSchedule();
+    UUID free = createSkippingSchedule();
+    UUID overlapping = UuidV7Factory.create();
+    recurringStore()
+        .createRecurring(
+            definition(overlapping, "0 * * * * ?", Instant.now().minusSeconds(60)), List.of());
+    tagStore().insertTags(busy, List.of("busy"));
+    tagStore().insertTags(free, List.of("free"));
+    for (UUID schedule : List.of(busy, overlapping)) {
+      JobEntity earlier = runOf(schedule);
+      earlier.setId(null);
+      jobFixture().persist(earlier);
+    }
+    var runs = Map.of(busy, runOf(busy), free, runOf(free), overlapping, runOf(overlapping));
+    Instant next = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+    var claims = jobFixture().claimDueMasters(3, "node", NodeTagFilter.NONE);
+    assertEquals(3, claims.size());
+    var plans =
+        claims.stream()
+            .map(
+                claim ->
+                    new RecurringExecutionPlan(
+                        claim, List.of(runs.get(claim.definition().id())), next))
+            .toList();
+
+    assertEquals(Set.of(busy), recurringStore().commitRecurringExecutions(plans));
+
+    var jobs = jobFixture().store();
+    assertTrue(jobs.findById(runs.get(busy).getId()).isEmpty());
+    assertEquals(0, tagStore().deleteTagsByJobId(runs.get(busy).getId()));
+    assertEquals(List.of("free"), jobs.findById(runs.get(free).getId()).orElseThrow().getTags());
+    assertTrue(jobs.findById(runs.get(overlapping).getId()).isPresent());
+    for (UUID schedule : runs.keySet()) {
+      assertEquals(next, recurringStore().getRecurring(schedule).orElseThrow().nextFire());
+    }
+  }
+
+  private void assumeStoreCanSkip() {
+    assumeTrue(
+        recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP),
+        "store under test refuses schedules that skip a run");
+  }
+
+  protected UUID createSkippingSchedule() {
+    UUID id = UuidV7Factory.create();
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    recurringStore()
+        .createRecurring(
+            withOverlapPolicy(definition(id, "0 * * * * ?", due), RecurringOverlapPolicy.SKIP),
+            List.of());
+    return id;
+  }
+
+  protected JobEntity runOf(UUID schedule) {
+    JobEntity run = jobFixture().newPendingJob();
+    run.setId(UuidV7Factory.create());
+    run.setRecurringMasterId(schedule);
+    return run;
+  }
+
+  private RecurringClaim claimOnly(UUID schedule) {
+    var claims = jobFixture().claimDueMasters(10, "node", NodeTagFilter.NONE);
+    assertEquals(List.of(schedule), claims.stream().map(claim -> claim.definition().id()).toList());
+    return claims.get(0);
+  }
+
+  private Set<UUID> commitRun(UUID schedule, JobEntity run, Instant nextFire) {
+    return recurringStore()
+        .commitRecurringExecutions(
+            List.of(new RecurringExecutionPlan(claimOnly(schedule), List.of(run), nextFire)));
+  }
+
+  private void finish(UUID run, JobStatus status) {
+    var jobs = jobFixture().store();
+    if (status == JobStatus.CANCELED) {
+      assertTrue(jobs.cancelJob(run));
+      return;
+    }
+    assertTrue(jobs.compareAndSwapStatus(run, JobStatus.PENDING, JobStatus.RUNNING, null));
+    Instant now = Instant.now();
+    assertTrue(
+        status == JobStatus.SUCCEEDED
+            ? jobs.markJobSucceededMinimal(run, now, now, 0L, 0L)
+            : jobs.compareAndSwapStatus(run, JobStatus.RUNNING, status, "failed run"));
   }
 
   /**
@@ -1372,7 +1594,8 @@ public abstract class AbstractRecurringJobStoreContract {
         createdAt,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private UUID annotationMaster(String businessKey, int priority, Instant nextFire) {
@@ -1405,7 +1628,8 @@ public abstract class AbstractRecurringJobStoreContract {
                 Instant.now(),
                 null,
                 false,
-                RecurringMisfirePolicy.defaults()),
+                RecurringMisfirePolicy.defaults(),
+                RecurringOverlapPolicy.ALLOW),
             tags);
     return id;
   }
@@ -1474,7 +1698,8 @@ public abstract class AbstractRecurringJobStoreContract {
         Instant.now(),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private RecurringJobDefinition definitionWithBusinessKey(
@@ -1500,7 +1725,8 @@ public abstract class AbstractRecurringJobStoreContract {
         Instant.now(),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   protected RecurringJobDefinition definitionWithResource(UUID id, String resourceName) {
@@ -1525,7 +1751,8 @@ public abstract class AbstractRecurringJobStoreContract {
         Instant.now(),
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private static RecurringJobDefinition withSchedule(
@@ -1551,7 +1778,8 @@ public abstract class AbstractRecurringJobStoreContract {
         original.createdAt(),
         original.callerPrincipal(),
         original.encryptedPayload(),
-        original.misfirePolicy());
+        original.misfirePolicy(),
+        original.overlapPolicy());
   }
 
   private RecurringJobDefinition definitionWithMisfirePolicy(
@@ -1577,6 +1805,34 @@ public abstract class AbstractRecurringJobStoreContract {
         Instant.now(),
         null,
         false,
-        misfirePolicy);
+        misfirePolicy,
+        RecurringOverlapPolicy.ALLOW);
+  }
+
+  protected static RecurringJobDefinition withOverlapPolicy(
+      RecurringJobDefinition original, RecurringOverlapPolicy overlapPolicy) {
+    return new RecurringJobDefinition(
+        original.id(),
+        original.cronExpr(),
+        original.zoneId(),
+        original.nextFire(),
+        original.paused(),
+        original.pausedAt(),
+        original.priority(),
+        original.maxRetries(),
+        original.backoffPolicy(),
+        original.backoffParamMs(),
+        original.timeoutSec(),
+        original.payload(),
+        original.onSuccessPayload(),
+        original.onFailurePayload(),
+        original.businessKey(),
+        original.resourceName(),
+        original.executionTarget(),
+        original.createdAt(),
+        original.callerPrincipal(),
+        original.encryptedPayload(),
+        original.misfirePolicy(),
+        overlapPolicy);
   }
 }

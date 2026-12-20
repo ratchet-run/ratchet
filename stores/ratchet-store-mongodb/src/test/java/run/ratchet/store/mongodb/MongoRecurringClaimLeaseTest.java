@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringJobDefinition;
 
@@ -174,7 +175,8 @@ class MongoRecurringClaimLeaseTest {
                 Instant.now(),
                 null,
                 false,
-                RecurringMisfirePolicy.defaults()),
+                RecurringMisfirePolicy.defaults(),
+                RecurringOverlapPolicy.ALLOW),
             List.of());
     return id;
   }

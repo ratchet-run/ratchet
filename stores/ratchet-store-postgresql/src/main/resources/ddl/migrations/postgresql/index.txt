@@ -23,3 +23,4 @@ V022__guarded_completion_receipts.sql
 V023__claim_execution_audit.sql
 V024__strip_job_tags.sql
 V025__target_missing_since.sql
+V026__recurring_overlap_policy.sql

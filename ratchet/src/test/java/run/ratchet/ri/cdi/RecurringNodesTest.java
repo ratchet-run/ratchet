@@ -66,6 +66,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.RecurringJobExecutor;
 import run.ratchet.ri.core.SingletonLease;
@@ -418,7 +419,7 @@ class RecurringNodesTest {
       doAnswer(
               call -> {
                 call.<List<RecurringExecutionPlan>>getArgument(0).forEach(this::commit);
-                return null;
+                return Set.of();
               })
           .when(store)
           .commitRecurringExecutions(any());
@@ -623,7 +624,8 @@ class RecurringNodesTest {
         START,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   static class Daily {

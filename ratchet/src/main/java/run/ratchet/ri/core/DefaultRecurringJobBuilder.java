@@ -24,6 +24,7 @@ import run.ratchet.api.JobOptions;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.SerializableCheckedRunnable;
 import run.ratchet.store.spi.RecurringJobStore;
 
@@ -40,6 +41,7 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
   private List<String> tags = List.of();
   private String businessKey;
   private RecurringMisfirePolicy misfirePolicy = RecurringMisfirePolicy.defaults();
+  private RecurringOverlapPolicy overlapPolicy = RecurringOverlapPolicy.ALLOW;
   private String resourceName;
   private String executionTarget;
   private boolean encryptedPayload;
@@ -100,6 +102,12 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
   }
 
   @Override
+  public RecurringJobBuilder withOverlapPolicy(RecurringOverlapPolicy overlapPolicy) {
+    this.overlapPolicy = Objects.requireNonNull(overlapPolicy, "overlapPolicy must not be null");
+    return this;
+  }
+
+  @Override
   public RecurringJobBuilder withResource(String resourceName) {
     this.resourceName = KeyRule.RESOURCE_NAME.normalize(resourceName);
     return this;
@@ -154,6 +162,10 @@ public class DefaultRecurringJobBuilder implements RecurringJobBuilder {
 
   RecurringMisfirePolicy misfirePolicy() {
     return misfirePolicy;
+  }
+
+  RecurringOverlapPolicy overlapPolicy() {
+    return overlapPolicy;
   }
 
   String resourceName() {

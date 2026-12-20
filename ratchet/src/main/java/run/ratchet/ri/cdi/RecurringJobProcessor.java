@@ -784,6 +784,7 @@ public class RecurringJobProcessor {
     builder.withOptions(options);
     builder.withBusinessKey(jobId);
     builder.withMisfirePolicy(RecurringAnnotationParser.misfirePolicy(annotation));
+    builder.withOverlapPolicy(annotation.overlapPolicy());
     builder.withResource(annotation.resource());
 
     String signature =

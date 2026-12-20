@@ -15,6 +15,7 @@
  */
 package run.ratchet.micrometer;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -127,6 +128,25 @@ class MicrometerMetricsCollectorTest {
 
     assertEquals(
         2.0, registry.get("ratchet.jobs.target_missing").tag("type", "SINGLE").counter().count());
+  }
+
+  @Test
+  void recurringRunSkippedCountsSkippedRuns() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);
+
+    collector.recurringRunSkipped(UUID.randomUUID());
+    collector.recurringRunSkipped(UUID.randomUUID());
+
+    assertEquals(2.0, registry.get("ratchet.recurring.skipped").counter().count());
+  }
+
+  @Test
+  void countersDoNothingWithoutARegistry() {
+    MicrometerMetricsCollector collector = new MicrometerMetricsCollector();
+
+    assertDoesNotThrow(() -> collector.jobTargetMissing(UUID.randomUUID(), JobType.SINGLE));
+    assertDoesNotThrow(() -> collector.recurringRunSkipped(UUID.randomUUID()));
   }
 
   @Test

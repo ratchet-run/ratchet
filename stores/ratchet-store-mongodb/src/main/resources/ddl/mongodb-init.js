@@ -55,6 +55,10 @@ db.scheduler_job.createIndex(
     }
   }
 );
+db.scheduler_job.createIndex(
+  { recurring_master_id: 1, status: 1 },
+  { name: "idx_job_recurring_master_status" }
+);
 db.scheduler_job.createIndex({ tags: 1 }, { name: "idx_job_tags" });
 db.scheduler_job.createIndex({ picked_by: 1 }, { name: "idx_job_picked_by" });
 // Replace the legacy single-field dependency index while keeping its public name.

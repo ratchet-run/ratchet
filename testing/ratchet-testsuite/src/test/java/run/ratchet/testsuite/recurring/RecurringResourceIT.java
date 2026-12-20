@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -35,18 +36,22 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSummary;
 import run.ratchet.api.RecurringJobBuilder;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.testsuite.app.ResourceTestJob;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
-/** A resource with a limit of 1 keeps the runs of one schedule apart. */
+/** Runs of one schedule overlap, unless a resource makes them wait or the schedule skips them. */
 class RecurringResourceIT extends BaseRatchetIT {
 
   private static final String RESOURCE = "recurring-res";
 
   @Inject private TestJobService jobService;
+
+  @Inject private RecurringJobStore recurringJobStore;
 
   @Inject private JobSchedulerService scheduler;
 
@@ -97,6 +102,25 @@ class RecurringResourceIT extends BaseRatchetIT {
     assertEquals(1, ResourceTestJob.getMaxConcurrentSeen(), "runs of the schedule overlapped");
   }
 
+  @Test
+  void runsOfOneSchedule_shouldBeSkippedWhileOneIsActive() {
+    ResourceTestJob.closeGate();
+    UUID schedule = slowSchedule().withOverlapPolicy(RecurringOverlapPolicy.SKIP).submit().id();
+    try {
+      awaitAtMostThirtySeconds(() -> ResourceTestJob.getGatedRunning() == 1);
+      Instant later = nextFire(schedule).plusSeconds(3);
+      awaitAtMostThirtySeconds(() -> nextFire(schedule).isAfter(later));
+      assertEquals(1, runs(JobStatus.PENDING, JobStatus.RUNNING).size());
+      assertEquals(0, ResourceTestJob.getCompletedCount());
+
+      ResourceTestJob.openGate();
+      awaitAtMostThirtySeconds(() -> ResourceTestJob.getCompletedCount() >= 2);
+    } finally {
+      stopAndDrain(schedule);
+    }
+    assertEquals(1, ResourceTestJob.getMaxConcurrentSeen(), "runs of the schedule overlapped");
+  }
+
   /**
    * Fires every second. Each run stays in its body until the gate opens. The schedule has no
    * business key, because one that no annotation declares does not fire during the start-up grace.
@@ -104,6 +128,10 @@ class RecurringResourceIT extends BaseRatchetIT {
   private RecurringJobBuilder slowSchedule() {
     return jobService.scheduleRecurring(
         "*/1 * * * * ?", ZoneOffset.UTC, ResourceTestJob::ignoreInterruptUntilReleased);
+  }
+
+  private Instant nextFire(UUID schedule) {
+    return recurringJobStore.getRecurring(schedule).orElseThrow().nextFire();
   }
 
   private long waitingRuns() {

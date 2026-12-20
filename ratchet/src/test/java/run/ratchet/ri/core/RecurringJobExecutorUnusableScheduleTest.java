@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.logging.Handler;
@@ -48,6 +49,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
@@ -98,7 +100,7 @@ class RecurringJobExecutorUnusableScheduleTest {
                         fired.add(definition.id());
                         due.remove(definition);
                       });
-              return null;
+              return Set.of();
             })
         .when(store)
         .commitRecurringExecutions(any());
@@ -226,6 +228,7 @@ class RecurringJobExecutorUnusableScheduleTest {
         NOW,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 }

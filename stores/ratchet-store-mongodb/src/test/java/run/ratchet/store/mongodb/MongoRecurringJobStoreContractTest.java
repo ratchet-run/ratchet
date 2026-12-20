@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.mongodb.MongoFieldNames.CRON_EXPR;
 import static run.ratchet.store.mongodb.MongoFieldNames.EXECUTION_TARGET;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.RECURRING_MASTER_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
 
 import java.time.Instant;
@@ -36,10 +37,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.NodeTagFilter;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
@@ -131,6 +134,32 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
 
     assertTrue(replaced.get());
     assertEquals(replacement.cronExpr(), result.orElseThrow().cronExpr());
+    var rows = fixture.database().getCollection("scheduler_recurring_job");
+    assertEquals(List.of("reports"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
+  }
+
+  @Test
+  void changedOverlapPolicyBetweenReadAndTagWriteKeepsItsOwnTags() {
+    var store = recurringStore();
+    UUID id = UuidV7Factory.create();
+    var expected = definition(id, "0 * * * * ?", Instant.now().plusSeconds(60));
+    store.createRecurring(expected, List.of("old"));
+    var replaced = new AtomicBoolean();
+
+    var result =
+        fixture.observeCommands(
+            command -> {
+              if (command.equals("findAndModify") && replaced.compareAndSet(false, true)) {
+                store.updateRecurring(
+                    id,
+                    withOverlapPolicy(expected, RecurringOverlapPolicy.SKIP),
+                    List.of("reports"));
+              }
+            },
+            () -> store.replaceRecurringTags(expected, List.of("billing")));
+
+    assertTrue(replaced.get());
+    assertEquals(RecurringOverlapPolicy.SKIP, result.orElseThrow().overlapPolicy());
     var rows = fixture.database().getCollection("scheduler_recurring_job");
     assertEquals(List.of("reports"), rows.find(eq(ID, id)).first().getList(TAGS, String.class));
   }
@@ -244,5 +273,41 @@ class MongoRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
         .commitRecurringExecutions(
             List.of(new RecurringExecutionPlan(newClaim, List.of(), due.plusSeconds(3600))));
     assertTrue(recurringStore().getRecurring(id).orElseThrow().nextFire().isAfter(Instant.now()));
+  }
+
+  @Test
+  void aRepeatedCommitDecidesAgainWhetherARunIsActive() {
+    UUID id = createSkippingSchedule();
+    var earlier = runOf(id);
+    earlier.setId(null);
+    UUID active = fixture.persist(earlier).getId();
+    var next = runOf(id);
+    var claim = fixture.claimDueMasters(1, "node", NodeTagFilter.NONE).get(0);
+    var plan = new RecurringExecutionPlan(claim, List.of(next), Instant.now().plusSeconds(3600));
+    var masters = fixture.database().getCollection("scheduler_recurring_job");
+    var attempts = new AtomicInteger();
+
+    var skipped =
+        fixture.observeCommandEvents(
+            event -> {
+              if (event.getCommandName().equals("find")
+                  && event.getCommand().get("filter").toString().contains(RECURRING_MASTER_ID)
+                  && attempts.incrementAndGet() == 1) {
+                // The transaction still sees the active run. Its write to the master then
+                // conflicts.
+                assertTrue(fixture.store().cancelJob(active));
+                masters.updateOne(eq(ID, id), set("conflict", true));
+              }
+            },
+            () -> recurringStore().commitRecurringExecutions(List.of(plan)));
+
+    assertEquals(2, attempts.get());
+    assertEquals(Set.of(), skipped);
+    assertTrue(fixture.store().findById(next.getId()).isPresent());
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

@@ -18,10 +18,12 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -42,6 +44,8 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
+import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.RecurringClaim;
@@ -150,7 +154,12 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     recurringStore()
         .createRecurring(
             definition(
-                id, "0 * * * * ?", cutoff.plusSeconds(60), "billing", cutoff.minusSeconds(60)),
+                id,
+                "0 * * * * ?",
+                cutoff.plusSeconds(60),
+                "billing",
+                cutoff.minusSeconds(60),
+                RecurringOverlapPolicy.ALLOW),
             List.of(RecurringJobStore.ANNOTATION_TAG));
 
     var expected = recurringStore().getRecurring(id).orElseThrow();
@@ -251,6 +260,63 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
     }
   }
 
+  /**
+   * At REPEATABLE READ, the claim locks the current schedule, but its plain reads keep showing the
+   * runs from before another node started one.
+   */
+  @Test
+  void aScheduleThatSkipsSeesARunCommittedAfterTheClaimingTransactionBegan() {
+    assumeTrue(
+        recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP),
+        "store under test refuses schedules that skip a run");
+    UUID id = UuidV7Factory.create();
+    Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+    recurringStore()
+        .createRecurring(
+            definition(id, "0 * * * * ?", due, null, Instant.now(), RecurringOverlapPolicy.SKIP),
+            List.of());
+    List<UUID> runs = Collections.synchronizedList(new ArrayList<>());
+
+    fixture()
+        .runInTransaction(
+            () -> {
+              assertEquals(due, recurringStore().getRecurring(id).orElseThrow().nextFire());
+              CompletableFuture.runAsync(
+                      () -> fixture().runInTransaction(() -> assertEquals(1, startDueRuns(runs))))
+                  .join();
+              startDueRuns(runs);
+            });
+    assertEquals(1, stored(runs), "the second claim must not start a run");
+
+    Instant left = recurringStore().getRecurring(id).orElseThrow().nextFire();
+    fixture().runInTransaction(() -> assertEquals(1, startDueRuns(runs), "the next poll takes it"));
+    assertEquals(left.plusSeconds(1), recurringStore().getRecurring(id).orElseThrow().nextFire());
+    assertEquals(1, stored(runs));
+  }
+
+  /** Plans one run for each due schedule and moves it by one second, so that it stays due. */
+  private int startDueRuns(List<UUID> runs) {
+    var claims = fixture().claimDueMasters(10, "node", NodeTagFilter.NONE);
+    recurringStore()
+        .commitRecurringExecutions(
+            claims.stream()
+                .map(
+                    claim -> {
+                      JobEntity run = fixture().newPendingJob();
+                      run.setId(UuidV7Factory.create());
+                      runs.add(run.getId());
+                      run.setRecurringMasterId(claim.definition().id());
+                      return new RecurringExecutionPlan(
+                          claim, List.of(run), claim.definition().nextFire().plusSeconds(1));
+                    })
+                .toList());
+    return claims.size();
+  }
+
+  private long stored(List<UUID> runs) {
+    return runs.stream().filter(run -> fixture().store().findById(run).isPresent()).count();
+  }
+
   /** Commits {@code write} only after {@code blocked} has had time to wait for its row lock. */
   private <T> T callWhileAnotherTransactionHoldsTheMaster(Runnable write, Callable<T> blocked)
       throws Exception {
@@ -321,11 +387,16 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
   }
 
   protected RecurringJobDefinition definition(UUID id, String cron, Instant nextFire) {
-    return definition(id, cron, nextFire, null, Instant.now());
+    return definition(id, cron, nextFire, null, Instant.now(), RecurringOverlapPolicy.ALLOW);
   }
 
   private RecurringJobDefinition definition(
-      UUID id, String cron, Instant nextFire, String businessKey, Instant createdAt) {
+      UUID id,
+      String cron,
+      Instant nextFire,
+      String businessKey,
+      Instant createdAt,
+      RecurringOverlapPolicy overlapPolicy) {
     return new RecurringJobDefinition(
         id,
         cron,
@@ -347,6 +418,7 @@ public abstract class AbstractJpaRecurringClaimConcurrencyContract {
         createdAt,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        overlapPolicy);
   }
 }

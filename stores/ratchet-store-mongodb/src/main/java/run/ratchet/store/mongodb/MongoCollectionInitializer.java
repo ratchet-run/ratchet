@@ -601,6 +601,10 @@ class MongoCollectionInitializer {
                         STATUS,
                         new Document("$in", List.of("PENDING", "RUNNING", "PAUSED", "WAITING")))
                     .append(BUSINESS_KEY, new Document("$type", "string"))));
+    createRequiredIndex(
+        coll,
+        Indexes.ascending(RECURRING_MASTER_ID, STATUS),
+        new IndexOptions().name("idx_job_recurring_master_status"));
     createIndex(coll, Indexes.ascending(TAGS), "idx_job_tags");
     createIndex(coll, Indexes.ascending(PICKED_BY), "idx_job_picked_by");
     createDependsOnIndex(coll);

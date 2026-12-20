@@ -15,7 +15,11 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.util.List;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobStore;
@@ -62,5 +66,10 @@ class SqlserverRecurringJobStoreContractTest extends AbstractRecurringJobStoreCo
             plans.get(0), new RecurringExecutionPlan(second.claim(), List.of(), second.nextFire()));
     fixture.failBeforeRecurringArchiveAfterAdvance(
         () -> recurringStore().commitRecurringExecutions(validPlans));
+  }
+
+  @Test
+  void supportsSkippingOverlappingRuns() {
+    assertTrue(recurringStore().supportsOverlapPolicy(RecurringOverlapPolicy.SKIP));
   }
 }

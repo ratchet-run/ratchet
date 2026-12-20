@@ -41,22 +41,27 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
 
   // language=PostgreSQL
   private static final String SELECT_COLUMNS =
-      "id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec, cron_expr,"
-          + " zone_id, next_fire, is_paused, paused_at, payload::text,"
-          + " on_success_payload::text, on_failure_payload::text, business_key, resource_name,"
-          + " execution_target, created_at, caller_principal, encrypted_payload,"
-          + " misfire_policy, max_catch_up_executions";
+      """
+      id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec, cron_expr,
+      zone_id, next_fire, is_paused, paused_at, payload::text, on_success_payload::text,
+      on_failure_payload::text, business_key, resource_name, execution_target, created_at,
+      caller_principal, encrypted_payload, misfire_policy, max_catch_up_executions,
+      overlap_policy
+      """;
 
   // language=PostgreSQL
   private static final String INSERT_DEFINITION =
-      "INSERT INTO scheduler_recurring_job ("
-          + "id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec,"
-          + " cron_expr, zone_id, next_fire, is_paused, paused_at, payload,"
-          + " on_success_payload, on_failure_payload, business_key, resource_name,"
-          + " execution_target, created_at, caller_principal, encrypted_payload,"
-          + " misfire_policy, max_catch_up_executions)"
-          + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB),"
-          + " CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?, ?, ?, ?, ?, ?)";
+      """
+      INSERT INTO scheduler_recurring_job (
+        id, priority, max_retries, backoff_policy, backoff_param_ms, timeout_sec, cron_expr,
+        zone_id, next_fire, is_paused, paused_at, payload, on_success_payload,
+        on_failure_payload, business_key, resource_name, execution_target, created_at,
+        caller_principal, encrypted_payload, misfire_policy, max_catch_up_executions,
+        overlap_policy)
+      VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB),
+        CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      """;
 
   // language=PostgreSQL
   private static final String UPDATE_DEFINITION =
@@ -69,7 +74,7 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
         payload = CAST(? AS JSONB), on_success_payload = CAST(? AS JSONB),
         on_failure_payload = CAST(? AS JSONB),
         resource_name = ?, execution_target = ?, encrypted_payload = ?, misfire_policy = ?,
-        max_catch_up_executions = ?
+        max_catch_up_executions = ?, overlap_policy = ?
       WHERE id = ?
       """;
 

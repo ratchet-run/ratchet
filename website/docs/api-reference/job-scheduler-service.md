@@ -697,6 +697,18 @@ After trimming, a business key may contain up to 255 printable ASCII characters 
 `U+007E`). Ratchet rejects longer or non-ASCII keys instead of leaving a store to truncate or
 convert them.
 
+### withOverlapPolicy
+
+```java
+RecurringJobBuilder withOverlapPolicy(RecurringOverlapPolicy overlapPolicy)
+```
+
+Sets what happens when the schedule is due while an earlier run of it is still active. `ALLOW`, the default, starts another run. `SKIP` starts none and waits for the next fire time. A run is active until its job succeeds, fails or is canceled. See [Overlapping runs](../concepts/scheduling.md#overlapping-runs) for the cases in which the method can still overlap.
+
+- `null` throws `NullPointerException`.
+- A custom store that cannot skip runs makes `submit()` throw `UnsupportedOperationException` for `SKIP`. Nothing is written.
+- If a schedule with the same business key already exists, `submit()` replaces its policy.
+
 ### withResource
 
 ```java

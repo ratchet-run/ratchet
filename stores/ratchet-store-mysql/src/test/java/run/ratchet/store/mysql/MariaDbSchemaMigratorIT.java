@@ -36,6 +36,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.migration.SchemaMigrator;
 import run.ratchet.store.spi.RecurringJobDefinition;
@@ -168,7 +169,8 @@ class MariaDbSchemaMigratorIT {
         now,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private static DataSource newDatabase(String name) throws Exception {

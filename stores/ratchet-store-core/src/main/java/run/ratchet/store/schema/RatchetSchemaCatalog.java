@@ -54,7 +54,7 @@ public final class RatchetSchemaCatalog {
    * Revision of this catalog's conformance contract. It is independent of the bundled SQL migration
    * ledger versions.
    */
-  public static final int CURRENT_VERSION = 31;
+  public static final int CURRENT_VERSION = 32;
 
   public static final SchemaSpec CURRENT =
       new SchemaSpec(
@@ -175,7 +175,7 @@ public final class RatchetSchemaCatalog {
         .index(Index.of("idx_job_business_key", "business_key"))
         .index(Index.of("idx_job_created_at", "created_at"))
         .index(Index.of("idx_job_terminal", "terminal_status", "terminated_at"))
-        .index(Index.of("idx_job_recurring_master_id", "recurring_master_id"))
+        .index(Index.of("idx_job_recurring_terminal", "recurring_master_id", "terminal_status"))
         .index(Index.of("idx_job_encryption_key_id", "encryption_key_id"))
         .build();
   }
@@ -289,6 +289,7 @@ public final class RatchetSchemaCatalog {
         .column(required("encrypted_payload", BOOLEAN))
         .column(required("misfire_policy", TEXT))
         .column(required("max_catch_up_executions", INT32))
+        .column(required("overlap_policy", TEXT))
         .primaryKey("id")
         .index(Index.of("idx_rec_business_key", "business_key"))
         .build();
@@ -647,7 +648,8 @@ public final class RatchetSchemaCatalog {
         new DroppedIndex("scheduler_job", "idx_job_picked_by", 5),
         new DroppedIndex("scheduler_job", "idx_job_updated_at", 5),
         new DroppedIndex("scheduler_job", "idx_job_type", 5),
-        new DroppedIndex("scheduler_job", "uk_active_business_key", 5));
+        new DroppedIndex("scheduler_job", "uk_active_business_key", 5),
+        new DroppedIndex("scheduler_job", "idx_job_recurring_master_id", 32));
   }
 
   private static Table schedulerPartitionSet() {

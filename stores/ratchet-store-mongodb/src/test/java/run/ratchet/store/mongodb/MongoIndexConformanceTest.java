@@ -629,6 +629,23 @@ class MongoIndexConformanceTest {
   }
 
   @Test
+  void schedulerJob_hasActiveRunIndexThatStartupValidationRequires() {
+    assertIndex(
+        "scheduler_job",
+        "idx_job_recurring_master_status",
+        new Document("recurring_master_id", 1).append(STATUS, 1),
+        false,
+        null);
+
+    database.getCollection("scheduler_job").dropIndex("idx_job_recurring_master_status");
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> new MongoCollectionInitializer(database, client).validate());
+    assertTrue(failure.getMessage().contains("idx_job_recurring_master_status"));
+  }
+
+  @Test
   void schedulerJob_hasIdempotencyKeyUniqueIndex() {
     assertIndex(
         "scheduler_job", "idx_job_idempotency_key", new Document(IDEMPOTENCY_KEY, 1), true, null);

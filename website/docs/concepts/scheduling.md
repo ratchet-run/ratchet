@@ -197,9 +197,13 @@ occurrence matters more than local wall-clock behavior.
 
 #### Overlapping runs
 
-Ratchet creates a new job each time a schedule fires. It does not check whether the previous run has finished. If a run takes longer than the time between two fire times, two or more runs of the schedule can execute at the same time, on one node or on several. Catch-up runs after downtime can also overlap.
+Ratchet creates a new job each time a schedule fires. By default, it does not check whether the previous run has finished. If a run takes longer than the time between two fire times, two or more runs of the schedule can execute at the same time, on one node or on several. Catch-up runs after downtime can also overlap.
 
-To keep the runs of a schedule from executing at the same time, give the schedule a resource with a limit of 1. Set the limit in a [start-up hook](../deployment/performance-tuning.md#configure-resource-limits), because it must exist before Ratchet registers the schedule:
+You can stop this in two ways. If every run that Ratchet creates must execute, make the runs wait for each other. If a late run is worth nothing once the next one is due, skip runs while one is active.
+
+##### Make runs wait for each other
+
+Give the schedule a resource with a limit of 1. Set the limit in a [start-up hook](../deployment/performance-tuning.md#configure-resource-limits), because it must exist before Ratchet registers the schedule:
 
 ```java
 // In SchedulerLifecycleHook.beforeStart()
@@ -213,17 +217,48 @@ public void exportStock() { ... }
 
 With the programmatic API, call `withResource("stock-export")`. Use a name that no other job uses. All jobs that name the same resource share its limit.
 
-A limit of 1 suits work that must run for every fire time, one run after another. It has these limits:
+A limit of 1 suits work in which every run that Ratchet creates must execute, one after another. It has these limits:
 
+- It does not bring back missed fire times. After downtime, the [misfire policy](#downtime-and-misfires) decides how many of them become jobs.
 - Runs queue up. Each run that finds the resource in use waits for it. Nothing limits how many runs wait. If runs keep taking longer than the time between fire times, the queue keeps growing.
 - The order is not guaranteed. Waiting runs usually start in the order in which they became due, but a later run can start first.
 - A retry wait does not hold the permit. A run gives its permit back when an attempt ends. If the attempt failed, another run can start before the retry.
 - A stuck run blocks the others. The permit stays in use until the method returns. The job timeout interrupts a stuck method, but a method that ignores the interrupt keeps the permit.
 - Recovery can still cause an overlap. If a node stops sending heartbeats, Ratchet frees its permits. If that node is still running the method, another run can start. Make external side effects idempotent.
 
-If the limit does not exist when Ratchet registers an `@Recurring` method, the registration fails. Spring Boot and Micronaut applications then do not start. Jakarta EE servers and Quarkus log the error and keep trying, every 60 seconds after the first ten attempts. Until one attempt succeeds, a new schedule is not stored, a stored one keeps its old settings, and this node does not fire it. The same happens if the name is not valid or the store does not support resource limits.
+##### Skip a run while another one is active
 
-If you change or remove the resource, the stored schedule is updated at the next registration. Runs that already exist keep the resource they were created with.
+Set the overlap policy to `SKIP`:
+
+```java
+@Recurring(cron = "0 */5 * * * ?", overlapPolicy = RecurringOverlapPolicy.SKIP)
+public void refreshStock() { ... }
+```
+
+With the programmatic API, call `withOverlapPolicy(RecurringOverlapPolicy.SKIP)`. The default is `ALLOW`.
+
+When the schedule fires and an earlier run of it is still active, Ratchet creates no job for that fire time. Nothing makes up for the skipped run. The schedule waits for its next fire time as usual. The metric `ratchet.recurring.skipped` counts each skip, and a `DEBUG` log line names the schedule.
+
+A run is active until its job is `SUCCEEDED`, `FAILED` or `CANCELED`. A job that waits is also active, whether it waits for a worker, a retry or a resource, or is paused. This has some effects:
+
+- A run that stays paused, or waits a long time for its next retry, holds back every later run.
+- After downtime, catch-up starts one run at most, whatever the misfire policy allows.
+- You can combine `SKIP` with a resource that other jobs use. The schedule then has at most one run in the line for that resource.
+
+`SKIP` looks at jobs, so the method itself can still overlap in these cases:
+
+- When a job times out or is canceled, a method that ignores the interrupt keeps running. A retry or the next run can start beside it.
+- If a node stops sending heartbeats, another node runs the job again. If the first node is still running the method, the two executions overlap.
+- If you run a finished job again with `retryJob`, Ratchet does not check for other runs of the schedule. The old run can then execute beside a newer one.
+- Nodes that run a Ratchet version before 0.7.0 ignore the policy. Set `SKIP` after the last of them has stopped.
+
+Make external side effects idempotent.
+
+##### When the registration fails
+
+If the limit of a resource does not exist when Ratchet registers an `@Recurring` method, the registration fails. Spring Boot and Micronaut applications then do not start. Jakarta EE servers and Quarkus log the error and keep trying, every 60 seconds after the first ten attempts. Until one attempt succeeds, a new schedule is not stored, a stored one keeps its old settings, and this node does not fire it. The same happens if the name is not valid, or if a custom store does not support resource limits or the `SKIP` policy.
+
+If you change the resource or the overlap policy, the stored schedule is updated at the next registration. Runs that already exist keep the resource they were created with.
 
 ## The `enqueue` vs `schedule` vs `recurring` API
 

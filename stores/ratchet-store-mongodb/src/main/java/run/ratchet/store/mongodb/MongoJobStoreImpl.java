@@ -65,6 +65,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -1329,8 +1330,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
-    recurringJobs.commitRecurringExecutions(plans);
+  public boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+    return recurringJobs.supportsOverlapPolicy(policy);
+  }
+
+  @Override
+  public Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+    return recurringJobs.commitRecurringExecutions(plans);
   }
 
   @Override

@@ -56,6 +56,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.store.claim.transient_failures` | Counter | `execution_type` | Transient store conflicts on the claim path |
 | `ratchet.poller.claimed.jobs` | Counter | `execution_type` | Number of jobs claimed |
 | `ratchet.submission.gate.rejections` | Counter | `execution_type`, `gate_status` | Claimed jobs blocked by a local submission gate |
+| `ratchet.recurring.skipped` | Counter | | Runs of recurring jobs that Ratchet did not create, because the [overlap policy](../concepts/scheduling.md#overlapping-runs) is `SKIP` and an earlier run was still active |
 | `ratchet.wakeup.local` | Counter | `source` | Direct local poller wakeups after new work |
 | `ratchet.execution.target.fallback` | Counter | `requested_target`, `effective_target` | Requested executor target was unavailable and Ratchet used a fallback pool |
 | `ratchet.wakeup.cluster.publish` | Counter | `transport`, `outcome` | Cluster wakeup publish attempts |
@@ -280,6 +281,7 @@ after its live `scheduler_job_queue` row is removed.
 | `ratchet.encryption.integrity.violations` > 0 | **Critical** | Investigate a downgrade, lagging writer, or encryption bug |
 | `ratchet.encryption.envelope.version_skew` persists after rollout | **Warning** | Find and upgrade the lagging node |
 | `ratchet.jobs.target_missing` rises after rollout | **Warning** | Find the node with the old application version, or the job whose class was removed |
+| `ratchet.recurring.skipped` keeps rising | **Warning** | Find the recurring job whose runs take longer than the time between its fire times, or whose run is paused |
 
 ## See also
 

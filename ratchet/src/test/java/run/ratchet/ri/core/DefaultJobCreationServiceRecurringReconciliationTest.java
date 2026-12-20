@@ -50,6 +50,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
@@ -357,6 +358,59 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   @Test
+  void submitRecurringChangesTheOverlapPolicyWithoutResettingSchedule() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    MutableClock clock = new MutableClock(START);
+    DefaultJobCreationService service = newService(store, clock);
+    UUID id = registration(service, JobOptions.defaults()).submit().id();
+    Instant originalNextFire = store.onlyDefinition().nextFire();
+    assertEquals(RecurringOverlapPolicy.ALLOW, store.onlyDefinition().overlapPolicy());
+    clock.advance(Duration.ofMinutes(30));
+
+    int updates = 0;
+    for (var policy : List.of(RecurringOverlapPolicy.SKIP, RecurringOverlapPolicy.ALLOW)) {
+      RecurringJobBuilder changed = registration(service, JobOptions.defaults());
+      assertEquals(id, changed.withOverlapPolicy(policy).submit().id());
+      assertEquals(policy, store.onlyDefinition().overlapPolicy());
+      assertEquals(++updates, store.updateCount());
+
+      RecurringJobBuilder unchanged = registration(service, JobOptions.defaults());
+      assertEquals(id, unchanged.withOverlapPolicy(policy).submit().id());
+      assertEquals(updates, store.updateCount(), "an unchanged policy writes nothing");
+    }
+    assertEquals(originalNextFire, store.onlyDefinition().nextFire());
+    assertEquals(1, store.createCount());
+  }
+
+  @Test
+  void submitRecurringRefusesToSkipWhenTheStoreCannotDoIt() {
+    FakeRecurringJobStore store = new FakeRecurringJobStore();
+    store.canSkip = false;
+    DefaultJobCreationService service = newService(store, new MutableClock(START));
+
+    assertEquals(
+        "Recurring job uses overlap policy SKIP but the store does not support it",
+        assertThrows(
+                UnsupportedOperationException.class,
+                () ->
+                    registration(service, JobOptions.defaults())
+                        .withOverlapPolicy(RecurringOverlapPolicy.SKIP)
+                        .submit())
+            .getMessage());
+    assertEquals(0, store.createCount());
+
+    registration(service, JobOptions.defaults()).submit();
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            registration(service, JobOptions.defaults())
+                .withOverlapPolicy(RecurringOverlapPolicy.SKIP)
+                .submit());
+    assertEquals(RecurringOverlapPolicy.ALLOW, store.onlyDefinition().overlapPolicy());
+    assertEquals(0, store.updateCount());
+  }
+
+  @Test
   void submitRecurringAddsChangesAndRemovesTheResourceWithoutResettingSchedule() {
     FakeRecurringJobStore store = new FakeRecurringJobStore();
     MutableClock clock = new MutableClock(START);
@@ -623,7 +677,8 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
         START,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   private static final class NoopJobWakeupService extends JobWakeupService {
@@ -663,8 +718,15 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
   }
 
   private static final class FakeRecurringJobStore implements RecurringJobStore {
+    private boolean canSkip = true;
+
     @Override
-    public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+    public boolean supportsOverlapPolicy(RecurringOverlapPolicy policy) {
+      return policy == RecurringOverlapPolicy.ALLOW || canSkip;
+    }
+
+    @Override
+    public Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
       throw new UnsupportedOperationException("Registration-only test fixture");
     }
 
@@ -740,7 +802,8 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
           definition.createdAt(),
           definition.callerPrincipal(),
           definition.encryptedPayload(),
-          definition.misfirePolicy());
+          definition.misfirePolicy(),
+          definition.overlapPolicy());
     }
 
     private void reserveForSingleJob(String businessKey) {

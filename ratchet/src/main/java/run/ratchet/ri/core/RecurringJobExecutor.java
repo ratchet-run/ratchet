@@ -35,6 +35,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.ri.core.internal.ExecutionObserver;
 import run.ratchet.ri.core.internal.JobTask;
 import run.ratchet.ri.core.internal.RecurringFireTime;
@@ -175,15 +176,24 @@ public class RecurringJobExecutor {
       for (RecurringClaim claim : scan.claims()) {
         var master = claim.definition();
         var result = planned.get(master.id());
-        if (result.hasBacklog()) {
-          log.infof(
-              "Recurring job %s applied misfire policy %s; scheduled=%s",
-              master.id(), master.misfirePolicy().action(), result.children().size());
-        }
         plans.add(new RecurringExecutionPlan(claim, result.children(), result.nextFire()));
       }
       if (!plans.isEmpty()) {
-        recurringJobStore.commitRecurringExecutions(plans);
+        var skipped = recurringJobStore.commitRecurringExecutions(plans);
+        for (UUID id : skipped) {
+          log.debugf("Recurring job %s skipped a run because an earlier run is active", id);
+          observer.recordRecurringRunSkipped(id);
+        }
+        for (var plan : plans) {
+          var master = plan.claim().definition();
+          if (planned.get(master.id()).hasBacklog()) {
+            log.infof(
+                "Recurring job %s applied misfire policy %s; scheduled=%s",
+                master.id(),
+                master.misfirePolicy().action(),
+                skipped.contains(master.id()) ? 0 : plan.children().size());
+          }
+        }
       }
       resumeAfter = scan.resumeAfter();
       return plans.size();
@@ -220,9 +230,9 @@ public class RecurringJobExecutor {
     }
 
     if (hasBacklog && policy.action() == RecurringMisfirePolicy.Action.CATCH_UP) {
-      while (nextOpt.isPresent()
-          && nextOpt.get().isBefore(now)
-          && children.size() < policy.maxCatchUpExecutions()) {
+      int limit =
+          master.overlapPolicy() == RecurringOverlapPolicy.SKIP ? 1 : policy.maxCatchUpExecutions();
+      while (nextOpt.isPresent() && nextOpt.get().isBefore(now) && children.size() < limit) {
         children.add(createChildFromMaster(master, nextOpt.get()));
         nextOpt = RecurringFireTime.nextExecution(execTime, nextOpt.get(), zone);
       }

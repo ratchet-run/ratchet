@@ -198,7 +198,8 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
             definition.createdAt(),
             definition.callerPrincipal(),
             definition.encryptedPayload(),
-            definition.misfirePolicy()));
+            definition.misfirePolicy(),
+            definition.overlapPolicy()));
     recurringTags.put(id, new HashSet<>(tags));
     return true;
   }
@@ -230,7 +231,7 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
   }
 
   @Override
-  public void commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
+  public Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
     throw unsupported("commitRecurringExecutions");
   }
 

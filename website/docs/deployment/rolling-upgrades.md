@@ -322,6 +322,40 @@ Ratchet no longer starts if `ratchet.node.orphan-grace-seconds` is less than thr
 `ratchet.node.heartbeat-interval-seconds`. The defaults, 60 and 10, are fine. If you set either
 one, check both before you upgrade.
 
+### Build the index for recurring runs in 0.7.0
+
+Every SQL store gains the column `scheduler_recurring_job.overlap_policy`, in
+`V032__recurring_overlap_policy.sql` on MySQL, V026 on PostgreSQL, V028 on Oracle and V029 on SQL
+Server. Stored schedules get the value `ALLOW` and work as before. Use
+[`SKIP`](../concepts/scheduling.md#overlapping-runs) only after the last node with an older version has
+stopped, because older nodes ignore it.
+
+The same migration builds the index `idx_job_recurring_terminal` on `scheduler_job` and then drops
+`idx_job_recurring_master_id`, which the new index replaces. `scheduler_job` also holds finished jobs until
+they are archived, so on a large installation the build takes time. Run it in a quiet window:
+
+- The migrator runs the PostgreSQL and SQL Server scripts in one transaction each. Writes to `scheduler_job`
+  and all access to `scheduler_recurring_job` wait until it commits.
+- On Oracle, the index build blocks writes to `scheduler_job` while it runs. The DDL fails with ORA-00054
+  if another transaction is writing to the table at that moment.
+- MySQL builds the index online, while writes continue. At its start and end, the build waits for open
+  transactions that have used the table, and new statements on the table wait behind it.
+
+Running the script again is safe.
+
+MongoDB gains the index `idx_job_recurring_master_status` on `scheduler_job`, which the store creates when it
+starts. No index is removed. With `ratchet.schema.auto-migrate=false` on Spring Boot or Micronaut, a
+node refuses to start without the new index. Running the store initializer, as the 0.7.0 upgrade asks
+for on a populated database, creates it. To create it yourself before you start the node, run this in
+`mongosh`:
+
+```javascript
+db.scheduler_job.createIndex(
+  { recurring_master_id: 1, status: 1 },
+  { name: "idx_job_recurring_master_status" }
+);
+```
+
 ### Migrate stored job tags
 
 With writers stopped, migrate one-off and recurring tags before registering recurring jobs or

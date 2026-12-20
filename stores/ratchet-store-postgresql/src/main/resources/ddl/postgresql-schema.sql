@@ -73,9 +73,11 @@ CREATE TABLE IF NOT EXISTS scheduler_recurring_job
     encrypted_payload     BOOLEAN NOT NULL DEFAULT FALSE,
     misfire_policy        TEXT NOT NULL DEFAULT 'CATCH_UP',
     max_catch_up_executions INT NOT NULL DEFAULT 11,
+    overlap_policy        TEXT NOT NULL DEFAULT 'ALLOW',
     CONSTRAINT pk_scheduler_recurring_job PRIMARY KEY (id),
     CONSTRAINT chk_rec_priority CHECK (priority BETWEEN 0 AND 4),
     CONSTRAINT chk_rec_backoff_policy CHECK (backoff_policy IN ('NONE', 'FIXED', 'EXPONENTIAL')),
+    CONSTRAINT chk_rec_overlap_policy CHECK (overlap_policy IN ('ALLOW', 'SKIP')),
     CONSTRAINT chk_rec_misfire_policy CHECK (
         (misfire_policy = 'CATCH_UP' AND max_catch_up_executions >= 1)
         OR (misfire_policy IN ('SKIP', 'FIRE_ONCE') AND max_catch_up_executions = 0)
@@ -304,7 +306,7 @@ CREATE INDEX IF NOT EXISTS idx_job_created_at ON scheduler_job (created_at);
 -- Archival / deleteDlqOlderThan scan (terminal_status, terminated_at).
 CREATE INDEX IF NOT EXISTS idx_job_terminal ON scheduler_job (terminal_status, terminated_at);
 -- Child lineage pointer to recurring master.
-CREATE INDEX IF NOT EXISTS idx_job_recurring_master_id ON scheduler_job (recurring_master_id);
+CREATE INDEX IF NOT EXISTS idx_job_recurring_terminal ON scheduler_job (recurring_master_id, terminal_status);
 -- Indexed for the key-rotation drain check (WHERE encryption_key_id = ? AND status NOT IN (...)).
 CREATE INDEX IF NOT EXISTS idx_job_encryption_key_id ON scheduler_job (encryption_key_id);
 -- DROPPED: idx_target_class and idx_method_name were debug-only and added measurable

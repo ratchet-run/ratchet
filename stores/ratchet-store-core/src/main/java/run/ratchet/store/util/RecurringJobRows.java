@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.entity.JobPayload;
@@ -100,7 +101,8 @@ public final class RecurringJobRows {
         createdAt,
         callerPrincipal,
         encryptedPayload,
-        misfirePolicy);
+        misfirePolicy,
+        RecurringOverlapPolicy.valueOf(RowValues.stringOrNull(row[22])));
   }
 
   /**

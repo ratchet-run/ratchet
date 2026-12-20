@@ -18,6 +18,7 @@ package run.ratchet.store.mongodb;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.ENDED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.ERROR_MESSAGE;
+import static run.ratchet.store.mongodb.MongoFieldNames.OVERLAP_POLICY;
 import static run.ratchet.store.mongodb.MongoFieldNames.TARGET_MISSING_SINCE;
 
 import java.time.Instant;
@@ -35,6 +36,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
@@ -311,6 +313,7 @@ public final class DocumentMapper {
     doc.append("encrypted_payload", active);
     doc.append("misfire_policy", definition.misfirePolicy().action().name());
     doc.append("max_catch_up_executions", definition.misfirePolicy().maxCatchUpExecutions());
+    doc.append(OVERLAP_POLICY, definition.overlapPolicy().name());
     return doc;
   }
 
@@ -359,7 +362,9 @@ public final class DocumentMapper {
         toInstant(doc.getDate("created_at")),
         doc.getString("caller_principal"),
         doc.getBoolean("encrypted_payload", false),
-        misfirePolicy);
+        misfirePolicy,
+        RecurringOverlapPolicy.valueOf(
+            doc.get(OVERLAP_POLICY, RecurringOverlapPolicy.ALLOW.name())));
   }
 
   private static RecurringMisfirePolicy recurringMisfirePolicy(Document doc) {

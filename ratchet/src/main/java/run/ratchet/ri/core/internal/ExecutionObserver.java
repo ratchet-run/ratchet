@@ -121,6 +121,11 @@ public class ExecutionObserver {
         () -> metricsCollector.jobTargetMissing(job.getId(), job.getPublicJobType()));
   }
 
+  public void recordRecurringRunSkipped(UUID recurringJobId) {
+    recordQuietly(
+        "recurringRunSkipped", () -> metricsCollector.recurringRunSkipped(recurringJobId));
+  }
+
   public void recordEnvelopeVersionSkew(UUID jobId, int version, int maxSupportedVersion) {
     recordQuietly(
         "encryptionEnvelopeVersionSkew",

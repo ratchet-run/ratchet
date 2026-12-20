@@ -182,7 +182,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
       }
     }
     assertEquals(
-        List.of("022", "023", "024", "025", "026", "027"),
+        List.of("022", "023", "024", "025", "026", "027", "028"),
         migrator.migrate().applied().stream().map(script -> script.version()).toList());
     try (var c = newJdbcConnection();
         var s = c.createStatement()) {
@@ -275,7 +275,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
           """);
     }
     assertEquals(
-        List.of("023", "024", "025", "026", "027"),
+        List.of("023", "024", "025", "026", "027", "028"),
         migrator.migrate().applied().stream().map(script -> script.version()).toList());
     try (var connection = newJdbcConnection();
         var sql = connection.createStatement()) {

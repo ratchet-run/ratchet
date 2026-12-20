@@ -41,6 +41,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.spi.EncryptionKey;
@@ -396,7 +397,8 @@ public abstract class AbstractUnreadableRecurringScheduleContract
                 Instant.now(),
                 null,
                 encrypted,
-                RecurringMisfirePolicy.defaults()),
+                RecurringMisfirePolicy.defaults(),
+                RecurringOverlapPolicy.ALLOW),
             List.of());
   }
 

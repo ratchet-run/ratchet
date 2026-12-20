@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.ExecutorTargets;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 
 class DefaultRecurringJobBuilderTest {
 
@@ -122,6 +123,17 @@ class DefaultRecurringJobBuilderTest {
 
     assertEquals(RecurringMisfirePolicy.skip(), builder.misfirePolicy());
     assertThrows(NullPointerException.class, () -> builder.withMisfirePolicy(null));
+  }
+
+  @Test
+  void withOverlapPolicyReplacesTheDefaultAndRejectsNull() {
+    DefaultRecurringJobBuilder builder = newBuilder();
+    assertEquals(RecurringOverlapPolicy.ALLOW, builder.overlapPolicy());
+
+    builder.withOverlapPolicy(RecurringOverlapPolicy.SKIP);
+
+    assertEquals(RecurringOverlapPolicy.SKIP, builder.overlapPolicy());
+    assertThrows(NullPointerException.class, () -> builder.withOverlapPolicy(null));
   }
 
   @Test

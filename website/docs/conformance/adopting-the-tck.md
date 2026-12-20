@@ -194,6 +194,11 @@ each master's own tags when a batch contains multiple masters. A stale claim or 
 must roll back every child and tag written by that batch. The recurring store contract exercises
 these requirements with real filtered worker claims.
 
+The contract also checks `RecurringOverlapPolicy.SKIP`. It skips those tests when
+`RecurringJobStore.supportsOverlapPolicy(RecurringOverlapPolicy.SKIP)` returns false, because the
+engine then refuses such schedules. See
+[Skipping overlapping runs](../advanced/spi-implementation.md#skipping-overlapping-runs).
+
 ### Business-key reservation contract
 
 For a job that has a business key and is not created in a terminal state, `JobCrudStore.create()` must reserve the key before writing the idempotency key or job rows. A job created in a terminal state does not reserve its key, so it can be created while another job holds that key. A held key must raise `BusinessKeyReservationConflictException` without writing anything for the losing job. The caller's transaction must remain usable. Never raise this exception after writing job data.

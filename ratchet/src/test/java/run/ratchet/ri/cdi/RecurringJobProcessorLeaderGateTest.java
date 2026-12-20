@@ -53,6 +53,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.ri.payload.JobPayloadFactory;
@@ -343,11 +344,11 @@ class RecurringJobProcessorLeaderGateTest {
   }
 
   @Test
-  void registerRecurringJobs_passesTheAnnotationResourceToTheBuilder() {
+  void registerRecurringJobs_passesTheOverlapSettingsToTheBuilder() {
     var invocationSubmissionService = mock(InvocationSubmissionService.class);
     var recurringJobBuilder = mockRecurringJobBuilder();
     var beanManager = mock(BeanManager.class);
-    Set<Bean<?>> beans = Set.of(beanFor(ResourceBean.class));
+    Set<Bean<?>> beans = Set.of(beanFor(OverlapBean.class));
     when(beanManager.getBeans(any(), any())).thenReturn(beans);
     when(invocationSubmissionService.scheduleRecurringInvocation(any(), any(), any()))
         .thenReturn(recurringJobBuilder);
@@ -363,6 +364,7 @@ class RecurringJobProcessorLeaderGateTest {
         .registerRecurringJobs();
 
     var order = inOrder(recurringJobBuilder);
+    order.verify(recurringJobBuilder).withOverlapPolicy(RecurringOverlapPolicy.SKIP);
     order.verify(recurringJobBuilder).withResource("nightly-export");
     order.verify(recurringJobBuilder).submit();
   }
@@ -405,7 +407,8 @@ class RecurringJobProcessorLeaderGateTest {
         FIXED_NOW,
         null,
         false,
-        RecurringMisfirePolicy.defaults());
+        RecurringMisfirePolicy.defaults(),
+        RecurringOverlapPolicy.ALLOW);
   }
 
   @SuppressWarnings("unchecked")
@@ -419,8 +422,11 @@ class RecurringJobProcessorLeaderGateTest {
     field.set(processor, instance);
   }
 
-  static class ResourceBean {
-    @Recurring(cron = "0 0/5 * * * ?", resource = "nightly-export")
+  static class OverlapBean {
+    @Recurring(
+        cron = "0 0/5 * * * ?",
+        overlapPolicy = RecurringOverlapPolicy.SKIP,
+        resource = "nightly-export")
     public void run() {}
   }
 
