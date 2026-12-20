@@ -377,7 +377,9 @@ public class WorkflowScheduler extends ChainScheduler {
           findAllDependants(parent.getId(), reads).stream()
               .filter(child -> !conditionalIds.contains(child.getId()))
               .toList();
-      if (linearChildren.isEmpty() && parent.getJobType() == JobExecutionType.CHAIN_STEP) {
+      if (undecided == null
+          && linearChildren.isEmpty()
+          && parent.getJobType() == JobExecutionType.CHAIN_STEP) {
         events.add(
             new ChainCompletedEvent(
                 parent.getId(),

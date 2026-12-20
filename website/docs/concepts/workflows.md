@@ -317,6 +317,10 @@ If a condition is loaded and then throws an exception, Ratchet logs the error an
 matched. It goes on with the next condition, so a later branch can run. Catch exceptions inside the
 condition if you want another result.
 
+A `LinkageError`, such as `NoClassDefFoundError`, and a `TypeNotPresentException` are different. They usually
+mean that a class the condition needs is missing on this node, so Ratchet stops there and no conditional
+branch runs. See [Jobs and batches with workflow conditions](../deployment/rolling-upgrades.md#jobs-and-batches-with-workflow-conditions).
+
 ### When a condition cannot be loaded
 
 A node may not have the class or method of a condition, for example an old node during a rolling

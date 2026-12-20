@@ -42,9 +42,11 @@ Plan the deployment with these limits in mind:
   and the job can reach the limit if most nodes are still old.
 - Nodes that run a Ratchet version before 0.7.0 still send such a job to the dead-letter queue at
   once.
-- A class that your `ClassPolicy` refuses, or a method that is not public, is not missing. The job
-  still fails at once. The same is true of a class that exists but cannot be loaded because a class
-  that it needs is missing.
+- A job class that your `ClassPolicy` refuses, or a method that is not public, is not missing. The job
+  still fails at once. The same is true of a job class that exists but cannot be loaded because a class
+  that it needs is missing. A workflow condition does not fail the job. If the condition is refused or not
+  public, it counts as not matched. If a class that it needs is missing, the
+  [route is not decided](#jobs-and-batches-with-workflow-conditions).
 
 To avoid the wait, deploy the new classes to every node first and submit jobs that use them
 afterwards. If you cannot do that, give the new jobs a tag that the old nodes exclude, or raise the

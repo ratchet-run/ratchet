@@ -47,6 +47,7 @@ import run.ratchet.api.JobResult;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.WorkflowCondition.ConditionType;
+import run.ratchet.api.event.ChainCompletedEvent;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.ri.core.CompletionReads;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
@@ -183,6 +184,21 @@ public class WorkflowMissingPredicateTest {
     assertEquals(JobStatus.PENDING, plan.dependencies().get(0).status());
     assertEquals(JobStatus.CANCELED, plan.dependencies().get(1).status());
     assertTrue(failures(plan).isEmpty());
+  }
+
+  @Test
+  void lastStepReportsEitherFailureOrCompletion() {
+    parent.setJobType(JobExecutionType.CHAIN_STEP);
+    var undecided = plan(branch(0, ConditionType.CUSTOM, MISSING, "approved"));
+    assertEquals(List.of(undecided.undecided().error()), failures(undecided));
+    assertEquals(0, completions(undecided));
+    var decided = plan(branch(0, ConditionType.CUSTOM, HERE, "approved"));
+    assertTrue(failures(decided).isEmpty());
+    assertEquals(1, completions(decided));
+  }
+
+  private static long completions(WorkflowCompletionPlan plan) {
+    return plan.events().stream().filter(ChainCompletedEvent.class::isInstance).count();
   }
 
   /** The method is found, but its signature names a result class that this node does not have. */
