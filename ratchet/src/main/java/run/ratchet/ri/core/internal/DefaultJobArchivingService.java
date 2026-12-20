@@ -58,6 +58,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
 
   private volatile boolean stopped = false;
   private ScheduledFuture<?> handle;
+  private Instant planned;
 
   protected DefaultJobArchivingService() {
     this(null, null, null);
@@ -149,14 +150,15 @@ public class DefaultJobArchivingService implements JobArchivingService {
     }
 
     Instant now = effective().instant();
-    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, planned, zone);
 
     if (next.isEmpty()) {
       return;
     }
+    planned = next.get();
     handle =
         scheduler.schedule(
-            this::run, Duration.between(now, next.get()).toMillis(), TimeUnit.MILLISECONDS);
+            this::run, Duration.between(now, planned).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

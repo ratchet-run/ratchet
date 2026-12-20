@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Optional;
+import run.ratchet.api.Nullable;
 
 /** Calculates cron fire times with each local wall-clock time occurring at most once. */
 public final class RecurringFireTime {
@@ -52,11 +53,17 @@ public final class RecurringFireTime {
   }
 
   /**
-   * Returns the next run of a maintenance timer. A run can start a little before its cron time, for
-   * example when the wall clock was corrected during the wait. That cron time is then done, so the
-   * search starts one second after {@code now}.
+   * Returns the next run of a maintenance timer. A run can start before its cron time, for example
+   * when the wall clock was corrected during the wait. That cron time is then done and is skipped.
+   *
+   * @param planned the cron time of the run that just ended, or null when the timer starts
    */
-  static Optional<Instant> nextMaintenance(Cron cron, Instant now, ZoneId zone) {
-    return nextExecution(ExecutionTime.forCron(cron), now.plusSeconds(1), zone);
+  static Optional<Instant> nextMaintenance(
+      Cron cron, Instant now, @Nullable Instant planned, ZoneId zone) {
+    ExecutionTime executionTime = ExecutionTime.forCron(cron);
+    Optional<Instant> next = nextExecution(executionTime, now, zone);
+    return next.isPresent() && next.get().equals(planned)
+        ? nextExecution(executionTime, planned, zone)
+        : next;
   }
 }

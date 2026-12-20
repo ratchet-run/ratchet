@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -459,7 +460,12 @@ class DeadLetterServiceTest {
     service.init(scheduledExecutor, 7, parsedCron());
     service.run();
 
-    verify(scheduledExecutor, times(2))
+    var order = inOrder(scheduledExecutor);
+    order
+        .verify(scheduledExecutor)
+        .schedule(any(Runnable.class), eq(5L), eq(TimeUnit.MILLISECONDS));
+    order
+        .verify(scheduledExecutor)
         .schedule(any(Runnable.class), longThat(delay -> delay > 5), eq(TimeUnit.MILLISECONDS));
   }
 

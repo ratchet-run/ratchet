@@ -25,6 +25,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import org.jboss.logging.Logger;
 
 /**
  * One timer on a scheduler that belongs to the server.
@@ -41,6 +42,7 @@ import java.util.function.LongSupplier;
 final class PlannedTask<V> extends FutureTask<V> implements ScheduledFuture<V> {
   static final long LONGEST_WAIT = TimeUnit.SECONDS.toNanos(5);
 
+  private static final Logger log = Logger.getLogger(PlannedTask.class);
   private static final long MILLISECOND = TimeUnit.MILLISECONDS.toNanos(1);
 
   private Set<PlannedTask<?>> open;
@@ -50,6 +52,9 @@ final class PlannedTask<V> extends FutureTask<V> implements ScheduledFuture<V> {
 
   /** The number of waits in one period. */
   private final long parts;
+
+  /** How long before the due time a call can run the command. */
+  private final long allowance;
 
   private final boolean fixedRate;
   private final LongSupplier nanoTime;
@@ -67,6 +72,10 @@ final class PlannedTask<V> extends FutureTask<V> implements ScheduledFuture<V> {
     this.period = period;
     // Round up without adding to a possibly saturated period.
     this.parts = period == 0 ? 1 : 1 + (period - 1) / LONGEST_WAIT;
+    // A server that counts in whole milliseconds can end each wait up to a millisecond early. The
+    // limit stays far below the shortest wait of a split period, which is 2.5 seconds. Otherwise
+    // the call before the right one could run the command of a timer with a long period.
+    this.allowance = Math.min(parts, 100) * MILLISECOND;
     this.fixedRate = fixedRate;
     this.nanoTime = nanoTime;
   }
@@ -82,14 +91,13 @@ final class PlannedTask<V> extends FutureTask<V> implements ScheduledFuture<V> {
             ? server.scheduleAtFixedRate(this, first, wait, NANOSECONDS)
             : server.scheduleWithFixedDelay(this, first, wait, NANOSECONDS);
     // Completion or cancellation can precede the server's reply.
-    if (isDone()) repetition.cancel(false);
+    if (isDone()) cancelRepetition();
   }
 
   @Override
   public void run() {
-    // A server that counts in whole milliseconds can end each wait up to a millisecond early.
     long left = due - nanoTime.getAsLong();
-    if (left >= parts * MILLISECOND) return;
+    if (left >= allowance) return;
     if (period == 0) {
       super.run();
     } else if (runAndReset()) {
@@ -110,8 +118,16 @@ final class PlannedTask<V> extends FutureTask<V> implements ScheduledFuture<V> {
     open.remove(this);
     // The queued entry must not lead to the other plans.
     open = null;
-    ScheduledFuture<?> current = repetition;
-    if (current != null) current.cancel(false);
+    if (repetition != null) cancelRepetition();
+  }
+
+  /** Does not throw, because {@link FutureTask} forgets its callable only after {@link #done()}. */
+  private void cancelRepetition() {
+    try {
+      repetition.cancel(false);
+    } catch (RuntimeException e) {
+      log.warn("The server refused to cancel a timer. Its calls do nothing from now on.", e);
+    }
   }
 
   @Override

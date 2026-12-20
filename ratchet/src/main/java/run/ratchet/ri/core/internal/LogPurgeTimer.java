@@ -54,6 +54,7 @@ public class LogPurgeTimer {
   private volatile boolean initialized;
   private volatile boolean stopped = false;
   private ScheduledFuture<?> handle;
+  private Instant planned;
 
   protected LogPurgeTimer() {
     this.jobLogStore = null;
@@ -150,17 +151,17 @@ public class LogPurgeTimer {
     }
 
     Instant now = effective().instant();
-    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, planned, zone);
 
     if (next.isEmpty()) {
       log.warn("Log purge timer found no next cron execution; purge scheduling has stopped");
       return;
     }
 
-    Instant instant = next.get();
+    planned = next.get();
     handle =
         scheduler.schedule(
-            this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS);
+            this::run, Duration.between(now, planned).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

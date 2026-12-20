@@ -115,6 +115,7 @@ public class DeadLetterService {
 
   private volatile boolean stopped = false;
   private ScheduledFuture<?> handle;
+  private Instant planned;
 
   protected DeadLetterService() {
     this.durableEvents = null;
@@ -357,14 +358,15 @@ public class DeadLetterService {
       return;
     }
     Instant now = effective().instant();
-    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, planned, zone);
 
     if (next.isEmpty()) {
       return;
     }
+    planned = next.get();
     handle =
         scheduler.schedule(
-            this::run, Duration.between(now, next.get()).toMillis(), TimeUnit.MILLISECONDS);
+            this::run, Duration.between(now, planned).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

@@ -74,13 +74,7 @@ class ServerSchedulerTest {
             }
           });
       var references = planAndStop(pool);
-      long deadline = System.nanoTime() + SECONDS.toNanos(30);
-      while (references.stream().anyMatch(ref -> !ref.refersTo(null))
-          && deadline - System.nanoTime() > 0) {
-        System.gc();
-        Thread.sleep(10);
-      }
-      for (var ref : references) assertNull(ref.get());
+      awaitCollected(references);
       assertEquals(3, kept.size());
       assertEquals(2, pool.getQueue().size());
       for (var entry : pool.getQueue()) {
@@ -90,6 +84,17 @@ class ServerSchedulerTest {
       busy.countDown();
       pool.shutdownNow();
     }
+  }
+
+  private static void awaitCollected(List<? extends WeakReference<?>> references)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + SECONDS.toNanos(30);
+    while (references.stream().anyMatch(ref -> !ref.refersTo(null))
+        && deadline - System.nanoTime() > 0) {
+      System.gc();
+      Thread.sleep(10);
+    }
+    for (var ref : references) assertNull(ref.get());
   }
 
   private List<WeakReference<?>> planAndStop(ScheduledThreadPoolExecutor pool) {
@@ -136,7 +141,7 @@ class ServerSchedulerTest {
   }
 
   @Test
-  void shutdownCancelsEveryPlanWhenTheServerRefusesToCancel() {
+  void shutdownReleasesEveryPlanWhenTheServerRefusesToCancel() throws Exception {
     var server = mock(ScheduledExecutorService.class);
     when(server.scheduleWithFixedDelay(any(), anyLong(), anyLong(), any()))
         .thenAnswer(
@@ -146,13 +151,15 @@ class ServerSchedulerTest {
               return handle;
             });
     var scheduler = new ServerScheduler(server);
-    var plans =
-        List.of(
-            scheduler.schedule(() -> {}, 1, HOURS),
-            scheduler.schedule(() -> {}, 1, HOURS),
-            scheduler.schedule(() -> {}, 1, HOURS));
-    var failure = assertThrows(IllegalStateException.class, scheduler::shutdown);
-    assertEquals(2, failure.getSuppressed().length);
+    var commands = new ArrayList<WeakReference<Object>>();
+    var plans = new ArrayList<ScheduledFuture<?>>();
+    for (int i = 0; i < 3; i++) {
+      var marker = new Object();
+      commands.add(new WeakReference<>(marker));
+      plans.add(scheduler.schedule(marker::hashCode, 1, HOURS));
+    }
+    scheduler.shutdown();
+    awaitCollected(commands);
     for (var plan : plans) assertTrue(plan.isCancelled());
   }
 

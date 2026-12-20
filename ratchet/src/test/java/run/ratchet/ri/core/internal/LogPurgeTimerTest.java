@@ -21,9 +21,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -156,7 +156,12 @@ class LogPurgeTimerTest {
     timer.init(scheduledExecutor, 7, parsedCron());
     timer.run();
 
-    verify(scheduledExecutor, times(2))
+    var order = inOrder(scheduledExecutor);
+    order
+        .verify(scheduledExecutor)
+        .schedule(any(Runnable.class), eq(5L), eq(TimeUnit.MILLISECONDS));
+    order
+        .verify(scheduledExecutor)
         .schedule(any(Runnable.class), longThat(delay -> delay > 5), eq(TimeUnit.MILLISECONDS));
   }
 

@@ -98,17 +98,7 @@ final class ServerScheduler extends AbstractExecutorService implements Scheduled
   @Override
   public void shutdown() {
     closed = true;
-    RuntimeException failure = null;
-    for (PlannedTask<?> task : open) {
-      try {
-        task.cancel(false);
-      } catch (RuntimeException e) {
-        // The server refused one handle. The other plans must not run on.
-        if (failure == null) failure = e;
-        else failure.addSuppressed(e);
-      }
-    }
-    if (failure != null) throw failure;
+    open.forEach(task -> task.cancel(false));
   }
 
   @Override

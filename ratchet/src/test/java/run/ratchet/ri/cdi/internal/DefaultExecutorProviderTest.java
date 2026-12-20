@@ -264,7 +264,7 @@ class DefaultExecutorProviderTest {
     var provider = new TestExecutorProvider(context);
     var releases = provider.getReleaseExecutor();
     provider.getScheduledExecutor().schedule(() -> {}, 12, TimeUnit.HOURS);
-    assertThrows(IllegalStateException.class, provider::shutdown);
+    provider.shutdown();
     assertTrue(releases.isShutdown());
   }
 

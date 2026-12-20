@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -209,7 +210,12 @@ class DefaultJobArchivingServiceTest {
     service.init(scheduledExecutor, true, 7, 100, parsedCron());
     service.run();
 
-    verify(scheduledExecutor, times(2))
+    var order = inOrder(scheduledExecutor);
+    order
+        .verify(scheduledExecutor)
+        .schedule(any(Runnable.class), eq(5L), eq(TimeUnit.MILLISECONDS));
+    order
+        .verify(scheduledExecutor)
         .schedule(any(Runnable.class), longThat(delay -> delay > 5), eq(TimeUnit.MILLISECONDS));
   }
 

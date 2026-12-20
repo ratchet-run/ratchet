@@ -15,9 +15,11 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static java.util.concurrent.TimeUnit.DAYS;
 import static java.util.concurrent.TimeUnit.HOURS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.verify;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
@@ -182,6 +185,22 @@ class PlannedTaskTest {
       last = now.get();
       expected = period;
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void longPeriodDoesNotRunEarlyOnAnExactServer(boolean fixedRate) {
+    long delay = SECONDS.toNanos(10);
+    long period = DAYS.toNanos(1);
+    var now = new AtomicLong();
+    var runs = new ArrayList<Long>();
+    var task = new PlannedTask<>(() -> runs.add(now.get()), open, period, fixedRate, now::get);
+    task.start(server, delay);
+    for (; runs.size() < 3; now.addAndGet(PlannedTask.LONGEST_WAIT)) {
+      assertTrue(now.get() <= delay + 2 * period, "the task no longer runs");
+      task.run();
+    }
+    assertEquals(List.of(delay, delay + period, delay + 2 * period), runs);
   }
 
   private static long wholeMillis(long nanos) {
