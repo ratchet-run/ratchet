@@ -352,8 +352,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return operations.jobs().getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return operations.jobs().getQueueWaitTimePercentile(percentile, since);
   }
 
   @Override
@@ -1278,19 +1278,27 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public UUID createRecurring(RecurringJobDefinition definition) {
-    return operations.recurringJobs().createRecurring(definition);
+  public UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
+    return operations.recurringJobs().createRecurring(definition, tags);
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return operations.recurringJobs().updateRecurring(id, definition);
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return operations.recurringJobs().updateRecurring(id, definition, tags);
   }
 
   @Override
   public boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return operations.recurringJobs().updateRecurringPreservingExecutionTarget(id, definition);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return operations
+        .recurringJobs()
+        .updateRecurringPreservingExecutionTarget(id, definition, tags);
+  }
+
+  @Override
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    return operations.recurringJobs().replaceRecurringTags(expected, tags);
   }
 
   @Override

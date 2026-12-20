@@ -21,8 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.lang.reflect.Proxy;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
@@ -68,14 +71,15 @@ class OracleJobCountOperationsTest {
 
   @Test
   void queueWaitPercentileUsesWindowPercentileQuery() {
-    AtomicReference<Object> percentile = new AtomicReference<>();
+    Map<Integer, Object> parameters = new TreeMap<>();
+    Instant since = Instant.parse("2026-01-01T00:00:00Z");
     SqlJobCountOperations counts =
         new SqlJobCountOperations(
             new OracleCountScalars(
-                new OracleStoreContext(entityManagerForPercentile(percentile), null)));
+                new OracleStoreContext(entityManagerForPercentile(parameters), null)));
 
-    assertEquals(900L, counts.getQueueWaitTimePercentile(1.0));
-    assertEquals(1.0, percentile.get());
+    assertEquals(900L, counts.getQueueWaitTimePercentile(1.0, since));
+    assertEquals(Map.of(1, Timestamp.from(since), 2, 1.0), parameters);
   }
 
   @Test
@@ -84,10 +88,15 @@ class OracleJobCountOperationsTest {
         new SqlJobCountOperations(
             new OracleCountScalars(new OracleStoreContext(entityManagerReturningNull(), null)));
 
-    assertThrows(IllegalArgumentException.class, () -> counts.getQueueWaitTimePercentile(-0.01));
-    assertThrows(IllegalArgumentException.class, () -> counts.getQueueWaitTimePercentile(1.01));
     assertThrows(
-        IllegalArgumentException.class, () -> counts.getQueueWaitTimePercentile(Double.NaN));
+        IllegalArgumentException.class,
+        () -> counts.getQueueWaitTimePercentile(-0.01, Instant.EPOCH));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> counts.getQueueWaitTimePercentile(1.01, Instant.EPOCH));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> counts.getQueueWaitTimePercentile(Double.NaN, Instant.EPOCH));
   }
 
   private static EntityManager entityManagerReturningNull() {
@@ -125,7 +134,7 @@ class OracleJobCountOperationsTest {
             });
   }
 
-  private static EntityManager entityManagerForPercentile(AtomicReference<Object> percentile) {
+  private static EntityManager entityManagerForPercentile(Map<Integer, Object> parameters) {
     Query percentileQuery =
         (Query)
             Proxy.newProxyInstance(
@@ -134,7 +143,7 @@ class OracleJobCountOperationsTest {
                 (proxy, method, args) -> {
                   if (method.getName().equals("setHint")) return proxy;
                   if (method.getName().equals("setParameter")) {
-                    percentile.set(args[1]);
+                    parameters.put((Integer) args[0], args[1]);
                     return proxy;
                   }
                   if (method.getName().equals("getResultList")) {

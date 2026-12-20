@@ -100,7 +100,7 @@ final class MysqlCountScalars extends SqlCountScalars {
   }
 
   @Override
-  protected long getQueueWaitTimePercentile(double percentile) {
+  protected long getQueueWaitTimePercentile(double percentile, Instant since) {
     if (Double.isNaN(percentile) || percentile < 0.0 || percentile > 1.0) {
       throw new IllegalArgumentException("percentile must be in [0.0, 1.0]: " + percentile);
     }
@@ -112,6 +112,7 @@ final class MysqlCountScalars extends SqlCountScalars {
           SELECT queue_wait_ms, CUME_DIST() OVER (ORDER BY queue_wait_ms ASC) AS percentile_rank
           FROM scheduler_job
           WHERE queue_wait_ms IS NOT NULL AND terminal_status = 'SUCCEEDED'
+            AND terminated_at >= ?
         ) ranked
         WHERE percentile_rank >= ?
         ORDER BY queue_wait_ms ASC
@@ -119,7 +120,10 @@ final class MysqlCountScalars extends SqlCountScalars {
         """;
     @SuppressWarnings("unchecked")
     List<Object> percentileResults =
-        NativeQueries.create(ctx.em(), percentileSql).setParameter(1, percentile).getResultList();
+        NativeQueries.create(ctx.em(), percentileSql)
+            .setParameter(1, Timestamp.from(since))
+            .setParameter(2, percentile)
+            .getResultList();
     Object result = percentileResults.stream().findFirst().orElse(0L);
     return ((Number) result).longValue();
   }

@@ -221,7 +221,7 @@ class DialectSqlSnapshotTest {
             false,
             misfire);
 
-    assertTrue(recurring.updateRecurringPreservingExecutionTarget(JOB, definition));
+    assertTrue(recurring.updateRecurringPreservingExecutionTarget(JOB, definition, List.of()));
 
     var sql = ArgumentCaptor.forClass(String.class);
     verify(em).createNativeQuery(sql.capture());

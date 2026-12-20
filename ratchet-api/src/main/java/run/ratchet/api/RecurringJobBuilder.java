@@ -51,7 +51,12 @@ public interface RecurringJobBuilder {
    * each remaining tag. Passing null clears the tags. Backing stores may collapse duplicate tags
    * when persisting them.
    *
+   * <p>If a schedule with the same business key already exists, {@link #submit()} replaces its tags
+   * with these. The tag {@code recurring-annotation} is reserved for {@code @Recurring} methods.
+   *
    * @param tags replacement tags, or null for no tags
+   * @throws IllegalArgumentException if this builder comes from {@link JobSchedulerService} and a
+   *     tag is the reserved tag {@code recurring-annotation}
    * @throws NullPointerException if {@code tags} contains null elements
    */
   RecurringJobBuilder withTags(List<String> tags);

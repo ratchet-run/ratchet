@@ -20,6 +20,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -361,7 +362,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   }
 
   @Override
-  public final UUID createRecurring(RecurringJobDefinition definition) {
+  public final UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
     Instant created = definition.createdAt() != null ? definition.createdAt() : Instant.now();
     boolean active = JobEncryption.activeFor(definition.encryptedPayload());
     Query query = NativeQueries.create(context.em(), insertSql);
@@ -420,22 +421,24 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
       }
       throw e;
     }
+    occurrenceTags.insertTags(definition.id(), tags);
     return definition.id();
   }
 
   @Override
-  public final boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, false);
+  public final boolean updateRecurring(
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, false);
   }
 
   @Override
   public final boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return updateRecurring(id, definition, true);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return updateRecurring(id, definition, tags, true);
   }
 
   private boolean updateRecurring(
-      UUID id, RecurringJobDefinition definition, boolean preserveTarget) {
+      UUID id, RecurringJobDefinition definition, List<String> tags, boolean preserveTarget) {
     boolean active = JobEncryption.activeFor(definition.encryptedPayload());
     Query query =
         NativeQueries.create(context.em(), preserveTarget ? updatePreservingTargetSql : updateSql);
@@ -472,7 +475,69 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     query.setParameter(parameter++, definition.misfirePolicy().action().name());
     query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
     query.setParameter(parameter, codec.uuid(id));
-    return query.executeUpdate() > 0;
+    // MySQL can report zero rows for an update that changes nothing (useAffectedRows=true).
+    if (query.executeUpdate() == 0 && lockRecurring(id).isEmpty()) {
+      return false;
+    }
+    replaceTags(id, tags);
+    return true;
+  }
+
+  @Override
+  public final Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    UUID id = expected.id();
+    Optional<RecurringJobDefinition> stored = getRecurring(id);
+    // Only a match may skip the lock. On MySQL at REPEATABLE READ this read can show a definition
+    // that is already replaced, and the caller would retry with the two definitions in turn.
+    if (stored.isEmpty()
+        || (stored.get().sameTemplate(expected) && storedTags(id).equals(Set.copyOf(tags)))) {
+      return stored;
+    }
+    Optional<RecurringJobDefinition> locked = lockRecurring(id);
+    if (locked.filter(expected::sameTemplate).isPresent()) {
+      replaceTags(id, tags);
+    }
+    return locked;
+  }
+
+  private Optional<RecurringJobDefinition> lockRecurring(UUID id) {
+    return findFirst(
+        codec.lockSql("scheduler_recurring_job", "id", selectColumns),
+        codec.uuid(id),
+        RecurringJobRows::hydrate);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Set<String> storedTags(UUID id) {
+    List<String> tags =
+        NativeQueries.create(context.em(), "SELECT tag FROM scheduler_job_tag WHERE job_id = ?")
+            .setParameter(1, codec.uuid(id))
+            .getResultList();
+    return new HashSet<>(tags);
+  }
+
+  /** The caller holds the row lock of the master. */
+  private void replaceTags(UUID id, List<String> tags) {
+    if (tags.isEmpty()) {
+      occurrenceTags.deleteTagsByJobId(id);
+      return;
+    }
+    // Insert before the delete. On MySQL at REPEATABLE READ the delete locks the gaps around the
+    // tags, and two nodes that delete first can each block the other one's insert.
+    occurrenceTags.insertTags(id, tags);
+    Query delete =
+        NativeQueries.create(
+            context.em(),
+            "DELETE FROM scheduler_job_tag WHERE job_id = ? AND tag NOT IN ("
+                + String.join(",", Collections.nCopies(tags.size(), "?"))
+                + ")");
+    int parameter = 1;
+    delete.setParameter(parameter++, codec.uuid(id));
+    for (String tag : tags) {
+      delete.setParameter(parameter++, tag);
+    }
+    delete.executeUpdate();
   }
 
   @Override
@@ -536,7 +601,39 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     for (String key : knownBusinessKeys) {
       q.setParameter(p++, key);
     }
-    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+    List<UUID> candidates = archiveCandidateIds(q.getResultList());
+    if (candidates.isEmpty()) {
+      return 0;
+    }
+    lockArchiveCandidates(candidates);
+    int total = 0;
+    for (int start = 0; start < candidates.size(); start += ARCHIVE_CHUNK_SIZE) {
+      List<UUID> chunk =
+          candidates.subList(start, Math.min(start + ARCHIVE_CHUNK_SIZE, candidates.size()));
+      List<UUID> locked = lockOrphanRows("scheduler_recurring_job", "id", chunk, false);
+      if (!locked.isEmpty()) {
+        // PostgreSQL needs a new statement snapshot. MySQL needs a locking read at REPEATABLE READ.
+        List<UUID> tagged = lockOrphanRows("scheduler_job_tag", "job_id", locked, true);
+        if (!tagged.isEmpty()) {
+          total += archiveAndDeleteChunk(tagged, ArchiveReason.CANCELED);
+        }
+      }
+    }
+    return total;
+  }
+
+  private List<UUID> lockOrphanRows(String table, String column, List<UUID> ids, boolean checkTag) {
+    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+    String where = (checkTag ? "tag = ? AND " : "") + column + " IN (" + placeholders + ")";
+    Query query = NativeQueries.create(context.em(), codec.lockSqlWhere(table, where, column));
+    int parameter = 1;
+    if (checkTag) {
+      query.setParameter(parameter++, ANNOTATION_TAG);
+    }
+    for (UUID id : ids) {
+      query.setParameter(parameter++, codec.uuid(id));
+    }
+    return archiveCandidateIds(query.getResultList());
   }
 
   @Override

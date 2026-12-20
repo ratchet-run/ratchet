@@ -117,6 +117,12 @@ scheduler.scheduleRecurring(
     .submit();
 ```
 
+#### Changing a schedule
+
+When you register a schedule whose id or business key is already stored, Ratchet updates the stored schedule. The new definition and the new tags replace the old ones, also when only the tags changed. You can move a schedule from an `@Recurring` method to the programmatic API, or back, by keeping the same id.
+
+When you move a schedule to the programmatic API, the startup cleanup of removed `@Recurring` methods may run before your code registers it. Ratchet then deletes the stored schedule, and your code creates a new one. A schedule that was paused is no longer paused after that.
+
 #### Downtime and misfires
 
 When at least two cron occurrences are overdue, the recurring master's persisted misfire policy decides what Ratchet creates:

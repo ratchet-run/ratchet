@@ -713,16 +713,20 @@ final class MongoJobCrudOperations {
     return Optional.of(DocumentMapper.toInstant(doc.getDate(SCHEDULED_TIME)));
   }
 
-  long getQueueWaitTimePercentile(double percentile) {
+  long getQueueWaitTimePercentile(double percentile, Instant since) {
     if (Double.isNaN(percentile) || percentile < 0.0 || percentile > 1.0) {
       throw new IllegalArgumentException("percentile must be in [0.0, 1.0], got: " + percentile);
     }
     // Exact discrete nearest-rank over SUCCEEDED jobs, matching PostgreSQL PERCENTILE_DISC and the
     // MySQL CUME_DIST path. We deliberately avoid $percentile: its only mode is "approximate"
-    // (t-digest), which would diverge from the SQL stores on the same data. Percentile reads are an
-    // admin/metrics path, not the hot path, so the full ordering cost is acceptable.
-    long total =
-        ctx.jobs().countDocuments(and(ne(QUEUE_WAIT_MS, null), eq(STATUS, STATUS_SUCCEEDED)));
+    // (t-digest), which would diverge from the SQL stores on the same data.
+    // The window keeps the sort small.
+    Bson filter =
+        and(
+            ne(QUEUE_WAIT_MS, null),
+            eq(STATUS, STATUS_SUCCEEDED),
+            gte(TERMINATED_AT, DocumentMapper.toDate(since)));
+    long total = ctx.jobs().countDocuments(filter);
     if (total == 0) {
       return 0;
     }
@@ -731,7 +735,7 @@ final class MongoJobCrudOperations {
     long skipCount = Math.max(1, Math.min(rank, total)) - 1;
     Document doc =
         ctx.jobs()
-            .find(and(ne(QUEUE_WAIT_MS, null), eq(STATUS, STATUS_SUCCEEDED)))
+            .find(filter)
             .sort(ascending(QUEUE_WAIT_MS))
             .skip((int) Math.min(skipCount, Integer.MAX_VALUE))
             .limit(1)

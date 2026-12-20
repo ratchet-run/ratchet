@@ -75,7 +75,7 @@ class DefaultJobCreationServiceRecurringClassPolicyTest {
 
   @Test
   void recurringDispatchShimPassesEvenWhenItsOwnPackageIsNotAllowlisted() {
-    when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class)))
+    when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class), any()))
         .thenAnswer(invocation -> invocation.<RecurringJobDefinition>getArgument(0).id());
     DefaultJobCreationService service =
         new DefaultJobCreationService(
@@ -110,7 +110,7 @@ class DefaultJobCreationServiceRecurringClassPolicyTest {
 
     ArgumentCaptor<RecurringJobDefinition> definitionCaptor =
         ArgumentCaptor.forClass(RecurringJobDefinition.class);
-    verify(recurringJobStore).createRecurring(definitionCaptor.capture());
+    verify(recurringJobStore).createRecurring(definitionCaptor.capture(), any());
     assertEquals(
         RecurringMethodInvoker.class.getName(), definitionCaptor.getValue().payload().target());
   }

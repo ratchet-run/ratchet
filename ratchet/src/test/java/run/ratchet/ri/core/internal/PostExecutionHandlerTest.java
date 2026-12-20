@@ -282,9 +282,9 @@ class PostExecutionHandlerTest {
                       });
               case "success" ->
                   handler.completeSuccess(
-                      source, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0, null);
+                      source, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0L, null);
               case "minimal" ->
-                  handler.completeSuccessMinimal(source, Instant.EPOCH, Instant.EPOCH, 0, 0, null);
+                  handler.completeSuccessMinimal(source, Instant.EPOCH, Instant.EPOCH, 0, 0L, null);
               default -> throw new AssertionError(entryPoint);
             };
 
@@ -341,7 +341,7 @@ class PostExecutionHandlerTest {
     assertFollowupAfterCommit(progress, returned);
 
     assertTrue(
-        handler.completeSuccess(child, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0, null));
+        handler.completeSuccess(child, null, null, Instant.EPOCH, Instant.EPOCH, 0, 0L, null));
 
     verify(workflowScheduler).publishTerminalEvent(any(JobCompletedEvent.class));
     verify(workflowScheduler).publishCompletion(any());
@@ -491,13 +491,13 @@ class PostExecutionHandlerTest {
     var pending = new AttemptOutcome();
     var outcome =
         finalizer.finalizeSuccess(
-            child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
+            child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0L, null, pending);
     // The five quick tries make seven confirmation reads. Each later try makes one more.
     for (int read = 7; read <= failedReads; read++) {
       assertEquals(AttemptCompletions.Outcome.STUCK, outcome);
       outcome =
           finalizer.retrySuccess(
-              child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0, null, pending);
+              child, "7", "java.lang.Long", Instant.EPOCH, Instant.EPOCH, 0, 0L, null, pending);
     }
     assertEquals(AttemptCompletions.Outcome.COMPLETED_FULL, outcome);
     verify(jobTerminalStore).commitCompletion(any());
@@ -529,7 +529,7 @@ class PostExecutionHandlerTest {
             Instant.EPOCH,
             Instant.EPOCH,
             0,
-            0,
+            0L,
             null,
             new AttemptOutcome());
     assertEquals(AttemptCompletions.Outcome.TERMINAL_SKIPPED, outcome);
@@ -631,7 +631,7 @@ class PostExecutionHandlerTest {
     assertFollowupAfterCommit(progress, committed);
 
     Instant now = Instant.now();
-    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0, null));
+    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0L, null));
 
     verify(completionTransaction).complete(any());
     verify(batchService).afterChildCompletion(progress);
@@ -657,7 +657,7 @@ class PostExecutionHandlerTest {
         failure,
         assertThrows(
             IllegalStateException.class,
-            () -> handler.completeSuccess(child, null, null, now, now, 0, 0, null)));
+            () -> handler.completeSuccess(child, null, null, now, now, 0, 0L, null)));
     verifyNoInteractions(batchService, afterCommitRegistrar);
 
     assertDirectTimeoutUsesRegistrar(child, progress);
@@ -746,7 +746,7 @@ class PostExecutionHandlerTest {
     stubSuccessfulCommit(committed);
     Instant now = Instant.now();
 
-    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0, null));
+    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0L, null));
     verify(batchService).afterChildCompletion(completedProgress);
     verifyNoInteractions(afterCommitRegistrar);
     assertDirectTimeoutUsesRegistrar(child, directProgress);
@@ -821,7 +821,7 @@ class PostExecutionHandlerTest {
     JobEntity child = job(JobExecutionType.BATCH_CHILD);
     when(jobTerminalStore.commitCompletion(any())).thenReturn(JobCompletionResult.notCommitted());
     Instant now = Instant.now();
-    assertFalse(handler.completeSuccess(child, null, null, now, now, 0, 0, null));
+    assertFalse(handler.completeSuccess(child, null, null, now, now, 0, 0L, null));
     verifyNoInteractions(workflowScheduler, batchService, deadLetterService, pollerScheduler);
   }
 
@@ -833,7 +833,7 @@ class PostExecutionHandlerTest {
     Instant now = Instant.now();
     assertThrows(
         IllegalStateException.class,
-        () -> handler.completeSuccess(child, null, null, now, now, 0, 0, null));
+        () -> handler.completeSuccess(child, null, null, now, now, 0, 0L, null));
     verifyNoInteractions(workflowScheduler, batchService, deadLetterService, pollerScheduler);
   }
 
@@ -845,7 +845,7 @@ class PostExecutionHandlerTest {
     when(batchService.afterChildCompletion(progress))
         .thenThrow(new IllegalStateException("parent temporarily unavailable"));
     Instant now = Instant.now();
-    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0, null));
+    assertTrue(handler.completeSuccess(child, null, null, now, now, 0, 0L, null));
     verify(workflowScheduler).publishTerminalEvent(any());
     verifyNoInteractions(deadLetterService);
   }

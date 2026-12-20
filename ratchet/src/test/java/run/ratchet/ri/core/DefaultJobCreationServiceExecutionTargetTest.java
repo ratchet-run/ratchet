@@ -383,7 +383,7 @@ class DefaultJobCreationServiceExecutionTargetTest {
 
   @Test
   void recurringSubmit_persistsExecutionTargetOnMasterDefinition() {
-    when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class)))
+    when(recurringJobStore.createRecurring(any(RecurringJobDefinition.class), any()))
         .thenAnswer(invocation -> invocation.<RecurringJobDefinition>getArgument(0).id());
 
     DefaultRecurringJobBuilder builder =
@@ -398,7 +398,7 @@ class DefaultJobCreationServiceExecutionTargetTest {
 
     ArgumentCaptor<RecurringJobDefinition> definitionCaptor =
         ArgumentCaptor.forClass(RecurringJobDefinition.class);
-    verify(recurringJobStore).createRecurring(definitionCaptor.capture());
+    verify(recurringJobStore).createRecurring(definitionCaptor.capture(), any());
     assertEquals(ExecutorTargets.VIRTUAL, definitionCaptor.getValue().executionTarget());
   }
 

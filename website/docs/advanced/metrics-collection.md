@@ -109,7 +109,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
-| `ratchet.queue.wait.p95` | Gauge | — | 95th-percentile queue wait time in milliseconds |
+| `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the [queue wait](#queue-wait), in milliseconds, for jobs that succeeded in the last hour and have a recorded wait; zero when there are none |
 | `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained unframed plaintext. The read succeeds, but this signals a downgrade, lagging writer, or bug. |
 | `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A job or a recurring schedule used a newer envelope than this node can read. `next` is one version ahead, `multiple_versions_ahead` is more than one, and `not_newer` flags an unexpected callback. Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. It counts such a schedule again each time a poll looks at it. A persistent rate identifies a lagging node. |
@@ -120,6 +120,14 @@ The Micrometer adapter publishes the following meters:
 registry.config().meterFilter(
     MeterFilter.deny(id -> id.getName().startsWith("ratchet.queue")));
 ```
+
+#### Queue Wait
+
+The queue wait of a job is the time from when it was last due to when its run started. It includes the time that a claimed job waits for a free worker thread. After a retry, only the last run counts, without the back-off before it. A job that waits for a signal becomes due when the signal arrives, or at its scheduled time if that is later. Batch parents and jobs that fail or are canceled have no queue wait.
+
+In three cases the value can be higher than the real wait, because the job keeps its first due time. These are a job that was paused after it was due, a job that ran again after its node stopped, and a job that waited for a resource permit. The time spent paused, in the lost run or waiting for the permit can then count as queue wait.
+
+The gauge covers only jobs that have succeeded. If no job succeeds for an hour, it falls to zero. To see jobs that are still waiting, use `ratchet.queue.ready` and `ratchet.queue.oldest.pending.age`.
 
 #### Batch Samples
 

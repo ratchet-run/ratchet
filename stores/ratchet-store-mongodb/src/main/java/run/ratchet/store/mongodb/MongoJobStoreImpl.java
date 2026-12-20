@@ -371,8 +371,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public long getQueueWaitTimePercentile(double percentile) {
-    return crud.getQueueWaitTimePercentile(percentile);
+  public long getQueueWaitTimePercentile(double percentile, Instant since) {
+    return crud.getQueueWaitTimePercentile(percentile, since);
   }
 
   // Test seam: installs a hook the claim pipeline runs between candidate selection and the claim
@@ -1357,19 +1357,25 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public UUID createRecurring(RecurringJobDefinition definition) {
-    return recurringJobs.createRecurring(definition);
+  public UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.createRecurring(definition, tags);
   }
 
   @Override
-  public boolean updateRecurring(UUID id, RecurringJobDefinition definition) {
-    return recurringJobs.updateRecurring(id, definition);
+  public boolean updateRecurring(UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.updateRecurring(id, definition, tags);
   }
 
   @Override
   public boolean updateRecurringPreservingExecutionTarget(
-      UUID id, RecurringJobDefinition definition) {
-    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition);
+      UUID id, RecurringJobDefinition definition, List<String> tags) {
+    return recurringJobs.updateRecurringPreservingExecutionTarget(id, definition, tags);
+  }
+
+  @Override
+  public Optional<RecurringJobDefinition> replaceRecurringTags(
+      RecurringJobDefinition expected, List<String> tags) {
+    return recurringJobs.replaceRecurringTags(expected, tags);
   }
 
   @Override

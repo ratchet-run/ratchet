@@ -67,6 +67,27 @@ class DefaultRecurringJobBuilderTest {
   }
 
   @Test
+  void withTagsRejectsReservedTagAfterNormalization() {
+    for (String tag : List.of("recurring-annotation", " Recurring-Annotation ")) {
+      var error =
+          assertThrows(
+              IllegalArgumentException.class, () -> newBuilder().withTags(List.of("ok", tag)));
+      assertEquals(
+          "Tag 'recurring-annotation' is reserved for @Recurring schedules. Choose another tag.",
+          error.getMessage());
+    }
+  }
+
+  @Test
+  void annotationBuilderAcceptsReservedTag() {
+    var builder =
+        new DefaultRecurringJobBuilder(
+            "* * * * * ?", ZoneId.of("UTC"), () -> {}, ignored -> null, true);
+    builder.withTags(List.of(" Recurring-Annotation "));
+    assertEquals(List.of("recurring-annotation"), builder.tags());
+  }
+
+  @Test
   void withTagsTreatsNullAsEmptyReplacement() {
     DefaultRecurringJobBuilder builder = newBuilder();
 

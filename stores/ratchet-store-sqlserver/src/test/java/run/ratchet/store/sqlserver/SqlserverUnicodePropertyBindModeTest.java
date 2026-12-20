@@ -66,8 +66,8 @@ class SqlserverUnicodePropertyBindModeTest {
       var distractor = defaultStore.create(defaultFixture.newPendingJob());
       var master = recurringDefinition(UUID.randomUUID());
       var otherMaster = recurringDefinition(UUID.randomUUID());
-      referenceRecurring.createRecurring(master);
-      referenceRecurring.createRecurring(otherMaster);
+      referenceRecurring.createRecurring(master, List.of());
+      referenceRecurring.createRecurring(otherMaster, List.of());
       // Properties reference scheduler_job, so both recurring IDs also need cold rows.
       var recurringPropertyOwner = defaultFixture.newPendingJob();
       recurringPropertyOwner.setId(master.id());

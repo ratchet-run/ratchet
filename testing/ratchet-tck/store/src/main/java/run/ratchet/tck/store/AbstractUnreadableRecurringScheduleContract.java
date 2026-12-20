@@ -390,7 +390,8 @@ public abstract class AbstractUnreadableRecurringScheduleContract
                 Instant.now(),
                 null,
                 encrypted,
-                RecurringMisfirePolicy.defaults()));
+                RecurringMisfirePolicy.defaults()),
+            List.of());
   }
 
   private void makeUnreadable(UUID id, Cause cause) {

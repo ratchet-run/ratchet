@@ -93,4 +93,26 @@ public record RecurringJobDefinition(
   public RecurringJobDefinition {
     Objects.requireNonNull(misfirePolicy, "misfirePolicy must not be null");
   }
+
+  /**
+   * Returns whether both definitions have the same registration fields. Ignores the master id, next
+   * fire time, pause state, creation time and caller principal.
+   */
+  public boolean sameTemplate(RecurringJobDefinition other) {
+    return Objects.equals(cronExpr(), other.cronExpr())
+        && Objects.equals(zoneId(), other.zoneId())
+        && priority() == other.priority()
+        && maxRetries() == other.maxRetries()
+        && backoffPolicy() == other.backoffPolicy()
+        && backoffParamMs() == other.backoffParamMs()
+        && timeoutSec() == other.timeoutSec()
+        && Objects.equals(payload(), other.payload())
+        && Objects.equals(onSuccessPayload(), other.onSuccessPayload())
+        && Objects.equals(onFailurePayload(), other.onFailurePayload())
+        && Objects.equals(businessKey(), other.businessKey())
+        && Objects.equals(resourceName(), other.resourceName())
+        && Objects.equals(executionTarget(), other.executionTarget())
+        && encryptedPayload() == other.encryptedPayload()
+        && Objects.equals(misfirePolicy(), other.misfirePolicy());
+  }
 }

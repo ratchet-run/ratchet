@@ -673,6 +673,13 @@ Configures execution options (retry, timeout, priority, backoff) for the recurri
 RecurringJobBuilder withTags(List<String> tags)
 ```
 
+Sets the tags of the schedule. If a schedule with the same business key already exists, these tags
+replace the stored ones. Submitting without tags removes them. Tags that something else added to the
+stored schedule are removed too.
+
+The tag `recurring-annotation` is reserved for `@Recurring` methods. `withTags` throws
+`IllegalArgumentException` if you use it.
+
 Each new occurrence inherits the master's stored tags when it is created, including each catch-up
 occurrence. Worker tag filters apply to those jobs. Existing occurrences retain their own stored
 tags during upgrades and later master edits. For a pre-upgrade backlog, inspect the queued jobs'

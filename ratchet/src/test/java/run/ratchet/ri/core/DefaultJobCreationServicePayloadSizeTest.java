@@ -152,7 +152,7 @@ class DefaultJobCreationServicePayloadSizeTest {
             service);
 
     assertThrows(PayloadTooLargeException.class, () -> service.submit(builder));
-    verify(recurringJobStore, never()).createRecurring(any());
+    verify(recurringJobStore, never()).createRecurring(any(), any());
   }
 
   @Test
