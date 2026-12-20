@@ -27,6 +27,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -567,7 +568,7 @@ public abstract class AbstractSchemaMigratorContract {
   }
 
   @Test
-  void recurringOverlapPolicyMigrationIsIdempotentOnRepeat() throws Exception {
+  void recurringOverlapPolicyMigrationFinishesAfterAnInterruption() throws Exception {
     resetDatabase();
     String version = appliedVersion(newMigrator().migrate(), "recurring_overlap_policy");
     assertOverlapPolicySchema();
@@ -576,6 +577,11 @@ public abstract class AbstractSchemaMigratorContract {
             connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
       statement.setString(1, version);
       statement.executeUpdate();
+      // MySQL and Oracle commit each DDL statement, so the script can stop before the last one.
+      try (Statement ddl = connection.createStatement()) {
+        ddl.execute(
+            "CREATE INDEX idx_job_recurring_master_id ON scheduler_job (recurring_master_id)");
+      }
     }
     var repeated = newMigrator().migrate();
     assertEquals(

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -37,6 +38,7 @@ import run.ratchet.api.JobSummary;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.ResourceLimit;
+import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.testsuite.app.ResourceTestJob;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.util.BaseRatchetIT;
@@ -48,6 +50,8 @@ class RecurringResourceIT extends BaseRatchetIT {
   private static final String RESOURCE = "recurring-res";
 
   @Inject private TestJobService jobService;
+
+  @Inject private RecurringJobStore recurringJobStore;
 
   @Inject private JobSchedulerService scheduler;
 
@@ -104,10 +108,9 @@ class RecurringResourceIT extends BaseRatchetIT {
     UUID schedule = slowSchedule().withOverlapPolicy(RecurringOverlapPolicy.SKIP).submit().id();
     try {
       awaitAtMostThirtySeconds(() -> ResourceTestJob.getGatedRunning() == 1);
-      await()
-          .during(Duration.ofSeconds(4))
-          .atMost(Duration.ofSeconds(10))
-          .until(() -> runs(JobStatus.PENDING, JobStatus.RUNNING).size() == 1);
+      Instant later = nextFire(schedule).plusSeconds(3);
+      awaitAtMostThirtySeconds(() -> nextFire(schedule).isAfter(later));
+      assertEquals(1, runs(JobStatus.PENDING, JobStatus.RUNNING).size());
       assertEquals(0, ResourceTestJob.getCompletedCount());
 
       ResourceTestJob.openGate();
@@ -125,6 +128,10 @@ class RecurringResourceIT extends BaseRatchetIT {
   private RecurringJobBuilder slowSchedule() {
     return jobService.scheduleRecurring(
         "*/1 * * * * ?", ZoneOffset.UTC, ResourceTestJob::ignoreInterruptUntilReleased);
+  }
+
+  private Instant nextFire(UUID schedule) {
+    return recurringJobStore.getRecurring(schedule).orElseThrow().nextFire();
   }
 
   private long waitingRuns() {

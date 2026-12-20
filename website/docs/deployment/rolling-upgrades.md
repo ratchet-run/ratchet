@@ -328,7 +328,8 @@ they are archived, so on a large installation the build takes time. Run it in a 
   and all access to `scheduler_recurring_job` wait until it commits.
 - On Oracle, the index build blocks writes to `scheduler_job` while it runs. The DDL fails with ORA-00054
   if another transaction is writing to the table at that moment.
-- MySQL builds the index online, while writes continue.
+- MySQL builds the index online, while writes continue. At its start and end, the build waits for open
+  transactions that have used the table, and new statements on the table wait behind it.
 
 Running the script again is safe.
 

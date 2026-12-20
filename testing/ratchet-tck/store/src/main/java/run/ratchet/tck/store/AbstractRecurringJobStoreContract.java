@@ -417,7 +417,7 @@ public abstract class AbstractRecurringJobStoreContract {
         "store under test refuses schedules that skip a run");
   }
 
-  private UUID createSkippingSchedule() {
+  protected UUID createSkippingSchedule() {
     UUID id = UuidV7Factory.create();
     Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
     recurringStore()
@@ -427,7 +427,7 @@ public abstract class AbstractRecurringJobStoreContract {
     return id;
   }
 
-  private JobEntity runOf(UUID schedule) {
+  protected JobEntity runOf(UUID schedule) {
     JobEntity run = jobFixture().newPendingJob();
     run.setId(UuidV7Factory.create());
     run.setRecurringMasterId(schedule);
@@ -1525,7 +1525,7 @@ public abstract class AbstractRecurringJobStoreContract {
         RecurringOverlapPolicy.ALLOW);
   }
 
-  private static RecurringJobDefinition withOverlapPolicy(
+  protected static RecurringJobDefinition withOverlapPolicy(
       RecurringJobDefinition original, RecurringOverlapPolicy overlapPolicy) {
     return new RecurringJobDefinition(
         original.id(),

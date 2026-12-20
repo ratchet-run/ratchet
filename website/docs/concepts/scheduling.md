@@ -222,7 +222,7 @@ A run is active until its job is `SUCCEEDED`, `FAILED` or `CANCELED`. A job that
 
 `SKIP` looks at jobs, so the method itself can still overlap in these cases:
 
-- A job that times out or is canceled ends at once, but a method that ignores the interrupt keeps running. The next run can start beside it.
+- When a job times out or is canceled, a method that ignores the interrupt keeps running. A retry or the next run can start beside it.
 - If a node stops sending heartbeats, another node runs the job again. If the first node is still running the method, the two executions overlap.
 - If you run a finished job again with `retryJob`, Ratchet does not check for other runs of the schedule. The old run can then execute beside a newer one.
 - Nodes that run a Ratchet version before 0.7.0 ignore the policy. Set `SKIP` after the last of them has stopped.
