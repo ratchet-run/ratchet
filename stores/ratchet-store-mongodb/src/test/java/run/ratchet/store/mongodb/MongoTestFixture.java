@@ -164,6 +164,10 @@ public class MongoTestFixture implements JobStoreContractFixture, AutoCloseable 
     return database;
   }
 
+  MongoDatabase adminDatabase() {
+    return CLIENT.getDatabase("admin");
+  }
+
   ClientSession startSession() {
     return CLIENT.startSession();
   }

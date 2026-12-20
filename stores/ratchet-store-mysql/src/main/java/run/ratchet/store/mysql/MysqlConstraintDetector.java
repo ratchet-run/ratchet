@@ -29,6 +29,8 @@ class MysqlConstraintDetector implements ConstraintDetector {
   private static final Pattern CONSTRAINT_NAME_PATTERN = Pattern.compile("for key '([^']+)'");
   private static final int DEADLOCK_ERROR_CODE = 1213;
   private static final int LOCK_WAIT_TIMEOUT_ERROR_CODE = 1205;
+  private static final int SERVER_READ_ONLY_ERROR_CODE = 1836;
+  private static final int SERVER_OPTION_ERROR_CODE = 1290;
   private static final int CONNECTION_REFUSED_ERROR_CODE = 2002;
   private static final int CONNECTION_FAILED_ERROR_CODE = 2003;
   private static final int SERVER_GONE_AWAY_ERROR_CODE = 2006;
@@ -87,6 +89,15 @@ class MysqlConstraintDetector implements ConstraintDetector {
     return false;
   }
 
+  private static boolean isReadOnlyOption(SQLException sql) {
+    // Other options such as --secure-file-priv also give 1290. The server can translate the text
+    // around the option, but not the option itself.
+    if (sql.getErrorCode() != SERVER_OPTION_ERROR_CODE) return false;
+    String message = sql.getMessage();
+    return message != null
+        && (message.contains("--read-only") || message.contains("--super-read-only"));
+  }
+
   @Override
   public boolean isTransientConnectionFailure(Exception e) {
     Throwable current = e;
@@ -100,6 +111,8 @@ class MysqlConstraintDetector implements ConstraintDetector {
       if (current instanceof SQLException sql) {
         String sqlState = sql.getSQLState();
         if ((sqlState != null && sqlState.startsWith("08"))
+            || sql.getErrorCode() == SERVER_READ_ONLY_ERROR_CODE
+            || isReadOnlyOption(sql)
             || sql.getErrorCode() == CONNECTION_REFUSED_ERROR_CODE
             || sql.getErrorCode() == CONNECTION_FAILED_ERROR_CODE
             || sql.getErrorCode() == SERVER_GONE_AWAY_ERROR_CODE

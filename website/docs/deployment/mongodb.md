@@ -219,6 +219,7 @@ Key metrics to watch:
 
 ## See Also
 
+- [Read-only databases](/concepts/persistence#read-only-databases) after a failover
 - [Database Setup](./database-setup.md) -- General database preparation
 - [Clustering](./clustering.md) -- Multi-node deployment patterns
 - [Performance Tuning](./performance-tuning.md) -- Query optimization and index maintenance

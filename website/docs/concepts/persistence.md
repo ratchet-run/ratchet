@@ -552,6 +552,43 @@ Each SQL store module provides a dialect-specific implementation:
 
 This is used primarily for idempotency key enforcement: when a duplicate key is detected, the submission is silently rejected rather than throwing an error to the caller.
 
+### Read-only databases
+
+After a failover, connections can still reach a database that answers but refuses every write. The
+stores treat the errors below like a lost connection and throw `RatchetTransientStoreException`. A
+job whose body has finished [keeps its success](./execution-model.md#when-the-success-write-has-to-wait)
+until the database accepts it. A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries)
+is different: it rolls back and can run its body again. A job that has not started is given back
+without using an attempt. Your own code gets the same exception when it submits a job in that time.
+
+MySQL has one case in which this does not work. If the server becomes read-only after the last
+statement of a transaction, it refuses the `COMMIT`. The transaction manager reports that error, so
+the store cannot translate it. If this happens while Ratchet records the start of a job, the job
+uses an attempt and follows its retry policy. The same applies to a `@TransactionalJob` whose `COMMIT`
+is refused. Any other job whose body has finished still keeps its success. If it happens in your own
+transaction, your code gets the error of the transaction manager.
+
+| Store | Error | Meaning |
+|-------|-------|---------|
+| PostgreSQL | SQLState `25006` | The server is a standby, or `default_transaction_read_only` is on |
+| MySQL, MariaDB | `1290`, if the message names `--read-only` or `--super-read-only` | The server runs with that option |
+| MySQL, MariaDB | `1836` | The server runs in read-only mode |
+| Oracle | `ORA-16000` | The database or pluggable database is open for read-only access |
+| SQL Server | `3906` | The database is read-only or is a readable secondary |
+| SQL Server | `976`, `983` | The availability replica is a secondary or is changing role |
+| MongoDB | `10107`, `13435`, `10058`, `189`, `11600`, `11602`, `13436`, `91` | The server is not the primary, is stepping down, recovering or shutting down |
+| MongoDB | `134` | The server has no majority-committed data to read yet |
+| MongoDB | `371` | An administrator blocked user writes |
+
+Some errors look similar but stay ordinary errors, because waiting does not clear them or because
+they can concern a single table: a full disk, a read-only tablespace or table, and a transaction that
+your code started as read-only. PostgreSQL is the exception. It reports `25006` for both a standby and
+a read-only transaction, so a job submitted inside your own read-only transaction also gets
+`RatchetTransientStoreException`. Submit it in a transaction that can write.
+
+SQL Server error `978` also stays an ordinary error, because it depends on the application intent of
+the connection. It comes from a secondary that accepts only read-intent connections.
+
 ## DDL Schema
 
 SQL store modules ship DDL as plain SQL files in `src/main/resources/ddl/`. The `*-schema.sql` file is the authoritative clean-install schema for that dialect, and it reserves a `ratchet_schema_version` table for ordered upgrades.

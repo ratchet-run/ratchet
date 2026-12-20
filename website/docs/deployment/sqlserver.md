@@ -241,6 +241,7 @@ Like the other SQL stores, the bundled startup migrator supports SQL Server. Set
 
 ## See also
 
+- [Read-only databases](/concepts/persistence#read-only-databases) after a failover
 - [PostgreSQL Deployment](/deployment/postgresql)
 - [Oracle Deployment](/deployment/oracle)
 - [Database Setup](/deployment/database-setup)

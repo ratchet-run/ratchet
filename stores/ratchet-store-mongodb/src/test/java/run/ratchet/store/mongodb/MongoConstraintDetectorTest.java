@@ -22,22 +22,31 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
 import com.mongodb.MongoNodeIsRecoveringException;
+import com.mongodb.MongoQueryException;
 import com.mongodb.MongoSocketOpenException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
+import com.mongodb.bulk.BulkWriteError;
+import com.mongodb.bulk.BulkWriteResult;
+import com.mongodb.bulk.WriteConcernError;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 
 class MongoConstraintDetectorTest {
@@ -152,6 +161,39 @@ class MongoConstraintDetectorTest {
     assertTrue(detector.isTransientConnectionFailure(mongoException));
   }
 
+  /** No longer primary, starting or stopping, no majority to read from, and writes blocked. */
+  @ParameterizedTest
+  @ValueSource(ints = {10107, 13435, 10058, 189, 11600, 11602, 13436, 91, 134, 371})
+  void detectsAServerThatRefusesTheOperation(int code) {
+    MongoCommandException refused = commandException(code, "refused");
+
+    assertTrue(detector.isTransientConnectionFailure(refused));
+    // A find reports the same refusal in its own exception type, without a retry label.
+    assertTrue(
+        detector.isTransientConnectionFailure(
+            new MongoQueryException(refused.getResponse(), SERVER_ADDRESS)));
+    assertTrue(detector.isTransientConnectionFailure(writeException(code, "refused")));
+    assertTrue(
+        detector.isTransientConnectionFailure(
+            bulkException(
+                List.of(new BulkWriteError(code, "refused", new BsonDocument(), 0)), null)));
+    assertTrue(
+        detector.isTransientConnectionFailure(
+            bulkException(
+                List.of(), new WriteConcernError(code, "refused", "refused", new BsonDocument()))));
+  }
+
+  /** Replicas that lag, replicas that are missing, a full disk and an unknown command. */
+  @ParameterizedTest
+  @ValueSource(ints = {64, 100, 14031, 59})
+  void ignoresOtherServerErrors(int code) {
+    assertFalse(detector.isTransientConnectionFailure(commandException(code, "other")));
+    assertFalse(
+        detector.isTransientConnectionFailure(
+            bulkException(
+                List.of(), new WriteConcernError(code, "other", "other", new BsonDocument()))));
+  }
+
   @Test
   void ignoresNonRetryableMongoExceptions() {
     assertFalse(detector.isTransientConnectionFailure(new MongoException("plain")));
@@ -247,6 +289,12 @@ class MongoConstraintDetectorTest {
   private static MongoWriteException writeException(int code, String message) {
     return new MongoWriteException(
         new WriteError(code, message, new BsonDocument()), SERVER_ADDRESS);
+  }
+
+  private static MongoBulkWriteException bulkException(
+      List<BulkWriteError> errors, WriteConcernError writeConcernError) {
+    return new MongoBulkWriteException(
+        BulkWriteResult.unacknowledged(), errors, writeConcernError, SERVER_ADDRESS, Set.of());
   }
 
   private static MongoCommandException commandException(int code, String message) {

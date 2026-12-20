@@ -18,6 +18,7 @@ package run.ratchet.store.sqlserver;
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientException;
+import java.util.Set;
 import run.ratchet.store.ConstraintDetector;
 
 /** SQL Server-specific constraint violation detector. */
@@ -28,6 +29,9 @@ class SqlserverConstraintDetector implements ConstraintDetector {
   private static final int ERROR_UNIQUE_INDEX = 2601; // duplicate key in a unique index
   private static final int ERROR_DEADLOCK = 1205;
   private static final int ERROR_SNAPSHOT_CONFLICT = 3960; // snapshot isolation update conflict
+
+  // Read-only database, secondary replica, or replica changing role.
+  private static final Set<Integer> TRANSIENT_ERROR_CODES = Set.of(3906, 976, 983);
 
   private static SQLException findSqlException(Throwable t) {
     while (t != null) {
@@ -99,7 +103,8 @@ class SqlserverConstraintDetector implements ConstraintDetector {
       }
       if (current instanceof SQLException sql) {
         String sqlState = sql.getSQLState();
-        if (sqlState != null && sqlState.startsWith("08")) {
+        if ((sqlState != null && sqlState.startsWith("08"))
+            || TRANSIENT_ERROR_CODES.contains(sql.getErrorCode())) {
           return true;
         }
       }

@@ -231,7 +231,7 @@ Ratchet clears the stored time just before the body starts, and when a failed jo
 
 **6. Circuit Breaker Gate**
 
-The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades, failed batch checks, a job row that cannot be loaded, and a transient store failure before the permit step; children of a paused batch remain PAUSED until resume.
+The `ResilienceStrategy` SPI is consulted to check if the target service is available. If the circuit breaker is OPEN, the job is rescheduled with a delay (matching the circuit breaker's OPEN-to-HALF_OPEN transition window) without counting as a retry attempt. The worker uses `JobRetryStore.releaseClaim`, which requires RUNNING status, the same claim sequence and the attempt count read with the claim. It never writes attempts, so a timeout charge committed under the same claim makes the release miss. The same release handles transient or superseded permits, envelope upgrades, failed batch checks, a job row that cannot be loaded, and a transient store failure before the permit step or while the attempt is recorded; children of a paused batch remain PAUSED until resume.
 
 **7. Resource Permit**
 
@@ -255,6 +255,8 @@ A permit belongs to the attempt's claim. An attempt whose job is no longer RUNNI
 **Recording the attempt**
 
 Steps 4 to 7 run before the attempt is recorded. When all four pass, the task records the job-start metric, writes the attempt's row in `scheduler_job_execution`, publishes `JobStartedEvent` and opens the tracing span. A job that stops at one of these steps records none of them. A job that waits a long time for a permit, or for an open circuit breaker, adds no rows to its execution history and publishes no start events. An attempt that fails at these steps, for example because its resource is not configured, has no execution row either; the job's `last_error` holds the error.
+
+If the store cannot write the execution row because of a transient failure, such as a [read-only database](./persistence.md#read-only-databases), the task gives the job back. The job is due again after 30 seconds, with no attempt charged. Any other error at this point fails the attempt.
 
 **8. Security Validation**
 
@@ -329,7 +331,7 @@ returned in time is not counted as a timeout because the database was away.
 
 If the database refuses the success write, the worker tries five times in quick succession and then
 keeps trying, with a pause that grows from 1 second to 30 seconds. It does this for every kind of
-database error, including a read-only database after a failover. It never runs the body again to
+database error, including a [read-only database](./persistence.md#read-only-databases) after a failover. It never runs the body again to
 repeat the write. The wait ends in one of three ways:
 
 - The write lands. The job is SUCCEEDED, and its follow-ups and `onSuccess` callback run as usual.

@@ -450,9 +450,9 @@ final class AttemptHistory {
     }
   }
 
-  record CircuitRelease(AttemptRelease.Request request, @Nullable Runnable accepted) {}
+  record NoChargeRelease(AttemptRelease.Request request, @Nullable Runnable accepted) {}
 
-  CircuitRelease circuitRelease(
+  NoChargeRelease noChargeRelease(
       UUID jobId,
       String reason,
       Instant scheduled,
@@ -482,7 +482,7 @@ final class AttemptHistory {
                 : () ->
                     services.audit.releaseClaimWithFailedExecution(
                         failed, reason, scheduled, attempts, claimSeq));
-    return new CircuitRelease(request, failed == null ? null : () -> acknowledge(failed));
+    return new NoChargeRelease(request, failed == null ? null : () -> acknowledge(failed));
   }
 
   void deferredFailure(

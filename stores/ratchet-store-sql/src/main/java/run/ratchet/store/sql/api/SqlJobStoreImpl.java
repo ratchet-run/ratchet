@@ -77,6 +77,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.sql.AbstractSqlStoreContext;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlDialects;
 import run.ratchet.store.sql.SqlEventOutbox;
@@ -98,6 +99,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
   private final RatchetOptions options;
   private EntityManager em;
 
+  private AbstractSqlStoreContext context;
   private SqlDialectCodec dialect;
   private SqlOperations operations;
 
@@ -134,7 +136,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public TerminalOutcome terminalOutcome(UUID jobId, long claimSeq) {
-    return SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, dialect);
+    return context.reportingTransientFailures(
+        "terminal outcome", () -> SqlJobCompletion.terminalOutcome(em, jobId, claimSeq, dialect));
   }
 
   @Override
@@ -151,7 +154,9 @@ public class SqlJobStoreImpl implements SqlJobStore {
       throw new IllegalArgumentException(
           "expectedVersion must be non-negative: " + expectedVersion);
     }
-    if (!SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, dialect)) {
+    if (!context.reportingTransientFailures(
+        "lock live claim",
+        () -> SqlJobCompletion.lockLiveClaim(em, jobId, expectedClaimSeq, dialect))) {
       return StateWriteResult.SUPERSEDED;
     }
     return operations.extensions().writeClaimState(jobId, namespace, state, expectedVersion);
@@ -449,19 +454,25 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public boolean wasCompletionCommitted(
       UUID jobId, JobStatus status, long claimSeq, UUID commitToken) {
-    return SqlJobCompletion.wasCompletionCommitted(
-        em, jobId, status, claimSeq, commitToken, dialect);
+    return context.reportingTransientFailures(
+        "check completion",
+        () ->
+            SqlJobCompletion.wasCompletionCommitted(
+                em, jobId, status, claimSeq, commitToken, dialect));
   }
 
   @Override
   public JobCompletionResult commitCompletion(JobCompletionPlan plan) {
-    return SqlJobCompletion.commit(
-        em,
-        this,
-        this,
-        plan,
-        dialect,
-        dependency -> SqlJobCompletion.writeDependencyPayload(em, dependency, dialect));
+    return context.reportingTransientFailures(
+        "commit completion",
+        () ->
+            SqlJobCompletion.commit(
+                em,
+                this,
+                this,
+                plan,
+                dialect,
+                dependency -> SqlJobCompletion.writeDependencyPayload(em, dependency, dialect)));
   }
 
   @Override
@@ -1234,6 +1245,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
     installed.checkIsolation(em, options);
     var binding = installed.bind(em, options, metricsCollector, this::bulkInsert);
     operations = binding.assemble();
+    context = binding.context();
     dialect = binding.codec();
   }
 
