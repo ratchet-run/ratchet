@@ -16,7 +16,6 @@
 package run.ratchet.ri.core.internal;
 
 import com.cronutils.model.Cron;
-import com.cronutils.model.time.ExecutionTime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
@@ -27,6 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.JobArchivingService;
@@ -57,6 +57,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
   private volatile boolean enabled;
 
   private volatile boolean stopped = false;
+  private ScheduledFuture<?> handle;
 
   protected DefaultJobArchivingService() {
     this(null, null, null);
@@ -71,8 +72,12 @@ public class DefaultJobArchivingService implements JobArchivingService {
   }
 
   @Override
-  public void stop() {
+  public synchronized void stop() {
     stopped = true;
+    if (handle != null) {
+      handle.cancel(false);
+      handle = null;
+    }
   }
 
   @Override
@@ -121,6 +126,7 @@ public class DefaultJobArchivingService implements JobArchivingService {
   }
 
   void run() {
+    if (stopped) return;
     if (!enabled) {
       log.debug("Job archiving is disabled, skipping run");
       return;
@@ -137,19 +143,20 @@ public class DefaultJobArchivingService implements JobArchivingService {
     }
   }
 
-  private void scheduleNext() {
+  private synchronized void scheduleNext() {
     if (!enabled || stopped) {
       return;
     }
 
     Instant now = effective().instant();
-    Optional<Instant> next =
-        RecurringFireTime.nextExecution(ExecutionTime.forCron(cron), now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, zone);
 
-    next.ifPresent(
-        instant ->
-            scheduler.schedule(
-                this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
+    if (next.isEmpty()) {
+      return;
+    }
+    handle =
+        scheduler.schedule(
+            this::run, Duration.between(now, next.get()).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

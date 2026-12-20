@@ -15,9 +15,12 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -195,11 +198,29 @@ class DefaultJobArchivingServiceTest {
   }
 
   @Test
+  void runShortlyBeforeItsTimeDoesNotPlanThatTimeAgain() {
+    Instant cronTime =
+        ExecutionTime.forCron(parsedCron())
+            .nextExecution(FIXED_NOW.atZone(ZoneId.systemDefault()))
+            .map(ZonedDateTime::toInstant)
+            .orElseThrow();
+    Clock clock = Clock.fixed(cronTime.minusMillis(5), ZoneOffset.UTC);
+    service = new DefaultJobArchivingService(archivePass, executorProvider, clock);
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
+    service.run();
+
+    verify(scheduledExecutor, times(2))
+        .schedule(any(Runnable.class), longThat(delay -> delay > 5), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
   void stopPreventsRunFromSchedulingNextExecution() {
     service.init(scheduledExecutor, true, 7, 100, parsedCron());
     service.stop();
+    verify(scheduledFuture).cancel(false);
 
     service.run();
+    verify(archivePass, never()).run(any(), anyInt());
 
     verify(scheduledExecutor, times(1))
         .schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
@@ -209,5 +230,36 @@ class DefaultJobArchivingServiceTest {
   void declaresNoTransactionThatCouldWrapAScheduledPass() {
     Assertions.assertFalse(
         DefaultJobArchivingService.class.isAnnotationPresent(Transactional.class));
+  }
+
+  @Test
+  void initAfterStopDoesNotSchedule() {
+    service.stop();
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
+    verify(scheduledExecutor, never())
+        .schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
+  }
+
+  @Test
+  void stopDuringRunPreventsRescheduling() {
+    service.init(scheduledExecutor, true, 7, 100, parsedCron());
+    doAnswer(
+            call -> {
+              assertFalse(Thread.holdsLock(service));
+              service.stop();
+              return null;
+            })
+        .when(archivePass)
+        .run(any(), anyInt());
+    service.run();
+    verify(scheduledExecutor).schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
+  }
+
+  @Test
+  void stopDuringScheduleCancelsPlan() throws InterruptedException {
+    TimerStopAssertions.assertStopDuringSchedule(
+        scheduledExecutor,
+        () -> service.init(scheduledExecutor, true, 7, 100, parsedCron()),
+        service::stop);
   }
 }

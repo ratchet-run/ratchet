@@ -16,7 +16,6 @@
 package run.ratchet.ri.core.internal;
 
 import com.cronutils.model.Cron;
-import com.cronutils.model.time.ExecutionTime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -27,6 +26,7 @@ import java.time.ZoneId;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.ri.core.SingletonLease;
@@ -53,6 +53,7 @@ public class LogPurgeTimer {
   private ZoneId zone;
   private volatile boolean initialized;
   private volatile boolean stopped = false;
+  private ScheduledFuture<?> handle;
 
   protected LogPurgeTimer() {
     this.jobLogStore = null;
@@ -100,11 +101,16 @@ public class LogPurgeTimer {
     log.infof("Log purge timer scheduled (retention=%s days)", retentionDays);
   }
 
-  public void stop() {
+  public synchronized void stop() {
     stopped = true;
+    if (handle != null) {
+      handle.cancel(false);
+      handle = null;
+    }
   }
 
   void run() {
+    if (stopped) return;
     if (!initialized) {
       log.debug("Log purge timer is not initialized, skipping run");
       return;
@@ -138,14 +144,13 @@ public class LogPurgeTimer {
     }
   }
 
-  private void scheduleNext() {
+  private synchronized void scheduleNext() {
     if (!initialized || stopped) {
       return;
     }
 
     Instant now = effective().instant();
-    Optional<Instant> next =
-        RecurringFireTime.nextExecution(ExecutionTime.forCron(cron), now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, zone);
 
     if (next.isEmpty()) {
       log.warn("Log purge timer found no next cron execution; purge scheduling has stopped");
@@ -153,7 +158,9 @@ public class LogPurgeTimer {
     }
 
     Instant instant = next.get();
-    scheduler.schedule(this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS);
+    handle =
+        scheduler.schedule(
+            this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

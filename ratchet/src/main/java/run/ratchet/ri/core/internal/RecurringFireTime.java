@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import com.cronutils.model.Cron;
 import com.cronutils.model.time.ExecutionTime;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -48,5 +49,14 @@ public final class RecurringFireTime {
       next = executionTime.nextExecution(candidate);
     }
     return Optional.empty();
+  }
+
+  /**
+   * Returns the next run of a maintenance timer. A run can start a little before its cron time, for
+   * example when the wall clock was corrected during the wait. That cron time is then done, so the
+   * search starts one second after {@code now}.
+   */
+  static Optional<Instant> nextMaintenance(Cron cron, Instant now, ZoneId zone) {
+    return nextExecution(ExecutionTime.forCron(cron), now.plusSeconds(1), zone);
   }
 }
