@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -94,6 +95,7 @@ import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobSignalTimedOutEvent;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.SignalTimeoutException;
 import run.ratchet.api.internal.ExecutorProviderClosedException;
@@ -113,6 +115,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -491,7 +494,7 @@ class JobTimeoutHandlerTest {
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobCrudStore.getJobStatus(parentId)).thenReturn(JobStatus.CANCELED);
 
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade)
@@ -512,7 +515,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
 
     var order = inOrder(jobBatchStatusStore, jobRetryStore);
     order
@@ -539,7 +542,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
 
     var order = inOrder(jobBatchStatusStore, jobRetryStore);
     order
@@ -561,7 +564,7 @@ class JobTimeoutHandlerTest {
     when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
     when(jobCrudStore.getJobStatus(parentId)).thenReturn(JobStatus.PENDING);
 
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(jobBatchStatusStore, times(3))
         .compareAndSwapStatus(parentId, JobStatus.PENDING, JobStatus.PENDING, null);
@@ -585,7 +588,7 @@ class JobTimeoutHandlerTest {
             eq(job), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(true);
 
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(jobBatchStatusStore)
         .compareAndSwapStatus(parentId, JobStatus.PAUSED, JobStatus.PAUSED, null);
@@ -1355,7 +1358,7 @@ class JobTimeoutHandlerTest {
     captureRuntimeCallback(
         job, SignalTimeoutException.class, "Signal timeout exceeded for key: approval");
 
-    callbackHandler().processSignalTimeout(job, Instant.now());
+    callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
 
     ArgumentCaptor<JobPayload> invoked = ArgumentCaptor.forClass(JobPayload.class);
     verify(payloadInvoker).invoke(invoked.capture());
@@ -1636,7 +1639,7 @@ class JobTimeoutHandlerTest {
         .when(payloadInvoker)
         .invoke(job.getOnFailurePayload());
 
-    callbackHandler().processSignalTimeout(job, Instant.now());
+    callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(validationFacade).validateSecurity(job.getOnFailurePayload());
     verify(payloadInvoker, times(1)).invoke(job.getOnFailurePayload());
@@ -1649,7 +1652,7 @@ class JobTimeoutHandlerTest {
     when(jobRetryStore.retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4)))
         .thenReturn(true);
 
-    callbackHandler().processSignalTimeout(job, Instant.now());
+    callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(payloadInvoker, never()).invoke(any());
     assertNull(JobContext.currentOrNull());
@@ -1662,7 +1665,7 @@ class JobTimeoutHandlerTest {
             any(), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(false);
 
-    callbackHandler().processSignalTimeout(job, Instant.now());
+    callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(payloadInvoker, never()).invoke(any());
     assertNull(JobContext.currentOrNull());
@@ -1680,7 +1683,7 @@ class JobTimeoutHandlerTest {
     doThrow(failure).when(payloadInvoker).invoke(job.getOnFailurePayload());
 
     JobTimeoutHandler callbackHandler = callbackHandler();
-    assertDoesNotThrow(() -> callbackHandler.processSignalTimeout(job, Instant.now()));
+    assertDoesNotThrow(() -> callbackHandler.processSignalTimeout(expiredWait(job), Instant.now()));
 
     verify(observabilityFacade).recordCallbackFailure(job, failure, 1);
     ArgumentCaptor<JobCallbackFailedEvent> event =
@@ -1703,7 +1706,7 @@ class JobTimeoutHandlerTest {
     doThrow(failure).when(payloadInvoker).invoke(job.getOnFailurePayload());
 
     JobTimeoutHandler callbackHandler = callbackHandler();
-    assertDoesNotThrow(() -> callbackHandler.processSignalTimeout(job, Instant.now()));
+    assertDoesNotThrow(() -> callbackHandler.processSignalTimeout(expiredWait(job), Instant.now()));
 
     verify(observabilityFacade).recordCallbackFailure(job, failure, 1);
     ArgumentCaptor<JobCallbackFailedEvent> event =
@@ -2000,7 +2003,7 @@ class JobTimeoutHandlerTest {
   @Test
   void concurrentSignalTimeoutCannotChargeAChangedWait() {
     JobEntity job = waitingJobWithMaxRetries(1);
-    handler.processSignalTimeout(job, Instant.now());
+    handler.processSignalTimeout(expiredWait(job), Instant.now());
     verify(jobRetryStore)
         .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), any(), eq(0), eq(4));
     verify(lifecycleFacade, never())
@@ -2666,7 +2669,7 @@ class JobTimeoutHandlerTest {
     parent.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME.minusSeconds(lockOffsetSeconds));
     Instant now = Instant.now();
 
-    handler.processSignalTimeout(scanned, now);
+    handler.processSignalTimeout(expiredWait(scanned), now);
 
     Mockito.verifyNoInteractions(jobRetryStore);
     verify(lifecycleFacade, never())
@@ -2675,7 +2678,7 @@ class JobTimeoutHandlerTest {
     assertEquals(JobStatus.WAITING, parent.getStatus());
 
     parent.setScheduledTime(now);
-    handler.processSignalTimeout(scanned, now);
+    handler.processSignalTimeout(expiredWait(scanned), now);
 
     if (maxRetries == 0) {
       verify(lifecycleFacade)
@@ -2698,7 +2701,7 @@ class JobTimeoutHandlerTest {
         .thenReturn(true);
     ArgumentCaptor<Instant> retryTimeCaptor = ArgumentCaptor.forClass(Instant.class);
 
-    handler.processSignalTimeout(job, now);
+    handler.processSignalTimeout(expiredWait(job), now);
 
     verify(jobRetryStore, times(1))
         .retryWaitingAfterSignalTimeout(
@@ -2730,7 +2733,7 @@ class JobTimeoutHandlerTest {
     ArgumentCaptor<Synchronization> synchronizationCaptor =
         ArgumentCaptor.forClass(Synchronization.class);
 
-    eventHandler.processSignalTimeout(job, Instant.now());
+    eventHandler.processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(txRegistry).registerInterposedSynchronization(synchronizationCaptor.capture());
     verify(eventPublisher, never()).publish(any());
@@ -2781,7 +2784,7 @@ class JobTimeoutHandlerTest {
             any(JobEntity.class), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(true);
 
-    handler.processSignalTimeout(job, now);
+    handler.processSignalTimeout(expiredWait(job), now);
 
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade, times(1))
@@ -2801,7 +2804,7 @@ class JobTimeoutHandlerTest {
     when(lifecycleFacade.completeTimeoutFailure(
             any(JobEntity.class), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(true);
-    handler.processSignalTimeout(job, now);
+    handler.processSignalTimeout(expiredWait(job), now);
 
     ArgumentCaptor<Throwable> throwableCaptor = ArgumentCaptor.forClass(Throwable.class);
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
@@ -2813,24 +2816,150 @@ class JobTimeoutHandlerTest {
   }
 
   @Test
+  void unreadablePageDoesNotHideLaterSignalTimeouts() {
+    var first = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    var second = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    var readable = waitingJob(UUID.randomUUID(), 0);
+    Instant start = Instant.now();
+    Clock clock = mock(Clock.class);
+    when(clock.instant()).thenReturn(start, start.plusSeconds(1), start.plusSeconds(2));
+    var scanner = newHandler(signalStore, metricsCollector, 2, clock);
+    when(signalStore.findTimedOutSignalJobs(start, 2, null)).thenReturn(List.of(first, second));
+    when(signalStore.findTimedOutSignalJobs(start, 2, second))
+        .thenReturn(List.of(expiredWait(readable)));
+    when(jobCrudStore.findById(first.jobId())).thenThrow(new IllegalStateException());
+    when(jobCrudStore.findById(second.jobId())).thenThrow(new IllegalArgumentException());
+
+    scanner.scanSignalTimeouts();
+    verify(jobCrudStore).findById(first.jobId());
+    verify(jobCrudStore).findById(second.jobId());
+    verify(jobCrudStore, never()).findById(readable.getId());
+    scanner.scanSignalTimeouts();
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(
+            argThat(job -> readable.getId().equals(job.getId())),
+            eq(JobStatus.WAITING),
+            eq(true),
+            any(),
+            any());
+    scanner.scanSignalTimeouts();
+
+    var order = inOrder(signalStore);
+    order.verify(signalStore).findTimedOutSignalJobs(start, 2, null);
+    order.verify(signalStore).findTimedOutSignalJobs(start, 2, second);
+    order.verify(signalStore).findTimedOutSignalJobs(start.plusSeconds(2), 2, null);
+  }
+
+  @Test
+  void keyServiceOutageDoesNotHideTheWaitsBehindTheJob() {
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    when(leases.tryAcquire(anyString(), any(Duration.class)))
+        .thenAnswer(call -> Optional.of(new SingletonLease(locks, "signalTimeoutScan", "node-1")));
+    var scanner = newLeasedHandler(leases, 3);
+    var encrypted = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    var alsoEncrypted = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    var readable = waitingJob(UUID.randomUUID(), 0);
+    var last = expiredWait(readable);
+    var cutoffs = ArgumentCaptor.forClass(Instant.class);
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
+        .thenReturn(List.of(encrypted));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(3), isNull()))
+        .thenReturn(List.of(encrypted, alsoEncrypted, last));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(3), eq(encrypted)))
+        .thenReturn(List.of(alsoEncrypted, last));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(3), eq(alsoEncrypted)))
+        .thenReturn(List.of(last));
+    var outage = new RuntimeException(new KeyProviderUnavailableException("unavailable"));
+    when(jobCrudStore.findById(encrypted.jobId())).thenThrow(outage);
+    when(jobCrudStore.findById(alsoEncrypted.jobId())).thenThrow(outage);
+
+    assertSame(outage, assertThrows(RuntimeException.class, scanner::scanSignalTimeouts));
+    verify(jobCrudStore, never()).findById(alsoEncrypted.jobId());
+    assertSame(outage, assertThrows(RuntimeException.class, scanner::scanSignalTimeouts));
+    verify(jobCrudStore, never()).findById(readable.getId());
+    scanner.scanSignalTimeouts();
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(
+            argThat(job -> readable.getId().equals(job.getId())),
+            eq(JobStatus.WAITING),
+            eq(true),
+            any(),
+            any());
+    assertSame(outage, assertThrows(RuntimeException.class, scanner::scanSignalTimeouts));
+
+    verify(jobCrudStore, times(2)).findById(encrypted.jobId());
+    verify(signalStore, times(4)).findTimedOutSignalJobs(cutoffs.capture(), eq(3), any());
+    var pass = cutoffs.getAllValues();
+    assertEquals(pass.get(0), pass.get(1));
+    assertEquals(pass.get(0), pass.get(2));
+  }
+
+  @Test
+  void keyServiceOutageAtTheLastWaitStillEndsThePass() {
+    var only = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    Clock clock = mock(Clock.class);
+    Instant start = Instant.now();
+    when(clock.instant()).thenReturn(start, start.plusSeconds(1), start.plusSeconds(2));
+    var scanner = newHandler(signalStore, metricsCollector, 3, clock);
+    when(signalStore.findTimedOutSignalJobs(start, 3, null)).thenReturn(List.of(only));
+    when(jobCrudStore.findById(only.jobId()))
+        .thenThrow(new KeyProviderUnavailableException("unavailable"));
+
+    assertThrows(KeyProviderUnavailableException.class, scanner::scanSignalTimeouts);
+    scanner.scanSignalTimeouts();
+    scanner.scanSignalTimeouts();
+
+    var order = inOrder(signalStore);
+    order.verify(signalStore).findTimedOutSignalJobs(start, 3, null);
+    order.verify(signalStore).findTimedOutSignalJobs(start, 3, only);
+    order.verify(signalStore).findTimedOutSignalJobs(start.plusSeconds(2), 3, null);
+  }
+
+  @Test
+  void emptyProbeRestartsTheNextSignalScanAtTheFront() {
+    var leases = mock(SingletonLeaseService.class);
+    var locks = mock(LockStore.class);
+    when(leases.tryAcquire(anyString(), any(Duration.class)))
+        .thenAnswer(call -> Optional.of(new SingletonLease(locks, "signalTimeoutScan", "node-1")));
+    var scanner = newLeasedHandler(leases, 2);
+    var first = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    var second = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
+        .thenReturn(List.of(first), List.of(), List.of(first));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(2), isNull()))
+        .thenReturn(List.of(first, second), List.of());
+
+    scanner.scanSignalTimeouts();
+    scanner.scanSignalTimeouts();
+    scanner.scanSignalTimeouts();
+
+    verify(signalStore, times(2)).findTimedOutSignalJobs(any(Instant.class), eq(2), isNull());
+    verify(leases, times(2)).tryAcquire(anyString(), any(Duration.class));
+  }
+
+  @Test
   void scanSignalTimeoutsUsesConfiguredBatchLimit() {
     JobTimeoutHandler limitedHandler = newHandler(signalStore, metricsCollector, 17);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(17))).thenReturn(List.of());
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(17), isNull()))
+        .thenReturn(List.of());
 
     limitedHandler.scanSignalTimeouts();
 
-    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(17));
+    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(17), isNull());
   }
 
   @Test
   void emptySignalTimeoutProbeDoesNotAcquireLease() {
     SingletonLeaseService leaseService = Mockito.mock(SingletonLeaseService.class);
-    JobTimeoutHandler leasedHandler = newLeasedHandler(leaseService);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1))).thenReturn(List.of());
+    JobTimeoutHandler leasedHandler =
+        newLeasedHandler(leaseService, JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE);
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
+        .thenReturn(List.of());
 
     leasedHandler.scanSignalTimeouts();
 
-    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(1));
+    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(1), isNull());
     Mockito.verifyNoInteractions(leaseService);
   }
 
@@ -2838,17 +2967,18 @@ class JobTimeoutHandlerTest {
   void scanSignalTimeoutsSkippedWhenSingletonLeaseNotHeld() {
     SingletonLeaseService leaseService = Mockito.mock(SingletonLeaseService.class);
     when(leaseService.tryAcquire(anyString(), any(Duration.class))).thenReturn(Optional.empty());
-    JobEntity expired = waitingJob(UUID.randomUUID(), 0);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1)))
+    var expired = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
         .thenReturn(List.of(expired));
-    JobTimeoutHandler leasedHandler = newLeasedHandler(leaseService);
+    JobTimeoutHandler leasedHandler =
+        newLeasedHandler(leaseService, JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE);
 
     leasedHandler.scanSignalTimeouts();
 
-    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(1));
+    verify(signalStore).findTimedOutSignalJobs(any(Instant.class), eq(1), isNull());
     verify(signalStore, never())
         .findTimedOutSignalJobs(
-            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE));
+            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE), isNull());
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
   }
 
@@ -2858,12 +2988,13 @@ class JobTimeoutHandlerTest {
     var lockStore = Mockito.mock(LockStore.class);
     SingletonLease lease = new SingletonLease(lockStore, "signalTimeoutScan", "node-1");
     when(leaseService.tryAcquire(anyString(), any(Duration.class))).thenReturn(Optional.of(lease));
-    JobTimeoutHandler leasedHandler = newLeasedHandler(leaseService);
-    JobEntity expired = waitingJob(UUID.randomUUID(), 0);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1)))
+    JobTimeoutHandler leasedHandler =
+        newLeasedHandler(leaseService, JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE);
+    var expired = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
         .thenReturn(List.of(), List.of(expired));
     when(signalStore.findTimedOutSignalJobs(
-            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE)))
+            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE), isNull()))
         .thenReturn(List.of());
 
     leasedHandler.scanSignalTimeouts();
@@ -2871,12 +3002,12 @@ class JobTimeoutHandlerTest {
     leasedHandler.scanSignalTimeouts();
 
     var order = Mockito.inOrder(signalStore, leaseService, lockStore);
-    order.verify(signalStore, times(2)).findTimedOutSignalJobs(any(Instant.class), eq(1));
+    order.verify(signalStore, times(2)).findTimedOutSignalJobs(any(Instant.class), eq(1), isNull());
     order.verify(leaseService).tryAcquire("signalTimeoutScan", Duration.ofSeconds(1));
     order
         .verify(signalStore)
         .findTimedOutSignalJobs(
-            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE));
+            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE), isNull());
     order.verify(lockStore).unlock("signalTimeoutScan", "node-1");
     Mockito.verifyNoInteractions(jobCrudStore);
   }
@@ -2887,15 +3018,18 @@ class JobTimeoutHandlerTest {
     var lockStore = Mockito.mock(LockStore.class);
     SingletonLease lease = new SingletonLease(lockStore, "signalTimeoutScan", "node-1");
     when(leaseService.tryAcquire(anyString(), any(Duration.class))).thenReturn(Optional.of(lease));
-    JobEntity expired = waitingJob(UUID.randomUUID(), 0);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1)))
+    var expired = expiredWait(waitingJob(UUID.randomUUID(), 0));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), eq(1), isNull()))
         .thenReturn(List.of(expired));
     when(signalStore.findTimedOutSignalJobs(
-            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE)))
+            any(Instant.class), eq(JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE), isNull()))
         .thenThrow(new IllegalStateException("store down"));
 
     assertThrows(
-        IllegalStateException.class, () -> newLeasedHandler(leaseService).scanSignalTimeouts());
+        IllegalStateException.class,
+        () ->
+            newLeasedHandler(leaseService, JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE)
+                .scanSignalTimeouts());
 
     verify(lockStore).unlock("signalTimeoutScan", "node-1");
   }
@@ -2909,8 +3043,8 @@ class JobTimeoutHandlerTest {
     UUID survivorId = new UUID(0L, 2L);
     JobEntity poisoned = waitingJob(poisonedId, 0);
     JobEntity survivor = waitingJob(survivorId, 0);
-    when(signalStore.findTimedOutSignalJobs(any(Instant.class), anyInt()))
-        .thenReturn(List.of(poisoned, survivor));
+    when(signalStore.findTimedOutSignalJobs(any(Instant.class), anyInt(), isNull()))
+        .thenReturn(List.of(expiredWait(poisoned), expiredWait(survivor)));
     when(jobCrudStore.findById(poisonedId)).thenThrow(new IllegalStateException("store down"));
     when(lifecycleFacade.completeTimeoutFailure(
             any(JobEntity.class), eq(JobStatus.WAITING), eq(true), any(), any()))
@@ -2934,7 +3068,7 @@ class JobTimeoutHandlerTest {
             any(JobEntity.class), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(true);
 
-    metricsHandler.processSignalTimeout(job, Instant.now());
+    metricsHandler.processSignalTimeout(expiredWait(job), Instant.now());
 
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(metricsCollector).signalTimedOut(JOB_ID, job.getPublicJobType(), "approval");
@@ -2963,7 +3097,7 @@ class JobTimeoutHandlerTest {
         .thenReturn(true);
 
     Instant scanTime = createdAt.plusSeconds(31);
-    txHandler.processSignalTimeout(job, scanTime);
+    txHandler.processSignalTimeout(expiredWait(job), scanTime);
 
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(eventPublisher, never()).publish(any());
@@ -3006,22 +3140,11 @@ class JobTimeoutHandlerTest {
             eq(JOB_ID), anyString(), any(Instant.class), eq(0), eq(4)))
         .thenReturn(false);
 
-    handler.processSignalTimeout(job, now);
+    handler.processSignalTimeout(expiredWait(job), now);
 
     verify(lifecycleFacade, never())
         .completeTimeoutFailure(any(JobEntity.class), any(), eq(false), any(), any());
     verify(eventPublisher, never()).publish(any());
-  }
-
-  @Test
-  void signalTimeoutRejectsAnIncompleteStoreProjection() {
-    JobEntity scanned = waitingJobWithMaxRetries(1);
-    scanned.setVersion(null);
-    var failure =
-        assertThrows(
-            NullPointerException.class, () -> handler.processSignalTimeout(scanned, Instant.now()));
-    assertTrue(failure.getMessage().contains("queue version"));
-    Mockito.verifyNoInteractions(jobRetryStore);
   }
 
   @ParameterizedTest
@@ -3038,7 +3161,7 @@ class JobTimeoutHandlerTest {
       }
       default -> throw new AssertionError(change);
     }
-    handler.processSignalTimeout(scanned, Instant.now());
+    handler.processSignalTimeout(expiredWait(scanned), Instant.now());
     Mockito.verifyNoInteractions(jobRetryStore);
     verify(lifecycleFacade, never())
         .completeTimeoutFailure(any(), any(), anyBoolean(), any(), any());
@@ -3301,6 +3424,11 @@ class JobTimeoutHandlerTest {
     return job;
   }
 
+  private static ExpiredSignalWait expiredWait(JobEntity job) {
+    return new ExpiredSignalWait(
+        job.getId(), job.getSignalKey(), job.getSignalTimeout(), job.getVersion());
+  }
+
   private JobEntity waitingJobWithMaxRetries(int maxRetries) {
     JobEntity job = new JobEntity();
     job.setId(JOB_ID);
@@ -3425,7 +3553,8 @@ class JobTimeoutHandlerTest {
         durableEventsEnabled);
   }
 
-  private JobTimeoutHandler newLeasedHandler(SingletonLeaseService singletonLeaseService) {
+  private JobTimeoutHandler newLeasedHandler(
+      SingletonLeaseService singletonLeaseService, int batchSize) {
     return new JobTimeoutHandler(
         new JakartaAfterCommitRegistrar(null),
         jobCrudStore,
@@ -3438,7 +3567,7 @@ class JobTimeoutHandlerTest {
         null,
         signalStore,
         metricsCollector,
-        JobTimeoutHandler.DEFAULT_SIGNAL_TIMEOUT_BATCH_SIZE,
+        batchSize,
         0L,
         singletonLeaseService,
         null,

@@ -39,8 +39,8 @@ final class MysqlSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public Query prepareTimeoutScan(EntityManager em, Instant now, int limit) {
-    String sql = SqlSignalOperations.TIMEOUT_SCAN_SQL + "LIMIT " + limit;
+  public Query prepareTimeoutScan(EntityManager em, String sql, Instant now, int limit) {
+    sql += "LIMIT " + limit;
     return NativeQueries.create(em, sql).setParameter(1, Timestamp.from(now));
   }
 

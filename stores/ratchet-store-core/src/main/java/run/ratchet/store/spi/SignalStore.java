@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
 
 /**
@@ -32,23 +33,30 @@ import run.ratchet.store.entity.JobEntity;
 public interface SignalStore {
 
   /**
-   * Returns at most {@code limit} WAITING jobs whose {@code signalTimeout} is at or before {@code
-   * now}. Implementations should return a deterministic oldest-first slice when the store can order
-   * efficiently.
+   * Returns at most {@code limit} waits of WAITING jobs with a deadline at or before {@code now},
+   * oldest deadline first. Break ties by job id. Each store chooses its id order and must use it on
+   * every call.
    *
-   * <p>Every snapshot must carry the live queue version ({@link JobEntity#getVersion()}) from the
-   * same read as its status and deadline. The scanner compares it to the reloaded job and uses it
-   * to fence its retry or terminal write. Keep the signal key spelling from storage.
+   * <p>Read only the four result fields. Never read the payload, callbacks, params or any other
+   * part of the job. Include jobs that cannot be decoded so the engine can name them in the log and
+   * continue with the others.
    *
-   * @param now current time used for deadline comparison
-   * @param limit maximum number of jobs to return; must be positive
-   * @return expired WAITING jobs, never null
-   *     <p>Transaction attribute: {@code SUPPORTS}.
-   * @throws IllegalArgumentException if {@code limit} is not positive ({@code limit <= 0}). All
-   *     stores reject a non-positive limit rather than clamping, so callers see identical behavior.
-   * @throws RuntimeException when the store cannot read timed-out signal jobs
+   * <p>Keep the signal key spelling from storage. Return the live queue version ({@link
+   * JobEntity#getVersion()}) from the same read as the status and deadline. The scanner uses it to
+   * fence its write.
+   *
+   * <p>Transaction attribute: {@code SUPPORTS}.
+   *
+   * @param now deadline cutoff
+   * @param limit maximum number of waits to return
+   * @param after return only waits after this position, or start at the front if null. The job may
+   *     have changed or disappeared since the previous call.
+   * @return expired waits, never null
+   * @throws IllegalArgumentException if {@code limit} is not positive
+   * @throws RuntimeException when the store cannot read expired waits
    */
-  List<JobEntity> findTimedOutSignalJobs(Instant now, int limit);
+  List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after);
 
   /**
    * Delivers a signal to one WAITING job.

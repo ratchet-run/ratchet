@@ -50,6 +50,7 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.util.RowValues;
 
 /** Unicode storage and exact comparison of string keys. */
@@ -558,9 +559,9 @@ public abstract class AbstractUnicodeStringKeyStoreContract implements JobStoreC
     assertEquals(JobStatus.PENDING, store().findById(canonicalId).orElseThrow().getStatus());
     assertEquals(JobStatus.WAITING, store().findById(historicalId).orElseThrow().getStatus());
 
-    var expired = signals.findTimedOutSignalJobs(now, 10);
-    assertEquals(List.of(historicalId), expired.stream().map(JobEntity::getId).toList());
-    String storedKey = expired.get(0).getSignalKey();
+    var expired = signals.findTimedOutSignalJobs(now, 10, null);
+    assertEquals(List.of(historicalId), expired.stream().map(ExpiredSignalWait::jobId).toList());
+    String storedKey = expired.get(0).signalKey();
     assertEquals(historical, storedKey);
     assertEquals(
         1,

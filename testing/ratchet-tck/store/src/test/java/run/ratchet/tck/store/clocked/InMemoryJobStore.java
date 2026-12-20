@@ -62,6 +62,7 @@ import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
 import run.ratchet.store.spi.ExhaustedOrphan;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.BulkRetryFilters;
@@ -686,42 +687,24 @@ public class InMemoryJobStore implements JobStore {
 
   // ----- SignalStore -----
 
-  public synchronized List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
+  public synchronized List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after) {
     if (limit <= 0) {
       throw new IllegalArgumentException("limit must be positive: " + limit);
     }
+    var order =
+        Comparator.comparing(ExpiredSignalWait::timeout).thenComparing(ExpiredSignalWait::jobId);
     return jobs.values().stream()
         .filter(j -> j.getStatus() == JobStatus.WAITING)
         .filter(j -> j.getSignalTimeout() != null && !j.getSignalTimeout().isAfter(now))
+        .map(
+            j ->
+                new ExpiredSignalWait(
+                    j.getId(), j.getSignalKey(), j.getSignalTimeout(), j.getVersion()))
+        .filter(wait -> after == null || order.compare(wait, after) > 0)
+        .sorted(order)
         .limit(limit)
-        .map(InMemoryJobStore::signalTimeoutSnapshot)
         .toList();
-  }
-
-  private static JobEntity signalTimeoutSnapshot(JobEntity job) {
-    JobEntity snapshot = new JobEntity();
-    snapshot.setId(job.getId());
-    snapshot.setStatus(job.getStatus());
-    snapshot.setJobType(job.getJobType());
-    snapshot.setPriority(job.getPriority());
-    snapshot.setBusinessKey(job.getBusinessKey());
-    snapshot.setDependsOn(job.getDependsOn());
-    snapshot.setMaxRetries(job.getMaxRetries());
-    snapshot.setAttempts(job.getAttempts());
-    snapshot.setBackoffPolicy(job.getBackoffPolicy());
-    snapshot.setBackoffParamMs(job.getBackoffParamMs());
-    snapshot.setSignalKey(job.getSignalKey());
-    snapshot.setSignalTimeout(job.getSignalTimeout());
-    snapshot.setSignalPayload(job.getSignalPayload());
-    snapshot.setSignalPayloadType(job.getSignalPayloadType());
-    snapshot.setSignalOutcome(job.getSignalOutcome());
-    snapshot.setSignalRejectionReason(job.getSignalRejectionReason());
-    snapshot.setSignalDeliveredAt(job.getSignalDeliveredAt());
-    snapshot.setSignalDeliveredBy(job.getSignalDeliveredBy());
-    snapshot.setSignalDeliveryId(job.getSignalDeliveryId());
-    snapshot.setRowVersion(job.getRowVersion());
-    snapshot.setVersion(job.getVersion());
-    return snapshot;
   }
 
   public synchronized int deliverSignalById(

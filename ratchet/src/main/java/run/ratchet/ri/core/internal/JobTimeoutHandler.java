@@ -20,6 +20,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,6 +46,7 @@ import run.ratchet.api.event.JobExecutionTimedOutEvent;
 import run.ratchet.api.event.JobFailedEvent;
 import run.ratchet.api.event.JobRetryingEvent;
 import run.ratchet.api.event.JobSignalTimedOutEvent;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.SignalTimeoutException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.SingletonLease;
@@ -55,6 +58,7 @@ import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobRetryStore;
@@ -83,6 +87,9 @@ public class JobTimeoutHandler {
   private final Attempts attempts;
   private final Clock clock;
   private final int signalTimeoutBatchSize;
+  private final RepeatedRowFailures signalFailures = new RepeatedRowFailures();
+  // Without a position, a page of unreadable jobs would hide every expired wait behind it.
+  private volatile SignalPass signalPass;
   private final long cancellationGraceSeconds;
   private final AfterCommitRegistrar afterCommitRegistrar;
   private final SingletonLeaseService singletonLeaseService;
@@ -90,6 +97,8 @@ public class JobTimeoutHandler {
   // Runs onFailure after a terminal timeout commits: on the hard-timeout watchdog's thread, or on
   // the thread running the signal-timeout scan.
   private final LifecycleCallbackInvoker callbackInvoker;
+
+  private record SignalPass(Instant cutoff, ExpiredSignalWait after) {}
 
   protected JobTimeoutHandler() {
     this.durableEventsEnabled = false;
@@ -427,7 +436,8 @@ public class JobTimeoutHandler {
     }
     // Most polls have no expired signal waits. Avoid writing the shared lease row in that case.
     // This is only a probe: re-read the batch under the lease before processing any jobs.
-    if (signalStore.findTimedOutSignalJobs(effective().instant(), 1).isEmpty()) {
+    if (signalStore.findTimedOutSignalJobs(effective().instant(), 1, null).isEmpty()) {
+      signalPass = null;
       return;
     }
     Optional<SingletonLease> lease =
@@ -443,14 +453,57 @@ public class JobTimeoutHandler {
 
   private void scanSignalTimeoutsWithLease() {
     Instant now = effective().instant();
-    List<JobEntity> timedOut = signalStore.findTimedOutSignalJobs(now, signalTimeoutBatchSize);
-    for (JobEntity job : timedOut) {
+    SignalPass pass = signalPass;
+    // Later deadlines wait for the next pass. Otherwise a steady stream of expired waits
+    // could keep us from starting over and retrying the jobs we left behind.
+    Instant cutoff = pass == null ? now : pass.cutoff();
+    var page =
+        signalStore.findTimedOutSignalJobs(
+            cutoff, signalTimeoutBatchSize, pass == null ? null : pass.after());
+    for (ExpiredSignalWait wait : page) {
       try {
-        processSignalTimeout(job, now);
+        processSignalTimeout(wait, now);
       } catch (Exception e) {
-        log.errorf(e, "Signal timeout post-processing error for job %s", job.getId());
+        // Each failed call to the key service can be slow, so make only one per poll. The next
+        // poll continues behind this job, so jobs that need no key still time out.
+        if (keyServiceUnavailable(e)) {
+          signalPass = new SignalPass(cutoff, wait);
+          throw e;
+        }
+        UUID id = wait.jobId();
+        String message =
+            """
+            Job %s waits for a signal and its timeout has passed, but the timeout could not be \
+            processed. The job stays WAITING and is tried again. Other jobs still time out.\
+            """;
+        switch (signalFailures.report(id, e.getClass())) {
+          case FIRST -> log.errorf(e, message, id);
+          case REPEATED -> log.debugf(e, message, id);
+          case LIMIT_REACHED ->
+              log.errorf(
+                  """
+                  The signal timeouts of more than %d jobs could not be processed. The others are \
+                  not listed.\
+                  """,
+                  RepeatedRowFailures.LIMIT);
+          case UNLISTED -> {}
+        }
       }
     }
+    signalPass =
+        page.size() == signalTimeoutBatchSize
+            ? new SignalPass(cutoff, page.get(page.size() - 1))
+            : null;
+  }
+
+  private static boolean keyServiceUnavailable(Throwable failure) {
+    var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+    for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+      if (cause instanceof KeyProviderUnavailableException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Applies timeout routing without an attempt baseline; each RUNNING re-read counts a failure. */
@@ -518,12 +571,12 @@ public class JobTimeoutHandler {
     return new TimeoutException("Hard timeout exceeded (" + timeoutSec + "s)");
   }
 
-  void processSignalTimeout(JobEntity job, Instant now) {
-    String message = "Signal timeout exceeded for key: " + job.getSignalKey();
+  void processSignalTimeout(ExpiredSignalWait wait, Instant now) {
+    String message = "Signal timeout exceeded for key: " + wait.signalKey();
     SignalTimeoutException timeoutEx = new SignalTimeoutException(message);
 
     runTimeoutTransition(
-        timeoutEx, true, false, prepared -> applySignalTimeoutTransition(job, now, message));
+        timeoutEx, true, false, prepared -> applySignalTimeoutTransition(wait, now, message));
   }
 
   private enum RetryParentLock {
@@ -563,11 +616,9 @@ public class JobTimeoutHandler {
   }
 
   private Optional<TerminalTimeoutTransition> applySignalTimeoutTransition(
-      JobEntity scanned, Instant now, String message) {
-    UUID jobId = scanned.getId();
-    int waitingVersion =
-        Objects.requireNonNull(
-            scanned.getVersion(), "Signal timeout scan must provide the queue version");
+      ExpiredSignalWait wait, Instant now, String message) {
+    UUID jobId = wait.jobId();
+    int waitingVersion = wait.version();
     JobEntity job = jobCrudStore.findById(jobId).orElse(null);
     if (job == null) {
       log.infof("Job %s no longer exists when signal timeout scanner ran", jobId);
@@ -575,7 +626,7 @@ public class JobTimeoutHandler {
     }
     if (job.getStatus() != JobStatus.WAITING
         || !Objects.equals(waitingVersion, job.getVersion())
-        || !Objects.equals(scanned.getSignalTimeout(), job.getSignalTimeout())
+        || !Objects.equals(wait.timeout(), job.getSignalTimeout())
         || job.getSignalTimeout() == null
         || job.getSignalTimeout().isAfter(now)) {
       return Optional.empty();
