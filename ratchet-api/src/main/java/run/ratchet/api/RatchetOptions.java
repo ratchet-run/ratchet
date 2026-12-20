@@ -1491,6 +1491,16 @@ public class RatchetOptions {
       return this;
     }
 
+    /**
+     * Sets whether a starting node deletes the stored {@code @Recurring} schedules that its own
+     * code does not declare or has disabled. The default is {@code false}: these schedules stay
+     * stored, and the node does not fire them.
+     *
+     * <p>Turn this on only if all nodes on the store always run the same code. Otherwise an old
+     * node that restarts during a rolling deployment deletes the schedules of the new version, and
+     * applications that share a store delete each other's schedules. {@link
+     * #convergenceWindowSeconds} spares only the schedules created shortly before the start.
+     */
     public RecurringBuilder deleteUndeclaredOnStartup(boolean deleteUndeclaredOnStartup) {
       this.deleteUndeclaredOnStartup = deleteUndeclaredOnStartup;
       return this;

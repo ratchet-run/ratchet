@@ -156,7 +156,8 @@ public interface RecurringJobStore {
 
   /**
    * Returns the business keys of all live masters with {@link #ANNOTATION_TAG}, also the paused
-   * ones. Read no other field, so that a master that cannot be decoded is listed too.
+   * ones. Read no other field, so that a master that cannot be decoded is listed too. Transaction
+   * attribute: {@code SUPPORTS}.
    */
   Set<String> findRecurringAnnotationKeys();
 

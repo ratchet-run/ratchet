@@ -129,11 +129,15 @@ A node fires the `@Recurring` schedules that its own code declares, and only aft
 
 Schedules from the programmatic API can fire on every node. Both kinds create ordinary jobs, and any node can claim such a job. A node that does not have the class gives the job back, see [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If two versions declare the same id with different settings, the node that registered last decides the settings.
 
-If Ratchet cannot store the schedule of a method at startup, the result depends on the platform. On Jakarta EE and Quarkus, the node logs an error and fires its other schedules. It tries again after half a second, and after ten attempts every 60 seconds. On Spring Boot and Micronaut, and where Ratchet has no managed scheduled executor, the application does not start.
+If Ratchet cannot store the schedule of a method at startup, the result depends on the platform. On Jakarta EE and Quarkus, the node logs an error and fires its other schedules. It tries again after half a second, and after ten attempts every 60 seconds. On Spring Boot and Micronaut, the application does not start.
+
+Where Ratchet has no managed scheduled executor, it tries only once. If the store reports an error, the start fails. If there is no error but the schedule is not in the store afterwards, Ratchet logs an error, and the schedule does not fire until you restart the node.
 
 #### Removing an `@Recurring` method
 
-When you remove or disable a method, or change its id, its schedule stays stored. No node declares it any more, so it does not fire. It still appears in queries. At startup, each node logs the stored schedules that it does not declare. To delete one, cancel it:
+When you remove or disable a method, or change its id, its schedule stays stored and still appears in queries. It does not fire once no running node declares it.
+
+At startup, each node logs the stored schedules that its own code does not declare. Another node can still fire them, for example during a rolling deployment or when they belong to another application. Canceling a schedule stops it for all nodes, so first check that no running node declares its id. Then cancel it:
 
 ```java
 scheduler.cancelRecurringJobByBusinessKey("nightly-cleanup");

@@ -490,8 +490,9 @@ public class RecurringJobProcessor {
         log.infof(
             """
             The store holds @Recurring schedules %s that this node's code does not declare \
-            or has disabled. This node does not fire them. Another application or version \
-            may own them. To remove one, call cancelRecurringJobByBusinessKey.\
+            or has disabled. This node does not fire them, but a node with another \
+            application or version can. Before you remove one with \
+            cancelRecurringJobByBusinessKey, check that no running node declares it.\
             """,
             summarizeKeys(undeclared));
       }

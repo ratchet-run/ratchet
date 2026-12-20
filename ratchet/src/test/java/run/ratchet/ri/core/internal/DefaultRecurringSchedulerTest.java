@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -39,6 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -372,6 +374,28 @@ class DefaultRecurringSchedulerTest {
     publisher.get().join();
 
     assertEquals(1, planned.size());
+  }
+
+  /** The next attempt publishes the same keys, so nothing else plans a scan. */
+  @Test
+  void kick_rejectedByTheExecutorKeepsThePlannedScan() {
+    var plannedScan = mock(ScheduledFuture.class);
+    var executor = mock(ScheduledExecutorService.class);
+    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+        .thenReturn(plannedScan)
+        .thenThrow(new RejectedExecutionException("busy"));
+    var state = new RecurringRegistrationState();
+    DefaultRecurringScheduler scheduler = scheduler(mock(RecurringJobStore.class), state);
+    scheduler.init(executor);
+
+    assertThrows(RejectedExecutionException.class, () -> state.publish(Set.of("daily")));
+    state.publish(Set.of("daily"));
+
+    assertEquals(Set.of("daily"), state.firableKeys());
+    verify(plannedScan, never()).cancel(anyBoolean());
+
+    scheduler.stop();
+    verify(plannedScan).cancel(false);
   }
 
   private static DefaultRecurringScheduler scheduler(RecurringJobStore recurringJobStore) {
