@@ -219,7 +219,7 @@ With the programmatic API, call `withResource("stock-export")`. Use a name that 
 
 A limit of 1 suits work in which every run that Ratchet creates must execute, one after another. It has these limits:
 
-- It does not bring back missed fire times. After downtime, the [misfire policy](#downtime-and-misfires) decides how many of them become jobs. The default, `catchUp(11)`, creates at most 11, `fireOnce()` creates one and `skip()` creates none.
+- It does not bring back missed fire times. After downtime, the [misfire policy](#downtime-and-misfires) decides how many of them become jobs.
 - Runs queue up. Each run that finds the resource in use waits for it. Nothing limits how many runs wait. If runs keep taking longer than the time between fire times, the queue keeps growing.
 - The order is not guaranteed. Waiting runs usually start in the order in which they became due, but a later run can start first.
 - A retry wait does not hold the permit. A run gives its permit back when an attempt ends. If the attempt failed, another run can start before the retry.
