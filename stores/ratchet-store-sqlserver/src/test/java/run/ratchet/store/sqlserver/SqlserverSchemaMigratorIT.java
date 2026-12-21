@@ -45,6 +45,7 @@ import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
@@ -272,6 +273,11 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @Override
   protected SchemaMigrationDialect dialect() {
     return new SqlserverSchemaMigrationDialect();
+  }
+
+  @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.SQLSERVER.uuid(id);
   }
 
   @Override

@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -74,6 +73,9 @@ public abstract class AbstractSchemaMigratorContract {
 
   protected abstract Connection newJdbcConnection() throws SQLException;
 
+  /** Returns the value that this store binds in plain JDBC for a job id column. */
+  protected abstract Object storedId(UUID id);
+
   @Test
   void normalizesAllLegacyTagOwnersAndMergesVariants() throws Exception {
     resetDatabase();
@@ -89,10 +91,7 @@ public abstract class AbstractSchemaMigratorContract {
       pending.executeUpdate();
       // The table is shared by one-off jobs and recurring masters. Cross a migration page boundary.
       for (int i = 1; i <= 257; i++) {
-        Object id =
-            dialect().id().equals("postgresql")
-                ? new UUID(0, i)
-                : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
+        Object id = storedId(new UUID(0, i));
         insert.setObject(1, id);
         for (String tag : List.of(" GPU ", "gpu", "\u3000GPU\u3000", "İ", "ΟΣ", "Keep")) {
           insert.setString(2, tag);
@@ -126,7 +125,7 @@ public abstract class AbstractSchemaMigratorContract {
     var migrator = newMigrator();
     String version = appliedVersion(migrator.migrate(), "normalize_job_tags");
     String legacy = dialect().id().equals("oracle") ? "   " : "İ".repeat(64);
-    Object owner = dialect().id().equals("postgresql") ? new UUID(0, 1) : new byte[16];
+    Object owner = storedId(new UUID(0, 1));
     try (Connection connection = newJdbcConnection();
         var insert =
             connection.prepareStatement(
@@ -180,10 +179,7 @@ public abstract class AbstractSchemaMigratorContract {
         statement.executeUpdate(
             "DELETE FROM ratchet_upgrade_check WHERE check_name = 'normalize-job-tags-v2'");
         for (int i = 1; i <= 2; i++) {
-          Object id =
-              dialect().id().equals("postgresql")
-                  ? new UUID(0, i)
-                  : ByteBuffer.allocate(16).putLong(0).putLong(i).array();
+          Object id = storedId(new UUID(0, i));
           insertMaster.setObject(1, id);
           insertMaster.executeUpdate();
           insertTag.setObject(1, id);
@@ -493,10 +489,7 @@ public abstract class AbstractSchemaMigratorContract {
 
   /** Adds one archive row. {@link #archivedTags()} returns the rows in the order of their ids. */
   protected final void insertArchivedTags(int id, String tags) throws SQLException {
-    Object key =
-        dialect().id().equals("postgresql")
-            ? new UUID(0, id)
-            : ByteBuffer.allocate(16).putLong(0).putLong(id).array();
+    Object key = storedId(new UUID(0, id));
     try (var connection = newJdbcConnection();
         var insert =
             connection.prepareStatement(

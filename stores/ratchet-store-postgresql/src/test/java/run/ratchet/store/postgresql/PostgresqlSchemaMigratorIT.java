@@ -32,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -136,6 +138,11 @@ class PostgresqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @Override
   protected SchemaMigrationDialect dialect() {
     return new PostgresqlSchemaMigrationDialect();
+  }
+
+  @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.POSTGRESQL.uuid(id);
   }
 
   @Override
