@@ -20,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -37,15 +39,25 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.testcontainers.ext.ScriptUtils;
+import org.testcontainers.jdbc.JdbcDatabaseDelegate;
 import org.testcontainers.oracle.OracleContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -87,6 +99,11 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @Override
   protected SchemaMigrationDialect dialect() {
     return new OracleSchemaMigrationDialect();
+  }
+
+  @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.ORACLE.uuid(id);
   }
 
   @Override
@@ -182,7 +199,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
       }
     }
     assertEquals(
-        List.of("022", "023", "024", "025", "026", "027", "028"),
+        List.of("022", "023", "024", "025", "026", "027", "028", "029"),
         migrator.migrate().applied().stream().map(script -> script.version()).toList());
     try (var c = newJdbcConnection();
         var s = c.createStatement()) {
@@ -275,7 +292,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
           """);
     }
     assertEquals(
-        List.of("023", "024", "025", "026", "027", "028"),
+        List.of("023", "024", "025", "026", "027", "028", "029"),
         migrator.migrate().applied().stream().map(script -> script.version()).toList());
     try (var connection = newJdbcConnection();
         var sql = connection.createStatement()) {
@@ -385,6 +402,211 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
     } finally {
       thread.setContextClassLoader(original);
     }
+  }
+
+  /** Oracle commits each DDL statement, so the migration can stop after any of its steps. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 3, 4})
+  void v029ContinuesAfterEachStepItCanStopAt(int finishedSteps, @TempDir Path resources)
+      throws Exception {
+    resetDatabase();
+    String version = migrateUpToArchiveTags(resources);
+    insertArchivedTags(1, null);
+    insertArchivedTags(2, "billing,Café");
+    insertArchivedTags(3, "界".repeat(512));
+    insertManyArchivedTags();
+    var expected = archivedTags();
+    var steps =
+        List.of(
+            "ALTER TABLE scheduler_job_archive RENAME COLUMN tags TO tags_before_v029",
+            "ALTER TABLE scheduler_job_archive ADD (tags CLOB)",
+            """
+            UPDATE scheduler_job_archive SET tags = tags_before_v029
+            WHERE archive_id <= HEXTORAW(LPAD('2', 32, '0'))
+            """,
+            "UPDATE scheduler_job_archive SET tags = tags_before_v029");
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      for (String step : steps.subList(0, finishedSteps)) statement.execute(step);
+    }
+    if (finishedSteps > 1) {
+      // A node can already archive jobs into the new column.
+      insertArchivedTags(Integer.MAX_VALUE, "archived,meanwhile");
+      expected.add("archived,meanwhile");
+    }
+
+    var migrator = newMigrator();
+    assertEquals(version, migrator.migrate().applied().get(0).version());
+
+    assertEquals(expected, archivedTags());
+    assertNoOldArchiveTagsColumn();
+    assertEquals(0, migrator.migrate().appliedCount());
+  }
+
+  @Test
+  void v029LosesNoTagsOfNodesThatArchiveMeanwhile(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    migrateUpToArchiveTags(resources);
+    insertManyArchivedTags();
+    var expected = archivedTags();
+    var pool = Executors.newSingleThreadExecutor();
+    try (var node = newJdbcConnection();
+        var statement = node.createStatement()) {
+      node.setAutoCommit(false);
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job_archive (archive_id, original_job_id, final_status, job_type,
+            priority, original_scheduled_time, original_created_at, archived_at, tags)
+          VALUES (HEXTORAW(LPAD('F0000', 32, '0')), HEXTORAW(LPAD('F0000', 32, '0')), 'SUCCEEDED',
+            'SINGLE', 2, SYSTIMESTAMP, SYSTIMESTAMP, SYSTIMESTAMP, 'open transaction')
+          """);
+      var migration = pool.submit(() -> newMigrator().migrate());
+      assertThrows(TimeoutException.class, () -> migration.get(3, TimeUnit.SECONDS));
+      node.commit();
+      expected.add("open transaction");
+      for (int id = 0xF0001; !migration.isDone(); id++) {
+        try {
+          insertArchivedTags(id, "node," + id);
+          expected.add("node," + id);
+        } catch (SQLException e) {
+          // The column is missing for a moment. The job then stays in the job table.
+          assertEquals(904, e.getErrorCode());
+        }
+      }
+      migration.get();
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertEquals(expected, archivedTags());
+    assertNoOldArchiveTagsColumn();
+  }
+
+  @Test
+  @Timeout(120)
+  void v029KeepsTagsThatANodeArchivesDuringTheCopy(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    migrateUpToArchiveTags(resources);
+    insertManyArchivedTags();
+    var expected = archivedTags();
+    var pool = Executors.newSingleThreadExecutor();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.execute("ALTER TABLE scheduler_job_archive RENAME COLUMN tags TO tags_before_v029");
+      statement.execute("ALTER TABLE scheduler_job_archive ADD (tags CLOB)");
+      connection.setAutoCommit(false);
+      // This row is in the second part, so the copy stops after its first part.
+      assertEquals(
+          1,
+          statement.executeUpdate(
+              """
+              UPDATE scheduler_job_archive SET priority = priority
+              WHERE tags_before_v029 = 'tag-7000'
+              """));
+      var migration = pool.submit(() -> newMigrator().migrate());
+      while (archivedTags().get(0) == null) {
+        assertFalse(migration.isDone());
+        Thread.sleep(100);
+      }
+      insertArchivedTags(0xF0000, "archived,meanwhile");
+      expected.add("archived,meanwhile");
+      assertFalse(migration.isDone());
+      connection.commit();
+      migration.get();
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertEquals(expected, archivedTags());
+    assertNoOldArchiveTagsColumn();
+  }
+
+  @Test
+  void v029ChangesTheArchiveOfTheCurrentSchema(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    String version = migrateUpToArchiveTags(resources);
+    insertArchivedTags(1, "billing,Café");
+    var administrator = mock(DataSource.class);
+    when(administrator.getConnection())
+        .thenAnswer(
+            ignored -> {
+              var connection =
+                  DriverManager.getConnection(
+                      CONTAINER.getJdbcUrl(), "system", CONTAINER.getPassword());
+              try (var statement = connection.createStatement()) {
+                statement.execute("ALTER SESSION SET CURRENT_SCHEMA = " + CONTAINER.getUsername());
+              }
+              return connection;
+            });
+
+    var result = new SchemaMigrator(administrator, dialect()).migrate();
+
+    assertEquals(version, result.applied().get(0).version());
+    assertEquals(List.of("billing,Café"), archivedTags());
+    assertNoOldArchiveTagsColumn();
+  }
+
+  /** Adds more rows than the migration copies in one part, every third one without tags. */
+  private void insertManyArchivedTags() throws SQLException {
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate(
+          """
+          INSERT INTO scheduler_job_archive (archive_id, original_job_id, final_status, job_type,
+            priority, original_scheduled_time, original_created_at, archived_at, tags)
+          SELECT HEXTORAW(LPAD(TO_CHAR(4096 + LEVEL, 'FMXXXXXX'), 32, '0')), SYS_GUID(),
+            'SUCCEEDED', 'SINGLE', 2, SYSTIMESTAMP, SYSTIMESTAMP, SYSTIMESTAMP,
+            CASE WHEN MOD(LEVEL, 3) > 0 THEN 'tag-' || LEVEL END
+          FROM dual CONNECT BY LEVEL <= 12000
+          """);
+    }
+  }
+
+  private void assertNoOldArchiveTagsColumn() throws SQLException {
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var columns =
+            statement.executeQuery(
+                """
+                SELECT column_name, data_type FROM user_tab_columns
+                WHERE table_name = 'SCHEDULER_JOB_ARCHIVE' AND column_name LIKE 'TAGS%'
+                """)) {
+      assertTrue(columns.next());
+      assertEquals("TAGS CLOB", columns.getString(1) + " " + columns.getString(2));
+      assertFalse(columns.next());
+    }
+  }
+
+  @Test
+  void migratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
+    resetDatabase();
+    ScriptUtils.runInitScript(new JdbcDatabaseDelegate(CONTAINER, ""), "ddl/oracle-schema.sql");
+    String tags = "Café,東京,".repeat(600);
+    insertArchivedTags(1, tags);
+    SchemaMigrator migrator = newMigrator();
+
+    assertEquals(migrator.discoverMigrations().size(), migrator.migrate().appliedCount());
+
+    assertEquals(List.of(tags), archivedTags());
+    assertNoOldArchiveTagsColumn();
+    assertSchemaVersionRowsMatch(migrator.discoverMigrations());
+    try (var connection = newJdbcConnection()) {
+      OracleSchedulerKeyWidths.assertWidths(connection, "C");
+    }
+    assertEquals(0, migrator.migrate().appliedCount());
+  }
+
+  @Test
+  void customScriptFolderKeepsLongTagsOfConsolidatedSchema(@TempDir Path resources)
+      throws Exception {
+    resetDatabase();
+    ScriptUtils.runInitScript(new JdbcDatabaseDelegate(CONTAINER, ""), "ddl/oracle-schema.sql");
+    String tags = "Café,東京,".repeat(600);
+    insertArchivedTags(1, tags);
+
+    migrateUpToArchiveTags(resources);
+
+    assertEquals(List.of(tags), archivedTags());
   }
 
   @Test

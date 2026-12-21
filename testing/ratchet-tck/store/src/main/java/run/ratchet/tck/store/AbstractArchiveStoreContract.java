@@ -25,7 +25,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +37,7 @@ import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
 import run.ratchet.store.converter.EncryptionHolder;
+import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -377,6 +380,40 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
             .findFirst()
             .orElseThrow();
     assertEquals(error, archived.getFinalError());
+  }
+
+  /** A job can have any number of tags, so the archive must not limit their total length. */
+  @Test
+  void archiveBatch_preservesAllTagsOfJobsWithManyTags() {
+    // Joined, each tag adds 125 bytes in 65 characters. The sizes go past 512 characters and past
+    // 4,000, 32,767 and 65,535 bytes, where SQL types and binds have limits. The short and empty
+    // tag sets around them share the same INSERT.
+    List<UUID> ids = new ArrayList<>();
+    List<Set<String>> submitted = new ArrayList<>();
+    for (int count : List.of(0, 1, 600, 10, 0, 300, 40, 100, 1)) {
+      var tags =
+          IntStream.range(0, count)
+              .mapToObj(i -> "🚀東京-%04d-".formatted(i) + "é".repeat(54))
+              .toArray(String[]::new);
+      submitted.add(Set.of(tags));
+      ids.add(completeJob(persist(newPendingJob(tags))).getId());
+    }
+
+    assertEquals(ids.size(), archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+
+    var listed =
+        archiveStore().findArchivedJobs(null, null, null, null, 100).stream()
+            .collect(Collectors.toMap(ArchivedJobEntity::getOriginalJobId, row -> row));
+    for (int i = 0; i < ids.size(); i++) {
+      UUID id = ids.get(i);
+      assertTrue(store().findById(id).isEmpty());
+      assertEquals(submitted.get(i), tagsOf(archiveStore().findArchivedJob(id).orElseThrow()));
+      assertEquals(submitted.get(i), tagsOf(listed.get(id)));
+    }
+  }
+
+  private static Set<String> tagsOf(ArchivedJobEntity row) {
+    return row.getTags() == null ? Set.of() : Set.of(row.getTags().split(","));
   }
 
   @Test

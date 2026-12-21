@@ -16,6 +16,7 @@
 package run.ratchet.testsuite.archiving;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.cronutils.model.CronType;
@@ -26,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.jboss.arquillian.container.test.api.Deployment;
@@ -55,6 +57,8 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 class ScheduledJobArchivingIT extends BaseRatchetIT {
   private static final CronParser CRON_PARSER =
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
+  private static final int REJECTED_TIMEOUT = 4242;
+
   @Inject private ExecutorProvider executorProvider;
   @Inject private JobStore jobStore;
   @Inject private JobCrudStore jobCrudStore;
@@ -76,26 +80,30 @@ class ScheduledJobArchivingIT extends BaseRatchetIT {
   }
 
   @Test
-  void scheduledPassCommitsHealthyMoveAndPurgeDespiteRejectedTags() {
-    var stale = persistFailedJob().getId();
+  void scheduledPassCommitsHealthyMovesAndPurgeDespiteARejectedJob() {
+    var stale = persistFailedJob(0).getId();
     archiveStore.archiveAndDeleteJobsBatch(List.of(stale), "stale", "it");
     var row = archiveStore.findArchivedJob(stale).orElseThrow();
     dataManipulator.setArchivedAt(row.getId(), Instant.now().minus(4, ChronoUnit.DAYS));
-    var healthy = persistFailedJob().getId();
-    var rejected = persistFailedJob().getId();
-    jobStore.insertTags(
-        rejected, IntStream.range(0, 10).mapToObj(i -> "t".repeat(60) + "-" + i).toList());
+    var healthy = persistFailedJob(0).getId();
+    // Together these tags are longer than 4,000 bytes, where SQL types and binds have limits.
+    var tags = IntStream.range(0, 100).mapToObj(i -> "é".repeat(60) + "-" + i).toList();
+    jobStore.insertTags(healthy, tags);
+    var rejected = persistFailedJob(REJECTED_TIMEOUT).getId();
     dataManipulator.setJobUpdatedAt(healthy, Instant.now().minus(3, ChronoUnit.DAYS));
     dataManipulator.setJobUpdatedAt(rejected, Instant.now().minus(2, ChronoUnit.DAYS));
     var scheduler = executorProvider.getScheduledExecutor();
     var cron = CRON_PARSER.parse("0/2 * * * * ?");
+    dataManipulator.rejectArchivedTimeout(REJECTED_TIMEOUT);
     try {
       archivingService.init(scheduler, true, 1, 2, cron);
       await()
           .atMost(Duration.ofSeconds(30))
           .untilAsserted(
               () -> {
-                assertTrue(archiveStore.findArchivedJob(healthy).isPresent());
+                var archived = archiveStore.findArchivedJob(healthy);
+                assertTrue(archived.isPresent());
+                assertEquals(Set.copyOf(tags), Set.of(archived.get().getTags().split(",")));
                 assertTrue(jobCrudStore.findById(healthy).isEmpty());
                 assertTrue(archiveStore.findArchivedJob(stale).isEmpty());
                 assertTrue(jobCrudStore.findById(rejected).isPresent());
@@ -103,10 +111,19 @@ class ScheduledJobArchivingIT extends BaseRatchetIT {
               });
     } finally {
       archivingService.init(scheduler, false, 1, 2, cron);
+      // Oracle refuses this while the last pass still has an open transaction.
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .ignoreExceptions()
+          .until(
+              () -> {
+                dataManipulator.acceptAllArchivedTimeouts();
+                return true;
+              });
     }
   }
 
-  private JobEntity persistFailedJob() {
+  private JobEntity persistFailedJob(int timeoutSec) {
     JobEntity job = new JobEntity();
     job.setJobType(JobExecutionType.SINGLE);
     job.setStatus(JobStatus.FAILED);
@@ -118,6 +135,7 @@ class ScheduledJobArchivingIT extends BaseRatchetIT {
     job.setAttempts(0);
     job.setMaxRetries(0);
     job.setLastError("boom");
+    job.setTimeoutSec(timeoutSec);
     return jobCrudStore.save(job);
   }
 }

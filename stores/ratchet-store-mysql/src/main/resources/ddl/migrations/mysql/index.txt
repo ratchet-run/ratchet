@@ -30,3 +30,4 @@ V029__unique_claim_execution.sql
 V030__strip_job_tags.sql
 V031__target_missing_since.sql
 V032__recurring_overlap_policy.sql
+V033__widen_archive_tags.sql

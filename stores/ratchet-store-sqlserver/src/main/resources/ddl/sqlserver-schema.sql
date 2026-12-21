@@ -414,7 +414,7 @@ CREATE TABLE scheduler_job_archive
     payload_summary         NVARCHAR(MAX),
     depended_on             BINARY(16),
     superseded_by           BINARY(16),
-    tags                    NVARCHAR(512) COLLATE Latin1_General_100_BIN2,
+    tags                    NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2,
     properties              NVARCHAR(MAX),
     extension_state         NVARCHAR(MAX),
     CONSTRAINT pk_scheduler_job_archive PRIMARY KEY (archive_id),

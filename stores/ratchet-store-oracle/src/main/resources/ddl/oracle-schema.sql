@@ -401,7 +401,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     payload_summary         CLOB,
     depended_on             RAW(16),
     superseded_by           RAW(16),
-    tags                    VARCHAR2(512 CHAR),
+    tags                    CLOB,
     properties              CLOB,
     extension_state         CLOB,
     CONSTRAINT pk_scheduler_job_archive PRIMARY KEY (archive_id),

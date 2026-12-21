@@ -37,6 +37,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -48,6 +49,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -113,6 +115,11 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @Override
   protected SchemaMigrationDialect dialect() {
     return new MysqlSchemaMigrationDialect();
+  }
+
+  @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.MYSQL.uuid(id);
   }
 
   private void corruptRecordedChecksum(String version) throws SQLException {
@@ -268,7 +275,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       statement.executeUpdate(
           "ALTER TABLE scheduler_job_execution DROP INDEX uq_execution_job_claim");
     }
-    assertEquals(List.of("029", "030", "031", "032"), versions(migrator.migrate().applied()));
+    assertEquals(
+        List.of("029", "030", "031", "032", "033"), versions(migrator.migrate().applied()));
     assertEquals(0, migrator.migrate().appliedCount());
   }
 
@@ -357,7 +365,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
             "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025",
-            "026", "027", "028", "029", "030", "031", "032"),
+            "026", "027", "028", "029", "030", "031", "032", "033"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -416,7 +424,8 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
 
     var upgrade = migrator.migrate();
     assertEquals(
-        List.of("026", "027", "028", "029", "030", "031", "032"), versions(upgrade.applied()));
+        List.of("026", "027", "028", "029", "030", "031", "032", "033"),
+        versions(upgrade.applied()));
     assertEquals(versions(released), versions(upgrade.skipped()));
     assertSchemaVersionRowsMatch(scripts);
     assertEquals(scripts.size(), migrator.validate().validated().size());
@@ -501,12 +510,72 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
             "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
-            "025", "026", "027", "028", "029", "030", "031", "032"),
+            "025", "026", "027", "028", "029", "030", "031", "032", "033"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();
     assertMediumtextColumns();
     assertSchemaVersionRowsMatch(migrator.discoverMigrations());
+  }
+
+  @Test
+  void preservesLongArchiveTagsWhenAdoptingConsolidatedSchema() throws Exception {
+    resetDatabase();
+    installConsolidatedSchema();
+    assertArchiveTagsSurviveMigration(dataSource());
+  }
+
+  @Test
+  void customScriptFolderKeepsLongTagsOfConsolidatedSchema(@TempDir Path resources)
+      throws Exception {
+    resetDatabase();
+    installConsolidatedSchema();
+    String tags = "Café,東京,".repeat(600);
+    insertArchivedTags(1, tags);
+
+    migrateUpToArchiveTags(resources);
+
+    assertEquals(List.of(tags), archivedTags());
+  }
+
+  static void assertArchiveTagsSurviveMigration(DataSource dataSource) throws Exception {
+    String tags = "Café,東京,".repeat(100);
+    try (var connection = dataSource.getConnection();
+        var insert =
+            connection.prepareStatement(
+                """
+                INSERT INTO scheduler_job_archive
+                  (archive_id, original_job_id, final_status, job_type, priority, max_retries,
+                   backoff_policy, original_scheduled_time, original_created_at, archived_at, tags)
+                VALUES (0x01, 0x02, 'SUCCEEDED', 'SINGLE', 2, 0, 'NONE',
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+                """)) {
+      insert.setString(1, tags);
+      insert.executeUpdate();
+    }
+
+    var migrator = new SchemaMigrator(dataSource, new MysqlSchemaMigrationDialect());
+    var scripts = migrator.discoverMigrations();
+    assertEquals(scripts.size(), migrator.migrate().appliedCount());
+    assertEquals(scripts, migrator.validate().validated());
+    try (var connection = dataSource.getConnection();
+        var statement = connection.createStatement()) {
+      try (var rows = statement.executeQuery("SELECT tags FROM scheduler_job_archive")) {
+        assertTrue(rows.next());
+        assertEquals(tags, rows.getString(1));
+      }
+      try (var columns =
+          statement.executeQuery(
+              """
+              SELECT data_type, collation_name FROM information_schema.columns
+              WHERE table_schema = DATABASE() AND table_name = 'scheduler_job_archive'
+                AND column_name = 'tags'
+              """)) {
+        assertTrue(columns.next());
+        assertEquals("mediumtext", columns.getString(1));
+        assertEquals("utf8mb4_bin", columns.getString(2));
+      }
+    }
   }
 
   @Test
@@ -554,7 +623,9 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
 
     assertEquals(
-        List.of("021", "022", "023", "024", "025", "026", "027", "028", "029", "030", "031", "032"),
+        List.of(
+            "021", "022", "023", "024", "025", "026", "027", "028", "029", "030", "031", "032",
+            "033"),
         versions(migrator.migrate().applied()));
     try (Connection connection = newJdbcConnection();
         Statement statement = connection.createStatement()) {
@@ -720,6 +791,7 @@ class MysqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
       assertMediumtextColumn(statement, "scheduler_job_queue", "signal_rejection_reason", "YES");
       assertMediumtextColumn(statement, "scheduler_job_execution", "error_message", "YES");
       assertMediumtextColumn(statement, "scheduler_job_log", "message", "NO");
+      assertMediumtextColumn(statement, "scheduler_job_archive", "tags", "YES");
       assertMediumtextColumn(statement, "scheduler_job_archive", "final_error", "YES");
       assertMediumtextColumn(statement, "scheduler_job_archive", "payload_summary", "YES");
       assertMediumtextColumn(

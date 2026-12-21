@@ -451,7 +451,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     payload_summary         TEXT,
     depended_on             uuid,
     superseded_by           uuid,
-    tags                    VARCHAR(512),
+    tags                    TEXT,
     properties              TEXT,
     extension_state         TEXT,
     CONSTRAINT pk_scheduler_job_archive PRIMARY KEY (archive_id),

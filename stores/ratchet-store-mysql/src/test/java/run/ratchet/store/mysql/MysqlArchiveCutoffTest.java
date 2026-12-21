@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.mysql;
 
+import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlArchiveCutoffTest;
 
@@ -25,5 +26,15 @@ class MysqlArchiveCutoffTest extends AbstractSqlArchiveCutoffTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected SchemaMigrationDialect dialect() {
+    return new MysqlSchemaMigrationDialect();
+  }
+
+  @Override
+  protected String oldTagsType() {
+    return "VARCHAR(512) COLLATE utf8mb4_bin NULL";
   }
 }

@@ -96,6 +96,23 @@ public class JpaTestDataManipulator implements TestDataManipulator {
         .executeUpdate();
   }
 
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void rejectArchivedTimeout(int timeoutSec) {
+    em().createNativeQuery(
+            "ALTER TABLE scheduler_job_archive ADD CONSTRAINT chk_test_archive CHECK (timeout_sec <> "
+                + timeoutSec
+                + ")")
+        .executeUpdate();
+  }
+
+  @Override
+  @Transactional(Transactional.TxType.REQUIRES_NEW)
+  public void acceptAllArchivedTimeouts() {
+    em().createNativeQuery("ALTER TABLE scheduler_job_archive DROP CONSTRAINT chk_test_archive")
+        .executeUpdate();
+  }
+
   private EntityManager em() {
     return entityManagerProvider.getEntityManager();
   }

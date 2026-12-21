@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.postgresql;
 
+import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlArchiveCutoffTest;
 
@@ -25,5 +26,15 @@ class PostgresqlArchiveCutoffTest extends AbstractSqlArchiveCutoffTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected SchemaMigrationDialect dialect() {
+    return new PostgresqlSchemaMigrationDialect();
+  }
+
+  @Override
+  protected String oldTagsType() {
+    return "VARCHAR(512)";
   }
 }

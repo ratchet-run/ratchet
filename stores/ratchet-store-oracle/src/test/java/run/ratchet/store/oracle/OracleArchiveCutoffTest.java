@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.oracle;
 
+import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlArchiveCutoffTest;
 
@@ -25,5 +26,15 @@ class OracleArchiveCutoffTest extends AbstractSqlArchiveCutoffTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected SchemaMigrationDialect dialect() {
+    return new OracleSchemaMigrationDialect();
+  }
+
+  @Override
+  protected String oldTagsType() {
+    return "VARCHAR2(512 CHAR)";
   }
 }

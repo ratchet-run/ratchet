@@ -26,3 +26,4 @@ V025__claim_execution_audit.sql
 V026__strip_job_tags.sql
 V027__target_missing_since.sql
 V028__recurring_overlap_policy.sql
+V029__widen_archive_tags.sql

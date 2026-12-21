@@ -84,13 +84,24 @@ class MariaDbSchemaMigratorIT {
   @Test
   void consolidatedSchemaKeepsTheTraceColumnNullable() throws Exception {
     DataSource dataSource = newDatabase("manual_setup");
+    installConsolidatedSchema(dataSource);
+    assertTraceColumn(dataSource);
+  }
+
+  @Test
+  void preservesLongArchiveTagsWhenAdoptingConsolidatedSchema() throws Exception {
+    DataSource dataSource = newDatabase("archive_tags");
+    installConsolidatedSchema(dataSource);
+    MysqlSchemaMigratorIT.assertArchiveTagsSurviveMigration(dataSource);
+  }
+
+  private void installConsolidatedSchema(DataSource dataSource) throws Exception {
     try (var input = getClass().getClassLoader().getResourceAsStream("ddl/mysql-schema.sql");
         var connection = dataSource.getConnection();
         var statement = connection.createStatement()) {
       assertNotNull(input);
       statement.execute(new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
-    assertTraceColumn(dataSource);
   }
 
   @Test
