@@ -50,6 +50,12 @@ final class GlassFishResources {
             .asFile());
   }
 
+  /**
+   * The pool keeps no idle connections. At undeploy, GlassFish removes the pool before Ratchet
+   * stops, and a poll that asks for a connection then makes GlassFish build the pool again. Nothing
+   * closes that pool. With the default of 8 idle connections, about 13 such pools used up the
+   * process limit of the Oracle test database, and every later deployment failed.
+   */
   private static String resourcesXml(JdbcDatabaseConfig config, String doctype) {
     // language=XML
     String template =
@@ -60,6 +66,7 @@ final class GlassFishResources {
           <jdbc-connection-pool name="RatchetPool"
                                 res-type="javax.sql.DataSource"
                                 datasource-classname="%s"
+                                steady-pool-size="0"
                                 max-pool-size="%d"
                                 transaction-isolation-level="read-committed"
                                 is-isolation-level-guaranteed="true">

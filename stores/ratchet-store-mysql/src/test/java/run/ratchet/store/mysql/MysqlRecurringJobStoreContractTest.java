@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringOverlapPolicy;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringExecutionPlan;
@@ -120,9 +121,9 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
           "ALTER TABLE scheduler_recurring_job_archive ADD CONSTRAINT reject_canceled "
               + "CHECK (archive_reason <> 'CANCELED')");
       try {
-        assertArchiveRejected(id, 3819);
+        assertArchiveRejected(id, MysqlTestFixture.MARIADB ? 4025 : 3819);
       } finally {
-        stmt.execute("ALTER TABLE scheduler_recurring_job_archive DROP CHECK reject_canceled");
+        stmt.execute("ALTER TABLE scheduler_recurring_job_archive DROP CONSTRAINT reject_canceled");
       }
     }
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
@@ -173,6 +174,26 @@ class MysqlRecurringJobStoreContractTest extends AbstractRecurringJobStoreContra
     assertTrue(recurringStore().cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
     assertTrue(recurringStore().getRecurring(id).isEmpty());
     assertEquals(first, recurringStore().findArchivedRecurring(id).orElseThrow());
+  }
+
+  @Test
+  void onlyAHeldBusinessKeyIsReportedAsTransient() {
+    var id = UUID.randomUUID();
+    var fire = Instant.now().plusSeconds(60);
+    String key = "held-" + id;
+    recurringStore()
+        .createRecurring(definitionWithBusinessKey(id, key, "0 * * * * ?", fire), List.of());
+
+    var sameKey = definitionWithBusinessKey(UUID.randomUUID(), key, "0 * * * * ?", fire);
+    assertThrows(
+        RatchetTransientStoreException.class,
+        () -> recurringStore().createRecurring(sameKey, List.of()));
+
+    var sameId = definitionWithBusinessKey(id, "other-" + id, "0 * * * * ?", fire);
+    var failure =
+        assertThrows(
+            RuntimeException.class, () -> recurringStore().createRecurring(sameId, List.of()));
+    assertFalse(failure instanceof RatchetTransientStoreException);
   }
 
   @Override

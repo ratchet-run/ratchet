@@ -38,6 +38,7 @@ class MysqlHibernateSchemaValidationTest {
             .applySetting("jakarta.persistence.jdbc.password", MysqlTestFixture.password())
             .applySetting("hibernate.transaction.coordinator_class", "jdbc")
             .applySetting("hibernate.hbm2ddl.auto", "validate")
+            .applySettings(MysqlTestFixture.uuidSettings())
             .build();
     try {
       MetadataSources sources = new MetadataSources(registry);

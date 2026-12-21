@@ -95,7 +95,7 @@ class MysqlBatchStoreContractTest extends AbstractBatchStoreContract {
     void corruptProgressHook(UUID batchId) {
       String batchIdHex = batchId.toString().replace("-", "");
       executeNativeSql(
-          "UPDATE scheduler_batch SET progress_hook = CAST('\"not-a-job-payload\"' AS JSON) "
+          "UPDATE scheduler_batch SET progress_hook = '\"not-a-job-payload\"' "
               + "WHERE batch_id = UNHEX('"
               + batchIdHex
               + "')");

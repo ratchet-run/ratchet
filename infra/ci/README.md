@@ -131,7 +131,9 @@ groups skip the managed and standalone store matrices.
 The `mysql-read-committed` job runs the MySQL store suite with
 `-Dratchet.mysql.test.isolation=2` whenever the MySQL store's module closure
 changes (the store, the shared store code, the TCK or anything they depend on),
-and on every non-PR event. It is part of `CI required`.
+and on every non-PR event. The `mariadb-store` job runs the same suite with
+`-Dratchet.mysql.test.image=mariadb:10.11` and MariaDB's own driver, for the same
+changes. Both are part of `CI required`.
 
 The Spring Boot consumer lane has one row that compiles Ratchet on Java 21 and
 runs the consumer on Java 17, matching how releases are built. Pull requests keep
