@@ -66,9 +66,9 @@ import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobPropertyStore;
 import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStateStore;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.StoredDataFailure;
@@ -556,15 +556,16 @@ public class DefaultJobQueryService implements JobQueryService {
     }
     boolean cursorMode = scoped.cursor() != null && !scoped.cursor().isBlank();
     boolean probe = scoped.skipCount() || cursorMode;
-    List<RecurringJobDefinition> rows =
-        recurringJobStore.searchRecurring(scoped, probe ? Math.addExact(limit, 1) : limit, offset);
+    List<StoredRecurringJob> rows =
+        recurringJobStore.searchStoredRecurring(
+            scoped, probe ? Math.addExact(limit, 1) : limit, offset);
     long total = probe ? -1L : recurringJobStore.countRecurring(scoped);
     boolean more = probe ? rows.size() > limit : (long) offset + rows.size() < total;
     if (rows.size() > limit) rows = rows.subList(0, limit);
     List<JobSummary> page = rows.stream().map(DefaultJobQueryService::toRecurringSummary).toList();
     String cursor = null;
     if (more && !rows.isEmpty()) {
-      RecurringJobDefinition last = rows.get(rows.size() - 1);
+      var last = rows.get(rows.size() - 1).metadata();
       JobQuerySortField field =
           scoped.sortField() == null ? JobQuerySortField.CREATED_AT : scoped.sortField();
       String value =
@@ -579,8 +580,10 @@ public class DefaultJobQueryService implements JobQueryService {
     return new JobPage<>(page, total, limit, offset, more, cursor);
   }
 
-  private static JobSummary toRecurringSummary(RecurringJobDefinition def) {
-    JobPayload payload = def.payload();
+  private static JobSummary toRecurringSummary(StoredRecurringJob row) {
+    var def = row.metadata();
+    JobPayload payload =
+        row instanceof StoredRecurringJob.Decoded decoded ? decoded.definition().payload() : null;
     return new JobSummary(
         def.id(),
         def.paused() ? JobStatus.PAUSED : JobStatus.PENDING,
@@ -601,7 +604,7 @@ public class DefaultJobQueryService implements JobQueryService {
         /* attempts */ 0,
         def.maxRetries(),
         /* dependsOn */ null,
-        false);
+        row instanceof StoredRecurringJob.Undecodable);
   }
 
   private static void validatePageRequest(int limit, int offset) {

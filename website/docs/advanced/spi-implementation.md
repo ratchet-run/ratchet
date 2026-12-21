@@ -973,6 +973,12 @@ A row whose stored data cannot be decoded becomes `StoredJob.Undecodable`, with 
 classification. `searchJobs` stays strict. Ratchet uses `searchStoredJobs` for `findJobs`, `getDependants`
 and `getBatchChildren`, and marks such rows with `JobSummary.dataUnreadable`.
 
+`RecurringJobStore.searchStoredRecurring(filter, limit, offset)` does the same for recurring schedules. It
+returns the page of `searchRecurring`, and a schedule whose payload or callbacks cannot be decoded becomes
+`StoredRecurringJob.Undecodable` with a `RecurringJobMetadata` read from the plain columns.
+`StoredRecurringJob.read` applies the classification for you. `AbstractUnreadableRecurringScheduleContract`
+checks it.
+
 `TransactionalCompletionStore` has the planning twins `findStoredJobForCompletion`,
 `findMetadataByIdsForCompletion` and `findDependantMetadataForCompletion`. They return what the plain reads
 return, require the caller's transaction and read current rows. The MySQL store takes shared locks until

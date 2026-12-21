@@ -350,6 +350,9 @@ public interface RecurringJobStore {
   /** Searches live masters with all constraints applied before bounded pagination. */
   List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset);
 
+  /** Same page as {@link #searchRecurring}, with unreadable schedules returned as metadata. */
+  List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset);
+
   /** Counts live masters matching the same constraints as search, excluding cursor position. */
   long countRecurring(JobFilter filter);
 }

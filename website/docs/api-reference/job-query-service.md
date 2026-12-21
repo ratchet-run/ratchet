@@ -183,6 +183,10 @@ A list and the detail view can disagree about one job. Lists do not read the res
 alone cannot be decrypted has `dataUnreadable()` set to `false` in `findJobs` and `true` in
 `getJobDetail`.
 
+`getRecurringMasters`, and `findJobs` with `types` set to `RECURRING`, do the same for a recurring schedule
+whose payload or callbacks cannot be decoded. Its `targetClass()` and `methodName()` are `null`, because
+they come from the payload.
+
 During a rolling upgrade, an older node sets `dataUnreadable()` to `true` for a job that a newer node wrote.
 A node that runs the newer version can read the job.
 

@@ -32,7 +32,6 @@ import static org.mockito.Mockito.when;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -91,8 +90,10 @@ import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.VersionedState;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.PayloadMaskingPolicyHolder;
@@ -254,7 +255,7 @@ class DefaultJobQueryServiceTest {
     service.getRecurringMasters(1000, 0);
     verify(queryStore).searchStoredJobs(any(), eq(1000), eq(0));
     verify(executionStore).findExecutionsByJobId(any(), eq(1000), eq(0));
-    verify(recurringJobStore).searchRecurring(any(), eq(1000), eq(0));
+    verify(recurringJobStore).searchStoredRecurring(any(), eq(1000), eq(0));
   }
 
   @Test
@@ -403,7 +404,8 @@ class DefaultJobQueryServiceTest {
             false,
             RecurringMisfirePolicy.defaults(),
             RecurringOverlapPolicy.ALLOW);
-    when(recurringJobStore.searchRecurring(any(), eq(10), eq(0))).thenReturn(List.of(def));
+    when(recurringJobStore.searchStoredRecurring(any(), eq(10), eq(0)))
+        .thenReturn(List.of(new StoredRecurringJob.Decoded(def)));
 
     JobPage<JobSummary> page = service.getRecurringMasters(10, 0);
 
@@ -558,7 +560,8 @@ class DefaultJobQueryServiceTest {
     JobFilter policy = JobFilter.builder().types(JobType.RECURRING).tags("Team-A").build();
     when(authPolicy.filterForPrincipal(any(), any())).thenReturn(policy);
     service.findJobs(JobFilter.builder().build(), 10, 0);
-    verify(recurringJobStore).searchRecurring(policy.toBuilder().tags("team-a").build(), 10, 0);
+    verify(recurringJobStore)
+        .searchStoredRecurring(policy.toBuilder().tags("team-a").build(), 10, 0);
   }
 
   @Test
@@ -581,7 +584,8 @@ class DefaultJobQueryServiceTest {
   void findJobs_recurringOnly_passesPrincipalScopeToStore() {
     // Two recurring masters owned by different principals.
     var bobMaster = recurringDefWithPrincipal(UUID.randomUUID(), "bob");
-    when(recurringJobStore.searchRecurring(any(), eq(10), eq(0))).thenReturn(List.of(bobMaster));
+    when(recurringJobStore.searchStoredRecurring(any(), eq(10), eq(0)))
+        .thenReturn(List.of(new StoredRecurringJob.Decoded(bobMaster)));
 
     // Auth policy scopes the query to the current caller (bob).
     when(principalProvider.currentPrincipal()).thenReturn(Optional.of("bob"));
@@ -596,13 +600,14 @@ class DefaultJobQueryServiceTest {
     assertEquals(1, page.items().size(), "principal scoping must filter the recurring listing");
     assertEquals(bobMaster.id(), page.items().get(0).id());
     verify(recurringJobStore)
-        .searchRecurring(argThat(f -> "bob".equals(f.callerPrincipal())), eq(10), eq(0));
+        .searchStoredRecurring(argThat(f -> "bob".equals(f.callerPrincipal())), eq(10), eq(0));
   }
 
   @Test
   void findJobs_recurringOnly_passesBusinessKeyFilterToStore() {
     var matching = recurringDefWithBusinessKey(UUID.randomUUID(), "bk-keep");
-    when(recurringJobStore.searchRecurring(any(), eq(10), eq(0))).thenReturn(List.of(matching));
+    when(recurringJobStore.searchStoredRecurring(any(), eq(10), eq(0)))
+        .thenReturn(List.of(new StoredRecurringJob.Decoded(matching)));
 
     JobPage<JobSummary> page =
         service.findJobs(
@@ -611,7 +616,7 @@ class DefaultJobQueryServiceTest {
     assertEquals(1, page.items().size());
     assertEquals(matching.id(), page.items().get(0).id());
     verify(recurringJobStore)
-        .searchRecurring(argThat(f -> "bk-keep".equals(f.businessKey())), eq(10), eq(0));
+        .searchStoredRecurring(argThat(f -> "bk-keep".equals(f.businessKey())), eq(10), eq(0));
   }
 
   @Test
@@ -1243,19 +1248,58 @@ class DefaultJobQueryServiceTest {
   }
 
   @Test
-  void getRecurringMasters_returnsPaginatedPage() {
-    List<RecurringJobDefinition> masters =
-        new ArrayList<>(
-            List.of(recurringDefinition("0 * * * * ?"), recurringDefinition("0 0 * * * ?")));
-    masters.add(recurringDefinition("0 0 0 * * ?"));
-    when(recurringJobStore.searchRecurring(any(), eq(2), eq(0))).thenReturn(masters.subList(0, 2));
+  void recurringListsKeepUnreadableMastersAndUseThemForTheCursor() {
+    var readable = recurringDefinition("0 * * * * ?");
+    var unreadable =
+        new RecurringJobMetadata(
+            UUID.randomUUID(),
+            "broken",
+            true,
+            JobPriority.HIGH.persistedCode(),
+            5,
+            "worker",
+            FIXED_NOW,
+            FIXED_NOW.plusSeconds(60),
+            "alice");
+    when(recurringJobStore.searchStoredRecurring(any(), eq(2), eq(0)))
+        .thenReturn(
+            List.of(
+                new StoredRecurringJob.Decoded(readable),
+                new StoredRecurringJob.Undecodable(unreadable, new IllegalArgumentException())));
     when(recurringJobStore.countRecurring(any())).thenReturn(3L);
 
-    JobPage<JobSummary> page = service.getRecurringMasters(2, 0);
-
-    assertEquals(2, page.items().size());
-    assertEquals(3L, page.totalCount());
-    assertTrue(page.hasMore());
+    for (var page :
+        List.of(
+            service.getRecurringMasters(2, 0),
+            service.findJobs(JobFilter.builder().types(JobType.RECURRING).build(), 2, 0))) {
+      assertEquals(2, page.items().size());
+      assertEquals(3L, page.totalCount());
+      assertTrue(page.hasMore());
+      var first = page.items().get(0);
+      assertFalse(first.dataUnreadable());
+      assertEquals(readable.id(), first.id());
+      assertEquals(readable.payload().target(), first.targetClass());
+      assertEquals(readable.payload().method(), first.methodName());
+      var last = page.items().get(1);
+      assertTrue(last.dataUnreadable());
+      assertEquals(unreadable.id(), last.id());
+      assertEquals(JobType.RECURRING, last.type());
+      assertEquals(JobStatus.PAUSED, last.status());
+      assertEquals(JobPriority.HIGH, last.priority());
+      assertEquals("broken", last.businessKey());
+      assertEquals(5, last.maxRetries());
+      assertEquals("worker", last.resourceName());
+      assertEquals(FIXED_NOW, last.createdAt());
+      assertEquals(FIXED_NOW, last.updatedAt());
+      assertEquals(unreadable.nextFire(), last.scheduledTime());
+      assertEquals("alice", last.callerPrincipal());
+      assertNull(last.targetClass());
+      assertNull(last.methodName());
+      assertEquals(List.of(), last.tags());
+      var cursor = JobQueryCursor.decode(page.nextCursor());
+      assertEquals(unreadable.id(), cursor.jobId());
+      assertEquals(FIXED_NOW.toString(), cursor.sortValue());
+    }
     verify(queryStore, never()).searchStoredJobs(any(), anyInt(), anyInt());
   }
 
@@ -1270,12 +1314,12 @@ class DefaultJobQueryServiceTest {
             .skipCount(true)
             .build();
     when(authPolicy.filterForPrincipal(any(), any())).thenReturn(scoped);
-    when(recurringJobStore.searchRecurring(eq(scoped), eq(3), eq(0)))
+    when(recurringJobStore.searchStoredRecurring(eq(scoped), eq(3), eq(0)))
         .thenReturn(
             List.of(
-                recurringDefinition("0 * * * * ?"),
-                recurringDefinition("0 * * * * ?"),
-                recurringDefinition("0 * * * * ?")));
+                new StoredRecurringJob.Decoded(recurringDefinition("0 * * * * ?")),
+                new StoredRecurringJob.Decoded(recurringDefinition("0 * * * * ?")),
+                new StoredRecurringJob.Decoded(recurringDefinition("0 * * * * ?"))));
     JobPage<JobSummary> page =
         service.findJobs(JobFilter.builder().types(JobType.RECURRING).build(), 2, 0);
     assertEquals(2, page.items().size());

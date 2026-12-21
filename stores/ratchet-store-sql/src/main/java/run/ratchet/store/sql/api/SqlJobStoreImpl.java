@@ -79,6 +79,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.sql.AbstractSqlStoreContext;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -1359,6 +1360,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
     return operations.recurringJobs().searchRecurring(filter, limit, offset);
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    return operations.recurringJobs().searchStoredRecurring(filter, limit, offset);
   }
 
   @Override

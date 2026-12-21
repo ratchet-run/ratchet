@@ -1,0 +1,65 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.store.spi;
+
+import java.util.Objects;
+import java.util.function.Supplier;
+import run.ratchet.api.Incubating;
+import run.ratchet.store.util.StoredDataFailure;
+
+/** A recurring master read that returns a decode failure as a value. */
+@Incubating
+public sealed interface StoredRecurringJob
+    permits StoredRecurringJob.Decoded, StoredRecurringJob.Undecodable {
+  RecurringJobMetadata metadata();
+
+  record Decoded(RecurringJobDefinition definition) implements StoredRecurringJob {
+    public Decoded {
+      Objects.requireNonNull(definition);
+    }
+
+    @Override
+    public RecurringJobMetadata metadata() {
+      return RecurringJobMetadata.of(definition);
+    }
+  }
+
+  record Undecodable(RecurringJobMetadata metadata, RuntimeException cause)
+      implements StoredRecurringJob {
+    public Undecodable {
+      Objects.requireNonNull(metadata);
+      Objects.requireNonNull(cause);
+    }
+  }
+
+  /** Reads the plain columns separately only when the schedule cannot be decoded. */
+  static StoredRecurringJob read(
+      Supplier<RecurringJobDefinition> decode, Supplier<RecurringJobMetadata> metadata) {
+    try {
+      return new Decoded(decode.get());
+    } catch (RuntimeException failure) {
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      try {
+        return new Undecodable(metadata.get(), failure);
+      } catch (RuntimeException metadataFailure) {
+        metadataFailure.addSuppressed(failure);
+        throw metadataFailure;
+      }
+    }
+  }
+}

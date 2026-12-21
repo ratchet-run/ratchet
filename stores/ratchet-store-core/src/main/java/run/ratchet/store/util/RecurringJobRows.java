@@ -25,6 +25,7 @@ import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 
@@ -43,6 +44,20 @@ public final class RecurringJobRows {
         ((Number) row[1]).intValue(),
         RowValues.instantOrNull(row[8]),
         RowValues.uuidOrNull(row[0]));
+  }
+
+  /** Reads only the plain columns needed for a recurring master summary. */
+  public static RecurringJobMetadata metadata(Object[] row) {
+    return new RecurringJobMetadata(
+        RowValues.uuidOrNull(row[0]),
+        (String) row[14],
+        RowValues.booleanOrFalse(row[9]),
+        ((Number) row[1]).intValue(),
+        ((Number) row[2]).intValue(),
+        (String) row[15],
+        RowValues.instantOrNull(row[17]),
+        RowValues.instantOrNull(row[8]),
+        (String) row[18]);
   }
 
   /**

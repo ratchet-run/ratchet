@@ -45,7 +45,9 @@ import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.StoredDataFailure;
 
 class DocumentMapperTest {
@@ -296,6 +298,35 @@ class DocumentMapperTest {
 
     assertNull(DocumentMapper.toJobEntity(missing).getPayload());
     assertNull(DocumentMapper.toJobEntity(empty).getPayload());
+  }
+
+  @Test
+  void recurringMetadataReadsOnlySummaryFields() {
+    Document doc =
+        DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.defaults()));
+    var expected = RecurringJobMetadata.of(DocumentMapper.toRecurringJobDefinition(doc));
+    for (String key :
+        List.of(
+            "payload",
+            "on_success_payload",
+            "on_failure_payload",
+            "backoff_policy",
+            "misfire_policy")) {
+      doc.put(key, 42);
+    }
+    assertEquals(expected, DocumentMapper.recurringMetadata(doc));
+
+    doc.put("business_key", 42);
+    var failure =
+        assertThrows(
+            ClassCastException.class,
+            () ->
+                StoredRecurringJob.read(
+                    () -> DocumentMapper.toRecurringJobDefinition(doc),
+                    () -> DocumentMapper.recurringMetadata(doc)));
+    assertEquals(1, failure.getSuppressed().length);
+    assertEquals(
+        StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure.getSuppressed()[0]));
   }
 
   @Test

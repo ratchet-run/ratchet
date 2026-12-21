@@ -57,6 +57,7 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
@@ -437,6 +438,21 @@ public final class DocumentMapper {
     doc.append("max_catch_up_executions", definition.misfirePolicy().maxCatchUpExecutions());
     doc.append(OVERLAP_POLICY, definition.overlapPolicy().name());
     return doc;
+  }
+
+  static RecurringJobMetadata recurringMetadata(Document doc) {
+    Number priority = (Number) doc.get("priority");
+    Number maxRetries = (Number) doc.get("max_retries");
+    return new RecurringJobMetadata(
+        doc.get("_id", UUID.class),
+        doc.getString("business_key"),
+        doc.getBoolean("is_paused", false),
+        priority != null ? priority.intValue() : DEFAULT_JOB_PRIORITY.persistedCode(),
+        maxRetries != null ? maxRetries.intValue() : DEFAULT_COUNT,
+        doc.getString("resource_name"),
+        toInstant(doc.getDate("created_at")),
+        toInstant(doc.getDate("next_fire")),
+        doc.getString("caller_principal"));
   }
 
   public static RecurringJobDefinition toRecurringJobDefinition(Document doc) {

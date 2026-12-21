@@ -106,6 +106,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.JobWriteSupport;
 
 /**
@@ -1428,6 +1429,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
     return recurringJobs.searchRecurring(filter, limit, offset);
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    return recurringJobs.searchStoredRecurring(filter, limit, offset);
   }
 
   @Override

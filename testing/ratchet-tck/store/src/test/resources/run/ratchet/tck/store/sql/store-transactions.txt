@@ -201,6 +201,7 @@ sealPartitions(UUID,int,List) REQUIRED
 searchJobs(JobFilter,int,int) REQUIRED
 searchRecurring(JobFilter,int,int) REQUIRED
 searchStoredJobs(JobFilter,int,int) REQUIRED
+searchStoredRecurring(JobFilter,int,int) REQUIRED
 settleClaim(UUID,String,long) REQUIRES_NEW
 supportsOverlapPolicy(RecurringOverlapPolicy) REQUIRED
 sweepUnownedPermits(String,UUID,int,Predicate) REQUIRES_NEW
