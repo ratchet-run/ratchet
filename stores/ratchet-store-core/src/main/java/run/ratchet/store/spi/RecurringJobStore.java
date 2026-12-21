@@ -78,6 +78,12 @@ public interface RecurringJobStore {
    * Rejected masters are omitted from the result. A failure beyond one row, such as a key provider
    * outage, fails the whole claim and must leave no lease behind.
    *
+   * <p>Do not let the value that fails first decide. When a master first fails on an outage, a
+   * newer envelope or damaged data, check its other protected values as {@link
+   * StoredRecurringJob#read} does, so that this claim and {@link #searchStoredRecurring} give the
+   * master the same verdict. A removed key or damaged ciphertext in any of them makes the master
+   * unreadable. Otherwise an outage fails the claim.
+   *
    * <p>The store may bound its work and stop early. It then returns a non-null {@code resumeAfter}.
    * SQL stores hold locks equivalent to {@code FOR UPDATE SKIP LOCKED} in the caller's transaction.
    * MongoDB uses leases with ownership tokens. The transaction attribute is {@code REQUIRED}.
@@ -350,7 +356,11 @@ public interface RecurringJobStore {
   /** Searches live masters with all constraints applied before bounded pagination. */
   List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset);
 
-  /** Same page as {@link #searchRecurring}, with unreadable schedules returned as metadata. */
+  /**
+   * Same page as {@link #searchRecurring}, with unreadable schedules returned as metadata. Decide
+   * each schedule with {@link StoredRecurringJob#read}, so that the value read first does not
+   * decide alone.
+   */
   List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset);
 
   /** Counts live masters matching the same constraints as search, excluding cursor position. */
