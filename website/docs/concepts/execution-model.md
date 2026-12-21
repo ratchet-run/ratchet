@@ -357,11 +357,16 @@ The worker does not wait for a follow-up whose stored data cannot be decoded. Th
 the stored data of each follow-up that the job makes due, because the follow-up may take the job's
 result. If a follow-up cannot be decoded, for example because its
 [encryption key](../advanced/payload-encryption.md#key-rotation) was removed or its JSON is damaged,
-Ratchet logs an error and stores the success without passing the result to that follow-up. See
+Ratchet logs an error and stores the success without passing the result to that follow-up. The follow-up
+still becomes due. It goes to the dead-letter queue only when a node picks it up: because that node still
+cannot read it, or because it can be read again and takes the missing result. A follow-up that does not
+take the result runs as usual. See
+[Passing a result](./workflows.md#passing-a-result) and
 [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
-A follow-up that a newer Ratchet version wrote is different, because an upgraded node can read it. The
-success write then waits as described above, unless its payload, a callback or a parameter value has a
-removed key or another permanent decryption failure. Such a follow-up cannot be read on any node. Failure and cancel
+A follow-up that a newer Ratchet version wrote is different, because an upgraded node can read it. So is a
+follow-up that Ratchet cannot read because the key service does not answer. The success write then waits
+as described above, unless its payload, a callback or a parameter value has a removed key or another
+permanent decryption failure. Such a follow-up cannot be read on any node. Failure and cancel
 writes read only the status of the follow-ups, so their stored data never holds them up.
 
 A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries) is different. Its success

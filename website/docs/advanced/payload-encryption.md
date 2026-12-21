@@ -194,7 +194,10 @@ current key does not rewrite it.
 
 A missing key also affects jobs that do not use it themselves. When a job succeeds and its waiting
 follow-up cannot be decrypted, the job still stores its success, but it cannot pass its result to that
-follow-up. See [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
+follow-up. The follow-up becomes due without the result. While its key is missing, it fails when a node
+picks it up. If you restore the key first and the follow-up takes the result, it still fails without
+running, because the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result)
+and [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 ## Failure behavior
 

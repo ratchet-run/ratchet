@@ -252,9 +252,11 @@ the job from a status that this node does not know. Job lists and job details sh
 A follow-up that cannot be read does not hold up the job before it. That job can be canceled, and it stores
 the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or
 is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
-after a failure, becomes due as usual and is then handled as described above. It does not get the earlier
-job's result. When a follow-up that takes the result can be read again, it fails without running, because
-the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
+after a failure, becomes due as usual. It does not get the earlier job's result, and Ratchet logs an error.
+It does not go to the dead-letter queue at this point. If the node that picks it up still cannot read it,
+it is handled as described above, or fails at once if its encryption key was removed. When a follow-up that
+takes the result can be read again, it fails without running, because the result is missing. A follow-up
+that does not take the result runs as usual. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
 instead. If a newer Ratchet version wrote the follow-up, the write waits for an upgraded node. If the key
 service does not answer while Ratchet reads the follow-up, the write waits until it answers. Both cases
 apply only when none of the follow-up's encrypted values (its payload, callbacks and parameters) has a
