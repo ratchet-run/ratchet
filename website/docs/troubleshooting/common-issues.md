@@ -253,7 +253,8 @@ A follow-up that cannot be read does not hold up the job before it. That job can
 the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or
 is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
 after a failure, becomes due as usual, without the earlier job's result. After a success, Ratchet also logs
-an error, because it could not pass the result. The follow-up does not go to the dead-letter queue at this
+an error, because it could not pass the result. A batch that succeeds without a combined result does not
+read its follow-ups, so it logs nothing for them. The follow-up does not go to the dead-letter queue at this
 point. If the node that picks it up still cannot read it,
 it is handled as described above, or fails at once if its encryption key was removed. When a follow-up that
 takes the result can be read again, it fails without running, because the result is missing. A follow-up
@@ -262,8 +263,7 @@ instead. If a newer Ratchet version wrote the follow-up, the write waits for an 
 service does not answer while Ratchet reads the follow-up, the write waits until it answers. Both cases
 apply only when none of the follow-up's encrypted values (its payload, callbacks and parameters) has a
 removed key or another permanent decryption failure. If one has, the follow-up cannot be read, as described
-above. A batch that succeeds without a combined result does not read its callbacks, so neither case applies
-to it. See
+above. Neither case applies to a batch that succeeds without a combined result. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job

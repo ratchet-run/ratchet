@@ -355,7 +355,8 @@ combines the results of its items.
 
 The worker does not wait for a follow-up whose stored data cannot be decoded. The success write reads
 the stored data of each follow-up that the job makes due, because the follow-up may take the job's
-result. If a follow-up cannot be decoded, for example because its
+result. A batch that succeeds without a combined result has no result to pass, so it does not read its
+follow-ups. If a follow-up cannot be decoded, for example because its
 [encryption key](../advanced/payload-encryption.md#key-rotation) was removed or its JSON is damaged,
 Ratchet logs an error and stores the success without passing the result to that follow-up. The follow-up
 still becomes due, and nothing sends it to the dead-letter queue at this point. A node that picks it up and
