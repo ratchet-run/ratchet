@@ -22,7 +22,11 @@ import run.ratchet.api.Incubating;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 
-/** Fired when a job chain fails. */
+/**
+ * Fired when a job chain fails, or when a workflow condition cannot be loaded and so no conditional
+ * branch runs. In the second case, the remaining linear steps still run, and a {@link
+ * ChainCompletedEvent} can follow when the last one succeeds.
+ */
 @Incubating
 public class ChainFailedEvent extends AbstractJobSchedulerEvent {
 

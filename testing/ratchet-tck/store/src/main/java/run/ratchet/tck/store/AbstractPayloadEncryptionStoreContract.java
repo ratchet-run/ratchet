@@ -168,7 +168,8 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
             child.getScheduledTime(),
             child.getJobType(),
             stored,
-            JobEncryption.keyId(true));
+            JobEncryption.keyId(true),
+            null);
     var plan =
         new JobCompletionPlan(
             parent.getId(),
