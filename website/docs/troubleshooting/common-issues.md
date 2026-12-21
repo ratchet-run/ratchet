@@ -244,14 +244,17 @@ example with a serializer that reads the old rows, the job runs at its next clai
 runs again after `retryJob(id)`.
 
 `cancelJob`, `pauseJob`, `resumeJob`, `retryJob` and `deliverSignal` work for such a job. `replace` throws an
-`IllegalStateException`, because it has to save the whole job. Job details and job lists that include the job
+`IllegalStateException`, because it has to save the whole job. So does `resumeJob` if a newer version paused
+the job from a status that this node does not know. Job details and job lists that include the job
 still fail with the error of the stored data.
 
 A follow-up that cannot be read also affects the job before it. Until the follow-up can be read, that job
 cannot be canceled and cannot store the end of its run. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
-A missing key or a value that cannot be decrypted has no such wait. See
+When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job
+fails at its first claim. A value in a newer encryption format, or one that needs the key service while it
+is away, is given back with no time limit. See
 [Failure behavior](../advanced/payload-encryption.md#failure-behavior).
 
 ### Workflow branches canceled because a condition cannot be loaded
@@ -429,11 +432,20 @@ in that time.
 Check the cause in the log.
 
 - If a newer version of Ratchet encrypted the job, upgrade the node to a version that can read it.
-- If the key service is away, wait until it answers again.
 - If the database reports a short problem, such as a lock timeout, wait for the next try.
 
-You can still deliver the signal, by its key or by the job ID, or cancel the job. The job cannot run until a
-node can read it.
+A key service outage logs the warning `Signal timeout scan failed`, caused by a
+`KeyProviderUnavailableException`. The scan stops at the first job that needs the key service, and the next
+scan goes on behind it, so other jobs still time out. Ratchet tries that job again later. Wait until the key
+service answers again.
+
+You can still cancel the job, unless it has a follow-up that cannot be read; see
+[Stored data of a job cannot be read](#stored-data-of-a-job-cannot-be-read). You can also deliver the
+signal, by its key or by the job ID, unless it has a payload that Ratchet must encrypt while the key service
+is away. Delivery by key encrypts a payload whenever encryption is configured. Delivery by job ID encrypts it
+when encryption is on for all jobs or the job itself is encrypted. In that case the call throws and stores
+nothing, so deliver the signal again when the key service answers. The job cannot run until a node can read
+it.
 
 Damaged data or a removed encryption key does not stop the timeout. The job fails, or goes back to `PENDING`
 if it has retries left. Its `onFailure` callback does not run.
