@@ -124,6 +124,9 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
     if (limit <= 0) {
       return OrphanRecovery.none();
     }
+    // MariaDB keeps the subquery's answer for each picked_by value and ignores trailing spaces
+    // when it looks one up. The job_id condition is always true. It makes the row part of the
+    // lookup, so owners that differ in trailing spaces do not share an answer.
     String predicate =
         """
         status = 'RUNNING'
@@ -131,6 +134,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
               SELECT 1 FROM scheduler_node n
               WHERE n.node_id = scheduler_job_queue.picked_by
                 AND OCTET_LENGTH(n.node_id) = OCTET_LENGTH(scheduler_job_queue.picked_by)
+                AND scheduler_job_queue.job_id IS NOT NULL
                 AND n.heartbeat_ts >= ?
             )
             AND picked_at < ?
@@ -197,6 +201,7 @@ final class MysqlJobDeleteOperations implements SqlJobCrudOperations.Deletes {
                 SELECT 1 FROM scheduler_node n FORCE INDEX (PRIMARY)
                 WHERE n.node_id = scheduler_job_queue.picked_by
                   AND OCTET_LENGTH(n.node_id) = OCTET_LENGTH(scheduler_job_queue.picked_by)
+                  AND scheduler_job_queue.job_id IS NOT NULL
                   AND n.heartbeat_ts >= ?
                 LOCK IN SHARE MODE
               ) AS owner_live

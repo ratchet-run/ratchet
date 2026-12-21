@@ -120,6 +120,36 @@ class MysqlOrphanRecoveryLockingTest {
     scanAfterOwnerHeartbeat(isolation, "late", "late ", true);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void periodicScanTellsPaddedOwnersApartInEitherOrder(boolean paddedFirst) {
+    emf = newFactory(4);
+    Instant now = Instant.now();
+    Instant cutoff = now.minusSeconds(60);
+    var em = emf.createEntityManager();
+    try {
+      var store = store(em);
+      em.getTransaction().begin();
+      store.upsertHeartbeat("live", now);
+      UUID first = runningJob(store, paddedFirst ? "live " : "live", cutoff.minusSeconds(90));
+      UUID second = runningJob(store, paddedFirst ? "live" : "live ", cutoff.minusSeconds(60));
+      em.getTransaction().commit();
+
+      em.getTransaction().begin();
+      assertEquals(1, store.resetOrphanJobsBefore(cutoff, 3, 500).reset());
+      assertEquals(
+          paddedFirst ? JobStatus.PENDING : JobStatus.RUNNING,
+          store.findById(first).orElseThrow().getStatus());
+      assertEquals(
+          paddedFirst ? JobStatus.RUNNING : JobStatus.PENDING,
+          store.findById(second).orElseThrow().getStatus());
+      em.getTransaction().commit();
+    } finally {
+      if (em.getTransaction().isActive()) em.getTransaction().rollback();
+      em.close();
+    }
+  }
+
   private void scanAfterOwnerHeartbeat(
       int isolation, String storedNodeId, String jobOwner, boolean differentOwner) {
     fixture.cleanupStore();

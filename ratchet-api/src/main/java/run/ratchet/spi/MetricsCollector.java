@@ -43,9 +43,10 @@ public interface MetricsCollector {
   void jobCompleted(UUID jobId, JobType type, long executionTimeMs);
 
   /**
-   * Called when a node gives a claimed job back because it does not have the job's class, method or
-   * callback, as an old node does during a rolling deployment. The job has not started and no
-   * attempt is charged.
+   * Called when a node gives a claimed job back because it does not have the job's class, method,
+   * callback or workflow condition, as an old node does during a rolling deployment. The job has
+   * not started and no attempt is charged. Also called when a finished batch stays open because
+   * this node lacks workflow condition code.
    *
    * @param jobId the affected job
    * @param type the job type

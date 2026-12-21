@@ -148,13 +148,14 @@ no progress writes. Shutdown skips pending progress because running jobs will re
 ### Missing job code
 
 `ratchet.execution.missing-target-grace-seconds` (`RATCHET_EXECUTION_MISSING_TARGET_GRACE_SECONDS`)
-sets how long a job waits for a node that has its class, method or callback. The time starts when a
+sets how long a job waits for a node that has its class, method, callback or workflow condition. The time starts when a
 node first finds the code missing and is measured by the database clock. The default is `3600`. With
 `0`, Ratchet never gives such a job back: a job whose class or method is missing fails on the first
-node that claims it, and a job with a missing callback runs and only the callback fails. Negative and
+node that claims it, a job with a missing callback runs and only the callback fails, and a job or batch with a
+missing workflow condition completes, but its [route can stay undecided](../concepts/workflows.md#when-a-condition-cannot-be-loaded). Negative and
 invalid values fall back to the default. Use the same value on every node, because the node that
 claims the job applies its own value. The limit is checked when a node claims the job, so the job can
-fail a little later than the limit. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
+fail a little later than the limit. For a batch it is checked at each batch recovery scan. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
 
 ### Cleanup of recurring schedules
 

@@ -544,7 +544,7 @@ class RatchetExecutionConfiguration {
             completionTransaction,
             payloadSerializer,
             durableEvents);
-    service.configureFold(executorProvider, foldOptions, poller, foldSanitizer);
+    service.configureFold(executorProvider, foldOptions, poller, foldSanitizer, store);
     service.configureSubmissionLeases(leases, id -> scheduler.get().cancelJobAsSystem(id));
     return service;
   }
