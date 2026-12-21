@@ -17,6 +17,7 @@ package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,6 +32,8 @@ import static org.mockito.Mockito.when;
 
 import com.mysql.cj.exceptions.CJCommunicationsException;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Query;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -40,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -205,6 +209,40 @@ class MysqlConstraintDetectorTest {
             "hibernate", new SQLException("transaction rolled back", "40001", 1213));
 
     assertTrue(detector.isDeadlock(wrapped));
+  }
+
+  @Test
+  void detectsSnapshotIsolationByErrorCodeThroughWrappers() {
+    assertTrue(detector.isDeadlock(snapshotFailure()));
+  }
+
+  @Test
+  void detectsSnapshotIsolationByMessage() {
+    Exception failure =
+        new PersistenceException("Record has changed since last read in table 'scheduler_job'");
+
+    assertTrue(detector.isDeadlock(failure));
+  }
+
+  @Test
+  void ignoresUnrelatedGeneralSqlError() {
+    assertFalse(detector.isDeadlock(new SQLException("Data too long", "HY000", 1406)));
+  }
+
+  @Test
+  void translatesSnapshotIsolationAndPreservesOriginalCause() {
+    var context = new MysqlStoreContext(null, null);
+    var failure = snapshotFailure();
+
+    var translated = context.translateTransientStoreException("update recurring", failure);
+
+    assertInstanceOf(RatchetTransientStoreException.class, translated);
+    assertSame(failure, translated.getCause());
+  }
+
+  private static OptimisticLockException snapshotFailure() {
+    return new OptimisticLockException(
+        new PersistenceException(new SQLException("transaction rolled back", "HY000", 1020)));
   }
 
   @Test

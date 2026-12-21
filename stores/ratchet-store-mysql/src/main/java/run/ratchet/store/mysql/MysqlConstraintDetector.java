@@ -28,6 +28,7 @@ class MysqlConstraintDetector implements ConstraintDetector {
 
   private static final Pattern CONSTRAINT_NAME_PATTERN = Pattern.compile("for key '([^']+)'");
   private static final int DEADLOCK_ERROR_CODE = 1213;
+  private static final int SNAPSHOT_ISOLATION_ERROR_CODE = 1020;
   private static final int LOCK_WAIT_TIMEOUT_ERROR_CODE = 1205;
   private static final int SERVER_READ_ONLY_ERROR_CODE = 1836;
   private static final int SERVER_OPTION_ERROR_CODE = 1290;
@@ -76,12 +77,15 @@ class MysqlConstraintDetector implements ConstraintDetector {
     while (current != null) {
       if (current instanceof SQLException sql
           && (sql.getErrorCode() == DEADLOCK_ERROR_CODE
+              || sql.getErrorCode() == SNAPSHOT_ISOLATION_ERROR_CODE
               || sql.getErrorCode() == LOCK_WAIT_TIMEOUT_ERROR_CODE)) {
         return true;
       }
       String msg = current.getMessage();
       if (msg != null
-          && (msg.contains("Deadlock found") || msg.contains("Lock wait timeout exceeded"))) {
+          && (msg.contains("Deadlock found")
+              || msg.contains("Record has changed since last read")
+              || msg.contains("Lock wait timeout exceeded"))) {
         return true;
       }
       current = current.getCause();
