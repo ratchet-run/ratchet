@@ -744,7 +744,7 @@ Ratchet ships MySQL, PostgreSQL, Oracle, SQL Server, and MongoDB implementations
 
 | Interface | Responsibility | Key Methods |
 |-----------|---------------|-------------|
-| `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `delete()` |
+| `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `findMetadataById()`, `delete()` |
 | `JobClaimStore` | Atomic job claiming for execution, and the current claim of a job | `claimNextBatch()`, `claimNextBatchOptimized()`, `currentClaim()` |
 | `JobTerminalStore` | Terminal success, failure, and cancellation transitions | `markJobSucceeded()`, `markJobFailedTerminal()`, `cancelJob()` |
 | `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `markMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
@@ -937,6 +937,26 @@ releasing into PAUSED with paused-from PENDING when the parent is PAUSED. The en
 uses one REQUIRED transaction. The background drainer's revoked check only avoids a write;
 the attempt-count and claim-sequence fences enforce ownership.
 
+### Read a job without its payload
+
+`JobCrudStore.findMetadataById(id)` returns a live or finished job without decoding its payload. Ratchet
+calls it to cancel, pause, resume, retry or signal a job by its ID, and to end a job that `findById` cannot
+read. It must therefore work when any of the fields that it leaves out is damaged.
+
+- Fill every field that `findById` fills, except payload, params, both callback payloads, job result, signal
+  payload, trace context, tags and backoff policy. Do not read or decode those.
+- Read the status, the job version, the row version and the claim sequence in one read. Use the same
+  transaction attribute, isolation and error translation as `findById`, and take no lock.
+- Call `JobEntity.markMetadataOnly()` on the result. Start `save()` with `JobEntity.requireFullyRead()`, which
+  rejects such an entity. Saving it would delete the stored payload.
+- If your database does not check the type of a field, treat a field of the wrong type as missing. Fail for a
+  wrong status, job type or caller principal, because the authorization policy needs the caller. Treat an
+  unclear `encryptedPayload` as true, so that a delivered signal is not stored in plain text.
+
+`AbstractJobCrudStoreContract` checks the returned fields, a job whose encryption key is gone and the
+rejection in `save()`. The method replaces
+`JobBulkStore.findOrphanCompletionSnapshot`, which returned fewer fields and only worked for running jobs.
+
 ### Release a claim whose code is missing
 
 `JobRetryStore.releaseClaimForMissingTarget(id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince)`
@@ -953,6 +973,9 @@ exist or has ended.
 `JobRetryStore.clearMissingTarget(id, claimSeq)` removes the stored time. Require RUNNING status and a
 matching `claim_seq`, and return false on a miss. Change nothing else, including the job version and
 the update time, because the engine calls it just before the job's body runs.
+
+The engine also uses `releaseClaimForMissingTarget` for a job whose stored data it cannot read. Do not decode
+the payload in either method. `findMetadataById` must return the stored time.
 
 The stored time belongs to the store. Return it as `JobEntity.getTargetMissingSince()`, and keep it when
 `save()` writes an entity with another value. Claims, retries, other releases and the orphan, startup
@@ -1312,6 +1335,7 @@ public class CustomDocumentJobStore implements JobStore {
 
     @Override
     public JobEntity save(JobEntity job) {
+        job.requireFullyRead();
         MongoCollection<Document> collection = database.getCollection("ratchet_jobs");
         if (job.getId() == null) {
             job.setId(UuidV7Factory.create());

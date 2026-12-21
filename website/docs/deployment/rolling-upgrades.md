@@ -48,6 +48,15 @@ Plan the deployment with these limits in mind:
   public, it counts as not matched. If a class that it needs is missing, the
   [route is not decided](#jobs-and-batches-with-workflow-conditions).
 
+Since 0.7.0, the same wait and the same limit apply to a job whose stored data a node cannot decode, for
+example because the new version stores a setting, such as a backoff policy, that the old one does not know.
+After the limit the job fails and goes to the dead-letter queue, without its `onFailure` callback. See
+[Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+A job that the new version encrypted in a newer format does not use the limit. An old node gives it back
+with no time limit, until a new node runs it. If the new version paused a job from a status that the old one
+does not know, `resumeJob` on an old node throws an `IllegalStateException` and the job stays `PAUSED`.
+Resume it on a new node.
+
 To avoid the wait, deploy the new classes to every node first and submit jobs that use them
 afterwards. If you cannot do that, give the new jobs a tag that the old nodes exclude, or raise the
 limit above the time that your deployment takes. If you rename or delete a job class, keep the old

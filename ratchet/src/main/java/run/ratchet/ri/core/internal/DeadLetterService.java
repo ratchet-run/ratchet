@@ -208,7 +208,11 @@ public class DeadLetterService {
         Objects.requireNonNull(eventsBeforeDlq, "eventsBeforeDlq must not be null"));
   }
 
-  String sanitizeForCompletion(Throwable cause) {
+  /**
+   * Returns the error text to store with a failed job. The method is public because a Micronaut
+   * proxy runs any other method on itself, where the sanitizer is null.
+   */
+  public String sanitizeForCompletion(Throwable cause) {
     return sanitizeSafely(cause);
   }
 

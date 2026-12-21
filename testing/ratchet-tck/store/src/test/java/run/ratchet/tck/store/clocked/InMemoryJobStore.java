@@ -201,6 +201,7 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized JobEntity save(JobEntity job) {
+    job.requireFullyRead();
     if (job.getId() == null) return create(job);
     JobEntity current = jobs.get(job.getId());
     if (current == null) {
@@ -234,6 +235,17 @@ public class InMemoryJobStore implements JobStore {
   @Override
   public synchronized Optional<JobEntity> findById(UUID id) {
     return Optional.ofNullable(jobs.get(id)).map(this::restore);
+  }
+
+  @Override
+  public synchronized Optional<JobEntity> findMetadataById(UUID id) {
+    return Optional.ofNullable(jobs.get(id))
+        .map(
+            row -> {
+              JobEntity job = copyMetadata(row);
+              job.markMetadataOnly();
+              return job;
+            });
   }
 
   @Override
@@ -901,25 +913,6 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
-  public synchronized Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    JobEntity row = jobs.get(jobId);
-    if (row == null) return Optional.empty();
-    JobEntity snapshot = new JobEntity();
-    snapshot.setId(jobId);
-    snapshot.setStatus(JobStatus.RUNNING);
-    snapshot.setJobType(row.getJobType());
-    snapshot.setDependsOn(row.getDependsOn());
-    snapshot.setClaimSeq(row.getClaimSeq());
-    snapshot.setPickedBy(row.getPickedBy());
-    snapshot.setAttempts(row.getAttempts());
-    snapshot.setMaxRetries(row.getMaxRetries());
-    snapshot.setPriority(row.getPriority());
-    snapshot.setBusinessKey(row.getBusinessKey());
-    snapshot.setRecurringMasterId(row.getRecurringMasterId());
-    return Optional.of(snapshot);
-  }
-
-  @Override
   public synchronized int deleteDlqOlderThan(Instant cutoff) {
     return deleteJobsByIds(
         jobs.values().stream()
@@ -1107,6 +1100,20 @@ public class InMemoryJobStore implements JobStore {
   }
 
   private static JobEntity copy(JobEntity source) {
+    JobEntity out = copyMetadata(source);
+    out.setBackoffPolicy(source.getBackoffPolicy());
+    out.setPayload(source.getPayload());
+    out.setParams(source.getParams());
+    out.setTraceContext(source.getTraceContext());
+    out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
+    out.setOnSuccessPayload(source.getOnSuccessPayload());
+    out.setOnFailurePayload(source.getOnFailurePayload());
+    out.setJobResult(source.getJobResult());
+    out.setSignalPayload(source.getSignalPayload());
+    return out;
+  }
+
+  private static JobEntity copyMetadata(JobEntity source) {
     JobEntity out = new JobEntity();
     out.setId(source.getId());
     out.setStatus(source.getStatus());
@@ -1116,26 +1123,19 @@ public class InMemoryJobStore implements JobStore {
     out.setPriority(source.getPriority());
     out.setAttempts(source.getAttempts());
     out.setMaxRetries(source.getMaxRetries());
-    out.setBackoffPolicy(source.getBackoffPolicy());
     out.setBackoffParamMs(source.getBackoffParamMs());
     out.setTimeoutSec(source.getTimeoutSec());
     out.setCronExpr(source.getCronExpr());
     out.setZoneId(source.getZoneId());
     out.setNextFire(source.getNextFire());
-    out.setPayload(source.getPayload());
-    out.setParams(source.getParams());
     out.setEncryptedPayload(source.isEncryptedPayload());
     out.setEncryptionKeyId(source.getEncryptionKeyId());
-    out.setTraceContext(source.getTraceContext());
     out.setTargetClass(source.getTargetClass());
     out.setMethodName(source.getMethodName());
     out.setIdempotencyKey(source.getIdempotencyKey());
     out.setBusinessKey(source.getBusinessKey());
-    out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
     out.setResourceName(source.getResourceName());
     out.restoreExecutionTarget(source.getExecutionTarget());
-    out.setOnSuccessPayload(source.getOnSuccessPayload());
-    out.setOnFailurePayload(source.getOnFailurePayload());
     out.setRecurringMasterId(source.getRecurringMasterId());
     out.setDependsOn(source.getDependsOn());
     out.setSupersededBy(source.getSupersededBy());
@@ -1149,14 +1149,12 @@ public class InMemoryJobStore implements JobStore {
     out.setExecutionEndTime(source.getExecutionEndTime());
     out.setExecutionDurationMs(source.getExecutionDurationMs());
     out.setQueueWaitMs(source.getQueueWaitMs());
-    out.setJobResult(source.getJobResult());
     out.setResultType(source.getResultType());
     out.setRowVersion(source.getRowVersion());
     out.setClaimSeq(source.getClaimSeq());
     out.setVersion(source.getVersion());
     out.setSignalKey(source.getSignalKey());
     out.setSignalTimeout(source.getSignalTimeout());
-    out.setSignalPayload(source.getSignalPayload());
     out.setSignalPayloadType(source.getSignalPayloadType());
     out.setSignalOutcome(source.getSignalOutcome());
     out.setSignalRejectionReason(source.getSignalRejectionReason());

@@ -218,8 +218,9 @@ logs an error that names the schedule and leaves the stored row unchanged. The s
 once a node can read it. See
 [Recurring schedule cannot be read or cannot run](../troubleshooting/common-issues.md#recurring-schedule-cannot-be-read-or-cannot-run).
 
-If a job waiting for a signal cannot be decrypted, it stays `WAITING` after its deadline.
-Ratchet logs its ID and retries the timeout later. Other waits still time out.
+A job that waits for a signal still times out if it cannot be decrypted. It fails, or goes back to
+`PENDING` if it has retries left, and its `onFailure` callback does not run. A job that a newer Ratchet
+version encrypted stays `WAITING` after its deadline until a node can read it.
 See [A job that waits for a signal does not time out](../troubleshooting/common-issues.md#a-job-that-waits-for-a-signal-does-not-time-out).
 
 A key service outage is different. When the `KeyProvider` throws `KeyProviderUnavailableException`,

@@ -89,7 +89,7 @@ public class SystemJobCancellation {
   /** Cancels without a caller authorization check, holding the key like a user cancel. */
   @Transactional
   public boolean cancel(UUID jobId) {
-    return cancelLoadedJob(jobId, jobCrudStore.findById(jobId).orElse(null));
+    return cancelLoadedJob(jobId, jobCrudStore.findMetadataById(jobId).orElse(null));
   }
 
   boolean cancelLoadedJob(UUID jobId, JobEntity job) {

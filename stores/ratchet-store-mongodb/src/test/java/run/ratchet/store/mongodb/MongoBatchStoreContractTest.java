@@ -15,10 +15,16 @@
  */
 package run.ratchet.store.mongodb;
 
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.store.mongodb.MongoFieldNames.ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.PAUSED_FROM_STATUS;
+import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -27,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractBatchStoreContract;
 
@@ -61,6 +68,31 @@ class MongoBatchStoreContractTest extends AbstractBatchStoreContract {
     Set<UUID> seen = readBatchPages(after -> batchStore().findCancelledOpenBatchIds(after, 1), 1);
     seen.retainAll(Set.of(first, active, second, closed, third));
     assertEquals(Set.of(first, second, third), seen);
+  }
+
+  @Test
+  void resumeLeavesAChildPausedFromAnUnknownStatusPaused() {
+    var parent = persist(newBatchParentJob());
+    persistBatch(parent.getId(), 2);
+    List<UUID> children = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      var child = newPendingJob();
+      child.setDependsOn(parent.getId());
+      child.setJobType(JobExecutionType.BATCH_CHILD);
+      children.add(persist(child).getId());
+    }
+    assertTrue(store().transitionToPaused(parent.getId(), JobStatus.PENDING));
+    assertEquals(2, batchStore().pauseBatchChildren(parent.getId()));
+    var jobs = fixture.database().getCollection("scheduler_job");
+    jobs.updateOne(eq(ID, children.get(0)), set(PAUSED_FROM_STATUS, "PARKED"));
+
+    assertTrue(store().transitionFromPaused(parent.getId(), JobStatus.PENDING));
+    assertEquals(1, batchStore().resumeBatchChildren(parent.getId()));
+    var unknown = jobs.find(eq(ID, children.get(0))).first();
+    assertEquals("PAUSED", unknown.get(STATUS));
+    assertEquals("PARKED", unknown.get(PAUSED_FROM_STATUS));
+    assertEquals(JobStatus.PENDING, store().getJobStatus(children.get(1)));
+    assertEquals(0, batchStore().resumeBatchChildren(parent.getId()));
   }
 
   @AfterAll

@@ -218,6 +218,45 @@ two do not fail the job after the limit; see [Deploy new job classes](../deploym
 [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes). If the class was
 renamed or removed, deploy a version that has it and retry the job with `retryJob`, or cancel the job.
 
+### Stored data of a job cannot be read
+
+**Symptom:** A job goes back to `PENDING` every 30 to 40 seconds and its attempt count does not change.
+Its last error starts like this:
+
+```
+java.lang.IllegalStateException: The stored data of this job cannot be read -> caused by ...
+```
+
+The node claimed the job but could not turn its stored row back into a job. This happens when:
+- The stored payload or parameters were changed by hand or are damaged
+- A custom `PayloadSerializer` cannot read rows that an earlier version of it wrote
+- An older version of the application or of Ratchet runs again and does not know a stored value
+
+Another node may be able to read the job, so Ratchet gives it back. It stops after one hour, or after the
+time you set with
+[`ratchet.execution.missing-target-grace-seconds`](../deployment/configuration-reference.md#missing-job-code).
+The job is then `FAILED` with the same error and goes to the dead-letter queue. Its `onFailure` callback
+does not run, because it is part of the data that cannot be read. The node logs an error with a stack trace
+the first time and again when the job ends.
+
+**Solution:** Cancel the job with `cancelJob(id)` and submit it again. If you can repair the cause, for
+example with a serializer that reads the old rows, the job runs at its next claim. A job that already failed
+runs again after `retryJob(id)`.
+
+`cancelJob`, `pauseJob`, `resumeJob`, `retryJob` and `deliverSignal` work for such a job. `replace` throws an
+`IllegalStateException`, because it has to save the whole job. So does `resumeJob` if a newer version paused
+the job from a status that this node does not know. Job details and job lists that include the job
+still fail with the error of the stored data.
+
+A follow-up that cannot be read also affects the job before it. Until the follow-up can be read, that job
+cannot be canceled and cannot store the end of its run. See
+[When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
+
+When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job
+fails at its first claim. A value in a newer encryption format, or one that needs the key service while it
+is away, is given back with no time limit. See
+[Failure behavior](../advanced/payload-encryption.md#failure-behavior).
+
 ### Workflow branches canceled because a condition cannot be loaded
 
 **Symptom:** A job or batch finished, but none of its conditional branches ran. The log has an error, and the canceled
@@ -392,13 +431,24 @@ in that time.
 
 Check the cause in the log.
 
-- If an encryption key was removed, restore the original key under its original ID.
-- If a newer version of Ratchet wrote the job, upgrade the node to a version that can read it.
-- If the stored data is damaged, restore it from a known good backup.
+- If a newer version of Ratchet encrypted the job, upgrade the node to a version that can read it.
 - If the database reports a short problem, such as a lock timeout, wait for the next try.
 
-You can still deliver the signal by its key. Delivery by job ID fails while the job cannot be read.
-The job cannot run until a node can read it.
+A key service outage logs the warning `Signal timeout scan failed`, caused by a
+`KeyProviderUnavailableException`. The scan stops at the first job that needs the key service, and the next
+scan goes on behind it, so other jobs still time out. Ratchet tries that job again later. Wait until the key
+service answers again.
+
+You can still cancel the job, unless it has a follow-up that cannot be read; see
+[Stored data of a job cannot be read](#stored-data-of-a-job-cannot-be-read). You can also deliver the
+signal, by its key or by the job ID, unless it has a payload that Ratchet must encrypt while the key service
+is away. Delivery by key encrypts a payload whenever encryption is configured. Delivery by job ID encrypts it
+when encryption is on for all jobs or the job itself is encrypted. In that case the call throws and stores
+nothing, so deliver the signal again when the key service answers. The job cannot run until a node can read
+it.
+
+Damaged data or a removed encryption key does not stop the timeout. The job fails, or goes back to `PENDING`
+if it has retries left. Its `onFailure` callback does not run.
 
 ## Circuit breaker stuck open
 

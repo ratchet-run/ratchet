@@ -41,6 +41,8 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
     Optional<JobEntity> findByIdLatest(UUID id);
 
+    Optional<JobEntity> findMetadataById(UUID id);
+
     Optional<ClaimState> currentClaim(UUID jobId);
 
     JobStatus getJobStatus(UUID id);
@@ -123,8 +125,6 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
     int deleteDlqOlderThan(Instant cutoff);
 
-    Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId);
-
     int closeStaleExecutions(Instant cutoff, int limit);
 
     OrphanRecovery resetOrphanJobsBefore(Instant cutoff, int maxCrashRedeliveries, int limit);
@@ -189,6 +189,7 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public JobEntity save(JobEntity job) {
+    job.requireFullyRead();
     return writes.save(job);
   }
 
@@ -200,6 +201,11 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
   @Override
   public Optional<JobEntity> findByIdLatest(UUID id) {
     return reads.findByIdLatest(id);
+  }
+
+  @Override
+  public Optional<JobEntity> findMetadataById(UUID id) {
+    return reads.findMetadataById(id);
   }
 
   @Override
@@ -365,11 +371,6 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
   @Override
   public int deleteDlqOlderThan(Instant cutoff) {
     return deletes.deleteDlqOlderThan(cutoff);
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return deletes.findOrphanCompletionSnapshot(jobId);
   }
 
   @Override

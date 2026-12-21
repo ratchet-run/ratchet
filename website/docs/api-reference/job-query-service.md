@@ -130,6 +130,8 @@ log.info("pending={} running={} failed={}",
     health.failedCount());
 ```
 
+`pendingCount()` counts every job in `PENDING` status. That includes scheduled jobs that are not due yet and the pending parent jobs of open batches, which no worker runs. `readyCount()` counts only jobs that are due and wait for a worker. `oldestPendingJobTime()` is the earliest scheduled time among them, or `null` if no job waits.
+
 This snapshot is intentionally not transactionally consistent across every field. Treat it as dashboard telemetry, not as a decision-making lock.
 
 ### getDependants

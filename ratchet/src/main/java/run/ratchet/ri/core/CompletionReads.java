@@ -37,7 +37,8 @@ public interface CompletionReads {
   static CompletionReads plain(JobCrudStore jobs, WorkflowConditionStore conditions) {
     return new CompletionReads() {
       public Optional<JobEntity> findById(UUID id) {
-        return jobs.findById(id);
+        // Walking to the chain root needs only the parent links.
+        return jobs.findMetadataById(id);
       }
 
       public List<JobEntity> findByIds(List<UUID> ids) {

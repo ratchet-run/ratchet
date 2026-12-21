@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,8 @@ import run.ratchet.store.entity.JobExecutionType;
 
 /** Base contract tests for {@code JobAnalyticsStore} (aggregate counts and grouped metrics). */
 public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContractFixture {
+
+  private static final Instant NOW = Instant.parse("2026-01-15T12:00:00Z");
 
   @BeforeEach
   @AfterEach
@@ -98,6 +101,60 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
 
     assertEquals(1L, counts.get(JobExecutionType.SINGLE));
     assertEquals(1L, counts.get(JobExecutionType.BATCH_CHILD));
+  }
+
+  @Test
+  void openBatchWithARunningItemHasNoJobThatWaitsForAWorker() {
+    persistPendingAt(JobExecutionType.BATCH_PARENT, NOW.minusSeconds(3600));
+    var item = newPendingJob();
+    item.setJobType(JobExecutionType.BATCH_CHILD);
+    item.setStatus(JobStatus.RUNNING);
+    item.setScheduledTime(NOW.minusSeconds(3600));
+    persist(item);
+
+    assertEquals(
+        1L,
+        analyticsStore().countPendingJobsByType(JobExecutionType.BATCH_PARENT),
+        "the parent of an open batch is pending");
+    assertEquals(0L, analyticsStore().countReadyJobs(NOW));
+    assertEquals(Optional.empty(), analyticsStore().getOldestPendingJobTime());
+  }
+
+  @Test
+  void readyCountAndOldestPendingTimeCoverEveryJobTypeThatWorkersClaim() {
+    persistPendingAt(JobExecutionType.BATCH_PARENT, NOW.minusSeconds(3600));
+    Instant scheduledTime = NOW;
+    long ready = 0;
+    for (JobExecutionType jobType :
+        List.of(
+            JobExecutionType.SINGLE,
+            JobExecutionType.BATCH_CHILD,
+            JobExecutionType.CHAIN_STEP,
+            JobExecutionType.WORKFLOW_BRANCH)) {
+      persistPendingAt(jobType, scheduledTime);
+
+      assertEquals(++ready, analyticsStore().countReadyJobs(NOW), "ready with " + jobType);
+      assertEquals(
+          Optional.of(scheduledTime),
+          analyticsStore().getOldestPendingJobTime(),
+          "oldest with " + jobType);
+      scheduledTime = scheduledTime.minusSeconds(60);
+    }
+  }
+
+  @Test
+  void jobThatIsNotDueIsNotReadyAndNeverHidesADueJob() {
+    Instant locked = Instant.parse("9999-12-31T23:59:59Z");
+    persistPendingAt(JobExecutionType.BATCH_PARENT, NOW.minusSeconds(3600));
+    persistPendingAt(JobExecutionType.WORKFLOW_BRANCH, locked);
+
+    assertEquals(0L, analyticsStore().countReadyJobs(NOW));
+    assertEquals(Optional.of(locked), analyticsStore().getOldestPendingJobTime());
+
+    persistPendingAt(JobExecutionType.SINGLE, NOW);
+
+    assertEquals(1L, analyticsStore().countReadyJobs(NOW));
+    assertEquals(Optional.of(NOW), analyticsStore().getOldestPendingJobTime());
   }
 
   @Test
@@ -383,6 +440,13 @@ public abstract class AbstractJobAnalyticsStoreContract implements JobStoreContr
     persistBatch(persist(newBatchParentJob()).getId(), BatchEntity.ABANDONED_TOTAL_ITEMS);
 
     assertEquals(4.0, analyticsStore().getAverageBatchSize(since));
+  }
+
+  private void persistPendingAt(JobExecutionType jobType, Instant scheduledTime) {
+    var job = jobType == JobExecutionType.BATCH_PARENT ? newBatchParentJob() : newPendingJob();
+    job.setJobType(jobType);
+    job.setScheduledTime(scheduledTime);
+    persist(job);
   }
 
   private JobEntity persistSucceededJobWithQueueWait(Long queueWaitMs) {

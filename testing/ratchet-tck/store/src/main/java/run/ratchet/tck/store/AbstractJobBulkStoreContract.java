@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR_MESSAGE;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -707,18 +709,38 @@ public abstract class AbstractJobBulkStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void orphanCompletionSnapshotHasTypeDependencyAndFenceWithoutPayload() {
-    JobEntity job = persist(newPendingJob());
-    assertTrue(store().tryPickUpJob(job.getId(), "dead"));
-    JobEntity full = store().findById(job.getId()).orElseThrow();
-    JobEntity snapshot = store().findOrphanCompletionSnapshot(job.getId()).orElseThrow();
-    assertEquals(full.getId(), snapshot.getId());
-    assertEquals(full.getJobType(), snapshot.getJobType());
-    assertEquals(full.getDependsOn(), snapshot.getDependsOn());
-    assertEquals(full.getClaimSeq(), snapshot.getClaimSeq());
-    assertEquals(full.getAttempts(), snapshot.getAttempts());
-    assertEquals(full.getMaxRetries(), snapshot.getMaxRetries());
-    assertNull(snapshot.getPayload());
+  void orphanResetDoesNotNeedPayloads() {
+    checkUnreadableOrphans(3);
+  }
+
+  @Test
+  void exhaustedOrphansDoNotNeedPayloads() {
+    checkUnreadableOrphans(0);
+  }
+
+  private void checkUnreadableOrphans(int limit) {
+    try {
+      UUID readable = persist(newPendingJob()).getId();
+      UUID unreadable = persistUnreadable(this);
+      for (UUID id : List.of(readable, unreadable)) {
+        assertTrue(store().tryPickUpJob(id, "dead"));
+      }
+      OrphanRecovery result =
+          store().resetOrphanJobsBefore(store().getDatabaseTime().plusSeconds(1), limit, 500);
+      if (limit == 0) {
+        assertEquals(2, result.exhausted().size());
+        assertEquals(
+            Set.of(readable, unreadable),
+            Set.copyOf(result.exhausted().stream().map(ExhaustedOrphan::jobId).toList()));
+      } else {
+        assertEquals(2, result.reset());
+        for (UUID id : List.of(readable, unreadable)) {
+          assertEquals(JobStatus.PENDING, store().findMetadataById(id).orElseThrow().getStatus());
+        }
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   @Test

@@ -102,6 +102,11 @@ public interface JobCrudStore {
    * <p>A CANCELED transition records the live claim only when the stored status was RUNNING. Other
    * cancels record no claim. Moving out of CANCELED clears that value. Whole-row saves preserve an
    * existing cancel attribution. CANCELED completion plans and dependencies follow the same rule.
+   *
+   * <p>Rejects a job that was read without its payload before it writes anything, because the write
+   * would delete the stored payload.
+   *
+   * @throws IllegalArgumentException if the job was read with {@link #findMetadataById}
    */
   JobEntity save(JobEntity job);
 
@@ -117,6 +122,27 @@ public interface JobCrudStore {
    * <p>Transaction attribute: {@code SUPPORTS}.
    */
   Optional<JobEntity> findByIdLatest(UUID id);
+
+  /**
+   * Reads a live or finished job without its payload. It works even when {@link #findById} cannot
+   * decode the stored data. Status, version and claim sequence come from one read. Uses the same
+   * transaction attribute ({@code SUPPORTS}) and isolation as {@code findById} and takes no row
+   * lock.
+   *
+   * <p>Fills every field that {@code findById} fills except payload, params, onSuccessPayload,
+   * onFailurePayload, jobResult, signalPayload, traceContext, tags and backoffPolicy. Stores must
+   * neither read nor decode these columns. They keep the defaults of a new entity, so the backoff
+   * policy is {@code NONE} even when the stored one differs.
+   *
+   * <p>A store whose rows have no fixed types treats an optional field of the wrong type as
+   * missing, and an unclear encryption flag as true. It still fails for a wrong job type, status or
+   * caller principal.
+   *
+   * <p>The store marks the result with {@link JobEntity#markMetadataOnly()}. Never pass it to
+   * {@link #save} or another full write because that would delete the stored payload. Save must
+   * reject it with {@link IllegalArgumentException} before writing anything.
+   */
+  Optional<JobEntity> findMetadataById(UUID id);
 
   /**
    * Deletes a job row by primary key. Transaction attribute: {@code REQUIRED}.

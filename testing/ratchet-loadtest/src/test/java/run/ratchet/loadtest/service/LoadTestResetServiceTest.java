@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.loadtest.api.ResetResponse;
@@ -79,11 +78,6 @@ class LoadTestResetServiceTest {
     @Override
     public int deleteDlqOlderThan(Instant cutoff) {
       return 0;
-    }
-
-    @Override
-    public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-      return Optional.empty();
     }
 
     @Override

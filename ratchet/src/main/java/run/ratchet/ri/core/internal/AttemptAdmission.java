@@ -155,7 +155,17 @@ final class AttemptAdmission {
         "Job %s carries undecryptable payload ciphertext (poison) — moving to FAILED/DLQ without"
             + " retry",
         jobId);
+    failClaim(jobId, ex, null);
+  }
+
+  void unreadableClaim(UUID jobId, Throwable ex, @Nullable UUID recurringMasterId) {
+    log.errorf(ex, "Job %s has unreadable stored data. Moving it to FAILED/DLQ", jobId);
+    failClaim(jobId, ex, recurringMasterId);
+  }
+
+  private void failClaim(UUID jobId, Throwable ex, @Nullable UUID recurringMasterId) {
     JobEntity poisonedJob = worker.poisonedJobSnapshot(jobId);
+    poisonedJob.setRecurringMasterId(recurringMasterId);
     try {
       worker.settleUntilLanded(
           () ->

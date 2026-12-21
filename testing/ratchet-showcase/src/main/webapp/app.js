@@ -507,10 +507,10 @@ const render = () => {
   ].join("");
 
   const q = data.queueHealth || {};
-  const delayed = Math.max(0, Number(q.pending || 0) - Number(q.ready || 0));
+  const notReady = Math.max(0, Number(q.pending || 0) - Number(q.ready || 0));
   $("queue").innerHTML = [
     ["Ready", q.ready],
-    ["Delayed", delayed],
+    ["Not Ready", notReady],
     ["Running", q.running],
     ["Waiting", q.waiting],
     ["Failed", q.failed],

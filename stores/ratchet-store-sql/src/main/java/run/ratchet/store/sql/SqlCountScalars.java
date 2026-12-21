@@ -21,9 +21,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.util.RowValues;
 
-/** Dialect-specific scalar SQL, result decoding and parameter conversions for job counts. */
+/** Dialect-specific scalar SQL and parameter conversions for job counts. */
 public abstract class SqlCountScalars {
   protected final AbstractSqlStoreContext ctx;
 
@@ -37,10 +36,6 @@ public abstract class SqlCountScalars {
 
   protected Instant runningCutoff(Instant threshold) {
     return Objects.requireNonNull(threshold);
-  }
-
-  protected Instant oldestTime(Object value) {
-    return RowValues.instantOrNull(value);
   }
 
   protected abstract long countJobsByStatusSince(JobStatus status, Instant since);

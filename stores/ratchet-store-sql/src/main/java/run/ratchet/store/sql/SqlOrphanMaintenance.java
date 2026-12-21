@@ -20,54 +20,13 @@ import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
 import java.util.function.Function;
-import run.ratchet.api.JobStatus;
-import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
-import run.ratchet.store.util.RowValues;
 
-/** Reads orphan completion metadata and closes abandoned execution records. */
+/** Closes abandoned execution records. */
 public final class SqlOrphanMaintenance {
 
   private SqlOrphanMaintenance() {}
-
-  public static Optional<JobEntity> findCompletionSnapshot(
-      AbstractSqlStoreContext ctx,
-      SqlDialectCodec codec,
-      UUID jobId,
-      Function<Object, UUID> decodeUuid) {
-    String sql =
-        """
-        SELECT j.job_type, j.depends_on, q.claim_seq, q.picked_by, q.attempts, j.max_retries,
-               j.priority, j.business_key, j.recurring_master_id, j.row_version
-        FROM scheduler_job j JOIN scheduler_job_queue q ON q.job_id = j.job_id
-        WHERE j.job_id = ?
-        """;
-    List<?> rows =
-        NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(jobId)).getResultList();
-    if (rows.isEmpty()) {
-      return Optional.empty();
-    }
-    Object[] row = (Object[]) rows.get(0);
-    JobEntity snapshot = new JobEntity();
-    snapshot.setId(jobId);
-    snapshot.setStatus(JobStatus.RUNNING);
-    snapshot.setJobType(JobExecutionType.valueOf(row[0].toString()));
-    snapshot.setDependsOn(decodeUuid.apply(row[1]));
-    snapshot.setClaimSeq(((Number) row[2]).longValue());
-    snapshot.restorePickedBy(row[3] == null ? null : row[3].toString());
-    snapshot.setAttempts(((Number) row[4]).intValue());
-    snapshot.setMaxRetries(((Number) row[5]).intValue());
-    snapshot.setPriority(RowValues.safeJobPriority(((Number) row[6]).intValue()));
-    snapshot.setBusinessKey(RowValues.stringOrNull(row[7]));
-    snapshot.setRecurringMasterId(decodeUuid.apply(row[8]));
-    snapshot.setRowVersion(((Number) row[9]).intValue());
-    return Optional.of(snapshot);
-  }
 
   // The dialect supplies the update and its time conversion. Runtime values are bound below.
   @SuppressWarnings("SqlSourceToSinkFlow")
