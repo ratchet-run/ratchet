@@ -462,7 +462,7 @@ public class ChainStartedEvent extends AbstractJobSchedulerEvent {
 
 ### ChainCompletedEvent
 
-Fired when a workflow chain succeeds. A last step fires `ChainFailedEvent` instead when Ratchet reaches one of its workflow conditions that it [cannot load](../concepts/workflows.md#when-a-condition-cannot-be-loaded) before any condition selects a branch. If an earlier condition selects a branch, Ratchet does not evaluate the rest, and the step fires `ChainCompletedEvent`.
+Fired when the last step of a workflow chain succeeds. Ratchet evaluates the step's workflow conditions in order and stops at the first one that matches. If it reaches a condition that it [cannot load](../concepts/workflows.md#when-a-condition-cannot-be-loaded) before any condition matches, it fires `ChainFailedEvent` instead of this event. A condition after the first match is not evaluated, so it does not stop this event. A last step that fails or is canceled fires `ChainFailedEvent`, whichever branch it selects.
 
 ```java
 public class ChainCompletedEvent extends AbstractJobSchedulerEvent {
