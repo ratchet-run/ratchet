@@ -252,8 +252,9 @@ the job from a status that this node does not know. Job lists and job details sh
 A follow-up that cannot be read does not hold up the job before it. That job can be canceled, and it stores
 the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or
 is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
-after a failure, becomes due as usual. It does not get the earlier job's result, and Ratchet logs an error.
-It does not go to the dead-letter queue at this point. If the node that picks it up still cannot read it,
+after a failure, becomes due as usual, without the earlier job's result. After a success, Ratchet also logs
+an error, because it could not pass the result. The follow-up does not go to the dead-letter queue at this
+point. If the node that picks it up still cannot read it,
 it is handled as described above, or fails at once if its encryption key was removed. When a follow-up that
 takes the result can be read again, it fails without running, because the result is missing. A follow-up
 that does not take the result runs as usual. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
@@ -433,8 +434,9 @@ readable again: cancel, pause and resume by job ID. The list of recurring schedu
 `dataUnreadable()` to `true` only when the stored values of the schedule cannot be read. A schedule without
 a payload counts as such, and on MongoDB so does a damaged tags array.
 
-An encrypted schedule whose method takes no arguments is different on a node without encryption. The node
-can read its stored values, so the list shows it with `dataUnreadable()` set to `false`. The node still
+An encrypted schedule that holds no encrypted value, because neither its payload nor a callback has an
+argument list, is different on a node without encryption. The node can read its stored values, so the list
+shows it with `dataUnreadable()` set to `false`. The node still
 cannot encrypt the jobs that the schedule would start, so the schedule does not run there. Only the log
 shows it, with the `EncryptionConfigurationException` line from the table:
 
