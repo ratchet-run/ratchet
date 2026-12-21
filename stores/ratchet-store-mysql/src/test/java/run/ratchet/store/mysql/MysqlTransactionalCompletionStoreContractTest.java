@@ -144,14 +144,17 @@ class MysqlTransactionalCompletionStoreContractTest
       try {
         try (var statement =
             connection.prepareStatement(
-                "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? FOR SHARE NOWAIT")) {
+                "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? "
+                    + (MysqlTestFixture.MARIADB
+                        ? "LOCK IN SHARE MODE NOWAIT"
+                        : "FOR SHARE NOWAIT"))) {
           statement.setBytes(1, UuidByteArrayConverter.toBytes(jobId));
           try (var rows = statement.executeQuery()) {
             if (!rows.next()) throw new IllegalStateException("Queue row missing: " + jobId);
             return false;
           }
         } catch (SQLException failure) {
-          if (failure.getErrorCode() == 3572) return true;
+          if (failure.getErrorCode() == (MysqlTestFixture.MARIADB ? 1205 : 3572)) return true;
           throw failure;
         }
       } finally {

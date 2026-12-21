@@ -53,6 +53,8 @@ class GlassFishDataSourceStrategyTest {
     assertTrue(xml.contains("value=\"test&quot;user\""));
     assertTrue(xml.contains("value=\"pa&amp;ss&lt;word&gt;\""));
     assertTrue(xml.contains("jndi-name=\"java:app/jdbc/RatchetDS\""));
+    // A pool that GlassFish builds again after undeploy must not hold idle connections.
+    assertTrue(xml.contains("steady-pool-size=\"0\""));
     assertFalse(xml.contains("sslMode"));
     assertFalse(xml.contains("allowPublicKeyRetrieval"));
   }

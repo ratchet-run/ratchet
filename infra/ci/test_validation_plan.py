@@ -196,7 +196,8 @@ class RequiredChecksTest(unittest.TestCase):
             self.assertCountEqual(lanes.required_jobs(plan, event), expected)
         broad = lanes.select(ROOT)[0]
         self.assertCountEqual(lanes.required_jobs(broad, "merge_group"), [
-            "changes", "workflow-lint", "unit-tests", "build", "spotbugs", "license-gate", "mysql-read-committed"
+            "changes", "workflow-lint", "unit-tests", "build", "spotbugs", "license-gate",
+            "mysql-read-committed", "mariadb-store"
         ])
         self.assertCountEqual(lanes.required_jobs(broad, "workflow_dispatch", True),
                               ["changes", "workflow-lint", "build", "store-integration", "integration-test"])

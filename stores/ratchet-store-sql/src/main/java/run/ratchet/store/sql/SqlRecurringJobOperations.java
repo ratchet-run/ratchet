@@ -516,17 +516,17 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
     query.setParameter(parameter++, definition.misfirePolicy().action().name());
     query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
     query.setParameter(parameter, definition.overlapPolicy().name());
-    try {
-      query.executeUpdate();
-      if (definition.businessKey() != null) {
+    query.executeUpdate();
+    if (definition.businessKey() != null) {
+      try {
         reserveBusinessKey.accept(definition.businessKey(), definition.id());
+      } catch (RuntimeException e) {
+        if (context.constraintDetector().isDuplicateKey(e)) {
+          throw new RatchetTransientStoreException(
+              "Active business key in use for recurring master " + definition.id(), e);
+        }
+        throw e;
       }
-    } catch (RuntimeException e) {
-      if (context.constraintDetector().isDuplicateBusinessKey(e)) {
-        throw new RatchetTransientStoreException(
-            "Active business key in use for recurring master " + definition.id(), e);
-      }
-      throw e;
     }
     occurrenceTags.insertTags(definition.id(), tags);
     return definition.id();
