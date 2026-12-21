@@ -427,7 +427,8 @@ scheduler.cancelRecurringJobByBusinessKey("nightly-report");
 ```
 
 This works when the schedule cannot be read. Calls that have to read the schedule fail until it is
-readable again: cancel, pause and resume by job ID, and the list of recurring schedules.
+readable again: cancel, pause and resume by job ID. The list of recurring schedules still shows it, with
+`dataUnreadable()` set to `true`.
 
 When a schedule becomes readable after missing some runs, its
 [misfire policy](../concepts/scheduling.md#downtime-and-misfires) decides which of them still happen.

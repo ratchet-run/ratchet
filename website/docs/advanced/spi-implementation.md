@@ -989,8 +989,11 @@ and `getBatchChildren`, and marks such rows with `JobSummary.dataUnreadable`.
 `RecurringJobStore.searchStoredRecurring(filter, limit, offset)` does the same for recurring schedules. It
 returns the page of `searchRecurring`, and a schedule whose payload or callbacks cannot be decoded becomes
 `StoredRecurringJob.Undecodable` with a `RecurringJobMetadata` read from the plain columns.
-`StoredRecurringJob.read` applies the classification for you. `AbstractUnreadableRecurringScheduleContract`
-checks it.
+`StoredRecurringJob.read` applies the classification for you. Pass it a function that checks the payload
+and both callbacks as described above. A schedule has no parameter values. `RecurringJobRows.rankSurfaces`
+does this for the column order of the SQL stores. `claimRecurringExecutions` must give each schedule the
+same verdict, so pass the same function to `RecurringScan.examine`. `AbstractUnreadableRecurringScheduleContract`
+checks both.
 
 `TransactionalCompletionStore` has the planning twins `findStoredJobForCompletion`,
 `findMetadataByIdsForCompletion` and `findDependantMetadataForCompletion`. They return what the plain reads
@@ -1211,6 +1214,10 @@ claims due recurring masters for one poll. Custom stores must follow these rules
   `limit`, return the last master you looked at as `resumeAfter`. Otherwise, return null.
 - Let a failure that is not about one master fail the whole claim, for example
   `KeyProviderUnavailableException` or a database error. Leave no lease behind.
+- Do not let the field that fails first decide. Rank the other protected values of the master as
+  `searchStoredRecurring` does. A master with a removed key or damaged ciphertext in any of them is
+  unreadable, even when the key service is down. An outage in a later value fails the claim, even when an
+  earlier value is unknown or comes from a newer Ratchet version.
 
 The SQL stores and the MongoDB store share `run.ratchet.store.util.RecurringScan` for these rules, and a
 custom store can use it too. `AbstractUnreadableRecurringScheduleContract` and

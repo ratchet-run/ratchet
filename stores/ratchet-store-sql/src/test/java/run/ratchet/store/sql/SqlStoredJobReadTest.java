@@ -34,6 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
+import run.ratchet.api.RecurringMisfirePolicy;
+import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.PayloadDecryptionException;
@@ -44,8 +46,12 @@ import run.ratchet.spi.PayloadEncryption;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionEnvelope;
+import run.ratchet.store.util.RecurringJobRows;
+import run.ratchet.store.util.RecurringScan;
 import run.ratchet.store.util.StoredDataFailure;
 
 class SqlStoredJobReadTest {
@@ -55,6 +61,10 @@ class SqlStoredJobReadTest {
       EncryptionEnvelope.MARKER
           + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
   private static final AbstractJobRowMapper MAPPER = new AbstractJobRowMapper("Test") {};
+  private static final int RECURRING_BACKOFF = 3;
+  private static final int RECURRING_PAYLOAD = 11;
+  private static final int RECURRING_ON_SUCCESS = 12;
+  private static final int RECURRING_ON_FAILURE = 13;
   private static final List<Integer> SURFACES =
       List.of(
           AbstractJobRowMapper.IDX_PAYLOAD,
@@ -200,6 +210,68 @@ class SqlStoredJobReadTest {
     assertEquals(
         List.of("gone-failure", "gone-p0", "gone-p1", "gone-success", "offline", "offline"),
         keys.requested.stream().sorted().toList());
+  }
+
+  @Test
+  void aRecurringOutageReadFirstDoesNotHideARemovedKey() {
+    TestKeys keys = installKeys();
+    Object[] outageFirst = recurringRow();
+    outageFirst[RECURRING_PAYLOAD] = args(frame(TestKeys.OFFLINE));
+    outageFirst[RECURRING_ON_SUCCESS] = args(frame(TestKeys.REMOVED));
+    var cause = recurringUndecodable(outageFirst).cause();
+    assertTrue(hasCause(cause, KeyNotFoundException.class));
+    assertTrue(Arrays.asList(cause.getSuppressed()).contains(keys.outages.get(0)));
+    assertEquals(
+        List.of("offline", "offline", "removed"), keys.requested.stream().sorted().toList());
+    assertTrue(hasCause(scannedAside(outageFirst), KeyNotFoundException.class));
+
+    Object[] removedFirst = recurringRow();
+    removedFirst[RECURRING_PAYLOAD] = args(frame(TestKeys.REMOVED));
+    removedFirst[RECURRING_ON_SUCCESS] = args(frame(TestKeys.OFFLINE));
+    keys.requested.clear();
+    assertTrue(hasCause(recurringUndecodable(removedFirst).cause(), KeyNotFoundException.class));
+    assertEquals(List.of("removed"), keys.requested);
+    assertTrue(hasCause(scannedAside(removedFirst), KeyNotFoundException.class));
+  }
+
+  @Test
+  void aRecurringOutageReadFirstIsThrownWhenNothingRanksWorse() {
+    TestKeys keys = installKeys();
+    Object[] row = recurringRow();
+    row[RECURRING_PAYLOAD] = args(frame(TestKeys.OFFLINE));
+    row[RECURRING_ON_SUCCESS] = args(NEWER_FRAME);
+    var listed = assertThrows(RuntimeException.class, () -> RecurringJobRows.readStored(row));
+    assertSame(keys.outages.get(0), listed);
+    var scanned = assertThrows(RuntimeException.class, () -> scan(row));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+  }
+
+  @Test
+  void aRecurringOutageAfterAnUnknownOrNewerValueIsThrown() {
+    installKeys();
+    Object[] unknownFirst = recurringRow();
+    unknownFirst[RECURRING_BACKOFF] = "FUTURE";
+    unknownFirst[RECURRING_PAYLOAD] = args(frame(TestKeys.OFFLINE));
+    Object[] newerFirst = recurringRow();
+    newerFirst[RECURRING_PAYLOAD] = args(NEWER_FRAME);
+    newerFirst[RECURRING_ON_FAILURE] = args(frame(TestKeys.OFFLINE));
+    for (Object[] row : List.of(unknownFirst, newerFirst)) {
+      var listed = assertThrows(RuntimeException.class, () -> RecurringJobRows.readStored(row));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed));
+      var scanned = assertThrows(RuntimeException.class, () -> scan(row));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+    }
+  }
+
+  @Test
+  void aRecurringNewerEnvelopeAfterAnUnknownValueWaitsForAnUpgradedNode() {
+    installKeys();
+    Object[] row = recurringRow();
+    row[RECURRING_BACKOFF] = "FUTURE";
+    row[RECURRING_ON_FAILURE] = args(NEWER_FRAME);
+    var cause = recurringUndecodable(row).cause();
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(cause));
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(scannedAside(row)));
   }
 
   @Test
@@ -414,6 +486,55 @@ class SqlStoredJobReadTest {
       }
       throw new KeyNotFoundException(keyId);
     }
+  }
+
+  /** A recurring master row in the column order that {@link RecurringJobRows} reads. */
+  private static Object[] recurringRow() {
+    Object[] row = new Object[23];
+    Instant now = Instant.parse("2026-05-12T14:30:00Z");
+    row[0] = JOB_ID;
+    row[1] = JobPriority.NORMAL.persistedCode();
+    row[2] = 0;
+    row[RECURRING_BACKOFF] = BackoffPolicy.NONE.name();
+    row[4] = 0;
+    row[5] = 0;
+    row[6] = "0 * * * * ?";
+    row[7] = "UTC";
+    row[8] = now;
+    row[9] = false;
+    row[RECURRING_PAYLOAD] = args(sealed(ProtectedSurface.PAYLOAD_ARGS));
+    row[14] = "recurring-read-test";
+    row[17] = now;
+    row[19] = true;
+    row[20] = RecurringMisfirePolicy.Action.SKIP.name();
+    row[21] = 0;
+    row[22] = RecurringOverlapPolicy.ALLOW.name();
+    return row;
+  }
+
+  private static StoredRecurringJob.Undecodable recurringUndecodable(Object[] row) {
+    var stored =
+        assertInstanceOf(StoredRecurringJob.Undecodable.class, RecurringJobRows.readStored(row));
+    assertEquals(JOB_ID, stored.metadata().id());
+    return stored;
+  }
+
+  /** Returns the failure that the claim scan set the master aside with. */
+  private static RuntimeException scannedAside(Object[] row) {
+    var unreadable = scan(row).unreadable();
+    assertEquals(1, unreadable.size());
+    return unreadable.get(0).cause();
+  }
+
+  /** Runs the claim scan over one row, with the rank function that the SQL store passes. */
+  private static RecurringClaimScan scan(Object[] row) {
+    RecurringScan scan = new RecurringScan(1, master -> true);
+    scan.examine(
+        RecurringJobRows.position(row),
+        null,
+        () -> RecurringJobRows.hydrate(row),
+        failure -> RecurringJobRows.rankSurfaces(row, failure));
+    return scan.result(List.of(), true);
   }
 
   private static Object[] encryptedRow() {

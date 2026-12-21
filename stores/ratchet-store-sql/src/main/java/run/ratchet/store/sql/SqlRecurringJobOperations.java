@@ -254,7 +254,8 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
           if (!scan.examine(
               RecurringJobRows.position(row),
               (String) row[14],
-              () -> RecurringJobRows.hydrate(row))) {
+              () -> RecurringJobRows.hydrate(row),
+              failure -> RecurringJobRows.rankSurfaces(row, failure))) {
             return result(scan, due.last() == null && i + 1 == due.rows().size());
           }
         }
@@ -383,13 +384,7 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   @Override
   public final List<StoredRecurringJob> searchStoredRecurring(
       JobFilter filter, int limit, int offset) {
-    return search(
-        filter,
-        limit,
-        offset,
-        row ->
-            StoredRecurringJob.read(
-                () -> RecurringJobRows.hydrate(row), () -> RecurringJobRows.metadata(row)));
+    return search(filter, limit, offset, RecurringJobRows::readStored);
   }
 
   private <T> List<T> search(

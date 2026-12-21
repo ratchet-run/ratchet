@@ -16,6 +16,7 @@
 package run.ratchet.store.util;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
@@ -28,6 +29,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 
 /**
  * Shared hydration of recurring definitions from live and archive projections. Column order matches
@@ -58,6 +60,41 @@ public final class RecurringJobRows {
         RowValues.instantOrNull(row[17]),
         RowValues.instantOrNull(row[8]),
         (String) row[18]);
+  }
+
+  /** Reads a row like {@link #hydrate}, but returns a decode failure as a value. */
+  public static StoredRecurringJob readStored(Object[] row) {
+    return StoredRecurringJob.read(
+        () -> hydrate(row), () -> metadata(row), failure -> rankSurfaces(row, failure));
+  }
+
+  /**
+   * Decrypts the payload and callback columns of a row again after its decode failed, and returns
+   * the worse of {@code failure} and what they throw ({@link StoredDataFailure#worse}).
+   */
+  public static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
+    UUID id;
+    try {
+      id = RowValues.uuidOrNull(row[0]);
+    } catch (RuntimeException invalidId) {
+      return failure;
+    }
+    if (id == null) return failure;
+    record Args(int column, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args(11, ProtectedSurface.PAYLOAD_ARGS),
+            new Args(12, ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args(13, ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        PayloadEncryptor.decryptArgs(
+            RowValues.stringOrNull(row[args.column()]),
+            EncryptionTarget.rowBound(args.surface(), id));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
+      }
+    }
+    return failure;
   }
 
   /**

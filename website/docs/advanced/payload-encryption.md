@@ -225,8 +225,12 @@ version encrypted stays `WAITING` after its deadline until a node can read it.
 See [A job that waits for a signal does not time out](../troubleshooting/common-issues.md#a-job-that-waits-for-a-signal-does-not-time-out).
 
 A key service outage is different. When the `KeyProvider` throws `KeyProviderUnavailableException`,
-Ratchet cannot tell which schedules are readable. The whole poll fails, no schedule is reported as
-unreadable, and the next poll tries again.
+Ratchet cannot tell which schedules are readable. The whole poll fails and the next poll tries again.
+The poll also fails when a schedule holds an unknown value, or a value from a newer Ratchet version, and
+another of its values needs the key service. Before the poll fails, Ratchet checks the other encrypted
+values of the schedule. If one of them has a removed key or damaged ciphertext, the schedule stays
+unreadable after the outage. Ratchet then reports it as unreadable and the poll goes on. The order in
+which Ratchet reads the values does not change the result.
 
 The check for expired signal waits also stops at the first job that needs the key service. The next
 check on the same node continues behind that job, so jobs without encrypted data still time out.

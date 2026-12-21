@@ -63,6 +63,7 @@ import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.UnreadableRecurringJob;
+import run.ratchet.store.util.EncryptionEnvelope;
 import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
@@ -222,6 +223,67 @@ public abstract class AbstractUnreadableRecurringScheduleContract
             recurringStore().searchStoredRecurring(filter, 1, 0).get(0));
     assertEquals(id, row.metadata().id());
     assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(row.cause()));
+  }
+
+  /** The claim and the list give the same verdict, whichever protected value they read first. */
+  @Test
+  void anOutageReadFirstDoesNotHideARemovedKey() {
+    UUID good = create(null, 2);
+    UUID outageFirst = create(null, 3);
+    overwrite(outageFirst, "payload", payload(frame(OfflineKey.OFFLINE)));
+    overwrite(outageFirst, "on_success_payload", payload(frame("removed")));
+    UUID removedFirst = create(null, 4);
+    overwrite(removedFirst, "payload", payload(frame("removed")));
+    overwrite(removedFirst, "on_success_payload", payload(frame(OfflineKey.OFFLINE)));
+    install(new OfflineKey());
+
+    var scan = claim(20, null);
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(
+        Set.of(outageFirst, removedFirst),
+        scan.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+    for (var report : scan.unreadable()) {
+      assertInstanceOf(KeyNotFoundException.class, report.cause(), report.id().toString());
+    }
+
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(
+        List.of(good, outageFirst, removedFirst),
+        rows.stream().map(row -> row.metadata().id()).toList());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    for (var row : rows.subList(1, 3)) {
+      var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, row);
+      assertInstanceOf(KeyNotFoundException.class, broken.cause(), row.metadata().id().toString());
+    }
+  }
+
+  @Test
+  void anOutageAfterAnUnknownOrNewerValueFailsTheClaimAndTheList() {
+    allowAnyEnumName(true);
+    for (String first : List.of("backoff_policy", "payload")) {
+      cleanupStore();
+      EncryptionHolder.disable();
+      UUID id = create(null, 3);
+      if (first.equals("backoff_policy")) {
+        overwrite(id, "backoff_policy", "FIBONACCI");
+        overwrite(id, "payload", payload(frame(OfflineKey.OFFLINE)));
+      } else {
+        overwrite(id, "payload", payload("\"" + FRAME_FROM_A_NEWER_VERSION + "\""));
+        overwrite(id, "on_failure_payload", payload(frame(OfflineKey.OFFLINE)));
+      }
+      install(new OfflineKey());
+
+      var claimed = assertThrows(RuntimeException.class, () -> claim(20, null), first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(claimed), first);
+      var listed =
+          assertThrows(
+              RuntimeException.class,
+              () -> recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0),
+              first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed), first);
+    }
   }
 
   @Test
@@ -542,6 +604,33 @@ public abstract class AbstractUnreadableRecurringScheduleContract
         + " \"methodDescriptor\": \"()V\", \"isStatic\": true, \"args\": "
         + args
         + "}";
+  }
+
+  /** A JSON string holding a frame that names {@code keyId}. The key decides the read. */
+  private static String frame(String keyId) {
+    return "\""
+        + EncryptionEnvelope.encode(
+            EncryptionEnvelope.canonicalHeader(RecordingEngine.ALGORITHM_ID, keyId, new byte[0]),
+            new byte[] {1})
+        + "\"";
+  }
+
+  /** The key service is down for one key, and every other key is gone. */
+  private static final class OfflineKey implements KeyProvider {
+    static final String OFFLINE = "offline";
+
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      if (OFFLINE.equals(keyId)) {
+        throw new KeyProviderUnavailableException("The key service is down");
+      }
+      throw new KeyNotFoundException(keyId);
+    }
   }
 
   private static final class RemovedKey implements KeyProvider {

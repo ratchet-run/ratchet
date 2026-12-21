@@ -60,6 +60,7 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
@@ -269,6 +270,13 @@ public final class DocumentMapper {
         DocumentMapper::rankSurfaces);
   }
 
+  static StoredRecurringJob toStoredRecurringJob(Document doc) {
+    return StoredRecurringJob.read(
+        () -> toRecurringJobDefinition(doc),
+        () -> recurringMetadata(doc),
+        failure -> rankArgsSurfaces(doc, failure));
+  }
+
   static StoredJob archivedDocToStoredJob(Document doc) {
     return readStoredJob(
         doc,
@@ -312,20 +320,8 @@ public final class DocumentMapper {
   }
 
   private static RuntimeException rankSurfaces(Document doc, RuntimeException failure) {
-    if (!(doc.get("_id") instanceof UUID jobId)) return failure;
-    record Args(String field, ProtectedSurface surface) {}
-    for (Args args :
-        List.of(
-            new Args("payload", ProtectedSurface.PAYLOAD_ARGS),
-            new Args("on_success_payload", ProtectedSurface.ON_SUCCESS_PAYLOAD),
-            new Args("on_failure_payload", ProtectedSurface.ON_FAILURE_PAYLOAD))) {
-      try {
-        decryptArgsValue(doc.get(args.field()), EncryptionTarget.rowBound(args.surface(), jobId));
-      } catch (RuntimeException candidate) {
-        failure = StoredDataFailure.worse(failure, candidate);
-      }
-    }
-    if (doc.get("params") instanceof Document params) {
+    failure = rankArgsSurfaces(doc, failure);
+    if (doc.get("_id") instanceof UUID jobId && doc.get("params") instanceof Document params) {
       var target = EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, jobId);
       for (Object value : params.values()) {
         if (value == null) continue;
@@ -334,6 +330,28 @@ public final class DocumentMapper {
         } catch (RuntimeException candidate) {
           failure = StoredDataFailure.worse(failure, candidate);
         }
+      }
+    }
+    return failure;
+  }
+
+  /**
+   * Decrypts the payload and callback fields of a job or recurring document again after its decode
+   * failed, and returns the worse of {@code failure} and what they throw ({@link
+   * StoredDataFailure#worse}).
+   */
+  static RuntimeException rankArgsSurfaces(Document doc, RuntimeException failure) {
+    if (!(doc.get("_id") instanceof UUID id)) return failure;
+    record Args(String field, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args("payload", ProtectedSurface.PAYLOAD_ARGS),
+            new Args("on_success_payload", ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args("on_failure_payload", ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        decryptArgsValue(doc.get(args.field()), EncryptionTarget.rowBound(args.surface(), id));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
       }
     }
     return failure;

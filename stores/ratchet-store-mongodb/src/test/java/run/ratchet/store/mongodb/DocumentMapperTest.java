@@ -58,11 +58,14 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
+import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionEnvelope;
+import run.ratchet.store.util.RecurringScan;
 import run.ratchet.store.util.StoredDataFailure;
 
 class DocumentMapperTest {
@@ -259,6 +262,71 @@ class DocumentMapperTest {
   }
 
   @Test
+  void aRecurringOutageReadFirstDoesNotHideARemovedKey() {
+    Document outageFirst = recurringDocument();
+    put(outageFirst, "payload", testFrame(TestKeys.OFFLINE));
+    put(outageFirst, "on_success_payload", testFrame(TestKeys.REMOVED));
+    Document removedFirst = recurringDocument();
+    put(removedFirst, "payload", testFrame(TestKeys.REMOVED));
+    put(removedFirst, "on_success_payload", testFrame(TestKeys.OFFLINE));
+    TestKeys keys = installKeys();
+
+    var cause = recurringUndecodable(outageFirst).cause();
+    assertTrue(hasCause(cause, KeyNotFoundException.class));
+    assertTrue(Arrays.asList(cause.getSuppressed()).contains(keys.outages.get(0)));
+    assertEquals(
+        List.of("offline", "offline", "removed"), keys.requested.stream().sorted().toList());
+    assertTrue(hasCause(scannedAside(outageFirst), KeyNotFoundException.class));
+
+    keys.requested.clear();
+    assertTrue(hasCause(recurringUndecodable(removedFirst).cause(), KeyNotFoundException.class));
+    assertEquals(List.of("removed"), keys.requested);
+    assertTrue(hasCause(scannedAside(removedFirst), KeyNotFoundException.class));
+  }
+
+  @Test
+  void aRecurringOutageReadFirstIsThrownWhenNothingRanksWorse() {
+    Document doc = recurringDocument();
+    put(doc, "payload", testFrame(TestKeys.OFFLINE));
+    put(doc, "on_success_payload", NEWER_FRAME);
+    TestKeys keys = installKeys();
+    var listed =
+        assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredRecurringJob(doc));
+    assertSame(keys.outages.get(0), listed);
+    var scanned = assertThrows(RuntimeException.class, () -> scan(doc));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+  }
+
+  @Test
+  void aRecurringOutageAfterAnUnknownOrNewerValueIsThrown() {
+    Document unknownFirst = recurringDocument();
+    unknownFirst.put("backoff_policy", "FUTURE");
+    put(unknownFirst, "payload", testFrame(TestKeys.OFFLINE));
+    Document newerFirst = recurringDocument();
+    put(newerFirst, "payload", NEWER_FRAME);
+    put(newerFirst, "on_failure_payload", testFrame(TestKeys.OFFLINE));
+    installKeys();
+    for (Document doc : List.of(unknownFirst, newerFirst)) {
+      var listed =
+          assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredRecurringJob(doc));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed));
+      var scanned = assertThrows(RuntimeException.class, () -> scan(doc));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+    }
+  }
+
+  @Test
+  void aRecurringNewerEnvelopeAfterAnUnknownValueWaitsForAnUpgradedNode() {
+    Document doc = recurringDocument();
+    doc.put("backoff_policy", "FUTURE");
+    put(doc, "on_failure_payload", NEWER_FRAME);
+    installKeys();
+    var cause = recurringUndecodable(doc).cause();
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(cause));
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(scannedAside(doc)));
+  }
+
+  @Test
   void traceContextDropsAValueThatIsNull() {
     Document row = liveDocument();
     row.put(
@@ -351,6 +419,42 @@ class DocumentMapperTest {
     Document doc = liveDocument();
     doc.put("encrypted_payload", true);
     return doc;
+  }
+
+  /** A recurring master whose payload decrypts under the working key. */
+  private static Document recurringDocument() {
+    Document doc =
+        DocumentMapper.toRecurringDocument(recurringDefinition(RecurringMisfirePolicy.defaults()));
+    doc.put("_id", JOB_ID);
+    doc.put("encrypted_payload", true);
+    put(doc, "payload", sealed(ProtectedSurface.PAYLOAD_ARGS));
+    return doc;
+  }
+
+  private static StoredRecurringJob.Undecodable recurringUndecodable(Document doc) {
+    var stored =
+        assertInstanceOf(
+            StoredRecurringJob.Undecodable.class, DocumentMapper.toStoredRecurringJob(doc));
+    assertEquals(JOB_ID, stored.metadata().id());
+    return stored;
+  }
+
+  /** Returns the failure that the claim scan set the master aside with. */
+  private static RuntimeException scannedAside(Document doc) {
+    var unreadable = scan(doc).unreadable();
+    assertEquals(1, unreadable.size());
+    return unreadable.get(0).cause();
+  }
+
+  /** Runs the claim scan over one document, with the rank function that the store passes. */
+  private static RecurringClaimScan scan(Document doc) {
+    RecurringScan scan = new RecurringScan(1, master -> true);
+    scan.examine(
+        new RecurringScanPosition(0, Instant.EPOCH, JOB_ID),
+        null,
+        () -> DocumentMapper.toRecurringJobDefinition(doc),
+        failure -> DocumentMapper.rankArgsSurfaces(doc, failure));
+    return scan.result(List.of(), true);
   }
 
   /** A frame under the working key that decrypts only for this job and {@code surface}. */
@@ -691,12 +795,7 @@ class DocumentMapperTest {
 
     doc.put("business_key", 42);
     var failure =
-        assertThrows(
-            ClassCastException.class,
-            () ->
-                StoredRecurringJob.read(
-                    () -> DocumentMapper.toRecurringJobDefinition(doc),
-                    () -> DocumentMapper.recurringMetadata(doc)));
+        assertThrows(ClassCastException.class, () -> DocumentMapper.toStoredRecurringJob(doc));
     assertEquals(1, failure.getSuppressed().length);
     assertEquals(
         StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure.getSuppressed()[0]));

@@ -233,7 +233,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                   // A damaged tag would otherwise fail the entire batch at commit.
                   List.copyOf(doc.getList(TAGS, String.class, List.of()));
                   return definition;
-                });
+                },
+                failure -> DocumentMapper.rankArgsSurfaces(doc, failure));
         if (scan.acceptedCount() > count) {
           originals.put(id, doc);
         }
@@ -659,13 +660,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
-    return search(
-        filter,
-        limit,
-        offset,
-        doc ->
-            StoredRecurringJob.read(
-                () -> hydrate(doc), () -> DocumentMapper.recurringMetadata(doc)));
+    return search(filter, limit, offset, DocumentMapper::toStoredRecurringJob);
   }
 
   private <T> List<T> search(

@@ -17,6 +17,7 @@ package run.ratchet.store.spi;
 
 import java.util.Objects;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import run.ratchet.api.Incubating;
 import run.ratchet.store.util.StoredDataFailure;
 
@@ -45,12 +46,25 @@ public sealed interface StoredRecurringJob
     }
   }
 
-  /** Reads the plain columns separately only when the schedule cannot be decoded. */
+  /**
+   * Reads the plain columns separately only when the schedule cannot be decoded.
+   *
+   * <p>When the decode failure is an outage, a newer envelope or damaged data ({@link
+   * StoredDataFailure#needsOtherFields}), {@code rankSurfaces} reads the other protected values of
+   * the schedule and returns the worst failure ({@link StoredDataFailure#worse}). A removed key or
+   * damaged ciphertext then marks the schedule whichever value was read first, and an outage is
+   * thrown only when nothing ranks worse.
+   */
   static StoredRecurringJob read(
-      Supplier<RecurringJobDefinition> decode, Supplier<RecurringJobMetadata> metadata) {
+      Supplier<RecurringJobDefinition> decode,
+      Supplier<RecurringJobMetadata> metadata,
+      UnaryOperator<RuntimeException> rankSurfaces) {
     try {
       return new Decoded(decode.get());
     } catch (RuntimeException failure) {
+      if (StoredDataFailure.needsOtherFields(failure)) {
+        failure = rankSurfaces.apply(failure);
+      }
       StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
         throw failure;

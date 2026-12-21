@@ -25,12 +25,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.UnreadableRecurringJob;
 
 /**
@@ -65,9 +67,20 @@ public final class RecurringScan {
     start = nanoTime.getAsLong();
   }
 
-  /** Looks at one due master. Returns whether the scan may look at another one. */
+  /**
+   * Looks at one due master. Returns whether the scan may look at another one.
+   *
+   * <p>When the decode failure is an outage, a newer envelope or damaged data ({@link
+   * StoredDataFailure#needsOtherFields}), {@code rankSurfaces} reads the other protected values of
+   * the master and returns the worst failure ({@link StoredDataFailure#worse}). The verdict then
+   * does not depend on which value was read first, and it matches the verdict of {@link
+   * StoredRecurringJob#read} for the same master.
+   */
   public boolean examine(
-      RecurringScanPosition position, String businessKey, Supplier<RecurringJobDefinition> decode) {
+      RecurringScanPosition position,
+      String businessKey,
+      Supplier<RecurringJobDefinition> decode,
+      UnaryOperator<RuntimeException> rankSurfaces) {
     last = position;
     // An edit can move a master behind the scan position. Claiming it twice would fire it twice.
     if (!examined.add(position.id())) {
@@ -82,22 +95,32 @@ public final class RecurringScan {
       }
       // The child may need encryption even when there was nothing to decrypt.
       JobEncryption.activeFor(definition.encryptedPayload());
-    } catch (KeyProviderUnavailableException e) {
-      // A key service outage affects the whole poll. One failed call is enough.
-      throw e;
-      // These come from the stored values of this one master. Any other failure fails the poll.
-    } catch (PayloadEncryptionException
-        | IllegalArgumentException
-        | NullPointerException
-        | ClassCastException
-        | JsonException e) {
-      unreadable.add(new UnreadableRecurringJob(position.id(), businessKey, e));
+    } catch (RuntimeException e) {
+      RuntimeException failure = StoredDataFailure.needsOtherFields(e) ? rankSurfaces.apply(e) : e;
+      if (!setsAside(failure)) {
+        throw failure;
+      }
+      unreadable.add(new UnreadableRecurringJob(position.id(), businessKey, failure));
       return mayContinue();
     }
     if (accept.test(definition)) {
       accepted.add(definition);
     }
     return mayContinue();
+  }
+
+  /**
+   * Whether the failure comes from the stored values of this one master, so that the scan sets the
+   * master aside and goes on. A key service outage affects the whole poll, and one failed call is
+   * enough. Any other failure also fails the poll.
+   */
+  private static boolean setsAside(RuntimeException failure) {
+    return !(failure instanceof KeyProviderUnavailableException)
+        && (failure instanceof PayloadEncryptionException
+            || failure instanceof IllegalArgumentException
+            || failure instanceof NullPointerException
+            || failure instanceof ClassCastException
+            || failure instanceof JsonException);
   }
 
   /** Whether the limits of this scan allow another page or another master. */

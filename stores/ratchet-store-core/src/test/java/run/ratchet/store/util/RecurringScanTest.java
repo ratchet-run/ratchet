@@ -26,26 +26,31 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringScanPosition;
 
 class RecurringScanTest {
+  private static final UnaryOperator<RuntimeException> NOTHING_WORSE = failure -> failure;
+
   private final RecurringScanPosition first =
       new RecurringScanPosition(2, Instant.EPOCH, UUID.randomUUID());
+  private final RecurringScanPosition second =
+      new RecurringScanPosition(2, Instant.EPOCH.plusSeconds(1), UUID.randomUUID());
 
   @Test
   void resumesAfterTheRowThatUsedUpTheBudget() {
     AtomicLong clock = new AtomicLong();
     RecurringScan scan = new RecurringScan(2, master -> false, clock::get);
-    RecurringScanPosition second =
-        new RecurringScanPosition(2, Instant.EPOCH.plusSeconds(1), UUID.randomUUID());
-    assertTrue(scan.examine(first, null, () -> definition(first)));
+    assertTrue(scan.examine(first, null, () -> definition(first), NOTHING_WORSE));
     assertFalse(
         scan.examine(
             second,
@@ -53,7 +58,8 @@ class RecurringScanTest {
             () -> {
               clock.set(TimeUnit.SECONDS.toNanos(5));
               return definition(second);
-            }));
+            },
+            NOTHING_WORSE));
     assertEquals(second, scan.result(List.of(), false).resumeAfter());
   }
 
@@ -73,8 +79,8 @@ class RecurringScanTest {
     RecurringScan scan = new RecurringScan(3, master -> true);
     RecurringScanPosition moved =
         new RecurringScanPosition(0, first.nextFire().plusSeconds(1), first.id());
-    assertTrue(scan.examine(first, null, () -> definition(first)));
-    assertTrue(scan.examine(moved, null, () -> definition(moved)));
+    assertTrue(scan.examine(first, null, () -> definition(first), NOTHING_WORSE));
+    assertTrue(scan.examine(moved, null, () -> definition(moved), NOTHING_WORSE));
     assertEquals(1, scan.accepted().size());
     assertEquals(moved, scan.result(List.of(), false).resumeAfter());
   }
@@ -83,13 +89,79 @@ class RecurringScanTest {
   @Test
   void aMasterThatWasAcceptedButNotClaimedDoesNotFillTheLimit() {
     RecurringScan scan = new RecurringScan(1, master -> true);
-    assertFalse(scan.examine(first, null, () -> definition(first)));
+    assertFalse(scan.examine(first, null, () -> definition(first), NOTHING_WORSE));
     assertEquals(first, scan.result(List.of(), false).resumeAfter());
   }
 
   @Test
   void keyServiceOutageFailsTheScan() {
     assertDecodeFailurePropagates(new KeyProviderUnavailableException("offline"));
+  }
+
+  /** The payload is read first, but the removed key in a callback decides the verdict. */
+  @Test
+  void anOutageReadFirstDoesNotHideARemovedKey() {
+    RecurringScan scan = new RecurringScan(2, master -> true);
+    var outage = new KeyProviderUnavailableException("offline");
+    var removed = new KeyNotFoundException("gone");
+    assertTrue(
+        scan.examine(
+            first,
+            "bad",
+            () -> {
+              throw outage;
+            },
+            failure -> StoredDataFailure.worse(failure, removed)));
+    assertTrue(scan.examine(second, null, () -> definition(second), NOTHING_WORSE));
+
+    var unreadable = scan.result(List.of(), true).unreadable();
+    assertEquals(1, unreadable.size());
+    assertEquals(first.id(), unreadable.get(0).id());
+    assertSame(removed, unreadable.get(0).cause());
+    assertSame(outage, removed.getSuppressed()[0]);
+    assertEquals(
+        List.of(second.id()), scan.accepted().stream().map(RecurringJobDefinition::id).toList());
+  }
+
+  @Test
+  void anOutageAfterAnUnknownOrNewerValueFailsTheScan() {
+    var outage = new KeyProviderUnavailableException("offline");
+    for (RuntimeException readFirst :
+        List.of(
+            new IllegalArgumentException("No enum constant BackoffPolicy.FUTURE"),
+            new UnsupportedEnvelopeVersionException(2, 1))) {
+      RecurringScan scan = new RecurringScan(2, master -> true);
+      var thrown =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  scan.examine(
+                      first,
+                      null,
+                      () -> {
+                        throw readFirst;
+                      },
+                      failure -> StoredDataFailure.worse(failure, outage)));
+      assertSame(outage, thrown, readFirst.toString());
+      assertTrue(scan.result(List.of(), true).unreadable().isEmpty());
+    }
+  }
+
+  @Test
+  void aRemovedKeyReadFirstSetsTheMasterAsideWithoutFurtherLookups() {
+    RecurringScan scan = new RecurringScan(1, master -> true);
+    var removed = new KeyNotFoundException("gone");
+    assertTrue(
+        scan.examine(
+            first,
+            null,
+            () -> {
+              throw removed;
+            },
+            failure -> {
+              throw new AssertionError("A removed key needs no other value");
+            }));
+    assertSame(removed, scan.result(List.of(), true).unreadable().get(0).cause());
   }
 
   @Test
@@ -109,7 +181,8 @@ class RecurringScanTest {
                     null,
                     () -> {
                       throw failure;
-                    })));
+                    },
+                    NOTHING_WORSE)));
   }
 
   @Test
@@ -125,7 +198,7 @@ class RecurringScanTest {
         failure,
         assertThrows(
             IllegalArgumentException.class,
-            () -> scan.examine(first, null, () -> definition(first))));
+            () -> scan.examine(first, null, () -> definition(first), NOTHING_WORSE)));
     assertTrue(scan.result(List.of(), false).unreadable().isEmpty());
   }
 
