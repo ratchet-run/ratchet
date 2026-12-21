@@ -15,11 +15,15 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -27,8 +31,10 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import run.ratchet.ri.core.BatchService;
+import run.ratchet.ri.core.PartitionService;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.store.spi.LockStore;
 
@@ -43,12 +49,52 @@ class BatchRecoveryTimerTest {
         .thenReturn(Optional.of(new SingletonLease(locks, "batchRecovery", "node-1")));
     ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
     BatchRecoveryTimer timer = new BatchRecoveryTimer(batches, leases, 3, 1);
+    PartitionService partitions = mock(PartitionService.class);
+    timer.configurePartitions(partitions);
+    when(locks.renewLock("batchRecovery", Duration.ofSeconds(1), "node-1")).thenReturn(true);
+    when(batches.recoverStuckBatches(any()))
+        .thenAnswer(
+            call -> {
+              BooleanSupplier held = call.getArgument(0);
+              assertTrue(held.getAsBoolean());
+              return 0;
+            });
     timer.start(executor);
     timer.recoverBatches();
     verify(executor).scheduleAtFixedRate(any(Runnable.class), eq(3L), eq(3L), eq(TimeUnit.SECONDS));
     verify(leases).tryAcquire("batchRecovery", Duration.ofSeconds(1));
-    verify(batches).recoverStuckBatches();
+    // Once for the page and once before the sweep.
+    verify(locks, times(2)).renewLock("batchRecovery", Duration.ofSeconds(1), "node-1");
+    verify(partitions).sweep();
     verify(locks).unlock("batchRecovery", "node-1");
+  }
+
+  @Test
+  void failedRenewalStopsRenewingAndSkipsPartitionSweep() {
+    BatchService batches = mock(BatchService.class);
+    SingletonLeaseService leases = mock(SingletonLeaseService.class);
+    LockStore locks = mock(LockStore.class);
+    PartitionService partitions = mock(PartitionService.class);
+    Duration ttl = Duration.ofSeconds(17);
+    when(leases.tryAcquire("batchRecovery", ttl))
+        .thenReturn(Optional.of(new SingletonLease(locks, "batchRecovery", "node-1")));
+    when(locks.renewLock("batchRecovery", ttl, "node-1")).thenReturn(false, true);
+    when(batches.recoverStuckBatches(any()))
+        .thenAnswer(
+            call -> {
+              BooleanSupplier held = call.getArgument(0);
+              assertFalse(held.getAsBoolean());
+              assertFalse(held.getAsBoolean());
+              return 0;
+            });
+    BatchRecoveryTimer timer = new BatchRecoveryTimer(batches, leases, 3, 17);
+    timer.configurePartitions(partitions);
+
+    timer.recoverBatches();
+
+    verify(locks).renewLock("batchRecovery", ttl, "node-1");
+    verify(locks).unlock("batchRecovery", "node-1");
+    verifyNoInteractions(partitions);
   }
 
   @Test

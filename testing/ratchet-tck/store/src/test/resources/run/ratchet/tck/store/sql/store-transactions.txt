@@ -62,6 +62,7 @@ countRecurring(JobFilter) REQUIRED
 countStuckJobs(Instant) REQUIRED
 countUnfinishedBatchChildren(UUID) REQUIRED
 create(JobEntity) REQUIRED
+createBatch(BatchCreation) REQUIRED inherited-default
 createOrAdvance(PartitionGenerationWrite) REQUIRED
 createRecurring(RecurringJobDefinition,List) REQUIRED
 currentClaim(UUID) REQUIRES_NEW
@@ -88,7 +89,6 @@ findArchivedJobs(String,String,Instant,Instant,int) REQUIRED
 findArchivedRecurring(UUID) REQUIRED
 findBatchById(UUID) REQUIRED
 findBatchMetrics(UUID) REQUIRED
-findBatchesByIds(List) REQUIRED
 findBusinessKeyHolder(String) REQUIRED
 findById(UUID) REQUIRED
 findByIdForCompletion(UUID) MANDATORY
@@ -96,7 +96,7 @@ findByIdLatest(UUID) REQUIRED
 findByIdempotencyKey(String) REQUIRED
 findByIds(List) REQUIRED
 findByIdsForCompletion(List) MANDATORY
-findCancelledOpenBatchIds(int) REQUIRED inherited-default
+findCancelledOpenBatchIds(UUID,int) REQUIRED inherited-default
 findConditionById(UUID) REQUIRED
 findConditionsByChildJobId(UUID) REQUIRED
 findConditionsByParentJobId(UUID) REQUIRED
@@ -120,7 +120,7 @@ findPartitionByChild(UUID) REQUIRED
 findPartitionSet(String) REQUIRED
 findPartitionSetById(UUID) REQUIRED
 findPartitions(UUID,int,int) REQUIRED
-findRecoverableBatchIds(int) REQUIRED
+findRecoverableBatchIds(UUID,int) REQUIRED
 findRecurringAnnotationKeys() REQUIRED
 findRecurringByBusinessKey(String) REQUIRED
 findResourceLimit(String) REQUIRED

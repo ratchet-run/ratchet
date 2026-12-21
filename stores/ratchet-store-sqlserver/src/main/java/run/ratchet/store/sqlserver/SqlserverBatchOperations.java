@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
@@ -276,11 +277,6 @@ final class SqlserverBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return statements.findBatchesByIds(batchIds);
-  }
-
-  @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
     return incrementAtomic(batchId, BatchCounter.COMPLETED);
   }
@@ -325,8 +321,8 @@ final class SqlserverBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    return statements.findRecoverableBatchIds(limit);
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return statements.findRecoverableBatchIds(afterBatchId, limit);
   }
 
   @Override

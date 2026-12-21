@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -47,16 +48,21 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.WorkflowCondition.ConditionType;
+import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
 import run.ratchet.ri.security.JobPayloadInputValidator;
 import run.ratchet.spi.AfterCommitRegistrar;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.LockStore;
@@ -66,7 +72,8 @@ import run.ratchet.store.spi.WorkflowConditionStore;
 /** A streaming batch stays open until its submission has written every item. */
 class DefaultJobCreationServiceOpenBatchTest {
 
-  private final UUID batchId = UUID.randomUUID();
+  private UUID batchId;
+  private final WorkflowConditionStore conditions = mock(WorkflowConditionStore.class);
   private final JobStore store = mock(JobStore.class);
   private final BatchStore batchStore = mock(BatchStore.class);
   private final BatchService batchService = mock(BatchService.class);
@@ -87,10 +94,12 @@ class DefaultJobCreationServiceOpenBatchTest {
         .thenAnswer(
             invocation -> {
               JobEntity job = invocation.getArgument(0);
-              job.setId(batchId);
+              if (job.getJobType() == JobExecutionType.BATCH_PARENT) {
+                batchId = job.getId();
+              }
               return job;
             });
-    when(store.getJobStatus(batchId)).thenReturn(JobStatus.PENDING);
+    when(store.getJobStatus(any())).thenReturn(JobStatus.PENDING);
     when(batchStore.saveBatch(any()))
         .thenAnswer(
             invocation -> {
@@ -98,8 +107,8 @@ class DefaultJobCreationServiceOpenBatchTest {
               totalsWhenSaved.add(batch.getTotalItems());
               return batch;
             });
-    when(batchStore.updateBatchTotalItems(eq(batchId), anyInt())).thenReturn(true);
-    when(batchService.completeEmptyBatch(eq(batchId), any()))
+    when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(true);
+    when(batchService.completeEmptyBatch(any(), any()))
         .thenAnswer(
             invocation -> {
               BatchEntity batch = invocation.getArgument(1);
@@ -116,7 +125,7 @@ class DefaultJobCreationServiceOpenBatchTest {
             store,
             batchStore,
             store,
-            mock(WorkflowConditionStore.class),
+            conditions,
             null,
             wakeupService,
             null,
@@ -159,7 +168,8 @@ class DefaultJobCreationServiceOpenBatchTest {
 
   @Test
   void theBatchIsSavedOpenAndSealedWithTheExactTotal() {
-    assertEquals(batchId, service.submit(batchOf(Stream.of("a", "b", "c"))).id());
+    var handle = service.submit(batchOf(Stream.of("a", "b", "c")));
+    assertEquals(batchId, handle.id());
 
     assertEquals(List.of(BatchEntity.OPEN_TOTAL_ITEMS), totalsWhenSaved);
     InOrder order = inOrder(batchStore, store);
@@ -171,7 +181,7 @@ class DefaultJobCreationServiceOpenBatchTest {
 
   @Test
   void theCompletionCheckRunsAfterTheCommitAndWakesForNewWork() {
-    when(batchService.completeIfFinished(batchId)).thenReturn(true);
+    when(batchService.completeIfFinished(any())).thenReturn(true);
 
     service.submit(batchOf(Stream.of("a", "b", "c")));
 
@@ -184,7 +194,7 @@ class DefaultJobCreationServiceOpenBatchTest {
 
   @Test
   void aFailedCompletionCheckIsLeftToRecovery() {
-    when(batchService.completeIfFinished(batchId)).thenThrow(new IllegalStateException("down"));
+    when(batchService.completeIfFinished(any())).thenThrow(new IllegalStateException("down"));
 
     service.submit(batchOf(Stream.of("a")));
 
@@ -223,8 +233,8 @@ class DefaultJobCreationServiceOpenBatchTest {
 
   @Test
   void aLostSealIsAnErrorAndCancelsTheBatch() {
-    when(batchStore.updateBatchTotalItems(eq(batchId), anyInt())).thenReturn(false);
-    when(batchStore.findBatchById(batchId))
+    when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(false);
+    when(batchStore.findBatchById(any()))
         .thenReturn(Optional.of(counted(BatchEntity.OPEN_TOTAL_ITEMS, 3, 0)));
 
     IllegalStateException thrown =
@@ -240,8 +250,8 @@ class DefaultJobCreationServiceOpenBatchTest {
   void aStreamThatFailsPartWayCancelsTheBatchAndKeepsItsOwnError() {
     IllegalStateException broken = new IllegalStateException("source failed");
     IllegalStateException cleanUp = new IllegalStateException("cancel failed");
-    when(batchStore.findBatchById(batchId)).thenThrow(new IllegalStateException("read failed"));
-    when(cancellation.cancel(batchId)).thenThrow(cleanUp);
+    when(batchStore.findBatchById(any())).thenThrow(new IllegalStateException("read failed"));
+    when(cancellation.cancel(any())).thenThrow(cleanUp);
 
     assertSame(
         broken,
@@ -256,7 +266,7 @@ class DefaultJobCreationServiceOpenBatchTest {
   @Test
   void aStreamThatFailsAfterSomeoneElseCancelledAlsoCancelsLateItems() {
     IllegalStateException broken = new IllegalStateException("source failed");
-    when(store.getJobStatus(batchId)).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
+    when(store.getJobStatus(any())).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
 
     assertSame(
         broken,
@@ -293,7 +303,7 @@ class DefaultJobCreationServiceOpenBatchTest {
   @Test
   void aCloseFailureCancelsABatchThatIsStillRunning() {
     IllegalStateException broken = new IllegalStateException("close failed");
-    when(batchStore.findBatchById(batchId)).thenReturn(Optional.of(counted(3, 2, 0)));
+    when(batchStore.findBatchById(any())).thenReturn(Optional.of(counted(3, 2, 0)));
 
     assertSame(broken, submitWithBrokenClose(broken));
 
@@ -305,7 +315,7 @@ class DefaultJobCreationServiceOpenBatchTest {
   @Test
   void aCloseFailureKeepsABatchWhoseItemsHaveAllFinished() {
     IllegalStateException broken = new IllegalStateException("close failed");
-    when(batchStore.findBatchById(batchId)).thenReturn(Optional.of(counted(3, 2, 1)));
+    when(batchStore.findBatchById(any())).thenReturn(Optional.of(counted(3, 2, 1)));
 
     assertSame(broken, submitWithBrokenClose(broken));
 
@@ -336,7 +346,7 @@ class DefaultJobCreationServiceOpenBatchTest {
   @Test
   void aCancelledParentStopsTheStreamAndLateItemsAreCancelled() {
     List<String> read = new ArrayList<>();
-    when(store.getJobStatus(batchId)).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
+    when(store.getJobStatus(any())).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
 
     var handle =
         service.submit(batchOf(Stream.of("a", "b", "c", "d", "e", "f", "g").peek(read::add)));
@@ -385,8 +395,13 @@ class DefaultJobCreationServiceOpenBatchTest {
     doReturn(mock(ScheduledFuture.class))
         .when(executor)
         .scheduleWithFixedDelay(any(), anyLong(), anyLong(), any());
-    var lease = new SubmissionLease(batchId, new SingletonLease(locks, "lease", "owner"), executor);
-    when(batchService.leaseSubmission(batchId)).thenReturn(lease);
+    when(batchService.leaseSubmission(any()))
+        .thenAnswer(
+            invocation ->
+                new SubmissionLease(
+                    invocation.getArgument(0),
+                    new SingletonLease(locks, "lease", "owner"),
+                    executor));
     return locks;
   }
 
@@ -395,8 +410,8 @@ class DefaultJobCreationServiceOpenBatchTest {
     LockStore locks = leaseTheSubmission();
     service.submit(batchOf(Stream.of("a")));
     var order = inOrder(store, batchService, batchStore, locks);
-    order.verify(store).create(any());
     order.verify(batchService).leaseSubmission(batchId);
+    order.verify(store).create(any());
     order.verify(batchStore).saveBatch(any());
     order.verify(batchStore).updateBatchTotalItems(batchId, 1);
     order.verify(locks).unlock("lease", "owner");
@@ -428,22 +443,110 @@ class DefaultJobCreationServiceOpenBatchTest {
   }
 
   @Test
-  void unavailableLeaseCancelsTheParentBeforeSavingTheBatch() {
-    when(batchService.leaseSubmission(batchId)).thenThrow(new IllegalStateException("busy"));
+  void unavailableLeaseLeavesNothingToCancel() {
+    when(batchService.leaseSubmission(any())).thenThrow(new IllegalStateException("busy"));
     assertThrows(IllegalStateException.class, () -> service.submit(batchOf(Stream.of("a"))));
-    verify(cancellation).cancel(batchId);
+    verify(store, never()).create(any());
+    verifyNoInteractions(batchStore, cancellation);
+    verify(batchService, never()).cancelBatch(any());
+  }
+
+  public static void callback() {}
+
+  @Test
+  void theLeaseCoversTheOpenBatchAndItsCallbacksBeforeTheFirstChunk() {
+    LockStore locks = leaseTheSubmission();
+    when(batchStore.createBatch(any())).thenReturn(true);
+    var builder = batchOf(Stream.of("a"));
+    builder.thenOnBatchSuccess(DefaultJobCreationServiceOpenBatchTest::callback);
+    builder.thenOnBatchFailure(DefaultJobCreationServiceOpenBatchTest::callback);
+
+    UUID id = service.submit(builder).id();
+
+    var capture = ArgumentCaptor.forClass(BatchCreation.class);
+    var order = inOrder(batchService, batchStore, store, locks);
+    order.verify(batchService).leaseSubmission(id);
+    order.verify(batchStore).createBatch(capture.capture());
+    order.verify(store).bulkInsert(any());
+    order.verify(batchStore).updateBatchTotalItems(id, 1);
+    order.verify(locks).unlock("lease", "owner");
+    var creation = capture.getValue();
+    assertEquals(id, creation.parent().getId());
+    assertEquals(id, creation.batch().getId());
+    assertEquals(BatchEntity.OPEN_TOTAL_ITEMS, creation.batch().getTotalItems());
+    assertTrue(creation.children().isEmpty());
+    assertEquals(2, creation.callbacks().size());
+    assertEquals(2, creation.conditions().size());
+    assertEquals(ConditionType.BATCH_SUCCESS, creation.conditions().get(0).getConditionType());
+    assertEquals(ConditionType.BATCH_FAILURE, creation.conditions().get(1).getConditionType());
+    for (int i = 0; i < 2; i++) {
+      var callback = creation.callbacks().get(i);
+      var condition = creation.conditions().get(i);
+      assertEquals(id, callback.getDependsOn());
+      assertEquals(id, condition.getParentJobId());
+      assertEquals(callback.getId(), condition.getChildJobId());
+      assertEquals(i, condition.getDefinitionOrder());
+    }
+    verify(store, never()).create(any());
     verify(batchStore, never()).saveBatch(any());
+    verify(conditions, never()).saveCondition(any());
+  }
+
+  @Test
+  void aLaterChunkFailureCancelsTheAtomicallyStoredParent() {
+    when(batchStore.createBatch(any())).thenReturn(true);
+    var failure = new IllegalStateException("second chunk");
+    doNothing().doThrow(failure).when(store).bulkInsert(any());
+    var builder = batchOf(Stream.of("a", "b", "c"));
+
+    assertSame(failure, assertThrows(IllegalStateException.class, () -> service.submit(builder)));
+
+    var capture = ArgumentCaptor.forClass(BatchCreation.class);
+    verify(batchStore).createBatch(capture.capture());
+    verify(store, times(2)).bulkInsert(any());
+    verify(cancellation).cancel(capture.getValue().parent().getId());
+  }
+
+  @Test
+  void aFailedAtomicWriteReleasesTheLeaseWithoutCancelingAnything() {
+    LockStore locks = leaseTheSubmission();
+    var failure = new IllegalStateException("write");
+    when(batchStore.createBatch(any())).thenThrow(failure);
+
+    assertSame(
+        failure,
+        assertThrows(IllegalStateException.class, () -> service.submit(batchOf(Stream.of("a")))));
+
+    verifyNoInteractions(cancellation);
+    verify(batchService, never()).cancelBatch(any());
+    verify(locks).unlock("lease", "owner");
+  }
+
+  @Test
+  void aLostKeyRaceReleasesTheLeaseAndReturnsTheOriginalWithoutCanceling() {
+    LockStore locks = leaseTheSubmission();
+    UUID original = UUID.randomUUID();
+    var builder = batchOf(Stream.of("a"));
+    builder.withIdempotencyKey("key");
+    when(store.findOriginalJobIdByIdempotencyKey("key"))
+        .thenReturn(Optional.empty(), Optional.of(original));
+    when(batchStore.createBatch(any())).thenThrow(new DuplicateIdempotencyKeyException("key"));
+
+    assertEquals(original, service.submit(builder).id());
+
+    verifyNoInteractions(cancellation);
+    verify(batchService, never()).cancelBatch(any());
+    verify(locks).unlock("lease", "owner");
   }
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void abandonedSubmissionCancelsLateWritesWhetherOrNotRecoveryCanceledTheParent(boolean canceled) {
-    when(batchStore.updateBatchTotalItems(eq(batchId), anyInt())).thenReturn(false);
-    when(batchStore.findBatchById(batchId))
+    when(batchStore.updateBatchTotalItems(any(), anyInt())).thenReturn(false);
+    when(batchStore.findBatchById(any()))
         .thenReturn(Optional.of(counted(BatchEntity.ABANDONED_TOTAL_ITEMS, 1, 0)));
-    when(cancellation.cancel(batchId)).thenReturn(!canceled);
-    if (canceled)
-      when(store.getJobStatus(batchId)).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
+    when(cancellation.cancel(any())).thenReturn(!canceled);
+    if (canceled) when(store.getJobStatus(any())).thenReturn(JobStatus.PENDING, JobStatus.CANCELED);
     var error =
         assertThrows(
             IllegalStateException.class, () -> service.submit(batchOf(Stream.of("a", "b", "c"))));

@@ -724,11 +724,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return operations.batches().findBatchesByIds(batchIds);
-  }
-
-  @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
     return operations.batches().incrementCompletedAtomic(batchId);
   }
@@ -764,8 +759,8 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    return operations.batches().findRecoverableBatchIds(limit);
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return operations.batches().findRecoverableBatchIds(afterBatchId, limit);
   }
 
   @Override

@@ -257,7 +257,9 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
 
     assertEquals(original, builder.submit().id());
     verify(conflictResolutionTransaction).complete(any());
-    verifyNoInteractions(jobBulkStore, batchStore, workflowConditionStore);
+    verify(batchStore).createBatch(any());
+    verifyNoMoreInteractions(batchStore);
+    verifyNoInteractions(jobBulkStore, workflowConditionStore);
   }
 
   @Test
@@ -282,7 +284,9 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
     // Payloads are validated before the parent exists, so only the first item is read.
     assertEquals(1, reads.get());
     assertTrue(closed.get());
-    verifyNoInteractions(jobBulkStore, batchStore, workflowConditionStore);
+    verify(batchStore).createBatch(any());
+    verifyNoMoreInteractions(batchStore);
+    verifyNoInteractions(jobBulkStore, workflowConditionStore);
   }
 
   @Test
@@ -302,7 +306,9 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
     assertEquals(1, reads.get());
     assertTrue(closed.get());
     verify(conflictResolutionTransaction).complete(any());
-    verifyNoInteractions(jobBulkStore, batchStore, workflowConditionStore);
+    verify(batchStore).createBatch(any());
+    verifyNoMoreInteractions(batchStore);
+    verifyNoInteractions(jobBulkStore, workflowConditionStore);
   }
 
   @Test
@@ -361,12 +367,7 @@ class DefaultJobCreationServiceBatchIdempotencyTest {
 
   private void stubCreate() {
     when(jobCrudStore.create(any(JobEntity.class)))
-        .thenAnswer(
-            invocation -> {
-              JobEntity job = invocation.getArgument(0);
-              job.setId(UUID.randomUUID());
-              return job;
-            });
+        .thenAnswer(invocation -> invocation.getArgument(0));
   }
 
   private void assertParentKey(JobHandle handle, String key) {

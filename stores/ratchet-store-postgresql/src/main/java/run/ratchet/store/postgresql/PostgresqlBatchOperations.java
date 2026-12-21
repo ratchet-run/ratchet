@@ -25,6 +25,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
@@ -246,12 +247,7 @@ final class PostgresqlBatchOperations implements BatchStore {
   public Optional<BatchEntity> findBatchById(UUID batchId) {
     // Native read: EclipseLink 4 maps a null native uuid column (partition_set_id) with a
     // NullPointerException, so this store does not load BatchEntity through JPA.
-    return findBatchesByIds(List.of(batchId)).stream().findFirst();
-  }
-
-  @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return statements.findBatchesByIds(batchIds);
+    return statements.findNativeBatchById(batchId);
   }
 
   @Override
@@ -297,8 +293,8 @@ final class PostgresqlBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    return statements.findRecoverableBatchIds(limit);
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return statements.findRecoverableBatchIds(afterBatchId, limit);
   }
 
   @Override
