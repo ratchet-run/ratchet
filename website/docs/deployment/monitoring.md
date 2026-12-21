@@ -70,7 +70,7 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | `ratchet.poller.breaker.state` | Gauge | `breaker` | Poller claim-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.circuit.breaker.state` | Gauge | `service`, `profile` | Application circuit-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.queue.jobs` | Gauge | `status` | Current jobs by status: `PENDING`, `RUNNING`, `WAITING`, `PAUSED`, `FAILED`, `SUCCEEDED`, `CANCELED` |
-| `ratchet.queue.ready` | Gauge | — | Pending jobs that are due and wait for a worker. Open batches do not count. |
+| `ratchet.queue.ready` | Gauge | — | Pending jobs that are due and wait for a worker. The parent job of an open batch does not count; its due children do. |
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
