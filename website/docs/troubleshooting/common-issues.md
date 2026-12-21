@@ -256,8 +256,11 @@ after a failure, becomes due as usual and is then handled as described above. It
 job's result. When a follow-up that takes the result can be read again, it fails without running, because
 the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
 instead. If a newer Ratchet version wrote the follow-up, the write waits for an upgraded node. If the key
-service does not answer while Ratchet reads the follow-up, the write waits until it answers. A batch that
-succeeds without a combined result does not read its callbacks, so neither case applies to it. See
+service does not answer while Ratchet reads the follow-up, the write waits until it answers. Both cases
+apply only when none of the follow-up's encrypted values (its payload, callbacks and parameters) has a
+removed key or another permanent decryption failure. If one has, the follow-up cannot be read, as described
+above. A batch that succeeds without a combined result does not read its callbacks, so neither case applies
+to it. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job

@@ -360,8 +360,9 @@ result. If a follow-up cannot be decoded, for example because its
 Ratchet logs an error and stores the success without passing the result to that follow-up. See
 [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
 A follow-up that a newer Ratchet version wrote is different, because an upgraded node can read it. The
-success write then waits as described above. Failure and cancel writes read only the status of the
-follow-ups, so their stored data never holds them up.
+success write then waits as described above, unless its payload, a callback or a parameter value has a
+removed key or another permanent decryption failure. Such a follow-up cannot be read on any node. Failure and cancel
+writes read only the status of the follow-ups, so their stored data never holds them up.
 
 A [`@TransactionalJob`](./transactional-jobs.md#rollbacks-and-retries) is different. Its success
 commits together with the writes of its body, so a failed success write rolls the body back and the
