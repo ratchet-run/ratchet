@@ -50,7 +50,7 @@ public abstract class AbstractJpaNativeClearContract {
   protected static String recordSql(String sql) {
     var statements = STATEMENTS.get();
     if (statements != null) {
-      statements.add(sql.strip().toLowerCase(Locale.ROOT));
+      statements.add(StatementHints.strip(sql).strip().toLowerCase(Locale.ROOT));
     }
     return sql;
   }

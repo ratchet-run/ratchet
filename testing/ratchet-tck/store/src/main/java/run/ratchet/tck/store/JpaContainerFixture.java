@@ -402,7 +402,7 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
               try {
                 Object result = method.invoke(target, args);
                 if (method.getName().equals("createNativeQuery") && result instanceof Query query) {
-                  return observeQuery((String) args[0], query);
+                  return observeQuery(StatementHints.strip((String) args[0]), query);
                 }
                 return result;
               } catch (InvocationTargetException ite) {
