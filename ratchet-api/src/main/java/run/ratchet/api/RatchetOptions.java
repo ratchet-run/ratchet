@@ -260,6 +260,7 @@ public class RatchetOptions {
 
     builder.store.isolationCheckMode = store.isolationCheckMode();
     builder.store.priorityBoostIntervalMinutes = store.priorityBoostIntervalMinutes();
+    builder.store.mariadbSnapshotIsolationHint = store.mariadbSnapshotIsolationHint();
 
     builder.circuitBreaker.enabled = circuitBreaker.enabled();
     builder.circuitBreaker.profiles.clear();
@@ -915,9 +916,14 @@ public class RatchetOptions {
    *     from the store's recommended level
    * @param priorityBoostIntervalMinutes interval in minutes at which long-waiting pending jobs are
    *     promoted to a higher effective priority; {@code 0} disables the boost
+   * @param mariadbSnapshotIsolationHint whether Ratchet runs its own statements with the
+   *     innodb_snapshot_isolation check off on MariaDB servers that support it. Defaults to true.
+   *     MySQL ignores this setting.
    */
   public record StoreOptions(
-      IsolationCheckMode isolationCheckMode, int priorityBoostIntervalMinutes) {}
+      IsolationCheckMode isolationCheckMode,
+      int priorityBoostIntervalMinutes,
+      boolean mariadbSnapshotIsolationHint) {}
 
   /**
    * Circuit-breaker configuration container; holds the per-profile thresholds keyed by {@link
@@ -1825,6 +1831,7 @@ public class RatchetOptions {
   public static final class StoreBuilder {
     private IsolationCheckMode isolationCheckMode = IsolationCheckMode.FAIL;
     private int priorityBoostIntervalMinutes = 15;
+    private boolean mariadbSnapshotIsolationHint = true;
 
     private StoreBuilder() {}
 
@@ -1840,8 +1847,14 @@ public class RatchetOptions {
       return this;
     }
 
+    public StoreBuilder mariadbSnapshotIsolationHint(boolean enabled) {
+      mariadbSnapshotIsolationHint = enabled;
+      return this;
+    }
+
     private StoreOptions build() {
-      return new StoreOptions(isolationCheckMode, priorityBoostIntervalMinutes);
+      return new StoreOptions(
+          isolationCheckMode, priorityBoostIntervalMinutes, mariadbSnapshotIsolationHint);
     }
   }
 

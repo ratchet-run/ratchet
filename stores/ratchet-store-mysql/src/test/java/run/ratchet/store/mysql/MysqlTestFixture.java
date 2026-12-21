@@ -35,6 +35,11 @@ import run.ratchet.tck.store.JpaContainerFixture;
 /** Shared Testcontainers + Hibernate fixture for MySQL TCK tests. */
 public class MysqlTestFixture extends JpaContainerFixture {
 
+  private static final String ISOLATION_SQL =
+      """
+      SHOW SESSION VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')
+      """;
+
   private static final String IMAGE = System.getProperty("ratchet.mysql.test.image", "mysql:8.0");
 
   /** Whether the tests run on MariaDB, with the driver that MariaDB users need. */
@@ -50,6 +55,10 @@ public class MysqlTestFixture extends JpaContainerFixture {
   private static JdbcDatabaseContainer<?> newContainer() {
     JdbcDatabaseContainer<?> container =
         MARIADB ? new MariaDBContainer(IMAGE) : new MySQLContainer(IMAGE);
+    String serverArgs = System.getProperty("ratchet.mysql.test.serverArgs", "");
+    if (!serverArgs.isBlank()) {
+      container.withCommand(serverArgs.strip().split("\\s+"));
+    }
     return container
         .withDatabaseName("ratchet_test")
         .withUsername("ratchet")
@@ -68,8 +77,12 @@ public class MysqlTestFixture extends JpaContainerFixture {
   }
 
   static Object sessionIsolation(EntityManager em) {
-    var rows = em.createNativeQuery(MysqlSqlDialectProvider.ISOLATION_SQL).getResultList();
+    var rows = em.createNativeQuery(ISOLATION_SQL).getResultList();
     return ((Object[]) rows.get(0))[1];
+  }
+
+  static boolean snapshotHint() {
+    return Boolean.parseBoolean(System.getProperty("ratchet.mysql.test.snapshotHint", "true"));
   }
 
   static String jdbcUrl() {
@@ -176,7 +189,11 @@ public class MysqlTestFixture extends JpaContainerFixture {
 
   @Override
   protected JobStore createStore(EntityManager em, MetricsCollector metrics) {
-    SqlJobStore store = MysqlJobStoreFactory.create(em, RatchetOptions.defaults(), metrics);
+    RatchetOptions options =
+        RatchetOptions.defaults().toBuilder()
+            .store(s -> s.mariadbSnapshotIsolationHint(snapshotHint()))
+            .build();
+    SqlJobStore store = MysqlJobStoreFactory.create(em, options, metrics);
     String expected =
         "2".equals(System.getProperty("ratchet.mysql.test.isolation", "4"))
             ? "READ-COMMITTED"
