@@ -254,8 +254,10 @@ the end of its run as usual. A follow-up that waits for the job's success is can
 is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
 after a failure, becomes due as usual and is then handled as described above. It does not get the earlier
 job's result. When a follow-up that takes the result can be read again, it fails without running, because
-the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result). Only a follow-up that a newer Ratchet
-version wrote makes the success write wait for an upgraded node. See
+the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
+instead. If a newer Ratchet version wrote the follow-up, the write waits for an upgraded node. If the key
+service does not answer while Ratchet reads the follow-up, the write waits until it answers. A batch that
+succeeds without a combined result does not read its callbacks, so neither case applies to it. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job

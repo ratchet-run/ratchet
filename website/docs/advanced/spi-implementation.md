@@ -966,6 +966,13 @@ every other failure, such as an outage of the database or the key service. Catch
 store method, because a store method that throws can mark the caller's transaction for rollback. Ratchet
 uses this read when a job succeeds, to pass its result to a follow-up, and for `getJobDetail`.
 
+A field can fail to map before the store reaches the payload, the callbacks or the parameters, for example
+an unknown backoff policy. When that failure is `UNREADABLE`, still check those values for a frame that a
+newer Ratchet version wrote, and make it the cause. `PayloadEncryptor.newerArgsEnvelope`,
+`PayloadEncryptor.newerParamEnvelope` and `EncryptionEnvelope.newerEnvelope` read only the frame header and
+need no key. With that cause, the success write waits for an upgraded node and does not release the
+follow-up without the result.
+
 `JobQueryStore.searchStoredJobs(filter, limit, offset)` is the same rule for searches. It returns the rows
 that `searchJobs` returns, with the same filters, order, paging, limits and tags, including archived rows.
 A row whose stored data cannot be decoded becomes `StoredJob.Undecodable`, with the metadata that

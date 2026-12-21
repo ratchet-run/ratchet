@@ -44,8 +44,8 @@ import java.util.UUID;
  * @param maxRetries maximum configured retries
  * @param dependsOn parent dependency id, or null
  * @param dataUnreadable true when this node could not decode the stored payload, parameters,
- *     callbacks, signal payload, trace context or, in {@code getJobDetail} only, the result. The
- *     other fields still come from the stored row.
+ *     callbacks, trace context or, in {@code getJobDetail} only, the result. The other fields still
+ *     come from the stored row.
  */
 @Incubating
 public record JobSummary(

@@ -169,11 +169,13 @@ Returns active recurring master records. Recurring masters store the recurring s
 
 ## Jobs whose stored data cannot be read
 
-A job's stored data is its payload, parameters, callbacks, signal payload, trace context and result. This
-node may be unable to decode it: the JSON is damaged, a MongoDB value has the wrong type, the encryption
-key was removed, or a newer Ratchet version wrote it. `findJobs`, `getDependants`, `getBatchChildren` and
-`getJobDetail` still return such a job, with `JobSummary.dataUnreadable()` set to `true`. The other
-summary fields come from the stored row as usual.
+`findJobs`, `getDependants`, `getBatchChildren` and `getJobDetail` decode a job's stored data: its payload,
+parameters, callbacks and trace context. `getJobDetail` also decrypts the result. This node may be unable
+to decode one of them: the JSON is damaged, a MongoDB value has the wrong type, the encryption key was
+removed, or a newer Ratchet version wrote it. The trace context is not encrypted, so only damage makes it
+unreadable. These reads do not decrypt the signal payload, so a removed key does not mark a job because of
+it. They still return such a job, with `JobSummary.dataUnreadable()` set to `true`. The other summary
+fields come from the stored row as usual.
 
 For such a job, `getJobDetail` returns `params`, `traceContext` and `jobResult` as `null`. When only the
 result cannot be decrypted, `getJobDetail` shows the parameters and trace context, returns `jobResult` as
