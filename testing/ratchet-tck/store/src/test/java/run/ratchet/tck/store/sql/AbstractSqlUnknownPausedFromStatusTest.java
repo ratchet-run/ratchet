@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.tck.store;
+package run.ratchet.tck.store.sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,17 +23,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.tck.store.JpaContainerFixture;
 
 /**
- * Pause contracts that write the SQL queue row directly. The SQL schemas list the known paused-from
- * statuses in a check rule. A test that stores a status this version does not know drops the rule
- * first, as a migration that adds a status would, and puts it back afterwards.
+ * Checks a SQL resume against a queue row that names a paused-from status this version does not
+ * know. The SQL schemas list the known paused-from statuses in a check rule. A test that stores a
+ * status this version does not know drops the rule first, as a migration that adds a status would,
+ * and puts it back afterwards.
  */
-public abstract class AbstractSqlJobPauseStoreContract extends AbstractJobPauseStoreContract {
+public abstract class AbstractSqlUnknownPausedFromStatusTest {
 
   private static final String UNKNOWN_STATUS = "PARKED";
 
@@ -50,30 +53,20 @@ public abstract class AbstractSqlJobPauseStoreContract extends AbstractJobPauseS
 
   protected abstract JpaContainerFixture fixture();
 
-  @Override
-  public final JobStore store() {
+  private JobStore store() {
     return fixture().store();
   }
 
-  @Override
-  public final JobEntity newPendingJob() {
-    return fixture().newPendingJob();
-  }
-
-  @Override
-  public final JobEntity newBatchParentJob() {
-    return fixture().newBatchParentJob();
-  }
-
-  @Override
-  public final void cleanupStore() {
+  @BeforeEach
+  @AfterEach
+  void clean() {
     fixture().cleanupStore();
   }
 
   @Test
   void transitionFromPausedAtomic_unknownPausedFromStatus_throwsAndLeavesJobPaused()
       throws SQLException {
-    UUID id = persist(newPendingJob()).getId();
+    UUID id = fixture().persist(fixture().newPendingJob()).getId();
     assertTrue(store().transitionToPaused(id, JobStatus.PENDING));
     try (var connection = fixture().openConnection();
         var sql = connection.createStatement()) {

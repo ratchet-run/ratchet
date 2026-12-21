@@ -15,14 +15,31 @@
  */
 package run.ratchet.store.postgresql;
 
-import run.ratchet.tck.store.AbstractSqlJobPauseStoreContract;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.JobStore;
+import run.ratchet.tck.store.AbstractJobPauseStoreContract;
 
-class PostgresqlJobPauseStoreContractTest extends AbstractSqlJobPauseStoreContract {
+class PostgresqlJobPauseStoreContractTest extends AbstractJobPauseStoreContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
 
   @Override
-  protected PostgresqlTestFixture fixture() {
-    return fixture;
+  public JobStore store() {
+    return fixture.store();
+  }
+
+  @Override
+  public JobEntity newPendingJob() {
+    return fixture.newPendingJob();
+  }
+
+  @Override
+  public JobEntity newBatchParentJob() {
+    return fixture.newBatchParentJob();
+  }
+
+  @Override
+  public void cleanupStore() {
+    fixture.cleanupStore();
   }
 }

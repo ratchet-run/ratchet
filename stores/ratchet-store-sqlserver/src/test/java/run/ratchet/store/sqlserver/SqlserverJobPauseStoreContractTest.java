@@ -15,14 +15,31 @@
  */
 package run.ratchet.store.sqlserver;
 
-import run.ratchet.tck.store.AbstractSqlJobPauseStoreContract;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.JobStore;
+import run.ratchet.tck.store.AbstractJobPauseStoreContract;
 
-class SqlserverJobPauseStoreContractTest extends AbstractSqlJobPauseStoreContract {
+class SqlserverJobPauseStoreContractTest extends AbstractJobPauseStoreContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Override
-  protected SqlserverTestFixture fixture() {
-    return fixture;
+  public JobStore store() {
+    return fixture.store();
+  }
+
+  @Override
+  public JobEntity newPendingJob() {
+    return fixture.newPendingJob();
+  }
+
+  @Override
+  public JobEntity newBatchParentJob() {
+    return fixture.newBatchParentJob();
+  }
+
+  @Override
+  public void cleanupStore() {
+    fixture.cleanupStore();
   }
 }
