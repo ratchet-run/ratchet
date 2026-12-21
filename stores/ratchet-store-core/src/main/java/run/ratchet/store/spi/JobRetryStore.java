@@ -233,9 +233,10 @@ public interface JobRetryStore {
       UUID id, @Nullable String reason, Instant scheduledTime, int expectedAttempts, long claimSeq);
 
   /**
-   * Releases the claim of a job whose class, method or callback the caller's node does not have.
-   * Follows every rule of {@link #releaseClaim}. The same write stores {@code missingSince} on the
-   * job, unless the job already has such a time ({@link JobEntity#getTargetMissingSince()}).
+   * Releases the claim of a job whose class, method, callback or workflow condition the caller's
+   * node does not have. Follows every rule of {@link #releaseClaim}. The same write stores {@code
+   * missingSince} on the job, unless this method or {@link #markMissingTarget} already stored a
+   * time.
    *
    * <p>The store keeps that time through claims, retries, other releases, saves and recovery. Only
    * {@link #clearMissingTarget} and the manual resets of a FAILED job remove it.
@@ -261,9 +262,24 @@ public interface JobRetryStore {
       Instant missingSince);
 
   /**
-   * Removes the time stored by {@link #releaseClaimForMissingTarget} from a RUNNING job whose claim
-   * sequence matches. Changes nothing else, including the job version and the update time, because
-   * the worker calls it just before it runs the job's body.
+   * Records missing code for a job no worker has claimed, such as a batch parent whose workflow
+   * condition names code this node lacks. One conditional write preserves the first time stored by
+   * this method or {@link #releaseClaimForMissingTarget}. Nothing else changes, including the
+   * version and update time.
+   *
+   * <p>Transaction attribute: {@code REQUIRED}.
+   *
+   * @param id job id
+   * @param missingSince current time from {@link NodeStore#getDatabaseTime()}
+   * @return true if the job is live and a time is now stored, false for unknown or terminal jobs
+   * @throws RatchetTransientStoreException on a transient store failure
+   */
+  boolean markMissingTarget(UUID id, Instant missingSince);
+
+  /**
+   * Removes the time stored by {@link #releaseClaimForMissingTarget} or {@link #markMissingTarget}
+   * from a RUNNING job whose claim sequence matches. Changes nothing else, including the job
+   * version and the update time, because the worker calls it just before it runs the job's body.
    *
    * <p>Transaction attribute: {@code REQUIRED}.
    *
@@ -278,8 +294,8 @@ public interface JobRetryStore {
    * Atomically resets a FAILED job to PENDING in one operation to avoid TOCTOU gaps. The reset
    * clears the retry metadata left by the failed run: the attempt counter returns to {@code 0}, the
    * last-error message is cleared, and the job is rescheduled to now so it becomes eligible for
-   * immediate re-pickup. It also clears the time stored by {@link #releaseClaimForMissingTarget}.
-   * Transaction attribute: {@code REQUIRED}.
+   * immediate re-pickup. It also clears the time stored by {@link #releaseClaimForMissingTarget} or
+   * {@link #markMissingTarget}. Transaction attribute: {@code REQUIRED}.
    *
    * @param id job id to reset; never {@code null}
    * @return {@code true} when the row was FAILED and was reset to PENDING, {@code false} otherwise

@@ -132,7 +132,8 @@ public final class SqlFailedJobReset {
       try {
         batches.reserveRetry(businessKey, id);
       } catch (RuntimeException e) {
-        if (ctx.constraintDetector().isDuplicateBusinessKey(e)) {
+        // MariaDB reports only PRIMARY. The business key is the reservation's only unique key.
+        if (ctx.constraintDetector().isDuplicateKey(e)) {
           throw new RatchetTransientStoreException(
               "Cannot resurrect job " + id + ": business key already held", e);
         }
@@ -176,7 +177,15 @@ public final class SqlFailedJobReset {
             "Bulk retry inserted " + inserted + " queue rows for " + ids.size() + " jobs");
       }
 
-      bindIds(statements.reserveSelection().formatted(placeholders), ids).executeUpdate();
+      try {
+        bindIds(statements.reserveSelection().formatted(placeholders), ids).executeUpdate();
+      } catch (RuntimeException e) {
+        if (ctx.constraintDetector().isDuplicateKey(e)) {
+          throw new RatchetTransientStoreException(
+              "Cannot bulk-resurrect jobs: business key already held", e);
+        }
+        throw e;
+      }
       for (Object[] batchRow : batchRows) {
         batches.pauseRetriedChildren(RowValues.uuidOrNull(batchRow[0]), ids);
         batches.decrementRetryFailures(
@@ -184,10 +193,6 @@ public final class SqlFailedJobReset {
       }
       return ids.size();
     } catch (RuntimeException e) {
-      if (ctx.constraintDetector().isDuplicateBusinessKey(e)) {
-        throw new RatchetTransientStoreException(
-            "Cannot bulk-resurrect jobs: business key already held", e);
-      }
       throw ctx.translateTransientStoreException("bulk reset failed jobs to pending", e);
     }
   }

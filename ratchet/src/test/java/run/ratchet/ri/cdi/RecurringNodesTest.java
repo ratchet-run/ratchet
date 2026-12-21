@@ -544,19 +544,23 @@ class RecurringNodesTest {
     ScheduledExecutorService executor() {
       var executor = mock(ScheduledExecutorService.class);
       when(executor.schedule(any(Runnable.class), anyLong(), any()))
+          .thenAnswer(call -> plan(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+      when(executor.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(), any()))
           .thenAnswer(
               call -> {
-                long delay = call.getArgument(1);
-                var unit = call.<TimeUnit>getArgument(2);
-                var task = new Task(now.plus(delay, unit.toChronoUnit()), call.getArgument(0));
-                tasks.add(task);
-                var future = mock(ScheduledFuture.class);
-                when(future.cancel(false)).thenAnswer(cancel -> tasks.remove(task));
-                return future;
+                // The lease renewal is planned in seconds and does not matter here.
+                if (call.getArgument(3) == TimeUnit.SECONDS) return mock(ScheduledFuture.class);
+                return plan(call.getArgument(0), call.getArgument(1), call.getArgument(3));
               });
-      when(executor.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(), any()))
-          .thenAnswer(call -> mock(ScheduledFuture.class));
       return executor;
+    }
+
+    private ScheduledFuture<?> plan(Runnable action, long delay, TimeUnit unit) {
+      var future = mock(ScheduledFuture.class);
+      var task = new Task(now.plus(delay, unit.toChronoUnit()), action);
+      tasks.add(task);
+      when(future.cancel(false)).thenAnswer(cancel -> tasks.remove(task));
+      return future;
     }
 
     void advance(Duration duration) {

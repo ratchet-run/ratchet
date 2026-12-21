@@ -20,17 +20,17 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 
 /** Allows one warning per subject in each {@link ReleaseRetries#WARN_INTERVAL}. */
-final class WarnThrottle {
+public final class WarnThrottle {
   private static final int MAX_SUBJECTS = 1000;
 
   private final LongSupplier clock;
   private final Map<String, Long> warned = new HashMap<>();
 
-  WarnThrottle(LongSupplier clock) {
+  public WarnThrottle(LongSupplier clock) {
     this.clock = clock;
   }
 
-  synchronized boolean allow(String subject) {
+  public synchronized boolean allow(String subject) {
     long now = clock.getAsLong();
     warned.values().removeIf(last -> now - last >= ReleaseRetries.WARN_INTERVAL.toNanos());
     // Subjects come from stored jobs, so their number has no other bound.

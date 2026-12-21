@@ -96,6 +96,7 @@ class SqlJobCompletionTest {
             now,
             JobExecutionType.WORKFLOW_BRANCH,
             null,
+            null,
             null);
     var plan =
         new JobCompletionPlan(
@@ -175,7 +176,8 @@ class SqlJobCompletionTest {
             now,
             JobExecutionType.WORKFLOW_BRANCH,
             "{\"args\":[7]}",
-            "new-key");
+            "new-key",
+            null);
     var plan =
         new JobCompletionPlan(
             id,

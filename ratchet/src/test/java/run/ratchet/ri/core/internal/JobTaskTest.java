@@ -139,9 +139,11 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.RetryBufferManager;
+import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.security.JobSecurityValidator;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -175,6 +177,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.ClaimState;
@@ -188,6 +191,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TransactionalCompletionStore;
+import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.tck.api.ManualScheduler;
@@ -6882,7 +6886,8 @@ class JobTaskTest {
     jobTask.call();
 
     verify(resourcePermitService, times(2)).tryAcquire("gpu", JOB_UUID, 0L, "node-1");
-    verifyNoInteractions(lifecycleFacade);
+    verify(lifecycleFacade).findMissingConditionTarget(job);
+    verifyNoMoreInteractions(lifecycleFacade);
     verify(resilienceStrategy, never()).execute(anyString(), any(), any(Callable.class));
     verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), anyInt(), eq(0L));
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
@@ -13766,6 +13771,79 @@ class JobTaskTest {
     if (missing == MissingCode.ON_FAILURE) row.setOnFailurePayload(staticCall(NEW_CLASS, "broke"));
     if (missing == MissingCode.CHAIN_STEP) row.setJobType(JobExecutionType.CHAIN_STEP);
     return row;
+  }
+
+  private JobEntity bindMissingCondition() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenReturn(
+            Optional.of(
+                new TargetLookup(
+                    TargetLookup.Status.MISSING_CLASS, new SecurityException(NEW_CLASS))));
+    return row;
+  }
+
+  @Test
+  void missingConditionHandsBackBeforePermitAndForgetsRows() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    row.setResourceName("gpu");
+    var conditions = mock(WorkflowConditionStore.class);
+    var evaluator = mock(WorkflowConditionEvaluator.class);
+    var condition = new WorkflowConditionEntity();
+    when(conditions.findConditionsByParentJobId(JOB_UUID))
+        .thenReturn(List.of(condition))
+        .thenReturn(List.of());
+    when(evaluator.findMissingTarget(condition, JOB_UUID))
+        .thenReturn(
+            Optional.of(
+                new TargetLookup(
+                    TargetLookup.Status.MISSING_CLASS, new SecurityException(NEW_CLASS))));
+    var workflow =
+        new WorkflowScheduler(
+            jobStore,
+            jobStore,
+            jobStore,
+            options,
+            conditions,
+            evaluator,
+            Clock.systemUTC(),
+            null,
+            null);
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenAnswer(call -> workflow.findMissingConditionTarget(JOB_UUID));
+
+    jobTask.call();
+
+    verifyHandedBackWithoutTrace(STORE_NOW);
+    verify(observabilityFacade).recordTargetMissing(row);
+    workflow.planCompletion(row, false);
+    verify(conditions, times(2)).findConditionsByParentJobId(JOB_UUID);
+  }
+
+  @Test
+  void missingConditionAtLimitRunsBodyWithoutClearingTime() throws Exception {
+    JobEntity row = bindMissingCondition();
+    row.setTargetMissingSince(STORE_NOW.minusSeconds(3600));
+    allowStart();
+    jobTask.call();
+    verifyNotHandedBack();
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+  }
+
+  @Test
+  void conditionKeyOutageReleasesWithoutCharging() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    row.setResourceName("gpu");
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenThrow(new KeyProviderUnavailableException("offline"));
+    when(jobStore.releaseClaim(eq(JOB_UUID), anyString(), any(), eq(2), eq(7L))).thenReturn(true);
+    jobTask.call();
+    verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), eq(2), eq(7L));
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+    verify(resourcePermitService, never()).tryAcquire(any(), any(), anyLong(), any());
+    Assertions.assertEquals(0, KNOWN_RUNS.get());
   }
 
   private void verifyHandedBackWithoutTrace(Instant missingSince) {

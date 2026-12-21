@@ -16,11 +16,15 @@
 package run.ratchet.store.mysql;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceException;
 import java.util.List;
 import java.util.function.Consumer;
+import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RatchetOptions.IsolationCheckMode;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.IsolationCheck;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sql.SqlJobReadOperations;
@@ -29,15 +33,35 @@ import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates MySQL store operations and runs its database-specific startup checks. */
 public final class MysqlSqlDialectProvider implements SqlStoreBootstrap {
+  /** Returns a row for each name that the server knows. MariaDB 10.11 has only tx_isolation. */
+  static final String ISOLATION_SQL =
+      """
+      SHOW SESSION VARIABLES
+      WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')
+      """;
+
+  private static final Logger log = Logger.getLogger(MysqlSqlDialectProvider.class);
+
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
-    IsolationCheck.verifySupported(
-        em,
-        "MySQL",
-        List.of("SELECT @@SESSION.transaction_isolation", "SELECT @@SESSION.tx_isolation"),
+    IsolationCheckMode mode = options.store().isolationCheckMode();
+    Object level = null;
+    if (mode != IsolationCheckMode.DISABLE) {
+      try {
+        // Reading an unknown variable fails, and the failure rolls back a surrounding transaction.
+        List<?> rows = NativeQueries.create(em, ISOLATION_SQL).getResultList();
+        level = rows.isEmpty() ? null : ((Object[]) rows.get(0))[1];
+      } catch (PersistenceException | IllegalStateException e) {
+        log.debug("Could not check the MySQL isolation level", e);
+      }
+    }
+    IsolationCheck.verifyValue(
+        "MySQL session isolation",
+        "MySQL isolation level",
+        level,
         List.of("READ-COMMITTED", "REPEATABLE-READ"),
         "Use MySQL default REPEATABLE READ or READ COMMITTED for Ratchet transactions.",
-        options.store().isolationCheckMode());
+        mode);
   }
 
   static SqlJobReadOperations reads(
