@@ -44,6 +44,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.JobFilter;
@@ -762,12 +763,13 @@ class InMemoryCoreContractsTest {
 
     /**
      * The stored read ranks every protected value, as the production readers do. The body keeps the
-     * first key and the parameters move to the next one, so each order is tried: a removed key
-     * decides the read whichever value the read meets first.
+     * first key, and the success callback or the two parameters move to the next one, so each order
+     * is tried: a removed key decides the read whichever value the read meets first.
      */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aRemovedKeyOutranksAnOutageWhicheverValueIsReadFirst(boolean bodyOffline) {
+    @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+    void aRemovedKeyOutranksAnOutageWhicheverValueIsReadFirst(
+        boolean bodyOffline, boolean inCallback) {
       var job = newPendingJob();
       job.setPayload(
           new JobPayload(
@@ -784,7 +786,13 @@ class InMemoryCoreContractsTest {
       when(rotation.keyById(next.keyId())).thenReturn(next);
       var engine = EncryptionHolder.writeEngine();
       EncryptionHolder.install(List.of(engine), engine.algorithmId(), rotation, true);
-      stored.setParams(Map.of("param", "value"));
+      if (inCallback) {
+        stored.setOnSuccessPayload(
+            new JobPayload(
+                "example.Main", "done", "(Ljava/lang/String;)V", false, List.of("next"), null));
+      } else {
+        stored.setParams(Map.of("first", "value", "second", "value"));
+      }
       memory.save(stored);
 
       String offline = bodyOffline ? first.keyId() : next.keyId();
