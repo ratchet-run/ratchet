@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +45,8 @@ import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.util.StoredDataFailure;
 
 class DocumentMapperTest {
 
@@ -82,6 +85,53 @@ class DocumentMapperTest {
         .append("methodDescriptor", payload.methodDescriptor())
         .append("isStatic", payload.isStatic())
         .append("args", payload.args());
+  }
+
+  @Test
+  void storedJobKeepsLiveMetadataAndTagsWhenParamsHaveWrongType() {
+    Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+    doc.put("params", 42);
+    var failure = assertThrows(ClassCastException.class, () -> DocumentMapper.toJobEntity(doc));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    var row = assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
+    assertEquals(DocumentMapper.toJobMetadata(doc), row.metadata());
+    assertEquals(List.of("billing", "nightly"), row.tags());
+    doc.put("job_type", "UNKNOWN");
+    assertThrows(IllegalArgumentException.class, () -> DocumentMapper.toStoredJob(doc));
+  }
+
+  @Test
+  void storedJobIsUndecodableWhenAMapHoldsANullValue() {
+    for (String field : List.of("params", "trace_context")) {
+      Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+      Map<String, Object> map = new HashMap<>();
+      map.put("reference", null);
+      doc.put(field, new Document(map));
+      var failure =
+          assertThrows(IllegalArgumentException.class, () -> DocumentMapper.toJobEntity(doc));
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
+    }
+  }
+
+  @Test
+  void archivedStoredJobKeepsArchiveFieldsWhenResultHasWrongType() {
+    UUID id = UUID.randomUUID();
+    Document doc =
+        new Document("original_job_id", id)
+            .append("final_status", "SUCCEEDED")
+            .append("job_type", "SINGLE")
+            .append("job_result", 42);
+    var failure =
+        assertThrows(ClassCastException.class, () -> DocumentMapper.archivedDocToJobEntity(doc));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    var row =
+        assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.archivedDocToStoredJob(doc));
+    assertEquals(id, row.metadata().getId());
+    assertEquals(JobStatus.SUCCEEDED, row.metadata().getStatus());
+    assertTrue(row.tags().isEmpty());
+    doc.put("final_status", "UNKNOWN");
+    assertThrows(IllegalArgumentException.class, () -> DocumentMapper.archivedDocToStoredJob(doc));
   }
 
   @Test

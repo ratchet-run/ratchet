@@ -117,7 +117,6 @@ import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.StatusClassifier;
-import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Core CRUD + read-side stats for the {@code scheduler_job} collection. The longest op class
@@ -343,31 +342,7 @@ final class MongoJobCrudOperations {
   Optional<StoredJob> findStoredJob(UUID id) {
     Document doc = ctx.jobs().withReadPreference(ReadPreference.primary()).find(eq(ID, id)).first();
     if (doc == null) return Optional.empty();
-    try {
-      return Optional.of(new StoredJob.Decoded(DocumentMapper.toJobEntity(doc)));
-    } catch (RuntimeException failure) {
-      StoredDataFailure kind = StoredDataFailure.classify(failure);
-      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
-        throw failure;
-      JobMetadata metadata;
-      try {
-        metadata = DocumentMapper.toJobMetadata(doc);
-      } catch (RuntimeException metadataFailure) {
-        metadataFailure.addSuppressed(failure);
-        throw metadataFailure;
-      }
-      return Optional.of(new StoredJob.Undecodable(metadata, readTags(doc), failure));
-    }
-  }
-
-  private static List<String> readTags(Document doc) {
-    if (!(doc.get("tags") instanceof List<?> tags)) return List.of();
-    List<String> result = new ArrayList<>();
-    for (Object tag : tags) {
-      if (!(tag instanceof String value)) return List.of();
-      result.add(value);
-    }
-    return result;
+    return Optional.of(DocumentMapper.toStoredJob(doc));
   }
 
   List<JobMetadata> findMetadataByIds(List<UUID> ids) {

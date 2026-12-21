@@ -127,13 +127,23 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(id)).getResultList();
       if (rows.isEmpty()) return Optional.empty();
-      return Optional.of(readStoredJob(rows.get(0)));
+      MappedRow row = readStoredJob(rows.get(0), mapRow);
+      loadTags.accept(row.job());
+      return Optional.of(row.storedJob());
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find stored job", e);
     }
   }
 
-  private StoredJob readStoredJob(Object[] row) {
+  record MappedRow(JobEntity job, RuntimeException failure) {
+    StoredJob storedJob() {
+      if (failure == null) return new StoredJob.Decoded(job);
+      return new StoredJob.Undecodable(
+          JobMetadata.copyOf(job), job.getTags() == null ? List.of() : job.getTags(), failure);
+    }
+  }
+
+  static MappedRow readStoredJob(Object[] row, Function<Object[], JobEntity> mapRow) {
     JobEntity job;
     try {
       job = mapRow.apply(row);
@@ -147,12 +157,9 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
         if (metadataFailure != failure) metadataFailure.addSuppressed(failure);
         throw metadataFailure;
       }
-      loadTags.accept(job);
-      return new StoredJob.Undecodable(
-          JobMetadata.copyOf(job), job.getTags() == null ? List.of() : job.getTags(), failure);
+      return new MappedRow(job, failure);
     }
-    loadTags.accept(job);
-    return new StoredJob.Decoded(job);
+    return new MappedRow(job, null);
   }
 
   @SuppressWarnings("unchecked")

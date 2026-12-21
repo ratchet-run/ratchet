@@ -241,8 +241,9 @@ example with a serializer that reads the old rows, the job runs at its next clai
 runs again after `retryJob(id)`.
 
 `cancelJob`, `pauseJob`, `resumeJob`, `retryJob` and `deliverSignal` work for such a job. `replace` throws an
-`IllegalStateException`, because it has to save the whole job. Job details and job lists that include the job
-still fail with the error of the stored data.
+`IllegalStateException`, because it has to save the whole job. Job lists and job details show the job with
+[`dataUnreadable`](../api-reference/job-query-service.md#jobs-whose-stored-data-cannot-be-read) set to
+`true`, so you can find it.
 
 A follow-up that cannot be read does not hold up the job before it. That job can be canceled, and it stores
 the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or

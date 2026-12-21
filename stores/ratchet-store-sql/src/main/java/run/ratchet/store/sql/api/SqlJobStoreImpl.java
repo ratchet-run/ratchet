@@ -1172,6 +1172,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    return operations.query().searchStoredJobs(filter, limit, offset);
+  }
+
+  @Override
   public long countJobs(JobFilter filter) {
     return operations.query().countJobs(filter);
   }

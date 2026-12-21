@@ -17,9 +17,14 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.encryptedJob;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.installKeys;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -42,8 +47,17 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.util.StoredDataFailure;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.FailingKeys;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /**
  * Base contract tests for {@link run.ratchet.store.spi.JobQueryStore} — dashboard-oriented search
@@ -55,6 +69,106 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
   @AfterEach
   void cleanupQueryFixture() {
     cleanupStore();
+  }
+
+  @Test
+  void searchStoredJobsKeepsUnreadableRowsInOrder() {
+    try {
+      UUID archived = archiveOnly(newPendingJob());
+      persist(newPendingJob("live"));
+      installKeys(new SingleKeyProvider());
+      UUID protectedId = persist(encryptedJob(this, "protected")).getId();
+      JobFilter filter = JobFilter.builder().includeArchived(true).build();
+      var query = queryStore();
+      var strict = query.searchJobs(filter, 10, 0);
+      var ids = strict.stream().map(JobEntity::getId).toList();
+      assertEquals(3, ids.size());
+      assertTrue(ids.contains(archived));
+      long count = query.countJobs(filter);
+
+      installKeys(new RemovedKey());
+      var rows = query.searchStoredJobs(filter, 10, 0);
+      assertEquals(ids, rows.stream().map(row -> row.metadata().getId()).toList());
+      assertEquals(
+          ids.subList(1, 2),
+          query.searchStoredJobs(filter, 1, 1).stream()
+              .map(row -> row.metadata().getId())
+              .toList());
+      assertEquals(count, query.countJobs(filter));
+      for (int i = 0; i < rows.size(); i++) {
+        JobEntity expected = strict.get(i);
+        if (protectedId.equals(expected.getId())) {
+          var unreadable = assertInstanceOf(StoredJob.Undecodable.class, rows.get(i));
+          assertEquals(store().findMetadataById(protectedId).orElseThrow(), unreadable.metadata());
+          assertEquals(
+              StoredDataFailure.UNREADABLE, StoredDataFailure.classify(unreadable.cause()));
+          assertEquals(List.of("protected"), unreadable.tags());
+        } else {
+          var actual = assertInstanceOf(StoredJob.Decoded.class, rows.get(i)).job();
+          assertEquals(expected.getPayload(), actual.getPayload());
+          assertEquals(expected.getStatus(), actual.getStatus());
+          assertEquals(expected.getTags(), actual.getTags());
+        }
+        assertEquals(expected.getScheduledTime(), rows.get(i).metadata().getScheduledTime());
+        assertEquals(expected.getUpdatedAt(), rows.get(i).metadata().getUpdatedAt());
+      }
+      // A cursor taken from an unreadable row must continue the walk like any other.
+      JobFilter byTime =
+          filter.toBuilder()
+              .sortField(JobQuerySortField.SCHEDULED_TIME)
+              .sortAscending(true)
+              .build();
+      var timeOrder =
+          query.searchStoredJobs(byTime, 10, 0).stream()
+              .map(row -> row.metadata().getId())
+              .toList();
+      List<UUID> walked = new ArrayList<>();
+      String cursor = null;
+      for (int guard = 0; guard < 6; guard++) {
+        var page = query.searchStoredJobs(byTime.toBuilder().cursor(cursor).build(), 1, 0);
+        if (page.isEmpty()) break;
+        JobMetadata last = page.get(0).metadata();
+        walked.add(last.getId());
+        cursor =
+            new JobQueryCursor(
+                    JobQuerySortField.SCHEDULED_TIME,
+                    true,
+                    cursorValue(last, JobQuerySortField.SCHEDULED_TIME),
+                    last.getId())
+                .encode();
+      }
+      assertEquals(3, timeOrder.size());
+      assertEquals(timeOrder, walked);
+      var tagged = query.searchStoredJobs(JobFilter.builder().tags("protected").build(), 10, 0);
+      assertEquals(1, tagged.size());
+      var match = assertInstanceOf(StoredJob.Undecodable.class, tagged.get(0));
+      assertEquals(protectedId, match.metadata().getId());
+      assertEquals(List.of("protected"), match.tags());
+      var failure = assertThrows(RuntimeException.class, () -> query.searchJobs(filter, 10, 0));
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void searchStoredJobsDistinguishesOutageFromNewerEnvelope() {
+    try {
+      UUID id = persistUnreadable(this);
+      JobFilter filter = JobFilter.builder().build();
+      installKeys(new FailingKeys(new KeyProviderUnavailableException("offline")));
+      var failure =
+          assertThrows(RuntimeException.class, () -> queryStore().searchStoredJobs(filter, 10, 0));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(failure));
+      installKeys(new FailingKeys(new UnsupportedEnvelopeVersionException(2, 1)));
+      var row =
+          assertInstanceOf(
+              StoredJob.Undecodable.class, queryStore().searchStoredJobs(filter, 10, 0).get(0));
+      assertEquals(id, row.metadata().getId());
+      assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(row.cause()));
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   // ── Status filtering ──────────────────────────────────────────────────
@@ -936,7 +1050,7 @@ public abstract class AbstractJobQueryStoreContract implements JobStoreContractF
     }
   }
 
-  private static String cursorValue(JobEntity job, JobQuerySortField field) {
+  private static String cursorValue(JobMetadata job, JobQuerySortField field) {
     return switch (field) {
       case STATUS -> job.getStatus().name();
       case SCHEDULED_TIME -> job.getScheduledTime().toString();

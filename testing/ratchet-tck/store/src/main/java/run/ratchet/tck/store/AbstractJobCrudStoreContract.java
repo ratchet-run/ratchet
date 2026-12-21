@@ -56,8 +56,6 @@ import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
-import run.ratchet.spi.EncryptionKey;
-import run.ratchet.spi.KeyProvider;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -82,6 +80,7 @@ import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.StoredDataFailure;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.FailingKeys;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 import run.ratchet.tck.util.ConcurrentTestRunner;
@@ -657,18 +656,6 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
     }
   }
 
-  private record FailingKeys(RuntimeException failure) implements KeyProvider {
-    @Override
-    public EncryptionKey currentKey() {
-      return new SingleKeyProvider().currentKey();
-    }
-
-    @Override
-    public EncryptionKey keyById(String keyId) {
-      throw failure;
-    }
-  }
-
   @Test
   void fullListsAndLegacyClaimStillRequireDecoding() {
     try {
@@ -689,6 +676,40 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
               () -> store().claimNextBatch(10, "strict-worker"))) {
         var failure = assertThrows(RuntimeException.class, read);
         assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void archivingNeverStoresPartOfAnUnreadableJob() {
+    try {
+      installKeys(new SingleKeyProvider());
+      UUID id = persist(encryptedJob(this)).getId();
+      store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
+      store()
+          .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 1000L, 0L);
+      installKeys(new RemovedKey());
+      var archive = archiveStore();
+      RuntimeException refused = null;
+      try {
+        archive.archiveAndDeleteJobsBatch(List.of(id), "tck", "tck");
+      } catch (RuntimeException failure) {
+        refused = failure;
+      }
+      if (refused != null) {
+        // A store that decodes while archiving refuses the job and leaves it as it was.
+        assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(refused));
+        assertEquals(JobStatus.SUCCEEDED, store().findMetadataById(id).orElseThrow().getStatus());
+        assertTrue(archive.findArchivedJob(id).isEmpty());
+      } else {
+        // A store that archives without decoding takes the summary from the stored row.
+        var archived = archive.findArchivedJob(id).orElseThrow();
+        assertEquals(JobStatus.SUCCEEDED, archived.getFinalStatus());
+        assertEquals("com.example.Svc", archived.getTargetClass());
+        assertEquals("charge", archived.getMethodName());
+        assertTrue(store().findMetadataById(id).isEmpty());
       }
     } finally {
       EncryptionHolder.disable();

@@ -57,6 +57,7 @@ import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.JobAnalyticsStore;
@@ -67,8 +68,10 @@ import run.ratchet.store.spi.JobQueryStore;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Default {@link JobQueryService} implementation backed by the store SPI. */
 @ApplicationScoped
@@ -253,7 +256,7 @@ public class DefaultJobQueryService implements JobQueryService {
         () -> propertyStore == null ? Map.of() : propertyStore.getPropertiesByPrefix(jobId, ""));
   }
 
-  private static String extractSortValue(JobEntity last, JobQuerySortField field) {
+  private static String extractSortValue(JobMetadata last, JobQuerySortField field) {
     return switch (field) {
       case CREATED_AT -> toInstantString(last.getCreatedAt());
       case SCHEDULED_TIME -> {
@@ -304,7 +307,7 @@ public class DefaultJobQueryService implements JobQueryService {
     boolean cursorMode = scoped.cursor() != null && !scoped.cursor().isBlank();
     boolean probeMode = scoped.skipCount() || cursorMode;
     int fetchLimit = probeMode ? limit + 1 : limit;
-    List<JobEntity> rows = queryStore.searchJobs(scoped, fetchLimit, offset);
+    List<StoredJob> rows = queryStore.searchStoredJobs(scoped, fetchLimit, offset);
 
     long total;
     boolean hasMore;
@@ -320,11 +323,16 @@ public class DefaultJobQueryService implements JobQueryService {
     }
 
     List<JobSummary> items =
-        rows.stream().map(JobEntityMapper::toSummary).collect(Collectors.toList());
+        rows.stream()
+            .map(
+                row ->
+                    JobEntityMapper.toSummary(
+                        row.metadata(), row.tags(), row instanceof StoredJob.Undecodable))
+            .collect(Collectors.toList());
 
     String nextCursor = null;
     if (hasMore && !rows.isEmpty()) {
-      JobEntity last = rows.get(rows.size() - 1);
+      JobMetadata last = rows.get(rows.size() - 1).metadata();
       JobQuerySortField sortField =
           scoped.sortField() != null ? scoped.sortField() : JobQuerySortField.CREATED_AT;
       nextCursor =
@@ -341,11 +349,12 @@ public class DefaultJobQueryService implements JobQueryService {
 
   @Override
   public Optional<JobDetail> getJobDetail(UUID jobId) {
-    Optional<JobEntity> opt = crudStore.findById(jobId);
+    Optional<StoredJob> opt = crudStore.findStoredJob(jobId);
     if (opt.isEmpty()) {
       return Optional.empty();
     }
-    JobEntity e = opt.get();
+    StoredJob stored = opt.get();
+    JobMetadata e = stored.metadata();
     if (authPolicy != null) {
       try {
         authPolicy.checkRead(jobId, currentPrincipal());
@@ -362,8 +371,8 @@ public class DefaultJobQueryService implements JobQueryService {
                 .collect(Collectors.toList());
 
     List<UUID> dependantIds =
-        crudStore.findDependants(jobId, DEFAULT_PAGE_LIMIT, 0).stream()
-            .map(JobEntity::getId)
+        crudStore.findDependantMetadata(jobId, DEFAULT_PAGE_LIMIT, 0).stream()
+            .map(JobMetadata::getId)
             .collect(Collectors.toList());
 
     // Read-projection masking: getJobDetail exposes the raw caller-supplied params, the trace
@@ -374,25 +383,35 @@ public class DefaultJobQueryService implements JobQueryService {
     // through). Free-text fields such as lastError are out of scope — see
     // RatchetOptions.SecurityOptions#maskPayloads.
     // params arrive already decrypted by the row mapper; trace_context is never encrypted.
-    MaskingContext maskingContext = maskPayloads ? maskingContext(e.getId()) : null;
-    Map<String, String> params =
-        maskPayloads ? PayloadMasker.maskParams(e.getParams(), maskingContext) : e.getParams();
-    Map<String, String> traceContext =
-        maskPayloads
-            ? PayloadMasker.maskParams(e.getTraceContext(), maskingContext)
-            : e.getTraceContext();
-    // job_result is a raw column (no row-mapper decryption), so decrypt at rest first, then mask.
-    // Decryption is marker-driven (no-op on plaintext); masking is a no-op when disabled.
-    String jobResult =
-        PayloadEncryptor.decryptJsonColumn(
-            e.getJobResult(), EncryptionTarget.rowBound(ProtectedSurface.RESULT, e.getId()));
-    if (maskPayloads) {
-      jobResult = PayloadMasker.maskPayload(jobResult, maskingContext);
+    Map<String, String> params = null;
+    Map<String, String> traceContext = null;
+    String jobResult = null;
+    boolean dataUnreadable = stored instanceof StoredJob.Undecodable;
+    if (stored instanceof StoredJob.Decoded decoded) {
+      JobEntity job = decoded.job();
+      params = job.getParams();
+      traceContext = job.getTraceContext();
+      try {
+        jobResult =
+            PayloadEncryptor.decryptJsonColumn(
+                job.getJobResult(), EncryptionTarget.rowBound(ProtectedSurface.RESULT, e.getId()));
+      } catch (RuntimeException failure) {
+        StoredDataFailure kind = StoredDataFailure.classify(failure);
+        if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+          throw failure;
+        dataUnreadable = true;
+      }
+      if (maskPayloads) {
+        MaskingContext context = maskingContext(e.getId());
+        params = PayloadMasker.maskParams(params, context);
+        traceContext = PayloadMasker.maskParams(traceContext, context);
+        jobResult = PayloadMasker.maskPayload(jobResult, context);
+      }
     }
 
     JobDetail detail =
         new JobDetail(
-            JobEntityMapper.toSummary(e),
+            JobEntityMapper.toSummary(e, stored.tags(), dataUnreadable),
             params,
             traceContext,
             jobResult,
@@ -581,7 +600,8 @@ public class DefaultJobQueryService implements JobQueryService {
         /* lastError */ null,
         /* attempts */ 0,
         def.maxRetries(),
-        /* dependsOn */ null);
+        /* dependsOn */ null,
+        false);
   }
 
   private static void validatePageRequest(int limit, int offset) {

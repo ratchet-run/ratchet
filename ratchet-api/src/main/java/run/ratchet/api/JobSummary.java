@@ -22,8 +22,7 @@ import java.util.UUID;
 /**
  * Read-only projection of a job suitable for list views and search results.
  *
- * <p>All fields are derived from persisted state; none are computed at query time. For full detail
- * including execution history and parameters, use {@link JobDetail}.
+ * <p>For full detail including execution history and parameters, use {@link JobDetail}.
  *
  * @param id job identifier
  * @param status current lifecycle status
@@ -44,6 +43,9 @@ import java.util.UUID;
  * @param attempts number of recorded attempts
  * @param maxRetries maximum configured retries
  * @param dependsOn parent dependency id, or null
+ * @param dataUnreadable true when this node could not decode the stored payload, parameters,
+ *     callbacks, signal payload, trace context or, in {@code getJobDetail} only, the result. The
+ *     other fields still come from the stored row.
  */
 @Incubating
 public record JobSummary(
@@ -65,7 +67,8 @@ public record JobSummary(
     String lastError,
     int attempts,
     int maxRetries,
-    UUID dependsOn) {
+    UUID dependsOn,
+    boolean dataUnreadable) {
   public JobSummary {
     tags = tags == null ? List.of() : List.copyOf(tags);
   }

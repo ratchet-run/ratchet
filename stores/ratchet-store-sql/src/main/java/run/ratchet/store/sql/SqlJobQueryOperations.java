@@ -32,6 +32,8 @@ import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.JobQueryStore;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.sql.SqlJobReadOperations.MappedRow;
 import run.ratchet.store.util.RowValues;
 
 /** Executes dashboard searches and retry selection with the installed dialect's filter builder. */
@@ -103,41 +105,60 @@ public abstract class SqlJobQueryOperations implements SqlOperations.Queries {
 
   @Override
   public List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
-    Search search =
-        prepare(
-            "search jobs",
-            () -> {
-              boolean archive = ArchiveSearch.includesArchive(filter);
-              int safeLimit = Math.min(limit, JobQueryStore.MAX_SEARCH_FETCH_LIMIT);
-              int effectiveOffset = searchOffset(filter, offset);
-              List<Object> params = new ArrayList<>();
-              String sql =
-                  archive
-                      ? buildUnionSearchSql(filter, params, safeLimit, effectiveOffset)
-                      : "SELECT "
-                          + projection
-                          + " "
-                          + HYDRATION_FROM
-                          + buildWhere(filter, params)
-                          + buildOrderBy(filter)
-                          + limitOffsetClause(safeLimit, effectiveOffset);
-              return new Search(sql, params, archive);
-            });
-    return translated("search jobs", () -> searchRows(search));
+    Search search = planSearch(filter, limit, offset);
+    return translated(
+        "search jobs",
+        () -> searchRows(search, row -> new MappedRow(hydrate.apply(row), null), MappedRow::job));
+  }
+
+  @Override
+  public List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    Search search = planSearch(filter, limit, offset);
+    return translated(
+        "search jobs",
+        () ->
+            searchRows(
+                search,
+                row -> SqlJobReadOperations.readStoredJob(row, hydrate),
+                MappedRow::storedJob));
+  }
+
+  private Search planSearch(JobFilter filter, int limit, int offset) {
+    return prepare(
+        "search jobs",
+        () -> {
+          boolean archive = ArchiveSearch.includesArchive(filter);
+          int safeLimit = Math.min(limit, JobQueryStore.MAX_SEARCH_FETCH_LIMIT);
+          int effectiveOffset = searchOffset(filter, offset);
+          List<Object> params = new ArrayList<>();
+          String sql =
+              archive
+                  ? buildUnionSearchSql(filter, params, safeLimit, effectiveOffset)
+                  : "SELECT "
+                      + projection
+                      + " "
+                      + HYDRATION_FROM
+                      + buildWhere(filter, params)
+                      + buildOrderBy(filter)
+                      + limitOffsetClause(safeLimit, effectiveOffset);
+          return new Search(sql, params, archive);
+        });
   }
 
   @SuppressWarnings("unchecked")
-  private List<JobEntity> searchRows(Search search) {
+  private <T> List<T> searchRows(
+      Search search, Function<Object[], MappedRow> mapper, Function<MappedRow, T> finish) {
     List<Object[]> rows = query(search.sql(), search.params()).getResultList();
-    List<JobEntity> result = new ArrayList<>(rows.size());
+    List<MappedRow> result = new ArrayList<>(rows.size());
     boolean archiveMarker = archiveTags == ArchiveTags.RETAINED_ROWS_ONLY;
-    List<JobEntity> tagged = archiveMarker ? new ArrayList<>(rows.size()) : result;
+    List<JobEntity> tagged = new ArrayList<>(rows.size());
     for (Object[] row : rows) {
-      JobEntity job =
-          hydrate.apply(
+      MappedRow mapped =
+          mapper.apply(
               search.includesArchive()
                   ? Arrays.copyOf(row, AbstractJobRowMapper.HYDRATION_COL_COUNT)
                   : row);
+      JobEntity job = mapped.job();
       if (job == null) {
         continue;
       }
@@ -145,14 +166,17 @@ public abstract class SqlJobQueryOperations implements SqlOperations.Queries {
         job.setScheduledTime(RowValues.instantOrNull(row[POS_Q_SCHEDULED_TIME - 1]));
         job.setUpdatedAt(RowValues.instantOrNull(row[POS_Q_UPDATED_AT - 1]));
       }
-      if (archiveMarker
-          && (!search.includesArchive() || !RowValues.booleanOrFalse(row[POS_ARCHIVED_ROW - 1]))) {
+      if (!archiveMarker
+          || !search.includesArchive()
+          || !RowValues.booleanOrFalse(row[POS_ARCHIVED_ROW - 1])) {
         tagged.add(job);
       }
-      result.add(job);
+      result.add(mapped);
     }
     loadTags.accept(tagged);
-    return result;
+    List<T> jobs = new ArrayList<>(result.size());
+    for (MappedRow row : result) jobs.add(finish.apply(row));
+    return jobs;
   }
 
   @Override

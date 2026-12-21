@@ -964,7 +964,14 @@ it returns `StoredJob.Undecodable` with the metadata, the tags and the failure, 
 `StoredDataFailure.classify(failure)`: return `Undecodable` for `UNREADABLE` and `NEWER_ENVELOPE`, and throw
 every other failure, such as an outage of the database or the key service. Catch the failure inside the
 store method, because a store method that throws can mark the caller's transaction for rollback. Ratchet
-uses this read when a job succeeds, to pass its result to a follow-up.
+uses this read when a job succeeds, to pass its result to a follow-up, and for `getJobDetail`.
+
+`JobQueryStore.searchStoredJobs(filter, limit, offset)` is the same rule for searches. It returns the rows
+that `searchJobs` returns, with the same filters, order, paging, limits and tags, including archived rows.
+A row whose stored data cannot be decoded becomes `StoredJob.Undecodable`, with the metadata that
+`findMetadataById` would return. Decide each row on its own, inside the store method, with the same
+classification. `searchJobs` stays strict. Ratchet uses `searchStoredJobs` for `findJobs`, `getDependants`
+and `getBatchChildren`, and marks such rows with `JobSummary.dataUnreadable`.
 
 `TransactionalCompletionStore` has the planning twins `findStoredJobForCompletion`,
 `findMetadataByIdsForCompletion` and `findDependantMetadataForCompletion`. They return what the plain reads
@@ -973,7 +980,8 @@ the transaction ends.
 
 `AbstractJobCrudStoreContract` and `AbstractTransactionalCompletionStoreContract` check the returned fields,
 jobs whose encryption key is gone among readable ones, order and paging, and that `findById`, `findByIds`,
-`findDependants` and `claimNextBatch` still fail for such a job. `findMetadataById` replaces
+`findDependants` and `claimNextBatch` still fail for such a job. `AbstractJobQueryStoreContract` checks
+`searchStoredJobs` the same way, and checks that a key service outage still fails the search. `findMetadataById` replaces
 `JobBulkStore.findOrphanCompletionSnapshot`, which returned fewer fields and only worked for running jobs.
 
 ### Release a claim whose code is missing

@@ -167,6 +167,31 @@ JobPage<JobSummary> getRecurringMasters(int limit, int offset)
 
 Returns active recurring master records. Recurring masters store the recurring schedule (cron expression or fixed interval) and spawn child jobs for each firing.
 
+## Jobs whose stored data cannot be read
+
+A job's stored data is its payload, parameters, callbacks, signal payload, trace context and result. This
+node may be unable to decode it: the JSON is damaged, a MongoDB value has the wrong type, the encryption
+key was removed, or a newer Ratchet version wrote it. `findJobs`, `getDependants`, `getBatchChildren` and
+`getJobDetail` still return such a job, with `JobSummary.dataUnreadable()` set to `true`. The other
+summary fields come from the stored row as usual.
+
+For such a job, `getJobDetail` returns `params`, `traceContext` and `jobResult` as `null`. When only the
+result cannot be decrypted, `getJobDetail` shows the parameters and trace context, returns `jobResult` as
+`null` and sets `dataUnreadable()` to `true`.
+
+A list and the detail view can disagree about one job. Lists do not read the result, so a job whose result
+alone cannot be decrypted has `dataUnreadable()` set to `false` in `findJobs` and `true` in
+`getJobDetail`.
+
+During a rolling upgrade, an older node sets `dataUnreadable()` to `true` for a job that a newer node wrote.
+A node that runs the newer version can read the job.
+
+A key service that does not answer and a database error still make the call fail. Both can pass on their
+own, so the job is not marked.
+
+To fix such a job, see
+[Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+
 ## Pagination
 
 `JobPage<T>` contains:

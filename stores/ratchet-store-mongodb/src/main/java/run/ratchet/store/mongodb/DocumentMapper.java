@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
@@ -56,10 +57,12 @@ import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Bidirectional mapping between Ratchet store-core entities and MongoDB BSON documents. */
 public final class DocumentMapper {
@@ -253,6 +256,58 @@ public final class DocumentMapper {
     job.setSignalDeliveredBy(doc.getString("signal_delivered_by"));
     job.setSignalDeliveryId(doc.getString("signal_delivery_id"));
     return job;
+  }
+
+  static StoredJob toStoredJob(Document doc) {
+    return readStoredJob(
+        doc, DocumentMapper::toJobEntity, DocumentMapper::toJobMetadata, DocumentMapper::readTags);
+  }
+
+  static StoredJob archivedDocToStoredJob(Document doc) {
+    return readStoredJob(
+        doc,
+        DocumentMapper::archivedDocToJobEntity,
+        DocumentMapper::archivedDocToMetadata,
+        ignored -> List.of());
+  }
+
+  private static JobMetadata archivedDocToMetadata(Document doc) {
+    Document metadata = new Document(doc);
+    metadata.remove("job_result");
+    metadata.remove("backoff_policy");
+    return JobMetadata.copyOf(archivedDocToJobEntity(metadata));
+  }
+
+  private static StoredJob readStoredJob(
+      Document doc,
+      Function<Document, JobEntity> decode,
+      Function<Document, JobMetadata> fallback,
+      Function<Document, List<String>> tags) {
+    try {
+      return new StoredJob.Decoded(decode.apply(doc));
+    } catch (RuntimeException failure) {
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      JobMetadata metadata;
+      try {
+        metadata = fallback.apply(doc);
+      } catch (RuntimeException metadataFailure) {
+        metadataFailure.addSuppressed(failure);
+        throw metadataFailure;
+      }
+      return new StoredJob.Undecodable(metadata, tags.apply(doc), failure);
+    }
+  }
+
+  private static List<String> readTags(Document doc) {
+    if (!(doc.get("tags") instanceof List<?> tags)) return List.of();
+    List<String> result = new ArrayList<>();
+    for (Object tag : tags) {
+      if (!(tag instanceof String value)) return List.of();
+      result.add(value);
+    }
+    return result;
   }
 
   public static JobMetadata toJobMetadata(Document doc) {
@@ -878,9 +933,13 @@ public final class DocumentMapper {
     }
     Map<String, String> out = new LinkedHashMap<>();
     doc.forEach(
-        (k, v) ->
-            out.put(
-                k, v == null ? null : PayloadEncryptor.decryptValue(String.valueOf(v), target)));
+        (k, v) -> {
+          // Ratchet never writes a null value, and a job view cannot hold one.
+          if (v == null) {
+            throw new IllegalArgumentException("MongoDB params value is null: " + k);
+          }
+          out.put(k, PayloadEncryptor.decryptValue(String.valueOf(v), target));
+        });
     return out;
   }
 
@@ -897,7 +956,10 @@ public final class DocumentMapper {
           if (!(k instanceof String key)) {
             throw new IllegalArgumentException("MongoDB document map key must be a String: " + k);
           }
-          out.put(key, v == null ? null : String.valueOf(v));
+          if (v == null) {
+            throw new IllegalArgumentException("MongoDB document map value is null: " + key);
+          }
+          out.put(key, String.valueOf(v));
         });
     return out;
   }

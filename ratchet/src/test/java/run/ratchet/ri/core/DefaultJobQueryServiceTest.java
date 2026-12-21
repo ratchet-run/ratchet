@@ -54,6 +54,7 @@ import run.ratchet.api.JobDetail;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPage;
 import run.ratchet.api.JobPriority;
+import run.ratchet.api.JobQueryService;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobSummary;
@@ -63,10 +64,14 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.JobAuthorizationException;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.security.CallerPrincipalProvider;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.JobAuthorizationPolicy;
+import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadMaskingPolicy;
 import run.ratchet.spi.ProtectedSurface;
@@ -75,6 +80,7 @@ import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.JobAnalyticsStore;
@@ -86,9 +92,11 @@ import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.VersionedState;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.PayloadMaskingPolicyHolder;
+import run.ratchet.store.util.StoredDataFailure;
 
 @ExtendWith(MockitoExtension.class)
 class DefaultJobQueryServiceTest {
@@ -125,7 +133,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void progressPresentAbsentAndCapabilityAbsent() {
     UUID id = UUID.randomUUID();
-    when(crudStore.findById(id)).thenReturn(Optional.of(minimalJobWithId(id)));
+    when(crudStore.findStoredJob(id))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(id))));
     JobStateStore state = Mockito.mock(JobStateStore.class);
     String json =
         """
@@ -147,7 +156,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void progressStoreErrorsAndHostileJsonDoNotBreakDetail() {
     UUID id = UUID.randomUUID();
-    when(crudStore.findById(id)).thenReturn(Optional.of(minimalJobWithId(id)));
+    when(crudStore.findStoredJob(id))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(id))));
     JobStateStore state = Mockito.mock(JobStateStore.class);
     when(state.getState(id, "ratchet.progress"))
         .thenThrow(new IllegalStateException("decrypt failed"));
@@ -179,7 +189,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void deniedReadDoesNotReadProgress() {
     UUID id = UUID.randomUUID();
-    when(crudStore.findById(id)).thenReturn(Optional.of(minimalJobWithId(id)));
+    when(crudStore.findStoredJob(id))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(id))));
     JobStateStore state = Mockito.mock(JobStateStore.class);
     Mockito.doThrow(new JobAuthorizationException(id, "read", null, "denied"))
         .when(authPolicy)
@@ -241,7 +252,7 @@ class DefaultJobQueryServiceTest {
     service.findJobs(null, 1000, 0);
     service.getExecutionHistory(UUID.randomUUID(), 1000, 0);
     service.getRecurringMasters(1000, 0);
-    verify(queryStore).searchJobs(any(), eq(1000), eq(0));
+    verify(queryStore).searchStoredJobs(any(), eq(1000), eq(0));
     verify(executionStore).findExecutionsByJobId(any(), eq(1000), eq(0));
     verify(recurringJobStore).searchRecurring(any(), eq(1000), eq(0));
   }
@@ -281,7 +292,7 @@ class DefaultJobQueryServiceTest {
   void thirtyTwoPropertyKeysAreAccepted() {
     JobFilter filter = propertyKeys(32);
     service.findJobs(filter, 10, 0);
-    verify(queryStore).searchJobs(eq(filter), eq(10), eq(0));
+    verify(queryStore).searchStoredJobs(eq(filter), eq(10), eq(0));
   }
 
   @Test
@@ -293,7 +304,7 @@ class DefaultJobQueryServiceTest {
             .cursor("x".repeat(512))
             .build();
     service.findJobs(filter, 1000, 0);
-    verify(queryStore).searchJobs(eq(filter), eq(1001), eq(0));
+    verify(queryStore).searchStoredJobs(eq(filter), eq(1001), eq(0));
   }
 
   @Test
@@ -305,7 +316,7 @@ class DefaultJobQueryServiceTest {
             .build();
     when(authPolicy.filterForPrincipal(any(), any())).thenReturn(scoped);
     service.findJobs(null, 10, 0);
-    verify(queryStore).searchJobs(eq(scoped), eq(10), eq(0));
+    verify(queryStore).searchStoredJobs(eq(scoped), eq(10), eq(0));
   }
 
   private static JobFilter propertyKeys(int count) {
@@ -402,13 +413,14 @@ class DefaultJobQueryServiceTest {
     assertEquals(JobType.RECURRING, summary.type());
     assertEquals("bk-rec", summary.businessKey());
     assertEquals("com.example.Recurring", summary.targetClass());
-    verify(queryStore, never()).searchJobs(any(), anyInt(), anyInt());
+    verify(queryStore, never()).searchStoredJobs(any(), anyInt(), anyInt());
   }
 
   @Test
   void findJobs_delegatesToQueryStore_andMapsResults() {
     JobEntity entity = minimalJob();
-    when(queryStore.searchJobs(any(), eq(10), eq(0))).thenReturn(List.of(entity));
+    when(queryStore.searchStoredJobs(any(), eq(10), eq(0)))
+        .thenReturn(List.of(new StoredJob.Decoded(entity)));
     when(queryStore.countJobs(any())).thenReturn(1L);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().build(), 10, 0);
@@ -425,12 +437,13 @@ class DefaultJobQueryServiceTest {
 
     service.findJobs(callerFilter, 10, 0);
 
-    verify(queryStore).searchJobs(storeFilter, 10, 0);
+    verify(queryStore).searchStoredJobs(storeFilter, 10, 0);
   }
 
   @Test
   void findJobs_emptyResult_returnsEmptyPage() {
-    when(queryStore.searchJobs(any(), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+    when(queryStore.searchStoredJobs(any(), anyInt(), anyInt()))
+        .thenReturn(Collections.emptyList());
     when(queryStore.countJobs(any())).thenReturn(0L);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().build(), 10, 0);
@@ -443,14 +456,14 @@ class DefaultJobQueryServiceTest {
 
   @Test
   void findJobs_nullFilterUsesEmptyFilter() {
-    when(queryStore.searchJobs(any(), eq(10), eq(0))).thenReturn(Collections.emptyList());
+    when(queryStore.searchStoredJobs(any(), eq(10), eq(0))).thenReturn(Collections.emptyList());
     when(queryStore.countJobs(any())).thenReturn(0L);
 
     JobPage<JobSummary> page = service.findJobs(null, 10, 0);
 
     assertTrue(page.items().isEmpty());
     verify(queryStore)
-        .searchJobs(
+        .searchStoredJobs(
             argThat(
                 filter ->
                     filter != null
@@ -468,13 +481,14 @@ class DefaultJobQueryServiceTest {
     assertThrows(
         IllegalArgumentException.class, () -> service.findJobs(JobFilter.builder().build(), -1, 0));
 
-    verify(queryStore, never()).searchJobs(any(), anyInt(), anyInt());
+    verify(queryStore, never()).searchStoredJobs(any(), anyInt(), anyInt());
   }
 
   @Test
   void findJobs_hasMore_whenMoreResultsExist() {
-    when(queryStore.searchJobs(any(), eq(2), eq(0)))
-        .thenReturn(List.of(minimalJob(), minimalJob()));
+    when(queryStore.searchStoredJobs(any(), eq(2), eq(0)))
+        .thenReturn(
+            List.of(new StoredJob.Decoded(minimalJob()), new StoredJob.Decoded(minimalJob())));
     when(queryStore.countJobs(any())).thenReturn(5L);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().build(), 2, 0);
@@ -488,13 +502,14 @@ class DefaultJobQueryServiceTest {
     JobFilter original = JobFilter.builder().build();
     JobFilter scoped = JobFilter.builder().callerPrincipal("alice").build();
     when(authPolicy.filterForPrincipal(any(), eq("alice"))).thenReturn(scoped);
-    when(queryStore.searchJobs(eq(scoped), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+    when(queryStore.searchStoredJobs(eq(scoped), anyInt(), anyInt()))
+        .thenReturn(Collections.emptyList());
     when(queryStore.countJobs(eq(scoped))).thenReturn(0L);
 
     service.findJobs(original, 10, 0);
 
     verify(authPolicy).filterForPrincipal(original, "alice");
-    verify(queryStore).searchJobs(eq(scoped), eq(10), eq(0));
+    verify(queryStore).searchStoredJobs(eq(scoped), eq(10), eq(0));
   }
 
   @Test
@@ -520,7 +535,7 @@ class DefaultJobQueryServiceTest {
     service.findJobs(input, 10, 0);
     verify(authPolicy).filterForPrincipal(normalized, null);
     JobFilter expected = normalized.toBuilder().tags("team-a").callerPrincipal("Alice").build();
-    verify(queryStore).searchJobs(expected, 10, 0);
+    verify(queryStore).searchStoredJobs(expected, 10, 0);
     verify(queryStore).countJobs(expected);
   }
 
@@ -534,7 +549,7 @@ class DefaultJobQueryServiceTest {
             .pickedBy(" ")
             .build();
     service.findJobs(blank, 10, 0);
-    verify(queryStore).searchJobs(blank, 10, 0);
+    verify(queryStore).searchStoredJobs(blank, 10, 0);
     verify(queryStore).countJobs(blank);
   }
 
@@ -552,13 +567,14 @@ class DefaultJobQueryServiceTest {
         new DefaultJobQueryService(
             queryStore, crudStore, analyticsStore, executionStore, recurringJobStore, null, null);
     JobFilter filter = JobFilter.builder().businessKey("bk-1").build();
-    when(queryStore.searchJobs(eq(filter), eq(10), eq(0))).thenReturn(Collections.emptyList());
+    when(queryStore.searchStoredJobs(eq(filter), eq(10), eq(0)))
+        .thenReturn(Collections.emptyList());
     when(queryStore.countJobs(eq(filter))).thenReturn(0L);
 
     JobPage<JobSummary> page = permissive.findJobs(filter, 10, 0);
 
     assertTrue(page.items().isEmpty());
-    verify(queryStore).searchJobs(eq(filter), eq(10), eq(0));
+    verify(queryStore).searchStoredJobs(eq(filter), eq(10), eq(0));
   }
 
   @Test
@@ -603,7 +619,8 @@ class DefaultJobQueryServiceTest {
     when(principalProvider.currentPrincipal()).thenReturn(Optional.of("bob"));
     JobFilter scoped = JobFilter.builder().callerPrincipal("bob").build();
     when(authPolicy.filterForPrincipal(any(), eq("bob"))).thenReturn(scoped);
-    when(queryStore.searchJobs(eq(scoped), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+    when(queryStore.searchStoredJobs(eq(scoped), anyInt(), anyInt()))
+        .thenReturn(Collections.emptyList());
     when(queryStore.countJobs(eq(scoped))).thenReturn(0L);
 
     service.findJobs(JobFilter.builder().build(), 10, 0);
@@ -614,7 +631,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void findJobs_skipCount_skipsCountCall_returnsTotalMinusOne() {
     // skipCount=true → store is called with limit+1=11; return 1 item (partial page)
-    when(queryStore.searchJobs(any(), eq(11), eq(0))).thenReturn(List.of(minimalJob()));
+    when(queryStore.searchStoredJobs(any(), eq(11), eq(0)))
+        .thenReturn(List.of(new StoredJob.Decoded(minimalJob())));
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().skipCount(true).build(), 10, 0);
 
@@ -625,8 +643,12 @@ class DefaultJobQueryServiceTest {
   @Test
   void findJobs_skipCount_hasMore_whenPageFull() {
     // limit=2 → fetch 3; returning 3 items means hasMore=true and page returns only first 2
-    List<JobEntity> overFull = List.of(minimalJob(), minimalJob(), minimalJob());
-    when(queryStore.searchJobs(any(), eq(3), eq(0))).thenReturn(overFull);
+    List<StoredJob> overFull =
+        List.of(
+            new StoredJob.Decoded(minimalJob()),
+            new StoredJob.Decoded(minimalJob()),
+            new StoredJob.Decoded(minimalJob()));
+    when(queryStore.searchStoredJobs(any(), eq(3), eq(0))).thenReturn(overFull);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().skipCount(true).build(), 2, 0);
 
@@ -637,7 +659,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void findJobs_skipCount_noMore_whenPagePartial() {
     // limit=10 → fetch 11; returning 1 item means partial page, hasMore=false
-    when(queryStore.searchJobs(any(), eq(11), eq(0))).thenReturn(List.of(minimalJob()));
+    when(queryStore.searchStoredJobs(any(), eq(11), eq(0)))
+        .thenReturn(List.of(new StoredJob.Decoded(minimalJob())));
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().skipCount(true).build(), 10, 0);
 
@@ -649,8 +672,12 @@ class DefaultJobQueryServiceTest {
   @Test
   void findJobs_cursorModeUsesLimitPlusOneProbeForHasMoreEvenWhenCountAllowed() {
     JobFilter filter = JobFilter.builder().cursor("opaque-cursor").build();
-    List<JobEntity> overFull = List.of(minimalJob(), minimalJob(), minimalJob());
-    when(queryStore.searchJobs(eq(filter), eq(3), eq(0))).thenReturn(overFull);
+    List<StoredJob> overFull =
+        List.of(
+            new StoredJob.Decoded(minimalJob()),
+            new StoredJob.Decoded(minimalJob()),
+            new StoredJob.Decoded(minimalJob()));
+    when(queryStore.searchStoredJobs(eq(filter), eq(3), eq(0))).thenReturn(overFull);
 
     JobPage<JobSummary> page = service.findJobs(filter, 2, 0);
 
@@ -670,11 +697,23 @@ class DefaultJobQueryServiceTest {
     first.setCreatedAt(firstCreated);
     JobEntity second = minimalJobWithId(secondId);
     second.setCreatedAt(secondCreated);
-    when(queryStore.searchJobs(any(), eq(2), eq(0))).thenReturn(List.of(first, second));
+    second.setTargetClass("Target");
+    second.setMethodName("run");
+    when(queryStore.searchStoredJobs(any(), eq(2), eq(0)))
+        .thenReturn(List.of(new StoredJob.Decoded(first), unreadable(second)));
     when(queryStore.countJobs(any())).thenReturn(5L);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().build(), 2, 0);
 
+    assertFalse(page.items().get(0).dataUnreadable());
+    assertEquals(firstId, page.items().get(0).id());
+    JobSummary summary = page.items().get(1);
+    assertTrue(summary.dataUnreadable());
+    assertEquals(secondId, summary.id());
+    assertEquals(JobStatus.PENDING, summary.status());
+    assertEquals("Target", summary.targetClass());
+    assertEquals("run", summary.methodName());
+    assertEquals(List.of("protected"), summary.tags());
     JobQueryCursor cursor = JobQueryCursor.decode(page.nextCursor());
     assertEquals(JobQuerySortField.CREATED_AT, cursor.sortField());
     assertFalse(cursor.sortAscending(), "default filter sort is descending, so must round-trip");
@@ -684,7 +723,8 @@ class DefaultJobQueryServiceTest {
 
   @Test
   void findJobs_nextCursor_nullWhenNoMore() {
-    when(queryStore.searchJobs(any(), eq(10), eq(0))).thenReturn(List.of(minimalJob()));
+    when(queryStore.searchStoredJobs(any(), eq(10), eq(0)))
+        .thenReturn(List.of(new StoredJob.Decoded(minimalJob())));
     when(queryStore.countJobs(any())).thenReturn(1L);
 
     JobPage<JobSummary> page = service.findJobs(JobFilter.builder().build(), 10, 0);
@@ -692,9 +732,90 @@ class DefaultJobQueryServiceTest {
     assertNull(page.nextCursor(), "nextCursor should be null when no more results");
   }
 
+  private static StoredJob unreadable(JobEntity job) {
+    return new StoredJob.Undecodable(
+        JobMetadata.copyOf(job), List.of("protected"), new KeyNotFoundException("removed"));
+  }
+
+  @Test
+  void getJobDetailKeepsMetadataAndDependantIdsWhenUnreadable() {
+    JobEntity job = minimalJob();
+    UUID id = job.getId();
+    job.setResultType("string");
+    job.setExecutionStartTime(Instant.EPOCH);
+    job.setExecutionEndTime(Instant.EPOCH.plusMillis(30));
+    job.setExecutionDurationMs(30L);
+    job.setQueueWaitMs(4L);
+    JobMetadata child = JobMetadata.copyOf(minimalJob());
+    when(crudStore.findStoredJob(id)).thenReturn(Optional.of(unreadable(job)));
+    when(crudStore.findDependantMetadata(id, JobQueryService.DEFAULT_PAGE_LIMIT, 0))
+        .thenReturn(List.of(child));
+
+    JobDetail detail = service.getJobDetail(id).orElseThrow();
+    assertTrue(detail.summary().dataUnreadable());
+    assertEquals(id, detail.summary().id());
+    assertEquals(List.of("protected"), detail.summary().tags());
+    assertNull(detail.params());
+    assertNull(detail.traceContext());
+    assertNull(detail.jobResult());
+    assertEquals("string", detail.resultType());
+    assertEquals(job.getExecutionStartTime(), detail.executionStartTime());
+    assertEquals(job.getExecutionEndTime(), detail.executionEndTime());
+    assertEquals(30L, detail.executionDurationMs());
+    assertEquals(4L, detail.queueWaitMs());
+    assertEquals(List.of(child.getId()), detail.dependantJobIds());
+    verify(executionStore).findExecutionsByJobId(id, JobQueryService.DEFAULT_PAGE_LIMIT, 0);
+  }
+
+  private UUID jobWithFailingResult(RuntimeException failure) {
+    EncryptionTestKit.install(true);
+    JobEntity job = minimalJob();
+    UUID id = job.getId();
+    job.setParams(Map.of("name", "value"));
+    job.setTraceContext(Map.of("traceparent", "context"));
+    job.setJobResult(
+        PayloadEncryptor.encryptJsonColumn(
+            "42", true, EncryptionTarget.rowBound(ProtectedSurface.RESULT, id)));
+    KeyProvider keys = Mockito.mock(KeyProvider.class);
+    when(keys.keyById(any())).thenThrow(failure);
+    EncryptionHolder.install(
+        List.of(new EncryptionTestKit.AesGcmEngine()), EncryptionTestKit.ALGORITHM_ID, keys, true);
+    when(crudStore.findStoredJob(id)).thenReturn(Optional.of(new StoredJob.Decoded(job)));
+    return id;
+  }
+
+  @Test
+  void getJobDetailKeepsParamsAndTraceWhenOnlyResultIsUnreadable() {
+    try {
+      for (RuntimeException failure :
+          List.of(
+              new KeyNotFoundException("removed"), new UnsupportedEnvelopeVersionException(2, 1))) {
+        UUID id = jobWithFailingResult(failure);
+        JobDetail detail = service.getJobDetail(id).orElseThrow();
+        assertTrue(detail.summary().dataUnreadable());
+        assertNull(detail.jobResult());
+        assertEquals(Map.of("name", "value"), detail.params());
+        assertEquals(Map.of("traceparent", "context"), detail.traceContext());
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void getJobDetailPropagatesResultKeyOutage() {
+    try {
+      UUID id = jobWithFailingResult(new KeyProviderUnavailableException("offline"));
+      var failure = assertThrows(RuntimeException.class, () -> service.getJobDetail(id));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(failure));
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
   @Test
   void getJobDetail_unknownId_returnsEmpty() {
-    when(crudStore.findById(any())).thenReturn(Optional.empty());
+    when(crudStore.findStoredJob(any())).thenReturn(Optional.empty());
 
     Optional<JobDetail> result = service.getJobDetail(UUID.randomUUID());
 
@@ -707,11 +828,11 @@ class DefaultJobQueryServiceTest {
   void getJobDetail_callsCheckRead_withCallerPrincipal() throws JobAuthorizationException {
     UUID jobId = UUID.randomUUID();
     JobEntity entity = minimalJobWithId(jobId);
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(principalProvider.currentPrincipal()).thenReturn(Optional.of("alice"));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     service.getJobDetail(jobId);
@@ -724,7 +845,8 @@ class DefaultJobQueryServiceTest {
   @Test
   void getJobDetail_checkReadThrows_returnsEmpty() throws JobAuthorizationException {
     UUID jobId = UUID.randomUUID();
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(minimalJobWithId(jobId)));
+    when(crudStore.findStoredJob(jobId))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(jobId))));
     when(principalProvider.currentPrincipal()).thenReturn(Optional.of("eve"));
     Mockito.doThrow(new JobAuthorizationException(jobId, "read", "eve", "denied"))
         .when(authPolicy)
@@ -738,15 +860,18 @@ class DefaultJobQueryServiceTest {
   @Test
   void getJobDetail_success_includesExecutionHistoryAndDependants() {
     UUID jobId = UUID.randomUUID();
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(minimalJobWithId(jobId)));
+    when(crudStore.findStoredJob(jobId))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(jobId))));
     when(principalProvider.currentPrincipal()).thenReturn(Optional.empty());
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt())).thenReturn(List.of(minimalJob()));
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(minimalJob())));
 
     Optional<JobDetail> result = service.getJobDetail(jobId);
 
     assertTrue(result.isPresent());
+    assertFalse(result.get().summary().dataUnreadable());
     assertEquals(1, result.get().dependantJobIds().size());
   }
 
@@ -756,10 +881,11 @@ class DefaultJobQueryServiceTest {
         new DefaultJobQueryService(
             queryStore, crudStore, analyticsStore, executionStore, recurringJobStore, null, null);
     UUID jobId = UUID.randomUUID();
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(minimalJobWithId(jobId)));
+    when(crudStore.findStoredJob(jobId))
+        .thenReturn(Optional.of(new StoredJob.Decoded(minimalJobWithId(jobId))));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     Optional<JobDetail> result = permissive.getJobDetail(jobId);
@@ -774,10 +900,10 @@ class DefaultJobQueryServiceTest {
     UUID jobId = UUID.randomUUID();
     JobEntity entity = minimalJobWithId(jobId);
     entity.setParams(Map.of("password", "hunter2", "host", "db"));
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     DefaultJobQueryService masking =
@@ -806,10 +932,10 @@ class DefaultJobQueryServiceTest {
     UUID jobId = UUID.randomUUID();
     JobEntity entity = minimalJobWithId(jobId);
     entity.setParams(Map.of("channel", "ssn-here", "host", "db"));
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     JobPropertyStore propertyStore = Mockito.mock(JobPropertyStore.class);
@@ -866,10 +992,10 @@ class DefaultJobQueryServiceTest {
     JobEntity entity = minimalJobWithId(jobId);
     entity.setTraceContext(Map.of("token", "abc123", "traceparent", "00-trace-span-01"));
     entity.setJobResult("{\"password\":\"hunter2\",\"status\":\"OK\"}");
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     DefaultJobQueryService masking =
@@ -909,10 +1035,10 @@ class DefaultJobQueryServiceTest {
     JobEntity entity = minimalJobWithId(jobId);
     entity.setTraceContext(Map.of("token", "abc123"));
     entity.setJobResult("{\"password\":\"hunter2\"}");
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     // `service` (from setUp) is built with default options, so masking is off.
@@ -937,10 +1063,10 @@ class DefaultJobQueryServiceTest {
           PayloadEncryptor.encryptJsonColumn(
               marker, true, EncryptionTarget.rowBound(ProtectedSurface.RESULT, jobId)));
       entity.setResultType(SerializedJobResult.TRUNCATED_RESULT_TYPE);
-      when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+      when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
       when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
           .thenReturn(Collections.emptyList());
-      when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+      when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
           .thenReturn(Collections.emptyList());
 
       JobDetail detail = service.getJobDetail(jobId).orElseThrow();
@@ -957,10 +1083,10 @@ class DefaultJobQueryServiceTest {
     UUID jobId = UUID.randomUUID();
     JobEntity entity = minimalJobWithId(jobId);
     entity.setParams(Map.of("password", "hunter2", "host", "db"));
-    when(crudStore.findById(jobId)).thenReturn(Optional.of(entity));
+    when(crudStore.findStoredJob(jobId)).thenReturn(Optional.of(new StoredJob.Decoded(entity)));
     when(executionStore.findExecutionsByJobId(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
-    when(crudStore.findDependants(eq(jobId), anyInt(), anyInt()))
+    when(crudStore.findDependantMetadata(eq(jobId), anyInt(), anyInt()))
         .thenReturn(Collections.emptyList());
 
     // `service` (from setUp) is built with default options, so masking is off.
@@ -1083,9 +1209,9 @@ class DefaultJobQueryServiceTest {
   void getDependants_returnsPaginatedPage() {
     UUID parentId = UUID.randomUUID();
     JobEntity child = minimalJob();
-    when(queryStore.searchJobs(
+    when(queryStore.searchStoredJobs(
             argThat(filter -> parentId.equals(filter.parentJobId())), eq(2), eq(3)))
-        .thenReturn(List.of(child));
+        .thenReturn(List.of(new StoredJob.Decoded(child)));
     when(queryStore.countJobs(any())).thenReturn(4L);
 
     JobPage<JobSummary> result = service.getDependants(parentId, 2, 3);
@@ -1100,12 +1226,12 @@ class DefaultJobQueryServiceTest {
   void getBatchChildren_returnsPaginatedPage() {
     UUID parentId = UUID.randomUUID();
     JobEntity child = minimalJob();
-    when(queryStore.searchJobs(
+    when(queryStore.searchStoredJobs(
             argThat(
                 filter -> parentId.equals(filter.parentJobId()) && hasType(filter, JobType.BATCH)),
             eq(2),
             eq(4)))
-        .thenReturn(List.of(child));
+        .thenReturn(List.of(new StoredJob.Decoded(child)));
     when(queryStore.countJobs(any())).thenReturn(5L);
 
     JobPage<JobSummary> page = service.getBatchChildren(parentId, 2, 4);
@@ -1130,7 +1256,7 @@ class DefaultJobQueryServiceTest {
     assertEquals(2, page.items().size());
     assertEquals(3L, page.totalCount());
     assertTrue(page.hasMore());
-    verify(queryStore, never()).searchJobs(any(), anyInt(), anyInt());
+    verify(queryStore, never()).searchStoredJobs(any(), anyInt(), anyInt());
   }
 
   @Test

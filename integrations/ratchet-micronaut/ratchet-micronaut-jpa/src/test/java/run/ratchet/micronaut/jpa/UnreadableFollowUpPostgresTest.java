@@ -16,6 +16,8 @@
 package run.ratchet.micronaut.jpa;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.micronaut.context.ApplicationContext;
@@ -23,6 +25,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -33,7 +36,11 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import run.ratchet.api.JobDetail;
+import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobQueryService;
 import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.JobSummary;
 
 /** A follow-up step whose stored data cannot be read does not block the job before it. */
 @Testcontainers
@@ -46,6 +53,7 @@ class UnreadableFollowUpPostgresTest {
 
   private static ApplicationContext context;
   private static JobSchedulerService scheduler;
+  private static JobQueryService queries;
 
   /** Job code must be in a public class. */
   public static final class Jobs {
@@ -93,6 +101,7 @@ class UnreadableFollowUpPostgresTest {
                     true))
             .start();
     scheduler = context.getBean(JobSchedulerService.class);
+    queries = context.getBean(JobQueryService.class);
   }
 
   @AfterAll
@@ -210,6 +219,64 @@ class UnreadableFollowUpPostgresTest {
   }
 
   /** Waits until the first claim gives the job back, then claims it again after the limit. */
+  @Test
+  void listsAJobThatCannotBeRead() throws Exception {
+    UUID readable = submitTagged("list-unreadable");
+    UUID unreadable = damage(submitTagged("list-unreadable"));
+
+    var page = queries.findJobs(JobFilter.builder().tags("list-unreadable").build(), 10, 0);
+
+    assertEquals(2, page.items().size());
+    assertFalse(summaryOf(page.items(), readable).dataUnreadable());
+    JobSummary summary = summaryOf(page.items(), unreadable);
+    assertTrue(summary.dataUnreadable());
+    assertEquals(List.of("list-unreadable"), summary.tags());
+  }
+
+  @Test
+  void showsTheDetailOfAJobThatCannotBeRead() throws Exception {
+    UUID id = damage(submitTagged("detail-unreadable"));
+
+    JobDetail detail = queries.getJobDetail(id).orElseThrow();
+
+    assertEquals(id, detail.summary().id());
+    assertTrue(detail.summary().dataUnreadable());
+    assertNull(detail.params());
+    assertNull(detail.jobResult());
+  }
+
+  @Test
+  void showsTheDetailOfAJobWhoseFollowUpCannotBeRead() throws Exception {
+    UUID first =
+        scheduler.schedule(Duration.ofDays(1), Jobs::execute).then(Jobs::execute).submit().id();
+    UUID next = damage(followUpOf(first));
+
+    JobDetail detail = queries.getJobDetail(first).orElseThrow();
+
+    assertFalse(detail.summary().dataUnreadable());
+    assertEquals(List.of(next), detail.dependantJobIds());
+  }
+
+  @Test
+  void listsAFollowUpThatCannotBeRead() throws Exception {
+    UUID first =
+        scheduler.schedule(Duration.ofDays(1), Jobs::execute).then(Jobs::execute).submit().id();
+    UUID next = damage(followUpOf(first));
+
+    var page = queries.getDependants(first, 10, 0);
+
+    assertEquals(List.of(next), page.items().stream().map(JobSummary::id).toList());
+    assertTrue(page.items().get(0).dataUnreadable());
+  }
+
+  private static UUID submitTagged(String tag) {
+    return scheduler.schedule(Duration.ofDays(1), Jobs::execute).withTags(tag).submit().id();
+  }
+
+  private static JobSummary summaryOf(List<JobSummary> items, UUID id) {
+    return items.stream().filter(item -> item.id().equals(id)).findFirst().orElseThrow();
+  }
+
   private static void endsAfterTheLimit(UUID id) throws Exception {
     awaitGivenBack(id);
     Thread.sleep(Duration.ofSeconds(LIMIT_SECONDS).plusMillis(500).toMillis());

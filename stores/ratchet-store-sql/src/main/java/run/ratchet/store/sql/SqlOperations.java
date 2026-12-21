@@ -78,6 +78,8 @@ public record SqlOperations(
   public interface Queries {
     List<JobEntity> searchJobs(JobFilter filter, int limit, int offset);
 
+    List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset);
+
     long countJobs(JobFilter filter);
 
     List<UUID> findRetryableFailedJobIds(JobFilter filter, int limit);

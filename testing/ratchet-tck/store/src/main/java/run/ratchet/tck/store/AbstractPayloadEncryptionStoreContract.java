@@ -62,6 +62,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Portability contract: every store MUST route payload arguments and parameter values through the
@@ -337,6 +338,18 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     }
   }
 
+  record FailingKeys(RuntimeException failure) implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw failure;
+    }
+  }
+
   static final class RemovedKey implements KeyProvider {
     @Override
     public EncryptionKey currentKey() {
@@ -367,7 +380,8 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     installKeys(new SingleKeyProvider());
     UUID id = fixture.persist(encryptedJob(fixture, tags)).getId();
     installKeys(new RemovedKey());
-    assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
+    var failure = assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
     return id;
   }
 

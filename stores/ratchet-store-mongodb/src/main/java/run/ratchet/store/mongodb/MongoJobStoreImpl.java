@@ -1221,6 +1221,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    return query.searchStoredJobs(filter, limit, offset);
+  }
+
+  @Override
   public long countJobs(JobFilter filter) {
     return query.countJobs(filter);
   }
