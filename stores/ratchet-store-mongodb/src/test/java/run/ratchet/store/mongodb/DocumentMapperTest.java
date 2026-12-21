@@ -339,6 +339,26 @@ class DocumentMapperTest {
     assertTrue(hasCause(scannedAside(missing), KeyNotFoundException.class));
   }
 
+  /** The claim copies the tags to the jobs it fires, so the list reads them as the claim does. */
+  @Test
+  void aRecurringDocumentWithDamagedTagsIsUnreadableToTheListAndTheClaim() {
+    installKeys();
+    for (Object tags : List.of(List.of("nightly", 17), Arrays.asList("nightly", null), "nightly")) {
+      Document doc = recurringDocument();
+      doc.put("tags", tags);
+      var cause = recurringUndecodable(doc).cause();
+      assertInstanceOf(IllegalArgumentException.class, cause, String.valueOf(tags));
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(cause));
+      assertInstanceOf(IllegalArgumentException.class, scannedAside(doc), String.valueOf(tags));
+    }
+
+    Document removedKey = recurringDocument();
+    removedKey.put("tags", Arrays.asList("nightly", null));
+    put(removedKey, "on_failure_payload", testFrame(TestKeys.REMOVED));
+    assertTrue(hasCause(recurringUndecodable(removedKey).cause(), KeyNotFoundException.class));
+    assertTrue(hasCause(scannedAside(removedKey), KeyNotFoundException.class));
+  }
+
   @Test
   void aRecurringNewerEnvelopeAfterAnUnknownValueWaitsForAnUpgradedNode() {
     Document doc = recurringDocument();
@@ -470,13 +490,13 @@ class DocumentMapperTest {
     return unreadable.get(0).cause();
   }
 
-  /** Runs the claim scan over one document, with the rank function that the store passes. */
+  /** Runs the claim scan over one document, with the decode and rank functions of the store. */
   private static RecurringClaimScan scan(Document doc) {
     RecurringScan scan = new RecurringScan(1, master -> true);
     scan.examine(
         new RecurringScanPosition(0, Instant.EPOCH, JOB_ID),
         null,
-        () -> DocumentMapper.toRecurringJobDefinition(doc),
+        () -> DocumentMapper.decodeRecurringMaster(doc),
         failure -> DocumentMapper.rankArgsSurfaces(doc, failure));
     return scan.result(List.of(), true);
   }

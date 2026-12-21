@@ -272,9 +272,24 @@ public final class DocumentMapper {
 
   static StoredRecurringJob toStoredRecurringJob(Document doc) {
     return StoredRecurringJob.read(
-        () -> toRecurringJobDefinition(doc),
+        () -> decodeRecurringMaster(doc),
         () -> recurringMetadata(doc),
         failure -> rankArgsSurfaces(doc, failure));
+  }
+
+  /**
+   * Decodes a recurring master as the claim and the list both read it. The commit copies the tags
+   * of the master to the jobs it fires, so a damaged tags array is damaged data too: an {@link
+   * IllegalArgumentException}, which the list marks and the claim sets aside.
+   */
+  static RecurringJobDefinition decodeRecurringMaster(Document doc) {
+    RecurringJobDefinition definition = toRecurringJobDefinition(doc);
+    try {
+      List.copyOf(doc.getList("tags", String.class, List.of()));
+    } catch (ClassCastException | NullPointerException damaged) {
+      throw new IllegalArgumentException("The tags are damaged", damaged);
+    }
+    return definition;
   }
 
   static StoredJob archivedDocToStoredJob(Document doc) {

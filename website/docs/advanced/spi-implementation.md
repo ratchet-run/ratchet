@@ -992,9 +992,11 @@ returns the page of `searchRecurring`, and a schedule whose payload or callbacks
 `StoredRecurringJob.read` applies the classification for you. Pass it a function that checks the payload
 and both callbacks as described above. A schedule has no parameter values. `RecurringJobRows.rankSurfaces`
 does this for the column order of the SQL stores. `claimRecurringExecutions` must give each schedule the
-same verdict, so pass the same function to `RecurringScan.examine`. A schedule without a payload is
-unreadable as well: `StoredRecurringJob.Decoded` refuses it with an `IllegalArgumentException`, and `read`
-and `RecurringScan.examine` both build one.
+same verdict, so pass the same function to `RecurringScan.examine`. Pass both the same decode function too.
+If the claim reads another stored value before it fires a schedule, such as tags that it copies to the
+fired jobs, decode that value in this function, so that the list marks the schedule as the claim sets it
+aside. A schedule without a payload is unreadable as well: `StoredRecurringJob.Decoded` refuses it with an
+`IllegalArgumentException`, and `read` and `RecurringScan.examine` both build one.
 `AbstractUnreadableRecurringScheduleContract` checks both.
 
 `TransactionalCompletionStore` has the planning twins `findStoredJobForCompletion`,

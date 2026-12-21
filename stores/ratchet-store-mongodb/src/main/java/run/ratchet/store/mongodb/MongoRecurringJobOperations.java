@@ -228,12 +228,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
             scan.examine(
                 new RecurringScanPosition(priority, fire, id),
                 key,
-                () -> {
-                  RecurringJobDefinition definition = hydrate(doc);
-                  // A damaged tag would otherwise fail the entire batch at commit.
-                  List.copyOf(doc.getList(TAGS, String.class, List.of()));
-                  return definition;
-                },
+                // A damaged tag would otherwise fail the entire batch at commit.
+                () -> DocumentMapper.decodeRecurringMaster(doc),
                 failure -> DocumentMapper.rankArgsSurfaces(doc, failure));
         if (scan.acceptedCount() > count) {
           originals.put(id, doc);
