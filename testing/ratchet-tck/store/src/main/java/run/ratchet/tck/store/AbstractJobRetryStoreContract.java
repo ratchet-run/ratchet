@@ -572,6 +572,51 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
   }
 
   @Test
+  void markMissingTargetPreservesFirstTimeAndLiveJobMetadata() {
+    JobEntity waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey("approval");
+    waiting.setSignalTimeout(Instant.now().plusSeconds(60));
+    JobEntity paused = persist(newPendingJob());
+    assertTrue(store().transitionToPaused(paused.getId(), JobStatus.PENDING));
+    Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    for (JobEntity job :
+        List.of(persist(newBatchParentJob()), newReleaseClaim(), persist(waiting), paused)) {
+      UUID id = job.getId();
+      JobEntity before = store().findById(id).orElseThrow();
+      assertTrue(store().markMissingTarget(id, first));
+      assertTrue(store().markMissingTarget(id, first.plusSeconds(60)));
+      JobEntity after = store().findById(id).orElseThrow();
+      assertEquals(first, after.getTargetMissingSince());
+      assertEquals(before.getStatus(), after.getStatus());
+      assertEquals(before.getVersion(), after.getVersion());
+      assertEquals(before.getUpdatedAt(), after.getUpdatedAt());
+    }
+  }
+
+  @Test
+  void markMissingTargetSkipsUnknownAndTerminalJobsAndResetClearsTime() {
+    Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    UUID unknown = UUID.randomUUID();
+    assertFalse(store().markMissingTarget(unknown, first));
+    assertTrue(store().findById(unknown).isEmpty());
+    for (JobStatus status : List.of(JobStatus.FAILED, JobStatus.SUCCEEDED, JobStatus.CANCELED)) {
+      JobEntity job = newPendingJob();
+      job.setStatus(status);
+      UUID id = persist(job).getId();
+      assertFalse(store().markMissingTarget(id, first));
+      assertNull(store().findById(id).orElseThrow().getTargetMissingSince());
+    }
+    JobEntity claimed = newReleaseClaim();
+    UUID id = claimed.getId();
+    assertTrue(store().markMissingTarget(id, first));
+    assertTrue(store().markJobFailedTerminal(id, "missing", 2, claimed.getClaimSeq()));
+    assertFalse(store().markMissingTarget(id, first.plusSeconds(1)));
+    assertTrue(store().resetFailedToPending(id));
+    assertNull(store().findById(id).orElseThrow().getTargetMissingSince());
+  }
+
+  @Test
   void clearMissingTarget_clearsOnlyTheRunningClaimAndNothingElse() {
     Instant missingSince = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
     JobEntity pending = releaseForMissingTarget(newReleaseClaim(), missingSince);

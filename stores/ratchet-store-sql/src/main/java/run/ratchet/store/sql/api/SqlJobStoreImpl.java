@@ -571,6 +571,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return operations.lifecycle().markMissingTarget(id, missingSince);
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return operations.lifecycle().clearMissingTarget(id, claimSeq);
   }

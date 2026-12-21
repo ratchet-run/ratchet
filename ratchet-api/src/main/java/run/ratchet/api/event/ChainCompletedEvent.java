@@ -23,7 +23,8 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 
 /**
- * Fired when all steps in a job chain complete.
+ * Fired when all steps in a job chain complete. It is not fired when the last step could not decide
+ * which conditional branch runs. {@link ChainFailedEvent} is fired then.
  *
  * <p>{@code jobId} identifies the step whose completion closed the chain. {@code parentJobId}
  * identifies the root job that initiated the chain.

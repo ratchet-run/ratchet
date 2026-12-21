@@ -542,6 +542,24 @@ final class MongoJobLifecycleOperations
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return booleanMutation(
+        "mark_missing_target",
+        () -> {
+          Document since =
+              new Document(
+                  "$ifNull",
+                  List.of("$" + TARGET_MISSING_SINCE, DocumentMapper.toDate(missingSince)));
+          return ctx.jobs()
+                  .updateOne(
+                      and(eq(ID, id), in(STATUS, "PENDING", "RUNNING", "WAITING", "PAUSED")),
+                      List.of(new Document("$set", new Document(TARGET_MISSING_SINCE, since))))
+                  .getMatchedCount()
+              > 0;
+        });
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return booleanMutation(
         "clear_missing_target",

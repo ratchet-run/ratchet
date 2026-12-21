@@ -234,6 +234,14 @@ class BatchServiceTest {
 
   private BatchService batchService;
 
+  private final JobStore store = mock(JobStore.class);
+  private final WorkflowCompletionPlan undecided =
+      new WorkflowCompletionPlan(
+          List.of(),
+          List.of(),
+          false,
+          new WorkflowCompletionPlan.UndecidedRoute("cannot decide", "missing class"));
+
   @BeforeEach
   void setUp() {
     lenient().when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_NO_TRANSACTION);
@@ -268,6 +276,66 @@ class BatchServiceTest {
 
     assertFalse(Modifier.isStatic(hookCache.getModifiers()));
     assertFalse(Modifier.isStatic(classCache.getModifiers()));
+  }
+
+  private JobEntity finishedBatch(long graceSeconds) {
+    var options =
+        RatchetOptions.builder().execution(e -> e.missingTargetGraceSeconds(graceSeconds)).build();
+    batchService.configureFold(null, options, null, null, store);
+    UUID id = UUID.randomUUID();
+    JobEntity parent = parent(id);
+    when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, 2, 2, 0)));
+    // Each read copies the parent as it is now, as a store read would.
+    when(jobCrudStore.findMetadataById(id))
+        .thenAnswer(read -> Optional.of(JobMetadata.copyOf(parent)));
+    when(workflowScheduler.planCompletion(any(JobEntity.class), ArgumentMatchers.eq(false)))
+        .thenReturn(undecided);
+    return parent;
+  }
+
+  @Test
+  void batchWaitsWithoutExtendingGraceThenCommitsUndecidedRoute() {
+    JobEntity parent = finishedBatch(5);
+    UUID id = parent.getId();
+    when(store.getDatabaseTime())
+        .thenReturn(FIXED_NOW, FIXED_NOW.plusSeconds(4), FIXED_NOW.plusSeconds(5));
+    when(store.markMissingTarget(id, FIXED_NOW)).thenReturn(true);
+    doThrow(new IllegalStateException("metrics down"))
+        .when(metricsCollector)
+        .jobTargetMissing(id, JobType.BATCH);
+
+    assertFalse(batchService.completeIfFinished(id));
+    parent.setTargetMissingSince(FIXED_NOW);
+    assertFalse(batchService.completeIfFinished(id));
+    verify(store).markMissingTarget(ArgumentMatchers.eq(id), any());
+    verify(metricsCollector, times(2)).jobTargetMissing(id, JobType.BATCH);
+    verify(jobTerminalStore, never()).commitCompletion(any());
+    verify(workflowScheduler, never()).publishCompletion(any());
+
+    assertTrue(batchService.completeIfFinished(id));
+    var planned = ArgumentCaptor.forClass(JobEntity.class);
+    verify(workflowScheduler, times(3))
+        .planCompletion(planned.capture(), ArgumentMatchers.eq(false));
+    assertEquals(JobStatus.SUCCEEDED, planned.getValue().getStatus());
+    verify(jobTerminalStore).commitCompletion(any());
+    verify(workflowScheduler).publishCompletion(undecided);
+  }
+
+  @Test
+  void disabledGraceCompletesImmediately() {
+    JobEntity parent = finishedBatch(0);
+    assertTrue(batchService.completeIfFinished(parent.getId()));
+    verifyNoInteractions(store);
+    verify(workflowScheduler).publishCompletion(undecided);
+  }
+
+  @Test
+  void closedBatchDoesNotCountOrCommitMissingCode() {
+    JobEntity parent = finishedBatch(5);
+    when(store.getDatabaseTime()).thenReturn(FIXED_NOW);
+    assertFalse(batchService.completeIfFinished(parent.getId()));
+    verify(store).markMissingTarget(parent.getId(), FIXED_NOW);
+    verifyNoInteractions(metricsCollector, jobTerminalStore);
   }
 
   @Test

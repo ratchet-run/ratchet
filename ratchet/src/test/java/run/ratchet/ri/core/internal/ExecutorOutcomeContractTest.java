@@ -2181,7 +2181,9 @@ public class ExecutorOutcomeContractTest {
       assertEquals(0, FAILURE_CALLBACKS.get());
       return;
     }
-    assertTrue(reads.get() <= 4, () -> "the worker waited: " + reads.get() + " reads");
+    // The worker also reads the conditions once before the body.
+    int limit = where == Undecodable.CONDITION ? 5 : 4;
+    assertTrue(reads.get() <= limit, () -> "the worker waited: " + reads.get() + " reads");
     if (where == Undecodable.RETRY) assertEquals(JobStatus.FAILED, store.getJobStatus(id));
     // A retry write must end without the key.
     if (!retries) keyIsBack.set(true);

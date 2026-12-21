@@ -41,6 +41,7 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.PollerScheduler;
 import run.ratchet.ri.core.TransactionalCompletion;
 import run.ratchet.ri.core.internal.DurableTerminalEvents.PreparedDlqEvents;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobCompletionPlan;
@@ -298,6 +299,17 @@ public class PostExecutionHandler {
     this.completionTransaction = completionTransaction;
     this.durableEvents = durableEvents;
     this.completionSleeper = completionSleeper;
+  }
+
+  /**
+   * Returns the first class or method that the job's workflow conditions name and this node does
+   * not have. A batch child has no conditions; the batch parent has them.
+   */
+  @Transactional(TxType.NOT_SUPPORTED)
+  public Optional<TargetLookup> findMissingConditionTarget(JobEntity job) {
+    return job.getJobType() == JobExecutionType.BATCH_CHILD
+        ? Optional.empty()
+        : workflowScheduler.findMissingConditionTarget(job.getId());
   }
 
   /** Finishes a worker retry before the worker publishes its outcome. */
