@@ -17,6 +17,7 @@ package run.ratchet.micronaut.jpa;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import run.ratchet.api.JobBuilder;
 import run.ratchet.api.JobOptions;
 import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.event.JobDlqEvent;
@@ -155,8 +157,17 @@ class UnreadableJobPostgresTest {
 
   @Test
   void timesOutAndTakesASignalWhileItWaits() throws Exception {
-    UUID expiring = waitForSignal("expiring", Duration.ofSeconds(5));
-    UUID signaled = waitForSignal("signaled", Duration.ofDays(1));
+    UUID expiring =
+        waitForSignal(
+            scheduler.enqueue(UnreadableJobPostgresTest::execute),
+            "expiring",
+            Duration.ofSeconds(5));
+    // Due tomorrow, so no worker can claim it once the signal makes it PENDING.
+    UUID signaled =
+        waitForSignal(
+            scheduler.schedule(Duration.ofDays(1), UnreadableJobPostgresTest::execute),
+            "signaled",
+            Duration.ofDays(1));
     update("UPDATE scheduler_job SET payload = '[1, 2]'::jsonb", expiring);
     update("UPDATE scheduler_job SET payload = '[1, 2]'::jsonb", signaled);
 
@@ -165,6 +176,8 @@ class UnreadableJobPostgresTest {
     await(
         () -> "FAILED".equals(read("SELECT terminal_status FROM scheduler_job", expiring)),
         "The signal timeout did not end the job");
+    assertEquals("PENDING", read("SELECT status FROM scheduler_job_queue", signaled));
+    assertNull(read("SELECT target_missing_since FROM scheduler_job_queue", signaled));
   }
 
   private static void assertUsefulError(String error) {
@@ -176,13 +189,8 @@ class UnreadableJobPostgresTest {
     return scheduler.schedule(Duration.ofDays(1), UnreadableJobPostgresTest::execute).submit().id();
   }
 
-  private static UUID waitForSignal(String key, Duration timeout) {
-    return scheduler
-        .enqueue(UnreadableJobPostgresTest::execute)
-        .withMaxRetries(0)
-        .awaitSignal(key, timeout)
-        .submit()
-        .id();
+  private static UUID waitForSignal(JobBuilder job, String key, Duration timeout) {
+    return job.withMaxRetries(0).awaitSignal(key, timeout).submit().id();
   }
 
   private interface Check {
