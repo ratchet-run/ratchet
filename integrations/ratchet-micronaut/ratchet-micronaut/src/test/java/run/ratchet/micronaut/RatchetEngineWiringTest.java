@@ -137,6 +137,7 @@ import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.PartitionSetEntity;
 import run.ratchet.store.spi.BatchStore;
@@ -241,7 +242,8 @@ class RatchetEngineWiringTest {
     parent.setStatus(JobStatus.RUNNING);
     BatchEntity batch = new BatchEntity();
     batch.setTotalItems(2);
-    when(store.findById(parent.getId())).thenReturn(Optional.of(parent));
+    when(store.findMetadataById(parent.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(batches.findBatchById(parent.getId())).thenReturn(Optional.of(batch));
     when(partitions.findUnsealedSets(null, 100)).thenReturn(List.of(set));
     when(partitions.findUnsealedSets(set.getSetId(), 100)).thenReturn(List.of());
