@@ -416,31 +416,39 @@ class MysqlAuxiliaryOperationsTest {
             List.<Object[]>of(new Object[] {"RUNNING", 7L, 3, DUE, 4, DUE, "res", "node"}),
             List.of(),
             List.of(),
+            1,
             1);
     assertEquals(
         AcquireResult.ACQUIRED, sequence.operations().tryAcquirePermit("res", jobId, 7L, "node"));
-    assertEquals(5, sequence.sql.size());
+    assertEquals(6, sequence.sql.size());
     assertEquals(
         """
         SELECT id FROM scheduler_resource_permit
         WHERE resource_name = ?
         """,
         sequence.sql.get(2));
-    assertEquals(1, sequence.flushes);
+    assertTrue(sequence.sql.get(4).strip().startsWith("INSERT INTO scheduler_resource_permit"));
+    assertArrayEquals(
+        UuidByteArrayConverter.toBytes(ResourcePermitEntity.idFor("res", jobId, 7L)),
+        (byte[]) sequence.parameters.get(4).get(1));
+    assertEquals("res", sequence.parameters.get(4).get(2));
+    assertArrayEquals(
+        UuidByteArrayConverter.toBytes(jobId), (byte[]) sequence.parameters.get(4).get(3));
+    assertEquals("node", sequence.parameters.get(4).get(4));
+    assertEquals(5, sequence.parameters.get(4).size());
     assertEquals(
         "DELETE FROM scheduler_resource_waiter WHERE job_id = ? AND resource_name = ?",
-        sequence.sql.get(4).strip());
+        sequence.sql.get(5).strip());
     assertArrayEquals(
-        UuidByteArrayConverter.toBytes(jobId), (byte[]) sequence.parameters.get(4).get(1));
-    assertEquals("res", sequence.parameters.get(4).get(2));
-    assertEquals(2, sequence.parameters.get(4).size());
+        UuidByteArrayConverter.toBytes(jobId), (byte[]) sequence.parameters.get(5).get(1));
+    assertEquals("res", sequence.parameters.get(5).get(2));
+    assertEquals(2, sequence.parameters.get(5).size());
     sequence.assertConsumed();
   }
 
   private static final Timestamp DUE = Timestamp.from(Instant.parse("2026-01-01T00:00:00Z"));
 
   private static final class NativeSequence {
-    private int flushes;
     private final Deque<Object> replies = new ArrayDeque<>();
     private final List<String> sql = new ArrayList<>();
     private final List<Map<Integer, Object>> parameters = new ArrayList<>();
@@ -456,11 +464,6 @@ class MysqlAuxiliaryOperationsTest {
                   EntityManager.class.getClassLoader(),
                   new Class<?>[] {EntityManager.class},
                   (proxy, method, args) -> {
-                    if ("persist".equals(method.getName())) return null;
-                    if ("flush".equals(method.getName())) {
-                      flushes++;
-                      return null;
-                    }
                     if (!"createNativeQuery".equals(method.getName())) {
                       throw new UnsupportedOperationException(method.getName());
                     }
@@ -525,10 +528,13 @@ class MysqlAuxiliaryOperationsTest {
                 new Class<?>[] {EntityManager.class},
                 (proxy, method, args) -> {
                   return switch (method.getName()) {
-                    case "createNativeQuery" ->
-                        queryReturningExistingPermit(expectedJobId, claimSeq, (String) args[0]);
-                    case "persist" ->
+                    case "createNativeQuery" -> {
+                      String sql = (String) args[0];
+                      if (sql.contains("INSERT INTO scheduler_resource_permit")) {
                         throw new AssertionError("existing permit must not insert another row");
+                      }
+                      yield queryReturningExistingPermit(expectedJobId, claimSeq, sql);
+                    }
                     default -> throw new UnsupportedOperationException(method.getName());
                   };
                 });

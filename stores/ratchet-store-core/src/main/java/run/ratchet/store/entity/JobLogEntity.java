@@ -109,6 +109,10 @@ public class JobLogEntity implements UuidV7EntityListener.UuidV7Assignable {
     return message;
   }
 
+  public String getMdcJson() {
+    return mdc;
+  }
+
   public Map<String, Object> getMdc() {
     if (!Objects.equals(mdc, mdcMapJson)) {
       mdcMap = JsonMapColumns.freezeObjectMap(JsonMapColumns.readObjectMap(mdc));

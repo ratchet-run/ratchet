@@ -22,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.persistence.EntityManager;
@@ -532,19 +532,22 @@ class MysqlTransientExceptionTranslationTest {
   }
 
   @Test
-  void permitInsertFlushTranslatesTransientFailureBeforeCommit() {
+  void permitInsertTranslatesTransientFailure() {
     EntityManager em = mock(EntityManager.class);
     Query limit = mock(Query.class);
     Query permits = mock(Query.class);
     Query claim = mock(Query.class);
     Query waiters = mock(Query.class);
+    Query insert = mock(Query.class);
     when(em.createNativeQuery(contains("SELECT max_concurrent"))).thenReturn(limit);
     when(em.createNativeQuery(contains("SELECT id FROM scheduler_resource_permit")))
         .thenReturn(permits);
     when(em.createNativeQuery(contains("SELECT q.status, q.claim_seq"))).thenReturn(claim);
     when(em.createNativeQuery(contains("SELECT w.job_id FROM scheduler_resource_waiter")))
         .thenReturn(waiters);
-    for (Query query : List.of(limit, permits, claim, waiters)) {
+    when(em.createNativeQuery(contains("INSERT INTO scheduler_resource_permit")))
+        .thenReturn(insert);
+    for (Query query : List.of(limit, permits, claim, waiters, insert)) {
       when(query.setParameter(anyInt(), any())).thenReturn(query);
     }
     when(limit.getResultList()).thenReturn(List.<Object[]>of(new Object[] {2, 100}));
@@ -553,15 +556,16 @@ class MysqlTransientExceptionTranslationTest {
             List.<Object[]>of(new Object[] {"RUNNING", 7L, 0, null, null, null, null, "node"}));
     when(permits.getResultList()).thenReturn(List.of());
     when(waiters.getResultList()).thenReturn(List.of());
-    doThrow(new RuntimeException("flush", new SQLTransientException("deadlock"))).when(em).flush();
+    when(insert.executeUpdate())
+        .thenThrow(new RuntimeException("insert", new SQLTransientException("deadlock")));
     var auxiliary = new MysqlAuxiliaryOperations(new MysqlStoreContext(em, null));
 
     assertThrows(
         RatchetTransientStoreException.class,
         () -> auxiliary.tryAcquirePermit("api", JOB_ID, 7L, "node"));
-    var order = inOrder(em);
-    order.verify(em).persist(any());
-    order.verify(em).flush();
+    verify(insert).executeUpdate();
+    verify(em, never()).persist(any());
+    verify(em, never()).flush();
   }
 
   @Test

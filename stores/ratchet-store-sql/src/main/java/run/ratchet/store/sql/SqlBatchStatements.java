@@ -335,18 +335,6 @@ public final class SqlBatchStatements {
         > 0;
   }
 
-  public BatchMetricsEntity saveManagedBatchMetrics(BatchMetricsEntity metrics) {
-    try {
-      if (ctx.em().find(BatchMetricsEntity.class, metrics.getBatchId()) == null) {
-        ctx.em().persist(metrics);
-        return metrics;
-      }
-      return ctx.em().merge(metrics);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("save batch metrics", e);
-    }
-  }
-
   // The dialect supplies a fixed upsert statement. All metrics values are bound.
   @SuppressWarnings("SqlSourceToSinkFlow")
   public BatchMetricsEntity saveNativeBatchMetrics(String sql, BatchMetricsEntity metrics) {
