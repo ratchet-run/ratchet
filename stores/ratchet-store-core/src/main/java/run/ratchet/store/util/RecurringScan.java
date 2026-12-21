@@ -87,11 +87,9 @@ public final class RecurringScan {
     }
     RecurringJobDefinition definition;
     try {
-      definition = decode.get();
       // A null payload would fail the child insert and roll back the other schedules in this poll.
-      if (definition.payload() == null) {
-        throw new IllegalArgumentException("The payload is null");
-      }
+      // Decoded refuses it, as it does for the list readers, so both give the same verdict.
+      definition = new StoredRecurringJob.Decoded(decode.get()).definition();
       // The child may need encryption even when there was nothing to decrypt.
       JobEncryption.activeFor(definition.encryptedPayload());
     } catch (RuntimeException e) {

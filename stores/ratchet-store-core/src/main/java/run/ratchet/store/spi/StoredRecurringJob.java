@@ -27,9 +27,18 @@ public sealed interface StoredRecurringJob
     permits StoredRecurringJob.Decoded, StoredRecurringJob.Undecodable {
   RecurringJobMetadata metadata();
 
+  /**
+   * A schedule that this node can read and fire.
+   *
+   * @throws IllegalArgumentException when the definition has no payload. Such a schedule has
+   *     nothing to fire, so {@link #read} and the recurring claim treat it as damaged data.
+   */
   record Decoded(RecurringJobDefinition definition) implements StoredRecurringJob {
     public Decoded {
       Objects.requireNonNull(definition);
+      if (definition.payload() == null) {
+        throw new IllegalArgumentException("The payload is null");
+      }
     }
 
     @Override

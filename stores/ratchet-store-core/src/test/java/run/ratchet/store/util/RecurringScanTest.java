@@ -17,6 +17,7 @@ package run.ratchet.store.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +37,9 @@ import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 
 class RecurringScanTest {
   private static final UnaryOperator<RuntimeException> NOTHING_WORSE = failure -> failure;
@@ -147,6 +150,25 @@ class RecurringScanTest {
     }
   }
 
+  /** The list read and the claim share one rule for a schedule that has no payload. */
+  @Test
+  void aScheduleWithoutAPayloadIsSetAsideAsTheListMarksIt() {
+    RecurringJobDefinition empty = definition(first, null);
+    var listed =
+        assertInstanceOf(
+            StoredRecurringJob.Undecodable.class,
+            StoredRecurringJob.read(
+                () -> empty, () -> RecurringJobMetadata.of(empty), NOTHING_WORSE));
+    assertInstanceOf(IllegalArgumentException.class, listed.cause());
+
+    RecurringScan scan = new RecurringScan(2, master -> true);
+    assertTrue(scan.examine(first, null, () -> empty, NOTHING_WORSE));
+    var unreadable = scan.result(List.of(), true).unreadable();
+    assertEquals(1, unreadable.size());
+    assertEquals(listed.cause().getMessage(), unreadable.get(0).cause().getMessage());
+    assertTrue(scan.accepted().isEmpty());
+  }
+
   /** The list read finds an outage anywhere in the cause chain, so the claim must too. */
   @Test
   void aWrappedOutageFailsTheScanAsItFailsTheList() {
@@ -224,6 +246,10 @@ class RecurringScanTest {
   }
 
   private RecurringJobDefinition definition(RecurringScanPosition position) {
+    return definition(position, new JobPayload("Task", "run", "()V", true, List.of(), null));
+  }
+
+  private RecurringJobDefinition definition(RecurringScanPosition position, JobPayload payload) {
     return new RecurringJobDefinition(
         position.id(),
         "0 * * * * ?",
@@ -236,7 +262,7 @@ class RecurringScanTest {
         BackoffPolicy.NONE,
         0,
         0,
-        new JobPayload("Task", "run", "()V", true, List.of(), null),
+        payload,
         null,
         null,
         null,

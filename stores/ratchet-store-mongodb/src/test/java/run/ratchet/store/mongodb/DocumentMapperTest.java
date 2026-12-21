@@ -316,6 +316,30 @@ class DocumentMapperTest {
   }
 
   @Test
+  void aRecurringDocumentWithoutAPayloadIsUnreadableToTheListAndTheClaim() {
+    Document missing = recurringDocument();
+    missing.remove("payload");
+    Document nullValue = recurringDocument();
+    nullValue.put("payload", null);
+    Document jsonNull = recurringDocument();
+    jsonNull.put("payload", "null");
+    Document empty = recurringDocument();
+    empty.put("payload", "");
+    installKeys();
+    for (Document doc : List.of(missing, nullValue, jsonNull, empty)) {
+      String name = String.valueOf(doc.get("payload"));
+      var cause = recurringUndecodable(doc).cause();
+      assertInstanceOf(IllegalArgumentException.class, cause, name);
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(cause), name);
+      assertInstanceOf(IllegalArgumentException.class, scannedAside(doc), name);
+    }
+
+    put(missing, "on_success_payload", testFrame(TestKeys.REMOVED));
+    assertTrue(hasCause(recurringUndecodable(missing).cause(), KeyNotFoundException.class));
+    assertTrue(hasCause(scannedAside(missing), KeyNotFoundException.class));
+  }
+
+  @Test
   void aRecurringNewerEnvelopeAfterAnUnknownValueWaitsForAnUpgradedNode() {
     Document doc = recurringDocument();
     doc.put("backoff_policy", "FUTURE");

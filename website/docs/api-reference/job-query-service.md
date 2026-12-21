@@ -188,8 +188,9 @@ alone cannot be decrypted has `dataUnreadable()` set to `false` in `findJobs` an
 `getJobDetail`.
 
 `getRecurringMasters`, and `findJobs` with `types` set to `RECURRING`, do the same for a recurring schedule
-whose payload or callbacks cannot be decoded. Its `targetClass()` and `methodName()` are `null`, because
-they come from the payload.
+whose payload or callbacks cannot be decoded. They also mark a schedule without a payload, because no node
+can start jobs from it. Its `targetClass()` and `methodName()` are `null`, because they come from the
+payload.
 
 During a rolling upgrade, an older node sets `dataUnreadable()` to `true` for a job that a newer node wrote.
 A node that runs the newer version can read the job.

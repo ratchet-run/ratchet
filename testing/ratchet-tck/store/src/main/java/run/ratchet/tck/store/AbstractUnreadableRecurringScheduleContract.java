@@ -450,13 +450,30 @@ public abstract class AbstractUnreadableRecurringScheduleContract
     assertEquals(Set.of(good, encrypted), ids(claim(20, null)));
   }
 
-  /** The JSON value null passes decoding, so it fails later, when the child jobs are written. */
+  /**
+   * A schedule without a payload has nothing to fire. The claim sets it aside and the list marks
+   * it, so that the readable schedules still fire.
+   */
   @Test
   void aNullPayloadDoesNotRollBackTheOtherSchedules() {
     assumeTrue(acceptsNullPayload(), "The schema refuses a null payload");
     UUID bad = create(null, 4);
     overwrite(bad, "payload", "null");
-    assertFiresWithTheRest(create(null, 2));
+    UUID good = create(null, 2);
+
+    var scan = claim(20, null);
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(List.of(good, bad), rows.stream().map(row -> row.metadata().id()).toList());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, rows.get(1));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(broken.cause()));
+
+    expireLeases();
+    assertFiresWithTheRest(good);
   }
 
   /** Without arguments there is nothing to decrypt, so only the child insert needs encryption. */

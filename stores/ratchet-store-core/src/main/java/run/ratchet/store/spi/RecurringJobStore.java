@@ -82,7 +82,9 @@ public interface RecurringJobStore {
    * newer envelope or damaged data, check its other protected values as {@link
    * StoredRecurringJob#read} does, so that this claim and {@link #searchStoredRecurring} give the
    * master the same verdict. A removed key or damaged ciphertext in any of them makes the master
-   * unreadable. Otherwise an outage fails the claim.
+   * unreadable. Otherwise an outage fails the claim. A master without a payload has nothing to
+   * fire, so it is unreadable here and in {@link #searchStoredRecurring} ({@link
+   * StoredRecurringJob.Decoded} refuses it).
    *
    * <p>The store may bound its work and stop early. It then returns a non-null {@code resumeAfter}.
    * SQL stores hold locks equivalent to {@code FOR UPDATE SKIP LOCKED} in the caller's transaction.

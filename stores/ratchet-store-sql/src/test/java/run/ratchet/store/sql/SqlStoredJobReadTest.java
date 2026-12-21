@@ -263,6 +263,28 @@ class SqlStoredJobReadTest {
     }
   }
 
+  /**
+   * The column refuses SQL NULL, but the JSON value null and an empty value decode to no payload.
+   */
+  @Test
+  void aRecurringRowWithoutAPayloadIsUnreadableToTheListAndTheClaim() {
+    installKeys();
+    for (String payload : Arrays.asList("null", "", null)) {
+      Object[] row = recurringRow();
+      row[RECURRING_PAYLOAD] = payload;
+      var cause = recurringUndecodable(row).cause();
+      assertInstanceOf(IllegalArgumentException.class, cause, String.valueOf(payload));
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(cause));
+      assertInstanceOf(IllegalArgumentException.class, scannedAside(row), String.valueOf(payload));
+    }
+
+    Object[] removedCallback = recurringRow();
+    removedCallback[RECURRING_PAYLOAD] = "null";
+    removedCallback[RECURRING_ON_SUCCESS] = args(frame(TestKeys.REMOVED));
+    assertTrue(hasCause(recurringUndecodable(removedCallback).cause(), KeyNotFoundException.class));
+    assertTrue(hasCause(scannedAside(removedCallback), KeyNotFoundException.class));
+  }
+
   @Test
   void aRecurringNewerEnvelopeAfterAnUnknownValueWaitsForAnUpgradedNode() {
     installKeys();
