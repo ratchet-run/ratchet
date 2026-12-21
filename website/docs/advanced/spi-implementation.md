@@ -747,7 +747,7 @@ Ratchet ships MySQL, PostgreSQL, Oracle, SQL Server, and MongoDB implementations
 | `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `findMetadataById()`, `delete()` |
 | `JobClaimStore` | Atomic job claiming for execution, and the current claim of a job | `claimNextBatch()`, `claimNextBatchOptimized()`, `currentClaim()` |
 | `JobTerminalStore` | Terminal success, failure, and cancellation transitions | `markJobSucceeded()`, `markJobFailedTerminal()`, `cancelJob()` |
-| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
+| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `markMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
 | `JobPauseStore` | Pause and resume transitions | `transitionToPaused()`, `transitionFromPausedAtomic()` |
 | `JobBatchStatusStore` | Non-terminal status, pickup, and orphan operations | `updateJobStatus()`, `compareAndSwapStatus()`, `resetRunningJobs()` |
 | `JobBulkStore` | Bulk operations | `bulkInsert()`, `resetOrphanJobs()`, `closeStaleExecutions()`, `deleteDlqOlderThan()` |
@@ -806,7 +806,7 @@ A live write that changes a field `save()` writes back must advance the job vers
 - signal delivery, and batch pause and resume
 - a `save()` that changes a scheduling or status field and leaves the job live
 
-A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState`, `clearMissingTarget` or a job state row, leaves the version alone.
+A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState`, `markMissingTarget`, `clearMissingTarget` or a job state row, leaves the version alone.
 
 A write that ends a live job or makes a terminal job live again, such as a terminal transition or `resetFailedToPending`, must also make older entities stale. It can do this through the job version, through the stored terminal status, or through a second version that every save also increments. A store with a second version checks both.
 
@@ -964,6 +964,12 @@ follows every rule of `releaseClaim`. In the same write, it stores `missingSince
 has no such time yet. A time that is already there stays. The engine passes a value that it read from
 `getDatabaseTime()`, so store it as given.
 
+`JobRetryStore.markMissingTarget(id, missingSince)` stores the time on a job that has no claim, such as a batch
+parent whose workflow condition names a class that the node does not have. Use one conditional write. Keep a
+time that is already there, and change nothing else, including the job version and the update time. Return true when
+the job is live, also if it already had a time. Return false and write nothing when the job does not
+exist or has ended.
+
 `JobRetryStore.clearMissingTarget(id, claimSeq)` removes the stored time. Require RUNNING status and a
 matching `claim_seq`, and return false on a miss. Change nothing else, including the job version and
 the update time, because the engine calls it just before the job's body runs.
@@ -974,6 +980,12 @@ the payload in either method. `findMetadataById` must return the stored time.
 The stored time belongs to the store. Return it as `JobEntity.getTargetMissingSince()`, and keep it when
 `save()` writes an entity with another value. Claims, retries, other releases and the orphan, startup
 and shutdown resets keep it too. Both `resetFailedToPending` methods clear it.
+
+### Cancel a branch with an error
+
+A `DependencyTransition` in a `JobCompletionPlan` can carry an error message when it cancels a job. Save it in the
+same transaction and return it as `JobEntity.getLastError()`. Ratchet uses it for a workflow branch that it could
+not decide.
 
 ### Claim state in the caller's transaction
 

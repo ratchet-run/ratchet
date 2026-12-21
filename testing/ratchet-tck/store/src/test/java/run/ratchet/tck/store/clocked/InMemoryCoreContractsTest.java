@@ -491,7 +491,8 @@ class InMemoryCoreContractsTest {
         job.getScheduledTime(),
         job.getJobType(),
         payload,
-        keyId);
+        keyId,
+        null);
   }
 
   private static String serializedReplacement() {

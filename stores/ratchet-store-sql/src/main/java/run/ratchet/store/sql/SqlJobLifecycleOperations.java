@@ -142,6 +142,11 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return terminals.markMissingTarget(id, missingSince);
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return terminals.clearMissingTarget(id, claimSeq);
   }

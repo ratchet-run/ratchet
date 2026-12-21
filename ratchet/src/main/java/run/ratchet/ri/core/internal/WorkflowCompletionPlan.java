@@ -16,11 +16,28 @@
 package run.ratchet.ri.core.internal;
 
 import java.util.List;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 
 /** Store mutations and notifications prepared before committing a terminal job transition. */
 public record WorkflowCompletionPlan(
-    List<DependencyTransition> dependencies, List<Object> events, boolean newWorkAvailable) {
+    List<DependencyTransition> dependencies,
+    List<Object> events,
+    boolean newWorkAvailable,
+    @Nullable UndecidedRoute undecided) {
+  /**
+   * The route stopped at a condition that this node cannot load.
+   *
+   * @param error names the parent, the branch and the reason
+   * @param missingCode what is missing when another node may have it, otherwise null
+   */
+  public record UndecidedRoute(String error, @Nullable String missingCode) {}
+
+  public WorkflowCompletionPlan(
+      List<DependencyTransition> dependencies, List<Object> events, boolean newWorkAvailable) {
+    this(dependencies, events, newWorkAvailable, null);
+  }
+
   public WorkflowCompletionPlan {
     dependencies = List.copyOf(dependencies);
     events = List.copyOf(events);
