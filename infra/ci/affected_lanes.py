@@ -390,7 +390,7 @@ def required_jobs(plan, event, managed_only=False):
     if plan["unit_scope"] != "none":
         jobs.append("unit-tests")
     if plan["has_mysql_read_committed"] == "true":
-        jobs.append("mysql-read-committed")
+        jobs.extend(["mysql-read-committed", "mariadb-store"])
     if event != "merge_group":
         if plan["ee11_scope"] != "none":
             jobs.append("ee11-verify")

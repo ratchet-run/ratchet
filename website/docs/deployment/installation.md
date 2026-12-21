@@ -99,6 +99,8 @@ By default, Ratchet looks up the Jakarta Concurrency resources below:
 
 Ratchet also builds a pool sized by `ratchet.worker.release-threads` (default 2, minimum 1) from this managed thread factory for release retries, hard-timeout writes and state flushes, so a store write that blocks cannot hold the threads of the heartbeat or the timeout watchdog. The default managed scheduled executor can be shared with other applications on the server, and their work can still delay Ratchet's timers. Each release thread can hold a database connection, and the heartbeat writes through the same datasource. If release writes hold every connection in its pool, the heartbeat waits for one and can miss its interval, so other nodes may judge this node stale. Size the connection pool for the release threads plus the heartbeat. See [Release retries](../concepts/execution-model.md#release-retries).
 
+The scheduled executor belongs to the server and stays when the application is undeployed. When the application stops, Ratchet cancels its timers. While it runs, its default executor provider never asks the server to wait longer than five seconds, and repeats the wait until the timer is due. A custom `ExecutorProvider` must handle this itself. A canceled timer therefore normally leaves the server's queue within seconds. Some servers keep the whole application in memory for as long as one of its timers is in that queue.
+
 Override these only when the application server binds managed resources under different names. Ratchet never creates unmanaged worker threads as a fallback.
 
 ## 5. Verify startup

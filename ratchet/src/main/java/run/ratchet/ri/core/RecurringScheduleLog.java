@@ -15,13 +15,12 @@
  */
 package run.ratchet.ri.core;
 
-import java.time.Duration;
-import java.util.HashMap;
 import java.util.UUID;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.ri.core.internal.JobTask;
+import run.ratchet.ri.core.internal.RepeatedRowFailures;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.UnreadableRecurringJob;
 
@@ -30,17 +29,12 @@ import run.ratchet.store.spi.UnreadableRecurringJob;
  * poll, so it is logged as an error once per window, and only a limited number are named.
  */
 final class RecurringScheduleLog {
-  private static final Duration WINDOW = Duration.ofMinutes(10);
-  private static final int LIMIT = 100;
   private static final String CANCEL =
       " If you no longer need it, cancel it with"
           + " JobSchedulerService.cancelRecurringJobByBusinessKey.";
 
   private final Logger log;
-  private final LongSupplier nanoTime;
-  private final HashMap<UUID, Class<?>> failures = new HashMap<>();
-  private long windowStart;
-  private boolean overflow;
+  private final RepeatedRowFailures failures;
 
   RecurringScheduleLog(Logger log) {
     this(log, System::nanoTime);
@@ -48,7 +42,7 @@ final class RecurringScheduleLog {
 
   RecurringScheduleLog(Logger log, LongSupplier nanoTime) {
     this.log = log;
-    this.nanoTime = nanoTime;
+    this.failures = new RepeatedRowFailures(nanoTime);
   }
 
   void unreadable(UnreadableRecurringJob schedule) {
@@ -71,21 +65,6 @@ final class RecurringScheduleLog {
   }
 
   private void report(UUID id, String key, RuntimeException cause, String format) {
-    long now = nanoTime.getAsLong();
-    if (failures.isEmpty() || now - windowStart >= WINDOW.toNanos()) {
-      failures.clear();
-      windowStart = now;
-      overflow = false;
-    }
-    if (failures.size() == LIMIT && !failures.containsKey(id)) {
-      if (!overflow) {
-        log.errorf(
-            "More than %d recurring schedules cannot run. The others are not listed.", LIMIT);
-        overflow = true;
-      }
-      return;
-    }
-
     var skew = JobTask.findUpgradePending(cause);
     if (skew != null) {
       cause = skew;
@@ -97,10 +76,14 @@ final class RecurringScheduleLog {
     if (cause instanceof PayloadEncryptionException) {
       detail += ": " + cause.getMessage();
     }
-    if (failures.put(id, cause.getClass()) != cause.getClass()) {
-      log.errorf(format, id, key, detail);
-    } else {
-      log.debugf(format, id, key, detail);
+    switch (failures.report(id, cause.getClass())) {
+      case FIRST -> log.errorf(format, id, key, detail);
+      case REPEATED -> log.debugf(format, id, key, detail);
+      case LIMIT_REACHED ->
+          log.errorf(
+              "More than %d recurring schedules cannot run. The others are not listed.",
+              RepeatedRowFailures.LIMIT);
+      case UNLISTED -> {}
     }
   }
 }

@@ -39,10 +39,8 @@ final class SqlserverSignalOperations implements SqlSignalOperations.Dialect {
   }
 
   @Override
-  public Query prepareTimeoutScan(EntityManager em, Instant now, int limit) {
-    return NativeQueries.create(em, SqlSignalOperations.TIMEOUT_SCAN_SQL)
-        .setParameter(1, Timestamp.from(now))
-        .setMaxResults(limit);
+  public Query prepareTimeoutScan(EntityManager em, String sql, Instant now, int limit) {
+    return NativeQueries.create(em, sql).setParameter(1, Timestamp.from(now)).setMaxResults(limit);
   }
 
   @Override

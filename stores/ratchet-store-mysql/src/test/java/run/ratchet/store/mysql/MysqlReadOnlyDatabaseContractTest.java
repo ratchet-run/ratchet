@@ -37,9 +37,10 @@ class MysqlReadOnlyDatabaseContractTest extends AbstractReadOnlyDatabaseContract
             DriverManager.getConnection(
                 MysqlTestFixture.jdbcUrl(), "root", MysqlTestFixture.password());
         Statement statement = connection.createStatement()) {
-      // Each of these settings also switches the other one in this direction.
-      statement.execute(
-          readOnly ? "SET GLOBAL super_read_only = ON" : "SET GLOBAL read_only = OFF");
+      // On MySQL each of these settings also switches the other one in this direction.
+      // MariaDB has only read_only.
+      String on = MysqlTestFixture.MARIADB ? "read_only" : "super_read_only";
+      statement.execute(readOnly ? "SET GLOBAL " + on + " = ON" : "SET GLOBAL read_only = OFF");
     }
   }
 

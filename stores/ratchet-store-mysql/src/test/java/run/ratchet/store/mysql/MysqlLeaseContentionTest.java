@@ -75,12 +75,7 @@ class MysqlLeaseContentionTest {
     var emf = Persistence.createEntityManagerFactory("ratchet-mysql-tck", props);
     String name = "lease-counts-" + UUID.randomUUID();
     try {
-      String actualIsolation =
-          tx(
-              emf,
-              em ->
-                  (String)
-                      em.createNativeQuery("SELECT @@transaction_isolation").getSingleResult());
+      String actualIsolation = tx(emf, em -> (String) MysqlTestFixture.sessionIsolation(em));
       assertEquals(
           isolation == Connection.TRANSACTION_REPEATABLE_READ
               ? "REPEATABLE-READ"

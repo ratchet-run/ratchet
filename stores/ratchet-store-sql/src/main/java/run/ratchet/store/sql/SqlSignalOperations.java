@@ -24,12 +24,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import org.jboss.logging.Logger;
-import run.ratchet.api.BackoffPolicy;
-import run.ratchet.api.JobPriority;
-import run.ratchet.api.JobStatus;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
-import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.sql.SqlDialectCodec.ExactText;
 import run.ratchet.store.util.RowValues;
@@ -37,7 +35,7 @@ import run.ratchet.store.util.RowValues;
 /** Runs the common signal transitions using the installed dialect's native statements. */
 public final class SqlSignalOperations implements SignalStore {
   public interface Dialect {
-    Query prepareTimeoutScan(EntityManager em, Instant now, int limit);
+    Query prepareTimeoutScan(EntityManager em, String sql, Instant now, int limit);
 
     String deliverByIdSql();
 
@@ -46,27 +44,16 @@ public final class SqlSignalOperations implements SignalStore {
     SqlDialectCodec codec();
 
     UUID timeoutRowId(Object value);
-
-    default String timeoutRowText(Object value) {
-      return (String) value;
-    }
   }
 
   // language=SQL
-  public static final String TIMEOUT_SCAN_SQL =
+  private static final String TIMEOUT_SCAN_SQL =
       """
-      SELECT q.job_id, q.signal_key, q.signal_timeout, q.status,
-             c.job_type, c.priority, c.max_retries, c.business_key,
-             c.backoff_policy, c.backoff_param_ms,
-             q.signal_payload, q.signal_payload_type, q.signal_outcome,
-             q.signal_rejection_reason, q.signal_delivered_at,
-             q.signal_delivered_by, q.signal_delivery_id, c.row_version, q.version
+      SELECT q.job_id, q.signal_key, q.signal_timeout, q.version
       FROM scheduler_job_queue q
-      JOIN scheduler_job c ON c.job_id = q.job_id
       WHERE q.status = 'WAITING'
         AND q.signal_timeout IS NOT NULL
         AND q.signal_timeout <= ?
-      ORDER BY q.signal_timeout ASC, q.job_id ASC
       """;
 
   private final AbstractSqlStoreContext ctx;
@@ -93,48 +80,39 @@ public final class SqlSignalOperations implements SignalStore {
 
   @Override
   @SuppressWarnings("unchecked")
-  public List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
+  public List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after) {
     if (limit <= 0) {
       throw new IllegalArgumentException("limit must be positive: " + limit);
     }
     try {
-      List<Object[]> rows = dialect.prepareTimeoutScan(ctx.em(), now, limit).getResultList();
-      List<JobEntity> result = new ArrayList<>(rows.size());
+      String sql = TIMEOUT_SCAN_SQL;
+      if (after != null) {
+        // The first comparison starts the index range at the last deadline.
+        sql += "AND q.signal_timeout >= ? AND (q.signal_timeout > ? OR q.job_id > ?)\n";
+      }
+      sql += "ORDER BY q.signal_timeout ASC, q.job_id ASC\n";
+      Query query = dialect.prepareTimeoutScan(ctx.em(), sql, now, limit);
+      if (after != null) {
+        Timestamp timeout = Timestamp.from(after.timeout());
+        query.setParameter(2, timeout);
+        query.setParameter(3, timeout);
+        query.setParameter(4, dialect.codec().uuid(after.jobId()));
+      }
+      List<Object[]> rows = query.getResultList();
+      List<ExpiredSignalWait> result = new ArrayList<>(rows.size());
       for (Object[] row : rows) {
-        result.add(timeoutJob(row));
+        result.add(
+            new ExpiredSignalWait(
+                dialect.timeoutRowId(row[0]),
+                (String) row[1],
+                RowValues.instantOrNull(row[2]),
+                ((Number) row[3]).intValue()));
       }
       return result;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find timed out signal jobs", e);
     }
-  }
-
-  private JobEntity timeoutJob(Object[] row) {
-    JobEntity job = new JobEntity();
-    job.setId(dialect.timeoutRowId(row[0]));
-    job.restoreSignalKey((String) row[1]);
-    job.setSignalTimeout(RowValues.instantOrNull(row[2]));
-    job.setStatus(JobStatus.WAITING);
-    job.setJobType(row[4] != null ? JobExecutionType.valueOf((String) row[4]) : null);
-    job.setPriority(
-        row[5] != null
-            ? RowValues.safeJobPriority(((Number) row[5]).intValue())
-            : JobPriority.NORMAL);
-    job.setMaxRetries(row[6] != null ? ((Number) row[6]).intValue() : 0);
-    job.setBusinessKey((String) row[7]);
-    job.setBackoffPolicy(
-        row[8] != null ? BackoffPolicy.valueOf((String) row[8]) : BackoffPolicy.NONE);
-    job.setBackoffParamMs(row[9] != null ? ((Number) row[9]).intValue() : 0);
-    job.setSignalPayload(dialect.timeoutRowText(row[10]));
-    job.setSignalPayloadType((String) row[11]);
-    job.setSignalOutcome((String) row[12]);
-    job.setSignalRejectionReason(dialect.timeoutRowText(row[13]));
-    job.setSignalDeliveredAt(RowValues.instantOrNull(row[14]));
-    job.setSignalDeliveredBy((String) row[15]);
-    job.setSignalDeliveryId((String) row[16]);
-    job.setRowVersion(((Number) row[17]).intValue());
-    job.setVersion(((Number) row[18]).intValue());
-    return job;
   }
 
   @Override

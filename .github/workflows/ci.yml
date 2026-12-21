@@ -35,7 +35,8 @@ jobs:
   # The only writer of the shared key: warm the full reactor so a narrow lane cannot
   # freeze an immutable cache that makes every other lane download missing dependencies.
   # The steps below mirror the Maven goals of the jobs that restore the shared key
-  # (build, unit-tests, mysql-read-committed, spotbugs, license-gate) without running tests.
+  # (build, unit-tests, mysql-read-committed, mariadb-store, spotbugs, license-gate) without
+  # running tests.
   cache-warm:
     # A later lane-selection failure does not invalidate an available cache key.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.changes.outputs.m2_shared_key != ''
@@ -341,6 +342,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mysql-read-committed-surefire
+          path: stores/ratchet-store-mysql/target/surefire-reports/
+
+  # MariaDB users run the MySQL store. 10.11 is the version that the docs name.
+  mariadb-store:
+    name: MySQL store on MariaDB
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'mariadb-store') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: |
+            m2-shared-
+            m2-
+      - name: MySQL store tests on MariaDB
+        run: |
+          mvn -B -ntp clean install -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -Dmaven.javadoc.skip=true -Djacoco.skip=true -Dcyclonedx.skip=true -pl stores/ratchet-store-mysql -am
+          mvn -B -ntp test -pl stores/ratchet-store-mysql -Dratchet.mysql.test.image=mariadb:10.11
+      - name: Upload MariaDB test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mariadb-store-surefire
           path: stores/ratchet-store-mysql/target/surefire-reports/
 
   spotbugs:
@@ -1721,7 +1752,7 @@ jobs:
   ci-required:
     name: ${{ inputs.managed-only && 'Managed integration required' || 'CI required' }}
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, spotbugs, ee11-verify, store-integration, integration-test, managed-coverage, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, mariadb-store, spotbugs, ee11-verify, store-integration, integration-test, managed-coverage, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

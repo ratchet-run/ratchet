@@ -127,7 +127,7 @@ findResourceLimit(String) REQUIRED
 findResourcesWithWaiters(String,int) REQUIRED
 findStatusesByIds(Collection) REQUIRED
 findSucceededChildResults(UUID,UUID,int) REQUIRED
-findTimedOutSignalJobs(Instant,int) REQUIRED
+findTimedOutSignalJobs(Instant,int,ExpiredSignalWait) REQUIRED
 findUnsealedBatchIds(UUID,int) REQUIRED inherited-default
 findUnsealedSets(UUID,int) REQUIRED
 finishCanceledExecution(UUID,UUID,long,Instant) REQUIRED

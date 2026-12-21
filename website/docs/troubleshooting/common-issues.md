@@ -378,6 +378,28 @@ readable again: cancel, pause and resume by job ID, and the list of recurring sc
 When a schedule becomes readable after missing some runs, its
 [misfire policy](../concepts/scheduling.md#downtime-and-misfires) decides which of them still happen.
 
+## A job that waits for a signal does not time out
+
+Look for this line in the log.
+
+```text
+Job <id> waits for a signal and its timeout has passed, but the timeout could not be processed. The job stays WAITING and is tried again. Other jobs still time out.
+```
+
+The job stays `WAITING`. Ratchet tries again on a later pass. Other jobs still time out.
+Each node logs the same error about once every 10 minutes per job. It names at most 100 jobs
+in that time.
+
+Check the cause in the log.
+
+- If an encryption key was removed, restore the original key under its original ID.
+- If a newer version of Ratchet wrote the job, upgrade the node to a version that can read it.
+- If the stored data is damaged, restore it from a known good backup.
+- If the database reports a short problem, such as a lock timeout, wait for the next try.
+
+You can still deliver the signal by its key. Delivery by job ID fails while the job cannot be read.
+The job cannot run until a node can read it.
+
 ## Circuit breaker stuck open
 
 **Symptom:** Jobs for a specific service keep getting rescheduled with the message "Circuit breaker OPEN for service: X"

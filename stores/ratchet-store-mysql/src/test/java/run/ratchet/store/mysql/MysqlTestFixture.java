@@ -18,10 +18,12 @@ package run.ratchet.store.mysql;
 import jakarta.persistence.EntityManager;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.Map;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.Assertions;
 import org.testcontainers.containers.JdbcDatabaseContainer;
+import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.mysql.MySQLContainer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
@@ -33,24 +35,41 @@ import run.ratchet.tck.store.JpaContainerFixture;
 /** Shared Testcontainers + Hibernate fixture for MySQL TCK tests. */
 public class MysqlTestFixture extends JpaContainerFixture {
 
-  @SuppressWarnings("resource")
-  private static final MySQLContainer CONTAINER =
-      new MySQLContainer("mysql:8.0")
-          .withDatabaseName("ratchet_test")
-          .withUsername("ratchet")
-          .withPassword("ratchet")
-          // Force the JDBC driver to treat DATETIME columns as UTC. Testcontainers' MySQL
-          // defaults to server TZ = UTC, but without this URL param the driver interprets the
-          // stored string as JVM-local time, shifting round-tripped Instants by the JVM's offset
-          // from UTC. mysql-connector-j >=8.0.23 honors `connectionTimeZone`; older pre-8.0.23
-          // drivers use `serverTimezone` — we set both for safety.
-          .withUrlParam("connectionTimeZone", "UTC")
-          .withUrlParam("serverTimezone", "UTC")
-          .withInitScript("ddl/mysql-schema.sql")
-          .withReuse(true);
+  private static final String IMAGE = System.getProperty("ratchet.mysql.test.image", "mysql:8.0");
+
+  /** Whether the tests run on MariaDB, with the driver that MariaDB users need. */
+  static final boolean MARIADB = IMAGE.startsWith("mariadb:");
+
+  private static final JdbcDatabaseContainer<?> CONTAINER = newContainer();
 
   static {
     CONTAINER.start();
+  }
+
+  @SuppressWarnings("resource")
+  private static JdbcDatabaseContainer<?> newContainer() {
+    JdbcDatabaseContainer<?> container =
+        MARIADB ? new MariaDBContainer(IMAGE) : new MySQLContainer(IMAGE);
+    return container
+        .withDatabaseName("ratchet_test")
+        .withUsername("ratchet")
+        .withPassword("ratchet")
+        // Force the JDBC driver to treat DATETIME columns as UTC. Testcontainers' MySQL
+        // defaults to server TZ = UTC, but without this URL param the driver interprets the
+        // stored string as JVM-local time, shifting round-tripped Instants by the JVM's offset
+        // from UTC. mysql-connector-j >=8.0.23 honors `connectionTimeZone`; older pre-8.0.23
+        // drivers use `serverTimezone` — we set both for safety. MariaDB's driver converts only
+        // with `preserveInstants`, which is the default in mysql-connector-j.
+        .withUrlParam("connectionTimeZone", "UTC")
+        .withUrlParam("serverTimezone", "UTC")
+        .withUrlParam("preserveInstants", "true")
+        .withInitScript("ddl/mysql-schema.sql")
+        .withReuse(true);
+  }
+
+  static Object sessionIsolation(EntityManager em) {
+    var rows = em.createNativeQuery(MysqlSqlDialectProvider.ISOLATION_SQL).getResultList();
+    return ((Object[]) rows.get(0))[1];
   }
 
   static String jdbcUrl() {
@@ -132,12 +151,22 @@ public class MysqlTestFixture extends JpaContainerFixture {
   protected Map<String, Object> jpaProperties() {
     // Exercise MySQL's default isolation. The test-only override runs the same contracts at
     // READ COMMITTED too, without requiring either setting from library users.
-    return Map.of(
-        "hibernate.hbm2ddl.auto", "none",
-        "hibernate.show_sql", "false",
-        "hibernate.format_sql", "false",
-        "hibernate.connection.provider_disables_autocommit", "false",
-        "hibernate.connection.isolation", System.getProperty("ratchet.mysql.test.isolation", "4"));
+    var properties =
+        new HashMap<String, Object>(
+            Map.of(
+                "hibernate.hbm2ddl.auto", "none",
+                "hibernate.show_sql", "false",
+                "hibernate.format_sql", "false",
+                "hibernate.connection.provider_disables_autocommit", "false",
+                "hibernate.connection.isolation",
+                    System.getProperty("ratchet.mysql.test.isolation", "4")));
+    properties.putAll(uuidSettings());
+    return properties;
+  }
+
+  /** Hibernate uses MariaDB's own UUID type unless it is told to bind the binary columns. */
+  static Map<String, Object> uuidSettings() {
+    return MARIADB ? Map.of("hibernate.type.preferred_uuid_jdbc_type", "BINARY") : Map.of();
   }
 
   @Override
@@ -152,8 +181,7 @@ public class MysqlTestFixture extends JpaContainerFixture {
         "2".equals(System.getProperty("ratchet.mysql.test.isolation", "4"))
             ? "READ-COMMITTED"
             : "REPEATABLE-READ";
-    Assertions.assertEquals(
-        expected, em.createNativeQuery("SELECT @@SESSION.transaction_isolation").getSingleResult());
+    Assertions.assertEquals(expected, sessionIsolation(em));
     return store;
   }
 }

@@ -16,7 +16,6 @@
 package run.ratchet.ri.core.internal;
 
 import com.cronutils.model.Cron;
-import com.cronutils.model.time.ExecutionTime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -29,6 +28,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.api.event.AbstractJobSchedulerEvent;
@@ -114,6 +114,8 @@ public class DeadLetterService {
   private ZoneId zone;
 
   private volatile boolean stopped = false;
+  private ScheduledFuture<?> handle;
+  private Instant planned;
 
   protected DeadLetterService() {
     this.durableEvents = null;
@@ -269,12 +271,16 @@ public class DeadLetterService {
    * Stops future DLQ purge scheduling.
    *
    * <p><b>Transaction attribute:</b> {@code NOT_SUPPORTED}. Called from {@code @PreDestroy} during
-   * shutdown to flip a volatile lifecycle flag; opening a JDBC transaction just for that risks
-   * spurious connection-pool activity when the pool is already tearing down.
+   * shutdown to cancel the next purge. Opening a JDBC transaction just for that risks spurious
+   * connection-pool activity when the pool is already tearing down.
    */
   @Transactional(Transactional.TxType.NOT_SUPPORTED)
-  public void stop() {
+  public synchronized void stop() {
     stopped = true;
+    if (handle != null) {
+      handle.cancel(false);
+      handle = null;
+    }
   }
 
   /**
@@ -302,6 +308,7 @@ public class DeadLetterService {
    * does not rely on the interceptor boundary for correctness.
    */
   void run() {
+    if (stopped) return;
     try {
       purge();
     } finally {
@@ -346,18 +353,20 @@ public class DeadLetterService {
     }
   }
 
-  private void scheduleNext() {
+  private synchronized void scheduleNext() {
     if (stopped) {
       return;
     }
     Instant now = effective().instant();
-    Optional<Instant> next =
-        RecurringFireTime.nextExecution(ExecutionTime.forCron(cron), now, zone);
+    Optional<Instant> next = RecurringFireTime.nextMaintenance(cron, now, planned, zone);
 
-    next.ifPresent(
-        instant ->
-            scheduler.schedule(
-                this::run, Duration.between(now, instant).toMillis(), TimeUnit.MILLISECONDS));
+    if (next.isEmpty()) {
+      return;
+    }
+    planned = next.get();
+    handle =
+        scheduler.schedule(
+            this::run, Duration.between(now, planned).toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private Clock effective() {

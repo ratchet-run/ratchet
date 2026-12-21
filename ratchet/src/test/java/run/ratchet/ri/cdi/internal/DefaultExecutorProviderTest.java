@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -32,6 +33,7 @@ import java.lang.reflect.Field;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -229,6 +231,48 @@ class DefaultExecutorProviderTest {
     assertSame(provider.getScheduledExecutor(), provider.getScheduledExecutor());
     provider.getJobExecutor().execute(() -> {});
     verify(jobExecutor).execute(any(Runnable.class));
+  }
+
+  @Test
+  void shutdownCancelsPlansWithoutClosingManagedExecutor() throws Exception {
+    var context = mock(InitialContext.class);
+    var server = mock(ScheduledExecutorService.class);
+    var handle = mock(ScheduledFuture.class);
+    when(context.lookup(DefaultExecutorProvider.SCHEDULED_EXECUTOR_JNDI)).thenReturn(server);
+    when(server.scheduleWithFixedDelay(any(), anyLong(), anyLong(), any()))
+        .thenAnswer(call -> handle);
+    var provider = new TestExecutorProvider(context);
+    var plan = provider.getScheduledExecutor().schedule(() -> {}, 12, TimeUnit.HOURS);
+    provider.shutdown();
+    assertTrue(plan.isCancelled());
+    verify(handle).cancel(false);
+    verify(server, never()).shutdown();
+    verify(server, never()).shutdownNow();
+  }
+
+  @Test
+  void releasePoolStopsWhenTheServerRefusesToCancel() throws Exception {
+    var context = mock(InitialContext.class);
+    var server = mock(ScheduledExecutorService.class);
+    var handle = mock(ScheduledFuture.class);
+    when(context.lookup(DefaultExecutorProvider.SCHEDULED_EXECUTOR_JNDI)).thenReturn(server);
+    when(context.lookup(RatchetOptions.defaults().execution().threadFactoryJndi()))
+        .thenReturn((ThreadFactory) Thread::new);
+    when(server.scheduleWithFixedDelay(any(), anyLong(), anyLong(), any()))
+        .thenAnswer(call -> handle);
+    when(handle.cancel(false)).thenThrow(new IllegalStateException("server is stopping"));
+    var provider = new TestExecutorProvider(context);
+    var releases = provider.getReleaseExecutor();
+    provider.getScheduledExecutor().schedule(() -> {}, 12, TimeUnit.HOURS);
+    provider.shutdown();
+    assertTrue(releases.isShutdown());
+  }
+
+  @Test
+  void closedProviderCannotResolveScheduler() {
+    var provider = new DefaultExecutorProvider();
+    provider.shutdown();
+    assertThrows(ExecutorProviderClosedException.class, provider::getScheduledExecutor);
   }
 
   private static final class TestExecutorProvider extends DefaultExecutorProvider {

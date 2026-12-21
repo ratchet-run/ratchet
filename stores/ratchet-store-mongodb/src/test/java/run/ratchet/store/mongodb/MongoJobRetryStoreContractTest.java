@@ -54,18 +54,15 @@ class MongoJobRetryStoreContractTest extends AbstractJobRetryStoreContract {
         store()
             .capability(SignalStore.class)
             .orElseThrow()
-            .findTimedOutSignalJobs(Instant.now(), 1)
+            .findTimedOutSignalJobs(Instant.now(), 1, null)
             .get(0);
-    assertEquals(0, scanned.getAttempts());
-    assertEquals(0, scanned.getVersion());
+    int attempts = store().findById(scanned.jobId()).orElseThrow().getAttempts();
+    assertEquals(0, attempts);
+    assertEquals(0, scanned.version());
     assertTrue(
         store()
             .retryWaitingAfterSignalTimeout(
-                scanned.getId(),
-                "signal timeout",
-                Instant.now(),
-                scanned.getAttempts(),
-                scanned.getVersion()));
+                scanned.jobId(), "signal timeout", Instant.now(), attempts, scanned.version()));
 
     var reloaded = store().findById(saved.getId()).orElseThrow();
     assertEquals(JobStatus.PENDING, reloaded.getStatus());

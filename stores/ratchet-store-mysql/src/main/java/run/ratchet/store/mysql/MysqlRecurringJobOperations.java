@@ -174,6 +174,8 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     // Lock each live master while checking for an archive of that exact id. A concurrent
     // cancellation waits for the owner and then finds its live row gone.
+    // The lock is in the derived table because MariaDB has no FOR UPDATE OF, and FOR UPDATE on
+    // the join would also lock the archive for update.
     // language=MySQL
     String archiveSql =
         """
@@ -182,10 +184,15 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
           business_key, execution_target, created_at, caller_principal, archived_at, archive_reason)
         SELECT r.id, r.cron_expr, r.zone_id, r.payload, r.on_success_payload, r.on_failure_payload,
                r.business_key, r.execution_target, r.created_at, r.caller_principal, NOW(3), ?
-        FROM scheduler_recurring_job r
+        FROM (
+          SELECT id, cron_expr, zone_id, payload, on_success_payload, on_failure_payload,
+                 business_key, execution_target, created_at, caller_principal
+          FROM scheduler_recurring_job
+          WHERE id IN (%s)
+          FOR UPDATE
+        ) r
         LEFT JOIN scheduler_recurring_job_archive a ON a.id = r.id
-        WHERE r.id IN (%s) AND a.id IS NULL
-        FOR UPDATE OF r
+        WHERE a.id IS NULL
         """
             .formatted(placeholders);
     Query archiveQ = NativeQueries.create(ctx.em(), archiveSql);

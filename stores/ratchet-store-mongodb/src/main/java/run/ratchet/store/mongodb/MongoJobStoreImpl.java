@@ -94,6 +94,7 @@ import run.ratchet.store.id.UuidV7EntityListener;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExecutionTargetFilter;
+import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.spi.RecurringClaim;
@@ -1213,8 +1214,9 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<JobEntity> findTimedOutSignalJobs(Instant now, int limit) {
-    return signals.findTimedOutSignalJobs(now, limit);
+  public List<ExpiredSignalWait> findTimedOutSignalJobs(
+      Instant now, int limit, @Nullable ExpiredSignalWait after) {
+    return signals.findTimedOutSignalJobs(now, limit, after);
   }
 
   @Override
