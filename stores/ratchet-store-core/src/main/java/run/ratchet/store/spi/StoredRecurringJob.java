@@ -28,7 +28,9 @@ public sealed interface StoredRecurringJob
   RecurringJobMetadata metadata();
 
   /**
-   * A schedule that this node can read and fire.
+   * A schedule whose stored values this node can read. Its definition always has a payload. The
+   * claim can still set it aside for a reason outside its stored values, such as an encrypted
+   * schedule on a node without encryption.
    *
    * @throws IllegalArgumentException when the definition has no payload. Such a schedule has
    *     nothing to fire, so {@link #read} and the recurring claim treat it as damaged data.
