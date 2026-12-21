@@ -40,7 +40,9 @@ import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.payload.ArgumentCoercion;
 import run.ratchet.ri.payload.ArgumentMaterializer;
 import run.ratchet.ri.payload.RuntimeArguments;
+import run.ratchet.ri.security.JobSecurityValidator;
 import run.ratchet.ri.security.MethodLookup;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.spi.BeanResolver;
 import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.PayloadSerializer;
@@ -113,7 +115,7 @@ public class WorkflowConditionEvaluator {
         case BATCH_FAILURE_COUNT -> evaluateBatchFailureCount(condition, parentJob);
         case BATCH_CUSTOM -> evaluateBatchCustom(condition, parentJob);
       };
-    } catch (WorkflowConditionConfigurationException e) {
+    } catch (WorkflowConditionConfigurationException | ConditionCodeUnavailableException e) {
       throw e;
     } catch (KeyProviderUnavailableException
         | UnsupportedEnvelopeVersionException
@@ -276,6 +278,47 @@ public class WorkflowConditionEvaluator {
   }
 
   /**
+   * Returns the class or method that the condition's predicate names and this node does not have.
+   * Empty for a predicate that is refused, broken or can never be read, because {@link #evaluate}
+   * decides those. A key service outage or a newer envelope version is thrown.
+   */
+  public Optional<TargetLookup> findMissingTarget(
+      WorkflowConditionEntity condition, UUID parentJobId) {
+    String expression = condition.getConditionExpression();
+    if (expression == null || condition.getConditionType() == null) return Optional.empty();
+    switch (condition.getConditionType()) {
+      case CUSTOM, RESULT_VALUE, BATCH_CUSTOM -> {
+        try {
+          JobPayload payload = readPredicate(expression, parentJobId);
+          if (payload != null) {
+            TargetLookup lookup = lookUp(payload);
+            if (lookup.missing()) return Optional.of(lookup);
+          }
+        } catch (KeyProviderUnavailableException
+            | UnsupportedEnvelopeVersionException
+            | RatchetTransientStoreException e) {
+          throw e;
+        } catch (RuntimeException unreadable) {
+          return Optional.empty();
+        }
+      }
+      default -> {}
+    }
+    return Optional.empty();
+  }
+
+  private JobPayload readPredicate(String expression, UUID parentJobId) {
+    return payloadSerializer.deserialize(
+        PayloadEncryptor.decryptArgs(expression, EncryptionTarget.predicate(parentJobId)),
+        JobPayload.class);
+  }
+
+  private TargetLookup lookUp(JobPayload payload) {
+    return new JobSecurityValidator(classPolicy == null ? name -> true : classPolicy)
+        .lookUp(payload);
+  }
+
+  /**
    * Deserializes a {@link JobPayload} from {@code expression} and reflectively invokes the
    * described method, passing {@code contextArg} as the runtime argument. Four invocation shapes
    * are supported:
@@ -298,14 +341,15 @@ public class WorkflowConditionEvaluator {
       return false;
     }
     try {
-      JobPayload payload =
-          payloadSerializer.deserialize(
-              PayloadEncryptor.decryptArgs(expression, EncryptionTarget.predicate(parentJobId)),
-              JobPayload.class);
+      JobPayload payload = readPredicate(expression, parentJobId);
       if (payload == null) {
         return false;
       }
       verifyClassAllowed(payload.target(), "condition expression target");
+      TargetLookup lookup = lookUp(payload);
+      if (lookup.missing() || lookup.status() == TargetLookup.Status.BROKEN) {
+        throw new ConditionCodeUnavailableException(lookup.failure(), lookup.missing());
+      }
       Class<?> cls =
           Class.forName(payload.target(), false, Thread.currentThread().getContextClassLoader());
       Method method = findMethod(cls, payload);
@@ -335,7 +379,14 @@ public class WorkflowConditionEvaluator {
         }
       }
       return invokeCondition(method, target, args);
+    } catch (ConditionCodeUnavailableException e) {
+      throw e;
+    } catch (LinkageError | TypeNotPresentException e) {
+      throw new ConditionCodeUnavailableException(e, false);
     } catch (InvocationTargetException e) {
+      // The predicate needs a class or method that this node lacks. That is not a "no".
+      if (e.getCause() instanceof LinkageError || e.getCause() instanceof TypeNotPresentException)
+        throw new ConditionCodeUnavailableException(e.getCause(), false);
       Throwable cause = e.getCause() != null ? e.getCause() : e;
       log.errorf(cause, "Condition expression evaluation failed: %s", cause.getMessage());
       return false;

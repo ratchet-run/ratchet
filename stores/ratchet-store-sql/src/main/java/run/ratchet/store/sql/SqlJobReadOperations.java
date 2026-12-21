@@ -86,6 +86,27 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
     return findById(id, false);
   }
 
+  @Override
+  @SuppressWarnings("unchecked")
+  public Optional<JobEntity> findMetadataById(UUID id) {
+    try {
+      String sql =
+          "SELECT "
+              + AbstractJobRowMapper.METADATA_SELECT
+              + " "
+              + HYDRATION_FROM
+              + " WHERE c.job_id = ?";
+      List<Object[]> rows =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(id)).getResultList();
+      if (rows.isEmpty()) return Optional.empty();
+      JobEntity job = mapRow.apply(rows.get(0));
+      job.markMetadataOnly();
+      return Optional.of(job);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("find job metadata by id", e);
+    }
+  }
+
   @SuppressWarnings("unchecked")
   @Override
   public Optional<JobEntity> findByIdForCompletion(UUID id) {

@@ -227,6 +227,11 @@ final class PostgresqlJobTerminalOperations
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return transitions.markMissingTarget(id, missingSince);
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return transitions.clearMissingTarget(id, claimSeq);
   }

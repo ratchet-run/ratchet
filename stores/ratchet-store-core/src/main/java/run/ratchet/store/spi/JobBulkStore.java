@@ -17,7 +17,6 @@ package run.ratchet.store.spi;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.store.entity.JobEntity;
@@ -61,9 +60,6 @@ public interface JobBulkStore {
 
   /** Deletes old DLQ rows. Transaction attribute: {@code REQUIRED}. */
   int deleteDlqOlderThan(Instant cutoff);
-
-  /** Reads completion metadata without decoding payloads. Transaction attribute: REQUIRED. */
-  Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId);
 
   /**
    * Reads up to {@code limit} RUNNING rows whose picked_at is before {@code cutoff} and whose owner

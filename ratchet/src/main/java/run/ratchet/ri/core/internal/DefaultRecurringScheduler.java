@@ -46,6 +46,7 @@ import run.ratchet.store.spi.RecurringJobStore;
 @ApplicationScoped
 public class DefaultRecurringScheduler implements RecurringScheduler {
 
+  private static final long RETRY_DELAY_MS = 5000;
   private static final Logger log = Logger.getLogger(DefaultRecurringScheduler.class);
   private static final String LEASE_NAME = "recurringScheduler";
   private final RepeatedFailureLog cycleFailures = new RepeatedFailureLog(log);
@@ -66,6 +67,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   private volatile Config config = new Config(1000, 60000, 20);
   private volatile long currentDelayMs;
 
+  private boolean planRefused;
   private boolean cycleRunning;
   private boolean wakeupPending;
 
@@ -180,10 +182,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         log.debug("RecurringScheduler kick coalesced into running scan");
         return;
       }
-      Future<?> plannedScan = handle;
-      // If the executor rejects the new scan, the planned one must stay.
       scheduleNextLocked(config.minPollMs());
-      if (plannedScan != null) plannedScan.cancel(false);
     }
     log.debug("RecurringScheduler kicked — immediate scan scheduled");
   }
@@ -199,6 +198,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
   }
 
   void run() {
+    Future<?> current;
     synchronized (scheduleLock) {
       if (!started.get()) {
         return;
@@ -208,6 +208,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
         return;
       }
       cycleRunning = true;
+      current = handle;
       handle = null;
     }
 
@@ -272,7 +273,7 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       } catch (Throwable failure) {
         memoryFailure = handleCleanupFailure(memoryFailure, failure);
       }
-      finishCycle(nextDelay, reschedule && memoryFailure == null);
+      finishCycle(current, nextDelay, reschedule && memoryFailure == null);
     }
 
     EngineScheduler.rethrowOutOfMemory(memoryFailure);
@@ -307,20 +308,35 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
     }
   }
 
-  private void finishCycle(long nextDelayMs, boolean reschedule) {
+  private void finishCycle(Future<?> current, long nextDelayMs, boolean reschedule) {
     synchronized (scheduleLock) {
       cycleRunning = false;
       if (!reschedule || !started.get()) {
         wakeupPending = false;
+        if (current != null) current.cancel(false);
+        // A lost CDI context stops the scheduler without stop().
+        if (!started.get()) cancelCurrentScheduleLocked();
         return;
       }
       long delayMs = wakeupPending ? config.minPollMs() : nextDelayMs;
       wakeupPending = false;
       try {
         scheduleNextLocked(delayMs);
-      } catch (Exception e) {
+      } catch (RuntimeException e) {
         EngineScheduler.rethrowOutOfMemory(e);
-        log.debug("Cannot reschedule recurring scan — scheduler will restart on next deploy", e);
+        if (handle == null) {
+          handle = current;
+          current = null;
+        }
+        String message = "Could not plan the next recurring scan; trying again in %s ms";
+        if (planRefused || ReleaseRetries.isStopping(e, executor)) {
+          log.debugf(e, message, RETRY_DELAY_MS);
+        } else {
+          planRefused = true;
+          log.warnf(e, message, RETRY_DELAY_MS);
+        }
+      } finally {
+        if (current != null) current.cancel(false);
       }
     }
   }
@@ -373,7 +389,12 @@ public class DefaultRecurringScheduler implements RecurringScheduler {
       return;
     }
     currentDelayMs = delayMs;
-    handle = executor.schedule(this::run, delayMs, TimeUnit.MILLISECONDS);
+    Future<?> previous = handle;
+    // Repeat until the next plan is accepted so a refusal does not end the scans.
+    handle =
+        executor.scheduleWithFixedDelay(this::run, delayMs, RETRY_DELAY_MS, TimeUnit.MILLISECONDS);
+    planRefused = false;
+    if (previous != null) previous.cancel(false);
   }
 
   private void cancelCurrentScheduleLocked() {

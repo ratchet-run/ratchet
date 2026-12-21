@@ -254,6 +254,73 @@ public final class DocumentMapper {
     return job;
   }
 
+  public static JobEntity toJobMetadata(Document doc) {
+    JobEntity job = new JobEntity();
+    job.setId(optional(doc, "_id", UUID.class));
+    job.setStatus(requiredEnumValue(doc, "status", JobStatus.class));
+    try {
+      job.setPausedFromStatus(
+          enumValue(optional(doc, "paused_from_status", String.class), JobStatus.class));
+    } catch (IllegalArgumentException ignored) {
+      // An unknown previous status cannot guide a resume.
+    }
+    job.setScheduledTime(toInstant(optional(doc, "scheduled_time", Date.class)));
+    job.setJobType(requiredEnumValue(doc, "job_type", JobExecutionType.class));
+    job.setPriority(jobPriorityFromPersistedCode(optional(doc, "priority", Integer.class)));
+    job.setAttempts(optional(doc, "attempts", Integer.class, DEFAULT_COUNT));
+    job.setMaxRetries(optional(doc, "max_retries", Integer.class, DEFAULT_COUNT));
+    job.setBackoffParamMs(optional(doc, "backoff_param_ms", Integer.class, DEFAULT_COUNT));
+    job.setTimeoutSec(optional(doc, "timeout_sec", Integer.class, DEFAULT_COUNT));
+    job.setCronExpr(optional(doc, "cron_expr", String.class));
+    job.setZoneId(optional(doc, "zone_id", String.class));
+    job.setNextFire(toInstant(optional(doc, "next_fire", Date.class)));
+    // An unclear flag counts as encrypted, so that a delivered signal is not stored in plain text.
+    Object encrypted = doc.get("encrypted_payload");
+    job.setEncryptedPayload(encrypted != null && !Boolean.FALSE.equals(encrypted));
+    job.setTargetClass(optional(doc, "target_class", String.class));
+    job.setMethodName(optional(doc, "method_name", String.class));
+    job.setIdempotencyKey(optional(doc, "idempotency_key", String.class));
+    job.setBusinessKey(optional(doc, "business_key", String.class));
+    job.setResourceName(optional(doc, "resource_name", String.class));
+    job.restoreExecutionTarget(optional(doc, "execution_target", String.class));
+    job.setDependsOn(optional(doc, "depends_on", UUID.class));
+    job.setSupersededBy(optional(doc, "superseded_by", UUID.class));
+    job.setRecurringMasterId(optional(doc, "recurring_master_id", UUID.class));
+    job.restorePickedBy(optional(doc, "picked_by", String.class));
+    job.setPickedAt(toInstant(optional(doc, "picked_at", Date.class)));
+    job.setTargetMissingSince(toInstant(optional(doc, TARGET_MISSING_SINCE, Date.class)));
+    job.setLastError(optional(doc, "last_error", String.class));
+    job.setCreatedAt(toInstant(optional(doc, "created_at", Date.class)));
+    job.setCallerPrincipal(doc.getString("caller_principal"));
+    job.setUpdatedAt(toInstant(optional(doc, "updated_at", Date.class)));
+    job.setExecutionStartTime(toInstant(optional(doc, "execution_start_time", Date.class)));
+    job.setExecutionEndTime(toInstant(optional(doc, "execution_end_time", Date.class)));
+    job.setExecutionDurationMs(optional(doc, "execution_duration_ms", Long.class));
+    job.setQueueWaitMs(optional(doc, "queue_wait_ms", Long.class));
+    job.setResultType(optional(doc, "result_type", String.class));
+    job.setVersion(optional(doc, "version", Integer.class, DEFAULT_VERSION));
+    job.setClaimSeq(optional(doc, CLAIM_SEQ, Number.class, 0L).longValue());
+    job.restoreSignalKey(optional(doc, "signal_key", String.class));
+    job.setSignalTimeout(toInstant(optional(doc, "signal_timeout", Date.class)));
+    job.setSignalPayloadType(optional(doc, "signal_payload_type", String.class));
+    job.setSignalOutcome(optional(doc, "signal_outcome", String.class));
+    job.setSignalRejectionReason(optional(doc, "signal_rejection_reason", String.class));
+    job.setSignalDeliveredAt(toInstant(optional(doc, "signal_delivered_at", Date.class)));
+    job.setSignalDeliveredBy(optional(doc, "signal_delivered_by", String.class));
+    job.setSignalDeliveryId(optional(doc, "signal_delivery_id", String.class));
+    job.markMetadataOnly();
+    return job;
+  }
+
+  private static <T> T optional(Document doc, String name, Class<T> type) {
+    return optional(doc, name, type, null);
+  }
+
+  private static <T> T optional(Document doc, String name, Class<T> type, T fallback) {
+    Object value = doc.get(name);
+    return type.isInstance(value) ? type.cast(value) : fallback;
+  }
+
   public static JobClaimDto toJobClaimDto(Document doc) {
     return new JobClaimDto(
         doc.get("_id", UUID.class),

@@ -58,6 +58,7 @@ import run.ratchet.api.event.JobsBulkCancelledEvent;
 import run.ratchet.api.event.JobsBulkRetriedEvent;
 import run.ratchet.api.event.JobsBulkSignaledEvent;
 import run.ratchet.ri.core.internal.AfterCommitActions;
+import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
@@ -347,7 +348,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public boolean cancelJob(UUID jobId) {
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     // Recurring masters do not live in scheduler_job. Fall back to RecurringJobStore so the
     // authorization policy sees the master's captured callerPrincipal instead of a null owner.
     String recurringOwner = null;
@@ -440,7 +441,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
         .findOriginalJobIdByIdempotencyKey(key)
         .map(
             id -> {
-              var live = jobCrudStore.findById(id);
+              var live = jobCrudStore.findMetadataById(id);
               if (live.isPresent()) {
                 var job = live.get();
                 return new IdempotencyKeyHolder(
@@ -501,11 +502,21 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     // authorization check. The final save() after the CAS block reloads a fresh snapshot
     // whose version is post-CAS. See the block comment on that reload for the stale-version
     // rationale.
+    Optional<JobEntity> loaded;
+    try {
+      loaded = jobCrudStore.findById(jobId);
+    } catch (RuntimeException failure) {
+      if (!AttemptCompletions.cannotDecode(failure)) throw failure;
+      throw new IllegalStateException(
+          "Job "
+              + jobId
+              + " cannot be replaced because its stored data cannot be read. Cancel the job by its"
+              + " ID, then submit a new one.",
+          failure);
+    }
     JobEntity existing =
-        jobCrudStore
-            .findById(jobId)
-            .orElseThrow(
-                () -> new IllegalArgumentException("Job not found for replacement: " + jobId));
+        loaded.orElseThrow(
+            () -> new IllegalArgumentException("Job not found for replacement: " + jobId));
     if (authorizationPolicy != null) {
       String currentPrincipal =
           CallerPrincipalResolution.resolve(callerPrincipalResolver, callerPrincipalProvider)
@@ -594,7 +605,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     }
 
     // Idempotent: already paused is a no-op success
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (job == null) {
       log.debugf("Cannot pause job %s — not found", jobId);
       return false;
@@ -660,7 +671,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       return false;
     }
 
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (job == null) {
       log.debugf("Cannot resume job %s — not found", jobId);
       return false;
@@ -727,7 +738,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public boolean retryJob(UUID jobId) {
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (authorizationPolicy != null) {
       // Pre-load to obtain ownerPrincipal. TOCTOU: if the job is deleted between this load
       // and the CAS below, ownerPrincipal will be null — the policy must tolerate null.
@@ -983,7 +994,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       log.warn("deliverSignal called but no SignalStore is wired — returning 0");
       return 0;
     }
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     String principal =
         CallerPrincipalResolution.resolve(callerPrincipalResolver, callerPrincipalProvider)
             .orElse(null);
@@ -1018,7 +1029,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       log.warn("deliverSignal called but no SignalStore is wired — returning 0");
       return 0;
     }
-    JobEntity job = jobCrudStore.findById(jobId).orElse(null);
+    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
     String principal =
         CallerPrincipalResolution.resolve(callerPrincipalResolver, callerPrincipalProvider)
             .orElse(null);

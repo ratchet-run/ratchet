@@ -175,7 +175,7 @@ For efficiency, the Poller passes lightweight `JobClaimDto` objects (containing 
   </div>
   <div class="docs-diagram-step" role="listitem">
     <strong>Check that the code exists</strong>
-    <small>Gives the job back if this node does not have its class, method or callback.</small>
+    <small>Gives the job back if this node does not have its class, method, callback or workflow condition.</small>
   </div>
   <div class="docs-diagram-step" role="listitem">
     <strong>Check circuit breaker</strong>
@@ -223,11 +223,15 @@ Before doing any work, the task re-reads the job's status from the database. If 
 
 **5. Missing Code**
 
-A node can claim a job whose code it does not have, for example an old node during a rolling deployment. Before it uses anything else, the task looks up the job's class and method, and the class and method of its `onSuccess` and `onFailure` callbacks. For a recurring job it looks up the scheduled bean and its method. It asks the `ClassPolicy` first and loads the class without running its static initializers.
+A node can claim a job whose code it does not have, for example an old node during a rolling deployment. Before it uses anything else, the task looks up the job's class and method, and the class and method of its `onSuccess` and `onFailure` callbacks. For a recurring job it looks up the scheduled bean and its method. Then it reads the job's workflow conditions and looks up the class and method of each predicate. The job's completion uses the same rows, so this adds no query to a job that succeeds on its first attempt. It asks the `ClassPolicy` first and loads the class without running its static initializers.
 
-If something is missing, the task gives the job back. The job is due again after 30 to 40 seconds, with no attempt charged and with the first time its code was missing stored on the job. The node logs a warning for the same code at most once every ten minutes and counts each hand-back in `ratchet.jobs.target_missing`. Once `ratchet.execution.missing-target-grace-seconds` (default 3600) has passed since that first time, the task stops giving the job back. The job then fails in step 8. If a recurring job's bean or method is missing, the run fails in step 10 and follows its retry policy. If only a callback is missing, the body runs and the callback fails on its own.
+If something is missing, the task gives the job back. The job is due again after 30 to 40 seconds, with no attempt charged and with the first time its code was missing stored on the job. The node logs a warning for the same code at most once every ten minutes and counts each hand-back in `ratchet.jobs.target_missing`. Once `ratchet.execution.missing-target-grace-seconds` (default 3600) has passed since that first time, the task stops giving the job back. The job then fails in step 8. If a recurring job's bean or method is missing, the run fails in step 10 and follows its retry policy. If only a callback is missing, the body runs and the callback fails on its own. If only a workflow condition's code is missing, the body runs and the [route can stay undecided](./workflows.md#when-a-condition-cannot-be-loaded).
+
+If a predicate is encrypted and the key service cannot be reached, the task gives the job back for 30 seconds without charging an attempt.
 
 Ratchet clears the stored time just before the body starts, and when a failed job is retried with `retryJob`. A class that the policy refuses, a method that is not public and a class that fails to link are not missing, so this step lets them through and they fail as before. See [Deploy new job classes](../deployment/rolling-upgrades.md#deploy-new-job-classes).
+
+The same wait applies earlier, when the task loads the job and cannot decode its stored data, for example because the JSON is damaged. The task gives the job back with the same delay and the same stored time. After the limit the job is `FAILED` and goes to the dead-letter queue, without a retry and without its `onFailure` callback. See [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read). Encrypted data that cannot be read at this point does not use this wait. A value that cannot be decrypted, for example because its key was removed, fails the job at once. A value in a newer encryption format, or one that needs the key service while it is away, is given back with no time limit. See [Failure behavior](../advanced/payload-encryption.md#failure-behavior).
 
 **6. Circuit Breaker Gate**
 

@@ -18,24 +18,62 @@ package run.ratchet.store.sql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
 /** Shared SQL counts and grouped queue analytics for the bundled relational stores. */
 public final class SqlJobCountOperations implements SqlJobCrudOperations.Counts {
+  /** A pending job of any other type, such as the parent of an open batch, waits for no worker. */
+  private static final List<JobExecutionType> CLAIMED_TYPES =
+      Arrays.stream(JobExecutionType.values())
+          .filter(StatusClassifier::isPollerExecutable)
+          .toList();
+
+  private static final String READY_JOBS_SQL =
+      perClaimedType(
+          "SUM",
+          """
+          SELECT COUNT(*) AS type_result FROM scheduler_job_queue
+          WHERE status = 'PENDING' AND job_type = '%s' AND scheduled_time <= ?
+          """);
+
+  private static final String OLDEST_PENDING_SQL =
+      perClaimedType(
+          "MIN",
+          """
+          SELECT MIN(scheduled_time) AS type_result FROM scheduler_job_queue
+          WHERE status = 'PENDING' AND job_type = '%s'
+          """);
+
   private final AbstractSqlStoreContext ctx;
   private final SqlCountScalars scalars;
 
   public SqlJobCountOperations(SqlCountScalars scalars) {
     this.ctx = scalars.ctx;
     this.scalars = scalars;
+  }
+
+  /**
+   * Runs a query once per claimed type and combines the results. With one fixed type, the claim
+   * index covers the query on every database. With a list of types, MySQL can choose an index that
+   * does not.
+   */
+  private static String perClaimedType(String aggregate, String query) {
+    return CLAIMED_TYPES.stream()
+        .map(type -> query.formatted(type.name()))
+        .collect(
+            Collectors.joining(
+                "UNION ALL ", "SELECT " + aggregate + "(type_result) FROM (", ") per_type"));
   }
 
   @Override
@@ -96,13 +134,9 @@ public final class SqlJobCountOperations implements SqlJobCrudOperations.Counts 
 
   @Override
   public long countReadyJobs(Instant now) {
-    // language=SQL
-    String sql =
-        """
-        SELECT COUNT(*) FROM scheduler_job_queue
-        WHERE status = 'PENDING' AND scheduled_time <= ?
-        """;
-    return ctx.countByNative(sql, scalars.readyCutoff(now));
+    Object[] cutoffs = new Object[CLAIMED_TYPES.size()];
+    Arrays.fill(cutoffs, scalars.readyCutoff(now));
+    return ctx.countByNative(READY_JOBS_SQL, cutoffs);
   }
 
   @Override
@@ -234,13 +268,11 @@ public final class SqlJobCountOperations implements SqlJobCrudOperations.Counts 
 
   @Override
   public Optional<Instant> getOldestPendingJobTime() {
-    // language=SQL
-    String sql = "SELECT MIN(scheduled_time) FROM scheduler_job_queue WHERE status = 'PENDING'";
-    List<?> results = NativeQueries.create(ctx.em(), sql).getResultList();
+    List<?> results = NativeQueries.create(ctx.em(), OLDEST_PENDING_SQL).getResultList();
     if (results.isEmpty() || results.get(0) == null) {
       return Optional.empty();
     }
-    return Optional.ofNullable(scalars.oldestTime(results.get(0)));
+    return Optional.ofNullable(RowValues.instantOrNull(results.get(0)));
   }
 
   @Override

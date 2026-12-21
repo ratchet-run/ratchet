@@ -179,6 +179,7 @@ public interface JobSchedulerService
    * @param opts optional job options to apply to the replacement; {@code null} uses implementation
    *     defaults
    * @return handle for the newly submitted replacement job
+   * @throws IllegalStateException if the stored job data cannot be read
    * @throws IllegalArgumentException if no job exists for {@code jobId}
    * @throws JobAuthorizationException if the caller is not permitted to cancel the job being
    *     replaced under the per-job cancellation policy
@@ -306,6 +307,8 @@ public interface JobSchedulerService
    *
    * @param jobId UUIDv7 job id
    * @return true if the job was resumed, false if the job was not found or not in PAUSED state
+   * @throws IllegalStateException if the job was paused from a status that this version does not
+   *     know, which a newer version can store during a rolling upgrade; the job stays PAUSED
    */
   boolean resumeJob(UUID jobId);
 

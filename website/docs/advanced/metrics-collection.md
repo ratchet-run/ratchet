@@ -84,7 +84,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
-| `ratchet.jobs.target_missing` | Counter | `type` | Claims this node gave up because it does not have the class, method or callback of the job. Counted before the job is written back, so it includes a write that is refused because another node already has the job |
+| `ratchet.jobs.target_missing` | Counter | `type` | Claims this node gave up because it does not have the class, method, callback or workflow condition of the job, and scans that left a finished batch open for the same reason. Counted before the job is written back, so it includes a write that is refused because another node already has the job |
 | `ratchet.store.finalization.retries` | Counter | `type` | Store, key or workflow failures during the quick tries of a success write |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Jobs that succeeded with a marker in place of the result, because the database refused the result value |
 | `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded, but for which Ratchet failed twice to prepare the result, or could not confirm the success write after the quick tries. The worker keeps trying, without rerunning the body, until the write is confirmed, the claim is gone or the node stops. A job can count once for each of the two |
@@ -106,16 +106,20 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.poller.breaker.state` | Gauge | `breaker` | Poller claim-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.circuit.breaker.state` | Gauge | `service`, `profile` | Application circuit-breaker state: `0` closed/unknown, `1` half-open, `2` open |
 | `ratchet.queue.jobs` | Gauge | `status` | Current jobs by status: `PENDING`, `RUNNING`, `WAITING`, `PAUSED`, `FAILED`, `SUCCEEDED`, `CANCELED` |
-| `ratchet.queue.ready` | Gauge | — | Pending jobs whose scheduled run time has passed |
+| `ratchet.queue.ready` | Gauge | — | Pending jobs that are due and wait for a worker. The parent job of an open batch does not count; its due children do. |
 | `ratchet.queue.stuck` | Gauge | — | Running jobs whose pickup timestamp is more than five minutes old |
 | `ratchet.queue.pending.type` | Gauge | `type` | Pending jobs by job type; zero when a type has no pending jobs |
 | `ratchet.queue.pending.priority` | Gauge | `priority` | Pending jobs by priority; zero when a priority has no pending jobs |
 | `ratchet.queue.wait.p95` | Gauge | — | 95th percentile of the [queue wait](#queue-wait), in milliseconds, for jobs that succeeded in the last hour and have a recorded wait; zero when there are none |
-| `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the oldest pending job's scheduled run time; zero when none exists or that time is in the future |
+| `ratchet.queue.oldest.pending.age` | Gauge | — | Seconds since the scheduled run time of the oldest job in `ratchet.queue.ready`; zero when there is none |
 | `ratchet.encryption.integrity.violations` | Counter | `surface` | A row marked as encrypted contained unframed plaintext. The read succeeds, but this signals a downgrade, lagging writer, or bug. |
 | `ratchet.encryption.envelope.version_skew` | Counter | `version_gap` | A job or a recurring schedule used a newer envelope than this node can read. `next` is one version ahead, `multiple_versions_ahead` is more than one, and `not_newer` flags an unexpected callback. Ratchet releases valid newer jobs for an upgraded peer and leaves recurring schedules for it. It counts such a schedule again each time a poll looks at it. A persistent rate identifies a lagging node. |
 
-`MicrometerQueueHealthMetrics` registers queue-health gauges when the scheduler starts and removes them when it stops. Values come from several aggregate store queries through `JobQueryService.getQueueHealth()` and are cached for 15 seconds per node. Values are zero when the store lacks the `JobAnalyticsStore` capability. A failed refresh keeps the previous snapshot and waits 15 seconds before retrying; values are `NaN` until the first successful fetch. The oldest pending age is calculated at each read. To disable these gauges and their queries, add this filter before the scheduler starts:
+`MicrometerQueueHealthMetrics` registers queue-health gauges when the scheduler starts and removes them when it stops. Values come from several aggregate store queries through `JobQueryService.getQueueHealth()` and are cached for 15 seconds per node. Values are zero when the store lacks the `JobAnalyticsStore` capability. A failed refresh keeps the previous snapshot and waits 15 seconds before retrying; values are `NaN` until the first successful fetch. The oldest pending age is calculated at each read.
+
+Each batch has a parent job that no worker ever runs. It is `PENDING` while the batch is open and not paused. `ratchet.queue.jobs`, `ratchet.queue.pending.type` and `ratchet.queue.pending.priority` count it as pending. `ratchet.queue.ready` and `ratchet.queue.oldest.pending.age` leave it out, so a batch adds only its items that wait for a worker.
+
+To disable these gauges and their queries, add this filter before the scheduler starts:
 
 ```java
 registry.config().meterFilter(

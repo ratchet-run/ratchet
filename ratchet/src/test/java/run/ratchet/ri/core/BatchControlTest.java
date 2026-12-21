@@ -77,7 +77,7 @@ class BatchControlTest {
     parent.setId(UUID.randomUUID());
     parent.setJobType(JobExecutionType.BATCH_PARENT);
     parent.setStatus(JobStatus.PENDING);
-    when(jobs.findById(parent.getId())).thenReturn(Optional.of(parent));
+    when(jobs.findMetadataById(parent.getId())).thenReturn(Optional.of(parent));
     AfterCommitRegistrar registrar =
         action -> {
           afterCommit.add(action);

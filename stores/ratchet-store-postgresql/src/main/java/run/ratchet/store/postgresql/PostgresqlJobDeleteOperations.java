@@ -21,10 +21,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -87,12 +85,6 @@ final class PostgresqlJobDeleteOperations implements SqlJobCrudOperations.Delete
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete dlq older than cutoff", e);
     }
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return SqlOrphanMaintenance.findCompletionSnapshot(
-        ctx, SqlDialectCodec.POSTGRESQL, jobId, PostgresqlJobRowMapper::uuidOrNull);
   }
 
   @Override

@@ -542,6 +542,24 @@ final class MongoJobLifecycleOperations
   }
 
   @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return booleanMutation(
+        "mark_missing_target",
+        () -> {
+          Document since =
+              new Document(
+                  "$ifNull",
+                  List.of("$" + TARGET_MISSING_SINCE, DocumentMapper.toDate(missingSince)));
+          return ctx.jobs()
+                  .updateOne(
+                      and(eq(ID, id), in(STATUS, "PENDING", "RUNNING", "WAITING", "PAUSED")),
+                      List.of(new Document("$set", new Document(TARGET_MISSING_SINCE, since))))
+                  .getMatchedCount()
+              > 0;
+        });
+  }
+
+  @Override
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return booleanMutation(
         "clear_missing_target",
@@ -629,7 +647,8 @@ final class MongoJobLifecycleOperations
                           newScheduledTime,
                           attempts,
                           1,
-                          job.containsKey(TARGET_MISSING_SINCE) ? null : missingSince);
+                          // A value that is no date cannot end the wait, so replace it.
+                          job.get(TARGET_MISSING_SINCE) instanceof Date ? null : missingSince);
                   if (released && afterRelease != null && !afterRelease.test(session)) {
                     // Abort the job and any parent mutation before reporting a missed release.
                     throw new ReleaseRejected();
@@ -1067,7 +1086,7 @@ final class MongoJobLifecycleOperations
           Document before =
               ctx.jobs()
                   .findOneAndUpdate(
-                      and(eq(ID, id), eq(STATUS, "PAUSED")),
+                      and(eq(ID, id), eq(STATUS, "PAUSED"), MongoStoreContext.resumable()),
                       // Use an update pipeline so MongoDB restores the pre-pause status from the
                       // same matched document in this atomic transition. A read followed by a
                       // separate update could race with another worker resuming or claiming the
@@ -1076,16 +1095,23 @@ final class MongoJobLifecycleOperations
                           new Document(
                               "$set",
                               new Document()
-                                  .append(
-                                      STATUS,
-                                      new Document(
-                                          "$ifNull", List.of("$" + PAUSED_FROM_STATUS, "PENDING")))
+                                  .append(STATUS, MongoStoreContext.resumedStatus())
                                   .append(PAUSED_FROM_STATUS, null)
                                   .append(UPDATED_AT, new Date())
                                   .append(
                                       VERSION, new Document("$add", List.of("$" + VERSION, 1))))),
                       new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE));
           if (before == null) {
+            Document paused = ctx.jobs().find(and(eq(ID, id), eq(STATUS, "PAUSED"))).first();
+            if (paused != null && !MongoStoreContext.resumable(paused.get(PAUSED_FROM_STATUS))) {
+              throw new IllegalStateException(
+                  "Job "
+                      + id
+                      + " was paused from status "
+                      + paused.get(PAUSED_FROM_STATUS)
+                      + ", which this version of Ratchet does not know. Resume it on a node that"
+                      + " runs the version that paused it.");
+            }
             return null;
           }
           String pausedFrom = before.getString(PAUSED_FROM_STATUS);

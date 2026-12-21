@@ -139,9 +139,11 @@ import run.ratchet.ri.core.JobTransaction;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.RetryBufferDrainer;
 import run.ratchet.ri.core.RetryBufferManager;
+import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.security.JobSecurityValidator;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -175,6 +177,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.ClaimState;
@@ -188,6 +191,7 @@ import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
 import run.ratchet.store.spi.TransactionalCompletionStore;
+import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.tck.api.ManualScheduler;
@@ -6181,6 +6185,7 @@ class JobTaskTest {
     // Released for an upgraded peer (attempt count preserved), with a skew metric.
     verify(jobStore)
         .releaseClaim(eq(JOB_UUID), eq("sanitized skew"), any(), eq(claim.attempts()), eq(0L));
+    verify(jobStore, never()).findMetadataById(any());
     verify(observabilityFacade).recordEnvelopeVersionSkew(JOB_UUID, 2, 1);
     // Not poison: never dead-lettered.
     verify(lifecycleFacade, never())
@@ -6882,7 +6887,8 @@ class JobTaskTest {
     jobTask.call();
 
     verify(resourcePermitService, times(2)).tryAcquire("gpu", JOB_UUID, 0L, "node-1");
-    verifyNoInteractions(lifecycleFacade);
+    verify(lifecycleFacade).findMissingConditionTarget(job);
+    verifyNoMoreInteractions(lifecycleFacade);
     verify(resilienceStrategy, never()).execute(anyString(), any(), any(Callable.class));
     verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), anyInt(), eq(0L));
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
@@ -13107,6 +13113,132 @@ class JobTaskTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unreadableClaimKeepsFirstDatabaseTimeEvenAfterWatchdogTakeover(boolean later) {
+    JobEntity row = bindClaimedRow();
+    Instant first = later ? STORE_NOW.minusSeconds(50) : STORE_NOW;
+    if (later) row.setTargetMissingSince(first);
+    var attempt = new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 2, 7L, "node-1");
+    jobTask.attach(attempt);
+    when(jobStore.findById(JOB_UUID))
+        .thenAnswer(
+            call -> {
+              if (later) attempt.claimTimeoutForWatchdog();
+              throw new IllegalArgumentException("bad payload");
+            });
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
+    when(jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
+        .thenReturn(true);
+    when(errorSanitizer.sanitize(any(IllegalStateException.class)))
+        .thenAnswer(call -> call.getArgument(0, Throwable.class).getMessage());
+
+    jobTask.call();
+
+    Assertions.assertEquals(later, attempt.isRevoked());
+    verify(jobStore)
+        .releaseClaimForMissingTarget(
+            eq(JOB_UUID),
+            eq("The stored data of this job cannot be read"),
+            argThat(
+                next ->
+                    !next.isBefore(FIXED_NOW.plusSeconds(30))
+                        && !next.isAfter(FIXED_NOW.plusSeconds(40))),
+            eq(2),
+            eq(7L),
+            eq(first));
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {3600, 0})
+  void unreadableClaimEndsWithMasterAndReadableFailure(long grace) {
+    options =
+        RatchetOptions.builder()
+            .execution(execution -> execution.missingTargetGraceSeconds(grace))
+            .build();
+    JobEntity row = bindClaimedRow();
+    UUID master = UUID.randomUUID();
+    row.setRecurringMasterId(master);
+    if (grace > 0) {
+      row.setTargetMissingSince(STORE_NOW.minusSeconds(grace));
+      when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
+    }
+    var cause = new IllegalArgumentException("bad payload");
+    when(jobStore.findById(JOB_UUID)).thenThrow(cause);
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2))).thenReturn(true);
+
+    jobTask.call();
+
+    verify(lifecycleFacade)
+        .moveToDlqAndHandlePermanentFailure(
+            argThat(job -> master.equals(job.getRecurringMasterId()) && job.getClaimSeq() == 7L),
+            argThat(
+                error ->
+                    error instanceof IllegalStateException
+                        && error.getCause() == cause
+                        && "The stored data of this job cannot be read".equals(error.getMessage())),
+            eq(2));
+    verifyNotHandedBack();
+  }
+
+  @Test
+  void unreadableMetadataEndsTheClaimWithoutWaiting() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    when(jobStore.findMetadataById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad status"));
+    when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2))).thenReturn(true);
+
+    jobTask.call();
+
+    verify(lifecycleFacade)
+        .moveToDlqAndHandlePermanentFailure(any(), any(IllegalStateException.class), eq(2));
+    verifyNotHandedBack();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void transientMetadataOrClockFailureGivesBackPlainClaim(boolean clock) {
+    JobEntity row = bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    var failure = new RatchetTransientStoreException("down");
+    if (clock) {
+      when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+      when(jobStore.getDatabaseTime()).thenThrow(failure);
+    } else {
+      when(jobStore.findMetadataById(JOB_UUID)).thenThrow(failure);
+    }
+
+    jobTask.call();
+
+    verifyClaimGivenBackUncharged(failure.getClass().getName());
+  }
+
+  @Test
+  void memoryErrorDuringMetadataReadPropagatesAfterGivingBackClaim() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
+    var memory = new OutOfMemoryError("heap");
+    when(jobStore.findMetadataById(JOB_UUID)).thenThrow(memory);
+
+    Assertions.assertSame(memory, Assertions.assertThrows(OutOfMemoryError.class, jobTask::call));
+    verifyClaimGivenBackUncharged(OutOfMemoryError.class.getName());
+  }
+
+  @Test
+  void keyOutageDuringLoadGivesBackPlainClaim() {
+    bindClaimedRow();
+    when(jobStore.findById(JOB_UUID)).thenThrow(new KeyProviderUnavailableException("down"));
+
+    jobTask.call();
+
+    verifyClaimGivenBackUncharged(KeyProviderUnavailableException.class.getName());
+    verify(jobStore, never()).findMetadataById(any());
+  }
+
+  @ParameterizedTest
   @EnumSource(LoadFailure.class)
   void failedLoadGivesTheClaimBackUncharged(LoadFailure kind) {
     bindClaimedRow();
@@ -13766,6 +13898,79 @@ class JobTaskTest {
     if (missing == MissingCode.ON_FAILURE) row.setOnFailurePayload(staticCall(NEW_CLASS, "broke"));
     if (missing == MissingCode.CHAIN_STEP) row.setJobType(JobExecutionType.CHAIN_STEP);
     return row;
+  }
+
+  private JobEntity bindMissingCondition() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenReturn(
+            Optional.of(
+                new TargetLookup(
+                    TargetLookup.Status.MISSING_CLASS, new SecurityException(NEW_CLASS))));
+    return row;
+  }
+
+  @Test
+  void missingConditionHandsBackBeforePermitAndForgetsRows() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    row.setResourceName("gpu");
+    var conditions = mock(WorkflowConditionStore.class);
+    var evaluator = mock(WorkflowConditionEvaluator.class);
+    var condition = new WorkflowConditionEntity();
+    when(conditions.findConditionsByParentJobId(JOB_UUID))
+        .thenReturn(List.of(condition))
+        .thenReturn(List.of());
+    when(evaluator.findMissingTarget(condition, JOB_UUID))
+        .thenReturn(
+            Optional.of(
+                new TargetLookup(
+                    TargetLookup.Status.MISSING_CLASS, new SecurityException(NEW_CLASS))));
+    var workflow =
+        new WorkflowScheduler(
+            jobStore,
+            jobStore,
+            jobStore,
+            options,
+            conditions,
+            evaluator,
+            Clock.systemUTC(),
+            null,
+            null);
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenAnswer(call -> workflow.findMissingConditionTarget(JOB_UUID));
+
+    jobTask.call();
+
+    verifyHandedBackWithoutTrace(STORE_NOW);
+    verify(observabilityFacade).recordTargetMissing(row);
+    workflow.planCompletion(row, false);
+    verify(conditions, times(2)).findConditionsByParentJobId(JOB_UUID);
+  }
+
+  @Test
+  void missingConditionAtLimitRunsBodyWithoutClearingTime() throws Exception {
+    JobEntity row = bindMissingCondition();
+    row.setTargetMissingSince(STORE_NOW.minusSeconds(3600));
+    allowStart();
+    jobTask.call();
+    verifyNotHandedBack();
+    verify(jobStore, never()).clearMissingTarget(any(), anyLong());
+    Assertions.assertEquals(1, KNOWN_RUNS.get());
+  }
+
+  @Test
+  void conditionKeyOutageReleasesWithoutCharging() {
+    JobEntity row = bindRowToRun(staticCall(KnownCode.class.getName(), "run"));
+    row.setResourceName("gpu");
+    when(lifecycleFacade.findMissingConditionTarget(row))
+        .thenThrow(new KeyProviderUnavailableException("offline"));
+    when(jobStore.releaseClaim(eq(JOB_UUID), anyString(), any(), eq(2), eq(7L))).thenReturn(true);
+    jobTask.call();
+    verify(jobStore).releaseClaim(eq(JOB_UUID), anyString(), any(), eq(2), eq(7L));
+    verifyNoChargedOutcome();
+    verifyNoAttemptRecorded();
+    verify(resourcePermitService, never()).tryAcquire(any(), any(), anyLong(), any());
+    Assertions.assertEquals(0, KNOWN_RUNS.get());
   }
 
   private void verifyHandedBackWithoutTrace(Instant missingSince) {

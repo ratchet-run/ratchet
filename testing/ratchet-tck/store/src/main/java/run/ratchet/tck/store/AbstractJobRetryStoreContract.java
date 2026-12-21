@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -33,6 +34,7 @@ import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
@@ -449,6 +451,30 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
   }
 
   @Test
+  void unreadableClaimKeepsFirstMissingTime() {
+    try {
+      UUID id = persistUnreadable(this);
+      Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+      for (int i = 0; i < 2; i++) {
+        assertTrue(store().tryPickUpJob(id, "worker"));
+        JobEntity claim = store().findMetadataById(id).orElseThrow();
+        assertTrue(
+            store()
+                .releaseClaimForMissingTarget(
+                    id,
+                    "unreadable",
+                    first.minusSeconds(1),
+                    claim.getAttempts(),
+                    claim.getClaimSeq(),
+                    first.plusSeconds(i)));
+        assertEquals(first, store().findMetadataById(id).orElseThrow().getTargetMissingSince());
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
   void releaseClaimForMissingTarget_releasesWithoutChargingAndStoresTheTime() {
     JobEntity claimed = newReleaseClaim();
     assertNull(claimed.getTargetMissingSince());
@@ -542,6 +568,51 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     assertEquals(JobStatus.PAUSED, released.getStatus());
     assertEquals(JobStatus.PENDING, released.getPausedFromStatus());
     assertEquals(missingSince, released.getTargetMissingSince());
+  }
+
+  @Test
+  void markMissingTargetPreservesFirstTimeAndLiveJobMetadata() {
+    JobEntity waiting = newPendingJob();
+    waiting.setStatus(JobStatus.WAITING);
+    waiting.setSignalKey("approval");
+    waiting.setSignalTimeout(Instant.now().plusSeconds(60));
+    JobEntity paused = persist(newPendingJob());
+    assertTrue(store().transitionToPaused(paused.getId(), JobStatus.PENDING));
+    Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    for (JobEntity job :
+        List.of(persist(newBatchParentJob()), newReleaseClaim(), persist(waiting), paused)) {
+      UUID id = job.getId();
+      JobEntity before = store().findById(id).orElseThrow();
+      assertTrue(store().markMissingTarget(id, first));
+      assertTrue(store().markMissingTarget(id, first.plusSeconds(60)));
+      JobEntity after = store().findById(id).orElseThrow();
+      assertEquals(first, after.getTargetMissingSince());
+      assertEquals(before.getStatus(), after.getStatus());
+      assertEquals(before.getVersion(), after.getVersion());
+      assertEquals(before.getUpdatedAt(), after.getUpdatedAt());
+    }
+  }
+
+  @Test
+  void markMissingTargetSkipsUnknownAndTerminalJobsAndResetClearsTime() {
+    Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    UUID unknown = UUID.randomUUID();
+    assertFalse(store().markMissingTarget(unknown, first));
+    assertTrue(store().findById(unknown).isEmpty());
+    for (JobStatus status : List.of(JobStatus.FAILED, JobStatus.SUCCEEDED, JobStatus.CANCELED)) {
+      JobEntity job = newPendingJob();
+      job.setStatus(status);
+      UUID id = persist(job).getId();
+      assertFalse(store().markMissingTarget(id, first));
+      assertNull(store().findById(id).orElseThrow().getTargetMissingSince());
+    }
+    JobEntity claimed = newReleaseClaim();
+    UUID id = claimed.getId();
+    assertTrue(store().markMissingTarget(id, first));
+    assertTrue(store().markJobFailedTerminal(id, "missing", 2, claimed.getClaimSeq()));
+    assertFalse(store().markMissingTarget(id, first.plusSeconds(1)));
+    assertTrue(store().resetFailedToPending(id));
+    assertNull(store().findById(id).orElseThrow().getTargetMissingSince());
   }
 
   @Test

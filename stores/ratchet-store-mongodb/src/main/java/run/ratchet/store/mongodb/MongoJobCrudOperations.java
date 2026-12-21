@@ -32,7 +32,6 @@ import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
 import static run.ratchet.store.entity.JobExecutionEntity.STALE_EXECUTION_ERROR_MESSAGE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
-import static run.ratchet.store.mongodb.MongoFieldNames.BUSINESS_KEY;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
@@ -52,7 +51,6 @@ import static run.ratchet.store.mongodb.MongoFieldNames.IDEMPOTENCY_KEY;
 import static run.ratchet.store.mongodb.MongoFieldNames.IS_PAUSED;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_TYPE;
-import static run.ratchet.store.mongodb.MongoFieldNames.MAX_RETRIES;
 import static run.ratchet.store.mongodb.MongoFieldNames.OWNER_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.OWNER_TABLE;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_AT;
@@ -76,6 +74,7 @@ import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
@@ -115,7 +114,6 @@ import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.JobWriteSupport;
-import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
 
 /**
@@ -203,6 +201,7 @@ final class MongoJobCrudOperations {
   }
 
   JobEntity save(JobEntity job) {
+    job.requireFullyRead();
     Instant now = Instant.now();
     if (job.getId() == null) {
       return create(job);
@@ -325,6 +324,25 @@ final class MongoJobCrudOperations {
   Optional<JobEntity> findById(UUID id) {
     Document doc = ctx.jobs().find(eq(ID, id)).first();
     return doc == null ? Optional.empty() : Optional.of(DocumentMapper.toJobEntity(doc));
+  }
+
+  Optional<JobEntity> findMetadataById(UUID id) {
+    Document doc =
+        ctx.jobs()
+            .find(eq(ID, id))
+            .projection(
+                Projections.exclude(
+                    "payload",
+                    "params",
+                    "on_success_payload",
+                    "on_failure_payload",
+                    "job_result",
+                    "signal_payload",
+                    "trace_context",
+                    "tags",
+                    "backoff_policy"))
+            .first();
+    return Optional.ofNullable(doc).map(DocumentMapper::toJobMetadata);
   }
 
   Optional<JobEntity> findByIdLatest(UUID id) {
@@ -554,10 +572,14 @@ final class MongoJobCrudOperations {
     return ctx.nodes().countDocuments();
   }
 
+  /** Matches pending jobs that workers claim. The parent of an open batch is not one of them. */
+  private static Bson pendingForWorker() {
+    return and(eq(STATUS, STATUS_PENDING), in(JOB_TYPE, MongoStoreContext.EXECUTABLE_JOB_TYPES));
+  }
+
   long countReadyJobs(Instant now) {
     return ctx.jobs()
-        .countDocuments(
-            and(eq(STATUS, STATUS_PENDING), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
+        .countDocuments(and(pendingForWorker(), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
   }
 
   long countStuckJobs(Instant stuckThreshold) {
@@ -702,7 +724,7 @@ final class MongoJobCrudOperations {
   Optional<Instant> getOldestPendingJobTime() {
     Document doc =
         ctx.jobs()
-            .find(eq(STATUS, STATUS_PENDING))
+            .find(pendingForWorker())
             .sort(ascending(SCHEDULED_TIME))
             .projection(new Document(SCHEDULED_TIME, 1))
             .limit(1)
@@ -880,40 +902,6 @@ final class MongoJobCrudOperations {
           },
           TRANSACTION_OPTIONS);
     }
-  }
-
-  Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    Document doc =
-        ctx.jobs()
-            .find(eq(ID, jobId))
-            .projection(
-                new Document(JOB_TYPE, 1)
-                    .append(DEPENDS_ON, 1)
-                    .append(CLAIM_SEQ, 1)
-                    .append(PICKED_BY, 1)
-                    .append(ATTEMPTS, 1)
-                    .append(MAX_RETRIES, 1)
-                    .append(PRIORITY, 1)
-                    .append(BUSINESS_KEY, 1)
-                    .append(RECURRING_MASTER_ID, 1))
-            .first();
-    if (doc == null) {
-      return Optional.empty();
-    }
-    JobEntity snapshot = new JobEntity();
-    snapshot.setId(jobId);
-    snapshot.setStatus(JobStatus.RUNNING);
-    snapshot.setJobType(JobExecutionType.valueOf(doc.getString(JOB_TYPE)));
-    snapshot.setDependsOn(doc.get(DEPENDS_ON, UUID.class));
-    Number claim = doc.get(CLAIM_SEQ, Number.class);
-    snapshot.setClaimSeq(claim == null ? 0L : claim.longValue());
-    snapshot.restorePickedBy(doc.getString(PICKED_BY));
-    snapshot.setAttempts(doc.getInteger(ATTEMPTS, 0));
-    snapshot.setMaxRetries(doc.getInteger(MAX_RETRIES, 0));
-    snapshot.setPriority(RowValues.safeJobPriority(doc.getInteger(PRIORITY, 0)));
-    snapshot.setBusinessKey(doc.getString(BUSINESS_KEY));
-    snapshot.setRecurringMasterId(doc.get(RECURRING_MASTER_ID, UUID.class));
-    return Optional.of(snapshot);
   }
 
   int closeStaleExecutions(Instant cutoffInstant, int limit) {

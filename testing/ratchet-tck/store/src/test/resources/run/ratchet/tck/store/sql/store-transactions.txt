@@ -113,9 +113,9 @@ findJobIdsByTag(String,int,int) REQUIRED
 findJobIdsForArchiving(Instant,int) REQUIRED
 findJobsBySignalDeliveryId(String) REQUIRED
 findLatestExecution(UUID) REQUIRED
+findMetadataById(UUID) REQUIRED
 findNodeById(String) REQUIRED
 findOriginalJobIdByIdempotencyKey(String) REQUIRED
-findOrphanCompletionSnapshot(UUID) REQUIRED
 findPartitionByChild(UUID) REQUIRED
 findPartitionSet(String) REQUIRED
 findPartitionSetById(UUID) REQUIRED
@@ -158,6 +158,7 @@ markJobFailedTerminal(UUID,String,int,Long) REQUIRED
 markJobSucceeded(UUID,String,String,Instant,Instant,Long,Long) REQUIRED
 markJobSucceededAndUpdateBatch(UUID,String,String,Instant,Instant,Long,Long,UUID) REQUIRED
 markJobSucceededMinimal(UUID,Instant,Instant,Long,Long) REQUIRED
+markMissingTarget(UUID,Instant) REQUIRED
 markSealed(UUID,int) REQUIRED
 pauseBatchChildren(UUID) REQUIRED
 pauseRecurring(UUID) REQUIRED

@@ -292,6 +292,33 @@ public final class SqlTerminalTransitions {
     return releaseClaim(id, reason, scheduledTime, expectedAttempts, claimSeq, null, missingSince);
   }
 
+  /** Only a live job has a queue row, so the statement needs no status condition. */
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return retryWrite(
+        "mark_missing_target",
+        "mark missing target",
+        () -> {
+          int updated =
+              NativeQueries.create(
+                      ctx.em(),
+                      """
+                      UPDATE scheduler_job_queue
+                      SET target_missing_since = COALESCE(target_missing_since, ?)
+                      WHERE job_id = ?
+                      """)
+                  .setParameter(1, Timestamp.from(missingSince))
+                  .setParameter(2, codec.uuid(id))
+                  .executeUpdate();
+          if (updated > 0) return updated;
+          // MySQL can report zero rows for an update that changes nothing (useAffectedRows=true).
+          return NativeQueries.create(
+                  ctx.em(), codec.lockSql("scheduler_job_queue", "job_id", "job_id"))
+              .setParameter(1, codec.uuid(id))
+              .getResultList()
+              .size();
+        });
+  }
+
   public boolean clearMissingTarget(UUID id, long claimSeq) {
     return retryWrite(
         "clear_missing_target",

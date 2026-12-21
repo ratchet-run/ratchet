@@ -31,7 +31,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
-import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
@@ -41,6 +40,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /**
@@ -386,18 +386,6 @@ public abstract class AbstractSignalStoreContract implements JobStoreContractFix
   private static void install(KeyProvider keys) {
     EncryptionHolder.install(
         List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, keys, false);
-  }
-
-  private static final class RemovedKey implements KeyProvider {
-    @Override
-    public EncryptionKey currentKey() {
-      return new SingleKeyProvider().currentKey();
-    }
-
-    @Override
-    public EncryptionKey keyById(String keyId) {
-      throw new KeyNotFoundException(keyId);
-    }
   }
 
   private static final class UnavailableKeys implements KeyProvider {

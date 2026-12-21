@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import jakarta.persistence.PersistenceException;
 import java.sql.SQLTransientConnectionException;
@@ -36,14 +37,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -371,6 +375,166 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
         "alice",
         reloaded.getCallerPrincipal(),
         "Caller principal must round-trip through save/findById");
+  }
+
+  private record Field(String name, Function<JobEntity, Object> read) {}
+
+  private static final List<Field> METADATA_FIELDS =
+      List.of(
+          new Field("getId", JobEntity::getId),
+          new Field("getStatus", JobEntity::getStatus),
+          new Field("getPausedFromStatus", JobEntity::getPausedFromStatus),
+          new Field("getScheduledTime", JobEntity::getScheduledTime),
+          new Field("getJobType", JobEntity::getJobType),
+          new Field("getPublicJobType", JobEntity::getPublicJobType),
+          new Field("getPriority", JobEntity::getPriority),
+          new Field("getAttempts", JobEntity::getAttempts),
+          new Field("getMaxRetries", JobEntity::getMaxRetries),
+          new Field("getBackoffParamMs", JobEntity::getBackoffParamMs),
+          new Field("getTimeoutSec", JobEntity::getTimeoutSec),
+          new Field("getCronExpr", JobEntity::getCronExpr),
+          new Field("getZoneId", JobEntity::getZoneId),
+          new Field("getNextFire", JobEntity::getNextFire),
+          new Field("isEncryptedPayload", JobEntity::isEncryptedPayload),
+          new Field("getEncryptionKeyId", JobEntity::getEncryptionKeyId),
+          new Field("getTargetClass", JobEntity::getTargetClass),
+          new Field("getMethodName", JobEntity::getMethodName),
+          new Field("getIdempotencyKey", JobEntity::getIdempotencyKey),
+          new Field("getBusinessKey", JobEntity::getBusinessKey),
+          new Field("getResourceName", JobEntity::getResourceName),
+          new Field("getExecutionTarget", JobEntity::getExecutionTarget),
+          new Field("getDependsOn", JobEntity::getDependsOn),
+          new Field("getRecurringMasterId", JobEntity::getRecurringMasterId),
+          new Field("getSupersededBy", JobEntity::getSupersededBy),
+          new Field("getPickedBy", JobEntity::getPickedBy),
+          new Field("getPickedAt", JobEntity::getPickedAt),
+          new Field("getLastError", JobEntity::getLastError),
+          new Field("getCreatedAt", JobEntity::getCreatedAt),
+          new Field("getCallerPrincipal", JobEntity::getCallerPrincipal),
+          new Field("getUpdatedAt", JobEntity::getUpdatedAt),
+          new Field("getExecutionStartTime", JobEntity::getExecutionStartTime),
+          new Field("getExecutionEndTime", JobEntity::getExecutionEndTime),
+          new Field("getExecutionDurationMs", JobEntity::getExecutionDurationMs),
+          new Field("getQueueWaitMs", JobEntity::getQueueWaitMs),
+          new Field("getResultType", JobEntity::getResultType),
+          new Field("getRowVersion", JobEntity::getRowVersion),
+          new Field("getVersion", JobEntity::getVersion),
+          new Field("getClaimSeq", JobEntity::getClaimSeq),
+          new Field("getSignalKey", JobEntity::getSignalKey),
+          new Field("getSignalTimeout", JobEntity::getSignalTimeout),
+          new Field("getSignalPayloadType", JobEntity::getSignalPayloadType),
+          new Field("getSignalOutcome", JobEntity::getSignalOutcome),
+          new Field("getSignalRejectionReason", JobEntity::getSignalRejectionReason),
+          new Field("getSignalDeliveredAt", JobEntity::getSignalDeliveredAt),
+          new Field("getSignalDeliveredBy", JobEntity::getSignalDeliveredBy),
+          new Field("getSignalDeliveryId", JobEntity::getSignalDeliveryId),
+          new Field("getTargetMissingSince", JobEntity::getTargetMissingSince),
+          new Field("getTerminalStatus", JobEntity::getTerminalStatus));
+
+  private void assertMetadata(UUID id, JobStatus status) {
+    JobEntity full = store().findById(id).orElseThrow();
+    JobEntity metadata = store().findMetadataById(id).orElseThrow();
+    assertEquals(status, full.getStatus());
+    for (Field field : METADATA_FIELDS) {
+      assertEquals(field.read().apply(full), field.read().apply(metadata), field.name());
+    }
+    assertNull(metadata.getPayload());
+    assertNull(metadata.getParams());
+    assertNull(metadata.getOnSuccessPayload());
+    assertNull(metadata.getOnFailurePayload());
+    assertNull(metadata.getJobResult());
+    assertNull(metadata.getSignalPayload());
+    assertNull(metadata.getTraceContext());
+    assertNull(metadata.getTags());
+    assertEquals(BackoffPolicy.NONE, metadata.getBackoffPolicy());
+  }
+
+  @Test
+  void metadataMatchesWaitingJobWithoutReadingPayloads() {
+    JobEntity job = newPendingJob("metadata");
+    job.setStatus(JobStatus.WAITING);
+    job.setSignalKey("approval");
+    job.setSignalTimeout(Instant.now().plusSeconds(600));
+    job.setSignalPayload("signal");
+    job.setSignalPayloadType("RAW");
+    job.setParams(Map.of("key", "value"));
+    job.setTraceContext(Map.of("trace", "value"));
+    job.setBackoffPolicy(BackoffPolicy.FIXED);
+    job.setBackoffParamMs(500);
+    JobPayload payload = new JobPayload("example.Service", "call", "()V", false, List.of(), null);
+    job.setPayload(payload);
+    job.setOnSuccessPayload(payload);
+    job.setOnFailurePayload(payload);
+    UUID id = persist(job).getId();
+    JobEntity full = store().findById(id).orElseThrow();
+    assertNotNull(full.getPayload());
+    assertNotNull(full.getParams());
+    assertNotNull(full.getOnSuccessPayload());
+    assertNotNull(full.getOnFailurePayload());
+    assertEquals("signal", full.getSignalPayload());
+    assertNotNull(full.getTraceContext());
+    assertEquals(List.of("metadata"), full.getTags());
+    assertEquals(BackoffPolicy.FIXED, full.getBackoffPolicy());
+    assertMetadata(id, JobStatus.WAITING);
+  }
+
+  @Test
+  void metadataOmitsStoredResultButKeepsItsType() {
+    UUID id = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(id, "worker"));
+    Instant now = store().getDatabaseTime();
+    assertTrue(store().markJobSucceeded(id, "\"ok\"", String.class.getName(), now, now, 0L, 0L));
+    assertNotNull(store().findById(id).orElseThrow().getJobResult());
+    assertMetadata(id, JobStatus.SUCCEEDED);
+  }
+
+  @Test
+  void metadataMatchesClaimAndTerminalFailure() {
+    JobEntity job = newPendingJob();
+    job.setDependsOn(persist(newPendingJob()).getId());
+    UUID id = persist(job).getId();
+    assertTrue(store().tryPickUpJob(id, "worker"));
+    assertMetadata(id, JobStatus.RUNNING);
+    long seq = store().findMetadataById(id).orElseThrow().getClaimSeq();
+    assertTrue(store().markJobFailedTerminal(id, "failed", 1, seq));
+    assertMetadata(id, JobStatus.FAILED);
+  }
+
+  @Test
+  void metadataIsEmptyForUnknownId() {
+    assertTrue(store().findMetadataById(UUID.randomUUID()).isEmpty());
+  }
+
+  @Test
+  void metadataSurvivesKeyRemovalAndFailure() {
+    try {
+      UUID id = persistUnreadable(this);
+      JobEntity live = store().findMetadataById(id).orElseThrow();
+      assertEquals(JobStatus.PENDING, live.getStatus());
+      assertTrue(live.isEncryptedPayload());
+      assertTrue(store().tryPickUpJob(id, "worker"));
+      long seq = store().findMetadataById(id).orElseThrow().getClaimSeq();
+      assertTrue(store().markJobFailedTerminal(id, "failed", 1, seq));
+      assertThrows(RuntimeException.class, () -> store().findById(id));
+      assertEquals(JobStatus.FAILED, store().findMetadataById(id).orElseThrow().getStatus());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void saveRejectsMetadataBeforeChangingTheRow() {
+    JobEntity job = newPendingJob();
+    job.setPayload(new JobPayload("example.Service", "call", "()V", false, List.of(), null));
+    UUID id = persist(job).getId();
+    JobEntity full = store().findById(id).orElseThrow();
+    JobEntity metadata = store().findMetadataById(id).orElseThrow();
+    assertThrows(IllegalArgumentException.class, () -> store().save(metadata));
+    JobEntity after = store().findById(id).orElseThrow();
+    assertNotNull(full.getPayload());
+    assertEquals(full.getPayload(), after.getPayload());
+    assertEquals(full.getVersion(), after.getVersion());
+    assertEquals(full.getRowVersion(), after.getRowVersion());
   }
 
   @Test

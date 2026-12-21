@@ -17,6 +17,8 @@ package run.ratchet.testsuite.core;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,12 +35,21 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.WorkflowCondition.ConditionType;
+import run.ratchet.ri.core.BatchService;
+import run.ratchet.ri.core.internal.ChainScheduler;
+import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.entity.WorkflowConditionEntity;
+import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.testsuite.app.SimpleJob;
+import run.ratchet.testsuite.app.WorkflowBranchTracker;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
@@ -46,6 +57,8 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 class MissingTargetIT extends BaseRatchetIT {
   private static final String ADDED_LATER = "run.ratchet.testsuite.app.AddedInTheNextVersion";
 
+  @Inject private BatchService batchService;
+  @Inject private PayloadSerializer serializer;
   @Inject private JobStore store;
   @Inject private JobSchedulerService scheduler;
 
@@ -54,7 +67,7 @@ class MissingTargetIT extends BaseRatchetIT {
     String dbType = System.getProperty("ratchet.test.db.type", "mysql");
     return RatchetArchiveBuilder.create()
         .addRatchetDependencies(System.getProperty("testsuite.profile", "wildfly-managed"), dbType)
-        .addClasses(SimpleJob.class)
+        .addClasses(SimpleJob.class, WorkflowBranchTracker.class)
         .addStoreInfrastructure()
         .addResource(
             RatchetArchiveBuilder.testRuntimeConfigContent(
@@ -106,6 +119,103 @@ class MissingTargetIT extends BaseRatchetIT {
     assertTrue(awaitHandedBack(id).getTargetMissingSince().isAfter(first));
   }
 
+  @Test
+  void missingConditionDefersBodyThenCancelsBothBranchesAtLimit() {
+    SimpleJob.resetCount();
+    WorkflowBranchTracker.reset();
+    JobEntity parent =
+        store.save(futureJob(JobExecutionType.SINGLE, call(SimpleJob.class.getName())));
+    UUID id = parent.getId();
+    var first = branch(id, ConditionType.CUSTOM, "onConditional", 0);
+    var fallback = branch(id, ConditionType.SUCCESS, "onSuccess", 1);
+    parent.setScheduledTime(Instant.now().minusSeconds(1));
+    store.save(parent);
+
+    JobEntity waiting = awaitHandedBack(id);
+    assertEquals(0, waiting.getAttempts());
+    assertEquals(0, SimpleJob.getInvocationCount());
+    assertEquals(JobStatus.PENDING, store.getJobStatus(first.getChildJobId()));
+    assertEquals(JobStatus.PENDING, store.getJobStatus(fallback.getChildJobId()));
+
+    waiting.setScheduledTime(waiting.getTargetMissingSince().plusSeconds(6));
+    store.save(waiting);
+    awaitStatus(id, JobStatus.SUCCEEDED);
+    assertEquals(1, SimpleJob.getInvocationCount());
+    for (var condition : List.of(first, fallback)) {
+      String error = awaitStatus(condition.getChildJobId(), JobStatus.CANCELED).getLastError();
+      assertNotNull(error);
+      assertTrue(error.contains(id.toString()), error);
+      assertTrue(error.contains(first.getChildJobId().toString()), error);
+    }
+    assertFalse(WorkflowBranchTracker.successBranchFired());
+    assertFalse(WorkflowBranchTracker.conditionalBranchFired());
+  }
+
+  @Test
+  void finishedBatchWaitsUntilPredicateIsAvailable() {
+    WorkflowBranchTracker.reset();
+    UUID id =
+        store
+            .save(futureJob(JobExecutionType.BATCH_PARENT, call(SimpleJob.class.getName())))
+            .getId();
+    var condition = branch(id, ConditionType.BATCH_CUSTOM, "onConditional", 0);
+    var batch = new BatchEntity();
+    batch.setId(id);
+    batch.setTotalItems(1);
+    batch.setCompletedItems(1);
+    store.capability(BatchStore.class).orElseThrow().saveBatch(batch);
+
+    assertFalse(batchService.completeIfFinished(id));
+    JobEntity waiting = store.findById(id).orElseThrow();
+    assertEquals(JobStatus.PENDING, waiting.getStatus());
+    assertNotNull(waiting.getTargetMissingSince());
+    assertEquals(JobStatus.PENDING, store.getJobStatus(condition.getChildJobId()));
+
+    // Simulate a node with the new code without changing the deployment's class loader.
+    condition.setConditionExpression(batchPredicate(WorkflowBranchTracker.class.getName()));
+    store.capability(WorkflowConditionStore.class).orElseThrow().saveCondition(condition);
+    batchService.completeIfFinished(id);
+    awaitStatus(id, JobStatus.SUCCEEDED);
+    awaitStatus(condition.getChildJobId(), JobStatus.SUCCEEDED);
+    assertTrue(WorkflowBranchTracker.conditionalBranchFired());
+  }
+
+  private String batchPredicate(String target) {
+    return serializer.serialize(
+        new JobPayload(
+            target, "batchComplete", "(Lrun/ratchet/api/BatchContext;)Z", true, List.of(), null));
+  }
+
+  private WorkflowConditionEntity branch(UUID id, ConditionType type, String method, int order) {
+    var child =
+        futureJob(
+            JobExecutionType.WORKFLOW_BRANCH,
+            new JobPayload(
+                WorkflowBranchTracker.class.getName(), method, "()V", true, List.of(), null));
+    child.setDependsOn(id);
+    child.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+    var condition = new WorkflowConditionEntity();
+    condition.setParentJobId(id);
+    condition.setChildJobId(store.save(child).getId());
+    condition.setConditionType(type);
+    condition.setConditionPriority(order);
+    condition.setDefinitionOrder(order);
+    if (type == ConditionType.CUSTOM) {
+      condition.setConditionExpression(
+          serializer.serialize(
+              new JobPayload(
+                  ADDED_LATER,
+                  "approved",
+                  "(Lrun/ratchet/api/JobResult;)Z",
+                  true,
+                  List.of(),
+                  null)));
+    } else if (type == ConditionType.BATCH_CUSTOM) {
+      condition.setConditionExpression(batchPredicate(ADDED_LATER));
+    }
+    return store.capability(WorkflowConditionStore.class).orElseThrow().saveCondition(condition);
+  }
+
   private JobEntity awaitHandedBack(UUID id) {
     await()
         .atMost(Duration.ofSeconds(30))
@@ -131,17 +241,23 @@ class MissingTargetIT extends BaseRatchetIT {
   }
 
   private UUID persist(String target, JobPayload onSuccess) {
+    JobEntity job = futureJob(JobExecutionType.SINGLE, call(target));
+    job.setScheduledTime(Instant.now().minusSeconds(1));
+    job.setOnSuccessPayload(onSuccess);
+    return store.save(job).getId();
+  }
+
+  private static JobEntity futureJob(JobExecutionType type, JobPayload payload) {
     JobEntity job = new JobEntity();
-    job.setJobType(JobExecutionType.SINGLE);
+    job.setJobType(type);
     job.setStatus(JobStatus.PENDING);
     job.setPriority(JobPriority.NORMAL);
-    job.setScheduledTime(Instant.now().minusSeconds(1));
-    job.setPayload(call(target));
-    job.setOnSuccessPayload(onSuccess);
+    job.setScheduledTime(Instant.now().plus(Duration.ofHours(1)));
+    job.setPayload(payload);
     job.setIdempotencyKey(UUID.randomUUID().toString());
     job.setBackoffPolicy(BackoffPolicy.NONE);
     job.setAttempts(0);
     job.setMaxRetries(0);
-    return store.save(job).getId();
+    return job;
   }
 }

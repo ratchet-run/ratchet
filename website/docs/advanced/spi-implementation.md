@@ -744,10 +744,10 @@ Ratchet ships MySQL, PostgreSQL, Oracle, SQL Server, and MongoDB implementations
 
 | Interface | Responsibility | Key Methods |
 |-----------|---------------|-------------|
-| `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `delete()` |
+| `JobCrudStore` | Create, read, update, delete jobs | `save()`, `findById()`, `findMetadataById()`, `delete()` |
 | `JobClaimStore` | Atomic job claiming for execution, and the current claim of a job | `claimNextBatch()`, `claimNextBatchOptimized()`, `currentClaim()` |
 | `JobTerminalStore` | Terminal success, failure, and cancellation transitions | `markJobSucceeded()`, `markJobFailedTerminal()`, `cancelJob()` |
-| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
+| `JobRetryStore` | Retry scheduling and attempt-state updates | `retryClaim()`, `scheduleJobRetry()`, `releaseClaim()`, `releaseClaimForMissingTarget()`, `markMissingTarget()`, `clearMissingTarget()`, `incrementRetryAttempt()` |
 | `JobPauseStore` | Pause and resume transitions | `transitionToPaused()`, `transitionFromPausedAtomic()` |
 | `JobBatchStatusStore` | Non-terminal status, pickup, and orphan operations | `updateJobStatus()`, `compareAndSwapStatus()`, `resetRunningJobs()` |
 | `JobBulkStore` | Bulk operations | `bulkInsert()`, `resetOrphanJobs()`, `closeStaleExecutions()`, `deleteDlqOlderThan()` |
@@ -806,7 +806,7 @@ A live write that changes a field `save()` writes back must advance the job vers
 - signal delivery, and batch pause and resume
 - a `save()` that changes a scheduling or status field and leaves the job live
 
-A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState`, `clearMissingTarget` or a job state row, leaves the version alone.
+A store whose `save()` replaces the whole job, as MongoDB does, must also add one for tag inserts and deletes, and for any other write to a field the entity carries. A write that changes nothing `save()` writes back, such as `writeClaimState`, `markMissingTarget`, `clearMissingTarget` or a job state row, leaves the version alone.
 
 A write that ends a live job or makes a terminal job live again, such as a terminal transition or `resetFailedToPending`, must also make older entities stale. It can do this through the job version, through the stored terminal status, or through a second version that every save also increments. A store with a second version checks both.
 
@@ -937,6 +937,26 @@ releasing into PAUSED with paused-from PENDING when the parent is PAUSED. The en
 uses one REQUIRED transaction. The background drainer's revoked check only avoids a write;
 the attempt-count and claim-sequence fences enforce ownership.
 
+### Read a job without its payload
+
+`JobCrudStore.findMetadataById(id)` returns a live or finished job without decoding its payload. Ratchet
+calls it to cancel, pause, resume, retry or signal a job by its ID, and to end a job that `findById` cannot
+read. It must therefore work when any of the fields that it leaves out is damaged.
+
+- Fill every field that `findById` fills, except payload, params, both callback payloads, job result, signal
+  payload, trace context, tags and backoff policy. Do not read or decode those.
+- Read the status, the job version, the row version and the claim sequence in one read. Use the same
+  transaction attribute, isolation and error translation as `findById`, and take no lock.
+- Call `JobEntity.markMetadataOnly()` on the result. Start `save()` with `JobEntity.requireFullyRead()`, which
+  rejects such an entity. Saving it would delete the stored payload.
+- If your database does not check the type of a field, treat a field of the wrong type as missing. Fail for a
+  wrong status, job type or caller principal, because the authorization policy needs the caller. Treat an
+  unclear `encryptedPayload` as true, so that a delivered signal is not stored in plain text.
+
+`AbstractJobCrudStoreContract` checks the returned fields, a job whose encryption key is gone and the
+rejection in `save()`. The method replaces
+`JobBulkStore.findOrphanCompletionSnapshot`, which returned fewer fields and only worked for running jobs.
+
 ### Release a claim whose code is missing
 
 `JobRetryStore.releaseClaimForMissingTarget(id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince)`
@@ -944,13 +964,28 @@ follows every rule of `releaseClaim`. In the same write, it stores `missingSince
 has no such time yet. A time that is already there stays. The engine passes a value that it read from
 `getDatabaseTime()`, so store it as given.
 
+`JobRetryStore.markMissingTarget(id, missingSince)` stores the time on a job that has no claim, such as a batch
+parent whose workflow condition names a class that the node does not have. Use one conditional write. Keep a
+time that is already there, and change nothing else, including the job version and the update time. Return true when
+the job is live, also if it already had a time. Return false and write nothing when the job does not
+exist or has ended.
+
 `JobRetryStore.clearMissingTarget(id, claimSeq)` removes the stored time. Require RUNNING status and a
 matching `claim_seq`, and return false on a miss. Change nothing else, including the job version and
 the update time, because the engine calls it just before the job's body runs.
 
+The engine also uses `releaseClaimForMissingTarget` for a job whose stored data it cannot read. Do not decode
+the payload in either method. `findMetadataById` must return the stored time.
+
 The stored time belongs to the store. Return it as `JobEntity.getTargetMissingSince()`, and keep it when
 `save()` writes an entity with another value. Claims, retries, other releases and the orphan, startup
 and shutdown resets keep it too. Both `resetFailedToPending` methods clear it.
+
+### Cancel a branch with an error
+
+A `DependencyTransition` in a `JobCompletionPlan` can carry an error message when it cancels a job. Save it in the
+same transaction and return it as `JobEntity.getLastError()`. Ratchet uses it for a workflow branch that it could
+not decide.
 
 ### Claim state in the caller's transaction
 
@@ -1300,6 +1335,7 @@ public class CustomDocumentJobStore implements JobStore {
 
     @Override
     public JobEntity save(JobEntity job) {
+        job.requireFullyRead();
         MongoCollection<Document> collection = database.getCollection("ratchet_jobs");
         if (job.getId() == null) {
             job.setId(UuidV7Factory.create());

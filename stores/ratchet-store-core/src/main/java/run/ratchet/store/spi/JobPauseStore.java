@@ -51,6 +51,10 @@ public interface JobPauseStore {
    * Atomically transitions from PAUSED to the stored paused-from status, reading the target from
    * the database row in the same operation to avoid TOCTOU races.
    *
+   * <p>Never writes a status that this version cannot decode. A newer version can pause a job from
+   * a status that this one does not have. If the stored paused-from status is not a {@link
+   * JobStatus} constant, throw before any write and leave the job PAUSED.
+   *
    * @apiNote This method intentionally returns a bare reference rather than {@link
    *     java.util.Optional} so the resume hot path avoids an allocation on every retry. Callers
    *     must null-check the result; the {@link Nullable} annotation reflects this contract for

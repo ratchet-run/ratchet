@@ -222,6 +222,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public Optional<JobEntity> findMetadataById(UUID id) {
+    return operations.jobs().findMetadataById(id);
+  }
+
+  @Override
   public void delete(UUID id) {
     operations.jobs().delete(id);
   }
@@ -387,11 +392,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return operations.jobs().findOrphanCompletionSnapshot(jobId);
-  }
-
-  @Override
   public int closeStaleExecutions(Instant cutoff, int limit) {
     return operations.jobs().closeStaleExecutions(cutoff, limit);
   }
@@ -549,6 +549,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
         .lifecycle()
         .releaseClaimForMissingTarget(
             id, reason, scheduledTime, expectedAttempts, claimSeq, missingSince);
+  }
+
+  @Override
+  public boolean markMissingTarget(UUID id, Instant missingSince) {
+    return operations.lifecycle().markMissingTarget(id, missingSince);
   }
 
   @Override

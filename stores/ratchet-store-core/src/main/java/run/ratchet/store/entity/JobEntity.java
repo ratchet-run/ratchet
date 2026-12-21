@@ -60,6 +60,8 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   @Column(name = "job_id")
   private UUID id;
 
+  @Transient private boolean metadataOnly;
+
   // Live queue state is hydrated by native store projections from scheduler_job_queue. It must
   // remain a POJO carrier so lifecycle code can use it, but is not a scheduler_job JPA column.
   @Transient private JobStatus status = JobStatus.PENDING;
@@ -254,6 +256,25 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   // populated by MysqlJobStore hydrator from cold.terminal_status; never persisted via JPA
   // (PG schema does not have the column yet — added in CP3).
   @Transient private JobStatus terminalStatus;
+
+  /** Marks this entity as read without its payload, so that a store refuses to save it. */
+  public void markMetadataOnly() {
+    metadataOnly = true;
+  }
+
+  /**
+   * Fails if this entity was read without its payload. Every store calls it first in {@code save}.
+   *
+   * @throws IllegalArgumentException if saving this entity would delete the stored payload
+   */
+  public void requireFullyRead() {
+    if (metadataOnly) {
+      throw new IllegalArgumentException(
+          "Job "
+              + getId()
+              + " was read without its payload and cannot be saved. Read it with findById first.");
+    }
+  }
 
   public UUID getId() {
     return id;
@@ -794,9 +815,10 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   }
 
   /**
-   * Returns when a node first found that it does not have this job's class, method or callback, or
-   * null. The store owns this time: {@link JobRetryStore#releaseClaimForMissingTarget} writes it,
-   * and saving an entity ignores it.
+   * Returns when a node first found that it does not have this job's class, method, callback or
+   * workflow condition, or null. The store owns this time. {@link
+   * JobRetryStore#releaseClaimForMissingTarget} and {@link JobRetryStore#markMissingTarget} write
+   * it, and saving an entity ignores it.
    */
   public Instant getTargetMissingSince() {
     return targetMissingSince;

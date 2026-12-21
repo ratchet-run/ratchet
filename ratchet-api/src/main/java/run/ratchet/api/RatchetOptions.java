@@ -588,7 +588,10 @@ public class RatchetOptions {
    * @param checkpointFlushIntervalMs positive delay in milliseconds before flushing committed
    *     checkpoints
    * @param missingTargetGraceSeconds how long, in seconds, a job is handed back to other nodes when
-   *     this node does not have its class, method or callback; 0 never hands it back
+   *     this node does not have its class, method, callback or workflow condition, or cannot decode
+   *     its stored data, such as damaged JSON; 0 never hands it back. Encrypted data that cannot be
+   *     read when the job is loaded does not use this limit; see {@link
+   *     ExecutionBuilder#missingTargetGraceSeconds(long)}
    */
   public record ExecutionOptions(
       ThreadingMode defaultThreadingMode,
@@ -1234,9 +1237,18 @@ public class RatchetOptions {
 
     /**
      * Sets how long a job is handed back to other nodes when this node does not have its class,
-     * method or callback, counted from the first time a node found it missing; defaults to 3600
-     * seconds. After that, a job whose class or method is missing fails. If only a callback is
-     * missing, the job runs and the callback fails. With 0, no job is handed back.
+     * method, callback or workflow condition, counted from the first time a node found it missing;
+     * defaults to 3600 seconds. After that, a job whose class or method is missing fails. If only a
+     * callback is missing, the job runs and the callback fails. If only a workflow condition is
+     * missing, the job runs, and no conditional branch runs if the decision depends on that
+     * condition. A finished batch stays open for the same time. With 0, no job is handed back.
+     *
+     * <p>The limit also applies to a job whose stored data this node cannot decode, for example
+     * damaged JSON or a value of the wrong type. After it, the job fails without a retry and
+     * without its {@code onFailure} callback. Encrypted data that cannot be read when the job is
+     * loaded does not use the limit. A value that cannot be decrypted, for example because its key
+     * was removed, fails the job at its first claim. A value in a newer encryption format, or one
+     * that needs the key service while it is away, is handed back with no time limit.
      *
      * @param seconds limit in seconds, at least 0
      * @return this builder
