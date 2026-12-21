@@ -26,7 +26,6 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
-import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringClaimScan;
@@ -112,10 +111,11 @@ public final class RecurringScan {
   /**
    * Whether the failure comes from the stored values of this one master, so that the scan sets the
    * master aside and goes on. A key service outage affects the whole poll, and one failed call is
-   * enough. Any other failure also fails the poll.
+   * enough. The scan looks for it in the whole cause chain, as {@link StoredRecurringJob#read}
+   * does. Any other failure also fails the poll.
    */
   private static boolean setsAside(RuntimeException failure) {
-    return !(failure instanceof KeyProviderUnavailableException)
+    return StoredDataFailure.classify(failure) != StoredDataFailure.OUTAGE
         && (failure instanceof PayloadEncryptionException
             || failure instanceof IllegalArgumentException
             || failure instanceof NullPointerException

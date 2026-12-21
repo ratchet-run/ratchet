@@ -147,6 +147,27 @@ class RecurringScanTest {
     }
   }
 
+  /** The list read finds an outage anywhere in the cause chain, so the claim must too. */
+  @Test
+  void aWrappedOutageFailsTheScanAsItFailsTheList() {
+    RecurringScan scan = new RecurringScan(2, master -> true);
+    var wrapped =
+        new IllegalArgumentException("callback", new KeyProviderUnavailableException("offline"));
+    var thrown =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                scan.examine(
+                    first,
+                    null,
+                    () -> {
+                      throw new IllegalArgumentException("No enum constant BackoffPolicy.FUTURE");
+                    },
+                    failure -> StoredDataFailure.worse(failure, wrapped)));
+    assertSame(wrapped, thrown);
+    assertTrue(scan.result(List.of(), true).unreadable().isEmpty());
+  }
+
   @Test
   void aRemovedKeyReadFirstSetsTheMasterAsideWithoutFurtherLookups() {
     RecurringScan scan = new RecurringScan(1, master -> true);
