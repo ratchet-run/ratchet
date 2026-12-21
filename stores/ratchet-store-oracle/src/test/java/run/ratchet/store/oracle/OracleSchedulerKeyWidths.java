@@ -16,6 +16,7 @@
 package run.ratchet.store.oracle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -26,7 +27,7 @@ final class OracleSchedulerKeyWidths {
   static void assertWidths(Connection connection, String semantics) throws SQLException {
     String sql =
         """
-        SELECT table_name, column_name, char_used, char_length, data_length
+        SELECT table_name, column_name, char_used, char_length, data_length, data_type
           FROM user_tab_columns
          WHERE table_name LIKE 'SCHEDULER\\_%' ESCAPE '\\'
            AND column_name IN ('NODE_ID','OWNER_NODE','HELD_BY_NODE','PICKED_BY','LOCK_NAME',
@@ -36,9 +37,18 @@ final class OracleSchedulerKeyWidths {
     try (var statement = connection.createStatement();
         var columns = statement.executeQuery(sql)) {
       int count = 0;
+      boolean foundTags = false;
       while (columns.next()) {
         String column = columns.getString(2);
         String location = columns.getString(1) + "." + column;
+        if ("SCHEDULER_JOB_ARCHIVE.TAGS".equals(location)) {
+          foundTags = true;
+          if ("C".equals(semantics)) {
+            assertEquals("CLOB", columns.getString(6), location);
+            continue;
+          }
+          assertEquals("VARCHAR2", columns.getString(6), location);
+        }
         int width =
             switch (column) {
               case "TAG",
@@ -61,7 +71,8 @@ final class OracleSchedulerKeyWidths {
         assertEquals(("C".equals(semantics) ? 4 : 1) * width, columns.getInt(5), location);
         count++;
       }
-      assertEquals(31, count);
+      assertTrue(foundTags);
+      assertEquals("C".equals(semantics) ? 30 : 31, count);
     }
   }
 }

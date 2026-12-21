@@ -17,10 +17,12 @@ package run.ratchet.store.oracle;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
+import run.ratchet.store.migration.SchemaMigrator;
 
 /**
  * Oracle schema migration dialect.
@@ -41,6 +43,27 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
   @Override
   public String id() {
     return "oracle";
+  }
+
+  @Override
+  public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
+      throws SQLException {
+    if (!script.resourceName().endsWith("/V022__scheduler_key_character_widths.sql")) {
+      return script.sql();
+    }
+    // The consolidated schema already has the CLOB of V029. Oracle cannot change it back to
+    // VARCHAR2.
+    try (Statement statement = connection.createStatement();
+        ResultSet columns =
+            statement.executeQuery(
+                """
+                SELECT 1 FROM all_tab_columns
+                WHERE owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')
+                  AND table_name = 'SCHEDULER_JOB_ARCHIVE'
+                  AND column_name = 'TAGS' AND data_type = 'CLOB'
+                """)) {
+      return columns.next() ? script.sql().replace(", tags VARCHAR2(512 CHAR)", "") : script.sql();
+    }
   }
 
   @Override

@@ -45,6 +45,7 @@ import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
@@ -158,7 +159,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
           "CREATE STATISTICS fixture_other_filter ON scheduler_job_properties (property_key) WHERE property_key IS NOT NULL WITH FULLSCAN, NORECOMPUTE");
       var before = fixtureStatisticTimes(st, "scheduler_job_properties");
       assertEquals(
-          List.of("024", "025", "026", "027", "028", "029"),
+          List.of("024", "025", "026", "027", "028", "029", "030"),
           migrator.migrate().applied().stream()
               .map(SchemaMigrator.MigrationScript::version)
               .toList());
@@ -212,7 +213,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
       }
       st.executeUpdate("DROP INDEX fixture_filtered_value ON scheduler_job_properties");
       assertEquals(
-          List.of("024", "025", "026", "027", "028", "029"),
+          List.of("024", "025", "026", "027", "028", "029", "030"),
           newMigrator().migrate().applied().stream()
               .map(SchemaMigrator.MigrationScript::version)
               .toList());
@@ -272,6 +273,11 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
   @Override
   protected SchemaMigrationDialect dialect() {
     return new SqlserverSchemaMigrationDialect();
+  }
+
+  @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.SQLSERVER.uuid(id);
   }
 
   @Override
@@ -379,7 +385,9 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024", "025", "026", "027", "028", "029"),
+        List.of(
+            "018", "019", "020", "021", "022", "023", "024", "025", "026", "027", "028", "029",
+            "030"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());
@@ -526,7 +534,7 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
               "scheduler_job_execution.node_id:128:0",
               "scheduler_job_archive.business_key:510:1",
               "scheduler_job_archive.archived_by:128:1",
-              "scheduler_job_archive.tags:1024:1",
+              "scheduler_job_archive.tags:-1:1",
               "scheduler_resource_permit.resource_name:200:0",
               "scheduler_resource_permit.node_id:128:0",
               "scheduler_idempotency_key.idempotency_key:72:0",
@@ -739,7 +747,9 @@ class SqlserverSchemaMigratorIT extends AbstractSchemaMigratorContract {
     }
     var migrator = new SchemaMigrator(dataSource(), dialect());
     assertEquals(
-        List.of("018", "019", "020", "021", "022", "023", "024", "025", "026", "027", "028", "029"),
+        List.of(
+            "018", "019", "020", "021", "022", "023", "024", "025", "026", "027", "028", "029",
+            "030"),
         migrator.migrate().applied().stream()
             .map(SchemaMigrator.MigrationScript::version)
             .toList());

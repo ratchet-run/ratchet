@@ -32,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
+import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -139,6 +141,11 @@ class PostgresqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   }
 
   @Override
+  protected Object storedId(UUID id) {
+    return SqlDialectCodec.POSTGRESQL.uuid(id);
+  }
+
+  @Override
   protected Connection newJdbcConnection() throws SQLException {
     return DriverManager.getConnection(
         CONTAINER.getJdbcUrl(), CONTAINER.getUsername(), CONTAINER.getPassword());
@@ -223,7 +230,7 @@ class PostgresqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
         List.of(
             "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013",
             "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024", "025",
-            "026"),
+            "026", "027"),
         versions(result.applied()));
     assertEquals(List.of("001"), versions(result.skipped()));
     try (Connection c = newJdbcConnection();
@@ -244,15 +251,18 @@ class PostgresqlSchemaMigratorIT extends AbstractSchemaMigratorContract {
   void migratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
     resetDatabase();
     installConsolidatedSchema();
+    String tags = "Café,東京,".repeat(600);
+    insertArchivedTags(1, tags);
     SchemaMigrator migrator = newMigrator();
 
     SchemaMigrator.MigrationResult result = migrator.migrate();
+    assertEquals(List.of(tags), archivedTags());
 
     assertEquals(
         List.of(
             "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
             "013", "014", "015", "016", "017", "018", "019", "020", "021", "022", "023", "024",
-            "025", "026"),
+            "025", "026", "027"),
         versions(result.applied()));
     assertEquals(List.of(), result.skipped());
     assertExtensionSchemaExists();

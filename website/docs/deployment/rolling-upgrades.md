@@ -395,6 +395,46 @@ db.scheduler_job.createIndex(
 );
 ```
 
+### Make room for long tag lists in the archive in 0.7.0
+
+`scheduler_job_archive.tags` holds all tags of a job, joined with commas. On the SQL stores it had room for
+512 characters, so a job with more could never be archived. `V033__widen_archive_tags.sql` on MySQL, V027 on
+PostgreSQL, V029 on Oracle and V030 on SQL Server give the column a type without that limit. Stored tags stay as
+they are, and the next archive pass moves the jobs that did not fit before.
+
+How long the archive is blocked depends on the database. Job submission and execution do not use this table. On a
+large archive, run the migration in a quiet window, or purge old archive rows first:
+
+- PostgreSQL only changes its catalog, under a short exclusive lock. The size of the table does not matter.
+- MySQL and MariaDB copy the table. Reads continue, but archiving and purging wait until the copy is done. The copy
+  needs about as much free disk space as the table. The new type, `MEDIUMTEXT`, holds 16 MB for each job. That is
+  enough for more than 80,000 tags of the greatest length.
+- SQL Server rewrites every row in one transaction and locks the table until it commits. In a test, 200,000 rows
+  with 500 characters of tags took 9 seconds, wrote 665 MB of transaction log and tripled the size of the table.
+  Rows with few tags cost much less. Rebuild the clustered index later to get the space back.
+- Oracle cannot change the type in place. The script renames the old column, adds a `CLOB` column and copies the
+  tags in parts of 5,000 rows, each with its own commit. In a test, 1,000,000 rows took 40 seconds. Archiving
+  continues during the copy, but a row that is not copied yet shows no tags. Each change to the
+  table needs a moment without open transactions on it, and the script tries for about a minute.
+
+Running the script again is safe. On Oracle, it continues where it stopped. If it stopped between the rename and the new
+column, archive reads and archive passes fail until you run it again. Jobs then stay in the job table, and no tags are lost.
+
+On Oracle, the old column stays in the table as an unused column, because removing it rewrites every row. To get
+the space back, run this in a quiet window:
+
+```sql
+ALTER TABLE scheduler_job_archive DROP UNUSED COLUMNS;
+```
+
+Two things can stop the migration or an older node:
+
+- If you created an index on `tags`, drop it first on MySQL and SQL Server. On SQL Server, also drop statistics that
+  you created on this column.
+- On Oracle, an older node that validates its Hibernate mapping at startup (`ddl-auto=validate`) does not start after the
+  migration. It expects `VARCHAR2` and finds `CLOB`. An older node that already runs can still archive jobs. On the other
+  databases, validation in an older node accepts the new type.
+
 ### Rebuild the MongoDB batch index in 0.7.0
 
 Batch recovery reads the open batches page by page in id order. On MongoDB, the index

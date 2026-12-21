@@ -72,6 +72,9 @@
             <basic name="payloadSummary">
                 <column name="payload_summary" column-definition="CLOB"/>
             </basic>
+            <basic name="tags">
+                <column name="tags" column-definition="CLOB"/>
+            </basic>
             <basic name="properties">
                 <column name="properties" column-definition="CLOB"/>
             </basic>
