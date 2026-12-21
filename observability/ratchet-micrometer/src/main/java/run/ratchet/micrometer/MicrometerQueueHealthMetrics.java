@@ -108,7 +108,9 @@ public class MicrometerQueueHealthMetrics implements SchedulerLifecycleHook {
       }
       register(
           gauge(
-              "ratchet.queue.ready", "Pending jobs ready to run", QueueHealthSnapshot::readyCount));
+              "ratchet.queue.ready",
+              "Due jobs that wait for a worker",
+              QueueHealthSnapshot::readyCount));
       register(gauge("ratchet.queue.stuck", "Stuck running jobs", QueueHealthSnapshot::stuckCount));
       for (JobType type : JobType.values()) {
         register(
@@ -135,7 +137,7 @@ public class MicrometerQueueHealthMetrics implements SchedulerLifecycleHook {
       register(
           gauge(
                   "ratchet.queue.oldest.pending.age",
-                  "Age of the oldest pending job",
+                  "Age of the oldest due job that waits for a worker",
                   this::oldestPendingAge)
               .baseUnit("seconds"));
     }

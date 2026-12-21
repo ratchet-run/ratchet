@@ -157,7 +157,7 @@ class ClaimQueryDegradationIT extends BasePerformanceIT {
 
     // Verify the claim path uses an index scan on the hot queue at maximum table size.
     // claimNextBatchOptimized supplies job_type (the leading column of idx_claim_executable), so it
-    // exercises the real claim access path. countReadyJobs omits job_type and serves only as the
+    // exercises the real claim access path. countReadyJobs claims nothing and serves only as the
     // latency proxy above, not a scan probe. The background rows are far-future, so the claim finds
     // no due rows and ranges over the index without a sequential scan.
     try {

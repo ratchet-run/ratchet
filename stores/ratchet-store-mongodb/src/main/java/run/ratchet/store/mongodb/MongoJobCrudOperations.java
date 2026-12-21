@@ -572,10 +572,14 @@ final class MongoJobCrudOperations {
     return ctx.nodes().countDocuments();
   }
 
+  /** Matches pending jobs that workers claim. The parent of an open batch is not one of them. */
+  private static Bson pendingForWorker() {
+    return and(eq(STATUS, STATUS_PENDING), in(JOB_TYPE, MongoStoreContext.EXECUTABLE_JOB_TYPES));
+  }
+
   long countReadyJobs(Instant now) {
     return ctx.jobs()
-        .countDocuments(
-            and(eq(STATUS, STATUS_PENDING), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
+        .countDocuments(and(pendingForWorker(), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
   }
 
   long countStuckJobs(Instant stuckThreshold) {
@@ -720,7 +724,7 @@ final class MongoJobCrudOperations {
   Optional<Instant> getOldestPendingJobTime() {
     Document doc =
         ctx.jobs()
-            .find(eq(STATUS, STATUS_PENDING))
+            .find(pendingForWorker())
             .sort(ascending(SCHEDULED_TIME))
             .projection(new Document(SCHEDULED_TIME, 1))
             .limit(1)
