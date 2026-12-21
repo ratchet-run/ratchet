@@ -307,6 +307,8 @@ public interface JobSchedulerService
    *
    * @param jobId UUIDv7 job id
    * @return true if the job was resumed, false if the job was not found or not in PAUSED state
+   * @throws IllegalStateException if the job was paused from a status that this version does not
+   *     know, which a newer version can store during a rolling upgrade; the job stays PAUSED
    */
   boolean resumeJob(UUID jobId);
 

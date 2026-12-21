@@ -157,9 +157,14 @@ invalid values fall back to the default. Use the same value on every node, becau
 claims the job applies its own value. The limit is checked when a node claims the job, so the job can
 fail a little later than the limit. For a batch it is checked at each batch recovery scan. See [Deploy new job classes](./rolling-upgrades.md#deploy-new-job-classes).
 
-The same limit applies to a job whose stored data the node cannot read, for example because the JSON is
+The same limit applies to a job whose stored data the node cannot decode, for example because the JSON is
 damaged. Both cases share one stored time. With `0`, such a job fails at its first claim. See
 [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).
+
+Encrypted data that cannot be read when a node loads the job does not use the limit. A value that cannot be
+decrypted, for example because its key was removed, fails the job at its first claim. A value in a newer
+encryption format, or one that needs the key service while it is away, is given back with no time limit. See
+[Failure behavior](../advanced/payload-encryption.md#failure-behavior).
 
 ### Cleanup of recurring schedules
 
