@@ -429,8 +429,18 @@ scheduler.cancelRecurringJobByBusinessKey("nightly-report");
 ```
 
 This works when the schedule cannot be read. Calls that have to read the schedule fail until it is
-readable again: cancel, pause and resume by job ID. The list of recurring schedules still shows it, with
-`dataUnreadable()` set to `true`.
+readable again: cancel, pause and resume by job ID. The list of recurring schedules still shows it. It sets
+`dataUnreadable()` to `true` only when the stored values of the schedule cannot be read. A schedule without
+a payload counts as such, and on MongoDB so does a damaged tags array.
+
+An encrypted schedule whose method takes no arguments is different on a node without encryption. The node
+can read its stored values, so the list shows it with `dataUnreadable()` set to `false`. The node still
+cannot encrypt the jobs that the schedule would start, so the schedule does not run there. Only the log
+shows it, with the `EncryptionConfigurationException` line from the table:
+
+```
+Recurring schedule 0197... (business key nightly-report) is due, but this node cannot read it: run.ratchet.api.exception.EncryptionConfigurationException: ...
+```
 
 When a schedule becomes readable after missing some runs, its
 [misfire policy](../concepts/scheduling.md#downtime-and-misfires) decides which of them still happen.
