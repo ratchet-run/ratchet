@@ -16,6 +16,7 @@
 package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.and;
+import static com.mongodb.client.model.Filters.empty;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gt;
@@ -117,6 +118,8 @@ final class MongoBatchOperations implements BatchStore {
           case "pause" -> List.of("PENDING");
           default -> List.of("PAUSED");
         };
+    // A child paused from a status that this version does not know stays PAUSED.
+    Bson resumable = operation.equals("resume") ? MongoStoreContext.resumable() : empty();
     int total = 0;
     while (true) {
       int changed;
@@ -145,7 +148,8 @@ final class MongoBatchOperations implements BatchStore {
                               and(
                                   eq(DEPENDS_ON, batchId),
                                   eq(JOB_TYPE, "BATCH_CHILD"),
-                                  in(STATUS, statuses)))
+                                  in(STATUS, statuses),
+                                  resumable))
                           .sort(ascending(ID))
                           .limit(1000)) {
                     ids.add(child.get(ID, UUID.class));
@@ -153,7 +157,7 @@ final class MongoBatchOperations implements BatchStore {
                   if (ids.isEmpty()) {
                     return 0;
                   }
-                  var filter = and(in(ID, ids), in(STATUS, statuses));
+                  var filter = and(in(ID, ids), in(STATUS, statuses), resumable);
                   Date now = Date.from(clock.instant());
                   long count;
                   if (operation.equals("resume")) {
@@ -165,11 +169,7 @@ final class MongoBatchOperations implements BatchStore {
                                 List.of(
                                     new Document(
                                         "$set",
-                                        new Document(
-                                                STATUS,
-                                                new Document(
-                                                    "$ifNull",
-                                                    List.of("$" + PAUSED_FROM_STATUS, "PENDING")))
+                                        new Document(STATUS, MongoStoreContext.resumedStatus())
                                             .append(PAUSED_FROM_STATUS, null)
                                             .append(UPDATED_AT, now)
                                             .append(
