@@ -312,7 +312,9 @@ Each batch of `jobArchiveBatchSize` jobs commits on its own. Every pass then pur
 
 If the database rejects a batch, Ratchet moves the jobs of that batch one at a time. A job that still fails stays in the job table, and the log has one WARN line for it in each pass: `Job <id> could not be archived and stays in the job table: <reason>`. The reason is the type of the error and, for a database error, its codes. It leaves out the error message, because that can quote job data.
 
-On the SQL stores, the usual cause is a job whose tags, joined with commas, are longer than 512 characters. Remove some of its rows from `scheduler_job_tag`, or delete the job. The next pass tries the job again.
+Use these codes to find the cause. Then correct the job's data, or delete the job. The next pass tries the job again.
+
+Before 0.7.0, the SQL stores could not archive a job whose tags, joined with commas, were longer than 512 characters. After the [upgrade](../deployment/rolling-upgrades.md#make-room-for-long-tag-lists-in-the-archive-in-070), the normal archive passes move such jobs.
 
 A pass stops early, and the next one continues, when:
 

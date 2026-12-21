@@ -27,6 +27,16 @@ public interface TestDataManipulator {
 
   void setArchivedAt(UUID archiveId, Instant archivedAt);
 
+  /** Makes the archive table reject every job with this timeout. Only for SQL stores. */
+  default void rejectArchivedTimeout(int timeoutSec) {
+    throw new UnsupportedOperationException();
+  }
+
+  /** Undoes {@link #rejectArchivedTimeout(int)}. */
+  default void acceptAllArchivedTimeouts() {
+    throw new UnsupportedOperationException();
+  }
+
   default void expireLease(String name) {
     throw new UnsupportedOperationException();
   }

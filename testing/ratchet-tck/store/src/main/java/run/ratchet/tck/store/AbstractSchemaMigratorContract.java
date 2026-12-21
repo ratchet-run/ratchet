@@ -17,11 +17,16 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -29,6 +34,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import run.ratchet.store.migration.SchemaMigrationDialect;
@@ -428,6 +435,93 @@ public abstract class AbstractSchemaMigratorContract {
             connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
       delete.setString(1, version);
       assertEquals(1, delete.executeUpdate());
+    }
+  }
+
+  @Test
+  void archiveTagsMigrationKeepsStoredTagsAndAcceptsMore(@TempDir Path resources) throws Exception {
+    resetDatabase();
+    String version = migrateUpToArchiveTags(resources);
+    String longest = "界".repeat(511) + "é";
+    insertArchivedTags(1, null);
+    insertArchivedTags(2, "billing,Café");
+    insertArchivedTags(3, longest);
+    assertThrows(SQLException.class, () -> insertArchivedTags(4, longest + ",x"));
+
+    var migrator = newMigrator();
+    assertEquals(version, versions(migrator.migrate().applied()).get(0));
+
+    insertArchivedTags(4, longest + ",x".repeat(100_000));
+    var expected = new ArrayList<>(Arrays.asList(null, "billing,Café", longest));
+    expected.add(longest + ",x".repeat(100_000));
+    assertEquals(expected, archivedTags());
+
+    forgetVersion(version);
+    assertEquals(List.of(version), versions(migrator.migrate().applied()));
+    assertEquals(expected, archivedTags());
+    assertEquals(0, migrator.migrate().appliedCount());
+  }
+
+  /**
+   * Runs the migrations that come before the wider tags column of the archive.
+   *
+   * @return the version that makes the column wider
+   */
+  protected final String migrateUpToArchiveTags(Path resources) throws Exception {
+    String prefix = "before-archive-tags";
+    Path directory = Files.createDirectory(resources.resolve(prefix));
+    String version = null;
+    for (var script : newMigrator().discoverMigrations()) {
+      if (script.resourceName().endsWith("__widen_archive_tags.sql")) {
+        version = script.version();
+        break;
+      }
+      Files.writeString(
+          directory.resolve(Path.of(script.resourceName()).getFileName()), script.sql());
+    }
+    assertNotNull(version, "no migration makes the archived tags wider");
+    Thread thread = Thread.currentThread();
+    ClassLoader original = thread.getContextClassLoader();
+    try (var loader = new URLClassLoader(new URL[] {resources.toUri().toURL()}, original)) {
+      thread.setContextClassLoader(loader);
+      new SchemaMigrator(dataSource(), dialect(), prefix).migrate();
+    } finally {
+      thread.setContextClassLoader(original);
+    }
+    return version;
+  }
+
+  /** Adds one archive row. {@link #archivedTags()} returns the rows in the order of their ids. */
+  protected final void insertArchivedTags(int id, String tags) throws SQLException {
+    Object key =
+        dialect().id().equals("postgresql")
+            ? new UUID(0, id)
+            : ByteBuffer.allocate(16).putLong(0).putLong(id).array();
+    try (var connection = newJdbcConnection();
+        var insert =
+            connection.prepareStatement(
+                """
+                INSERT INTO scheduler_job_archive (archive_id, original_job_id, final_status,
+                  job_type, priority, max_retries, backoff_policy, original_scheduled_time,
+                  original_created_at, archived_at, tags)
+                VALUES (?, ?, 'SUCCEEDED', 'SINGLE', 2, 0, 'NONE', CURRENT_TIMESTAMP,
+                  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+                """)) {
+      insert.setObject(1, key);
+      insert.setObject(2, key);
+      insert.setString(3, tags);
+      insert.executeUpdate();
+    }
+  }
+
+  protected final List<String> archivedTags() throws SQLException {
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery("SELECT tags FROM scheduler_job_archive ORDER BY archive_id")) {
+      var tags = new ArrayList<String>();
+      while (rows.next()) tags.add(rows.getString(1));
+      return tags;
     }
   }
 

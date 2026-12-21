@@ -158,7 +158,7 @@ public class ArchivedJobEntity implements UuidV7EntityListener.UuidV7Assignable 
   @Column(name = "superseded_by")
   private UUID supersededBy;
 
-  @Column(name = "tags", length = 512)
+  @Column(name = "tags", columnDefinition = "TEXT")
   private String tags;
 
   @Column(name = "properties", columnDefinition = "TEXT")

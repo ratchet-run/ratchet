@@ -474,7 +474,7 @@ CREATE TABLE IF NOT EXISTS scheduler_job_archive
     payload_summary         MEDIUMTEXT                                                                                                          NULL,
     depended_on             BINARY(16)                                                                                                          NULL,
     superseded_by           BINARY(16)                                                                                                          NULL,
-    tags                    VARCHAR(512) COLLATE utf8mb4_bin NULL,
+    tags                    MEDIUMTEXT COLLATE utf8mb4_bin NULL,
     properties              JSON                                                                                                                NULL,
     extension_state         JSON                                                                                                                NULL,
     PRIMARY KEY (archive_id),

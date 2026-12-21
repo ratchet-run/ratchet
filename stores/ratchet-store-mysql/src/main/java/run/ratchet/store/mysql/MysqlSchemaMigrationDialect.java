@@ -30,7 +30,8 @@ import run.ratchet.store.migration.SchemaMigrator;
 public class MysqlSchemaMigrationDialect implements SchemaMigrationDialect {
 
   private static final String LOCK_NAME = "ratchet_schema_migration";
-  private static final String INITIAL_SCHEMA = "ddl/migrations/mysql/V001__initial_schema.sql";
+  private static final String INITIAL_SCHEMA = "V001__initial_schema.sql";
+  private static final String EXACT_STRING_KEYS = "V021__exact_string_keys.sql";
   private static final String TRACE_COLUMN =
       "trace_id_extracted    VARCHAR(55) GENERATED ALWAYS AS"
           + " (JSON_UNQUOTE(JSON_EXTRACT(trace_context, '$.traceparent'))) STORED";
@@ -43,9 +44,33 @@ public class MysqlSchemaMigrationDialect implements SchemaMigrationDialect {
   @Override
   public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
       throws SQLException {
-    String sql = script.sql();
+    String resource = script.resourceName();
+    return switch (resource.substring(resource.lastIndexOf('/') + 1)) {
+      case INITIAL_SCHEMA -> initialSchemaSql(connection, script.sql());
+      case EXACT_STRING_KEYS -> exactStringKeysSql(connection, script.sql());
+      default -> script.sql();
+    };
+  }
+
+  private static String exactStringKeysSql(Connection connection, String sql) throws SQLException {
+    // The consolidated schema already has the wider column of V033. Keep room for its longer tags.
+    try (Statement statement = connection.createStatement();
+        ResultSet columns =
+            statement.executeQuery(
+                """
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'scheduler_job_archive'
+                  AND column_name = 'tags' AND data_type = 'mediumtext'
+                """)) {
+      return columns.next()
+          ? sql.replace("MODIFY tags VARCHAR(512)", "MODIFY tags MEDIUMTEXT")
+          : sql;
+    }
+  }
+
+  private static String initialSchemaSql(Connection connection, String sql) throws SQLException {
     String explicitNull = TRACE_COLUMN + " NULL";
-    if (!INITIAL_SCHEMA.equals(script.resourceName()) || !sql.contains(explicitNull)) {
+    if (!sql.contains(explicitNull)) {
       return sql;
     }
     try (Statement statement = connection.createStatement();

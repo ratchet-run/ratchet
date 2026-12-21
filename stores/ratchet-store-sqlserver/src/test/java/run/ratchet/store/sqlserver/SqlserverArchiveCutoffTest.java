@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.sqlserver;
 
+import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlArchiveCutoffTest;
 
@@ -25,5 +26,15 @@ class SqlserverArchiveCutoffTest extends AbstractSqlArchiveCutoffTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected SchemaMigrationDialect dialect() {
+    return new SqlserverSchemaMigrationDialect();
+  }
+
+  @Override
+  protected String oldTagsType() {
+    return "NVARCHAR(512) COLLATE Latin1_General_100_BIN2 NULL";
   }
 }
