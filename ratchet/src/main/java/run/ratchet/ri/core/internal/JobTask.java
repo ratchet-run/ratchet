@@ -505,7 +505,10 @@ public class JobTask implements Callable<Void> {
         JobStatus startStatus = jobStore.getJobStatus(jobId);
         if (cancellation().stopBeforeStart(jobId, startStatus)) return null;
 
-        Optional<TargetLookup> missing = validationFacade.findMissingTarget(jobEntity);
+        Optional<TargetLookup> missing =
+            validationFacade
+                .findMissingTarget(jobEntity)
+                .or(() -> lifecycleFacade.findMissingConditionTarget(jobEntity));
         if (missing.isPresent() && gaveBackMissingTarget(jobId, jobEntity, missing.get())) {
           return null;
         }
@@ -692,7 +695,7 @@ public class JobTask implements Callable<Void> {
               rescheduleForCircuitBreaker(jobEntity, resilienceServiceName, e);
             });
       } catch (Throwable t) {
-        if (beforePermit && AttemptCompletions.isTransientStoreFailure(t)) {
+        if (beforePermit && AttemptOutcome.mayPassLater(t)) {
           giveBackUnstarted(jobId, t);
         } else {
           runFreshFinalization(() -> handleFailureSafely(t));
@@ -713,6 +716,7 @@ public class JobTask implements Callable<Void> {
       try {
         closeStateWritersAndClearContext(workerFailure);
       } finally {
+        WorkflowScheduler.forgetConditions();
         if (workerInterrupted || bodyThrewInterrupt) Thread.currentThread().interrupt();
       }
     }
@@ -930,7 +934,8 @@ public class JobTask implements Callable<Void> {
   /**
    * Gives the job back when this node lacks code it names, so that a node running another version
    * of the application can take it. Returns false once the code has been missing for too long. The
-   * job then starts as usual and fails with the reason.
+   * job then starts as usual and fails with the reason. If only a workflow condition is missing,
+   * the completion handles it.
    */
   private boolean gaveBackMissingTarget(UUID jobId, JobEntity jobEntity, TargetLookup missing) {
     if (missingTargetGrace.isZero()) return false;

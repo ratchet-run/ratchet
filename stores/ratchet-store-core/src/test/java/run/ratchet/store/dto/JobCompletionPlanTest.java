@@ -97,6 +97,24 @@ class JobCompletionPlanTest {
   }
 
   @Test
+  void liveDependencyCannotCarryCancellationError() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new JobCompletionPlan.DependencyTransition(
+                UUID.randomUUID(),
+                JobStatus.PENDING,
+                1,
+                null,
+                JobStatus.PENDING,
+                null,
+                JobExecutionType.WORKFLOW_BRANCH,
+                null,
+                null,
+                "missing condition"));
+  }
+
+  @Test
   void dependencyRejectsRecurringPendingTarget() {
     assertThrows(
         IllegalArgumentException.class,

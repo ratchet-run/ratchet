@@ -17,6 +17,7 @@ package run.ratchet.testsuite.app;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import run.ratchet.api.BatchContext;
 import run.ratchet.api.JobResult;
 
 /**
@@ -65,6 +66,10 @@ public class WorkflowBranchTracker {
   public static void onConditional() {
     CONDITIONAL_BRANCH_FIRED.set(true);
     CONDITIONAL_BRANCH_EXECUTIONS.incrementAndGet();
+  }
+
+  public static boolean batchComplete(BatchContext context) {
+    return context.isComplete();
   }
 
   public static boolean throwingCondition(JobResult<Void> result) {

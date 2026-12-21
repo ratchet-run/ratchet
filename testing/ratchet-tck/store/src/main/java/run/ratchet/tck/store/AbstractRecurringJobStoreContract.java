@@ -1702,7 +1702,7 @@ public abstract class AbstractRecurringJobStoreContract {
         RecurringOverlapPolicy.ALLOW);
   }
 
-  private RecurringJobDefinition definitionWithBusinessKey(
+  protected RecurringJobDefinition definitionWithBusinessKey(
       UUID id, String businessKey, String cron, Instant nextFire) {
     return new RecurringJobDefinition(
         id,

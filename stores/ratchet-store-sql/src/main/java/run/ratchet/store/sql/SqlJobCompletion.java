@@ -216,6 +216,12 @@ public final class SqlJobCompletion {
       if (dependency.status() == JobStatus.CANCELED) {
         if (!store.cancelJob(dependency.jobId()))
           throw stale("Dependency cancel lost", dependency.jobId());
+        if (dependency.errorMessage() != null) {
+          NativeQueries.create(em, "UPDATE scheduler_job SET terminal_error = ? WHERE job_id = ?")
+              .setParameter(1, dependency.errorMessage())
+              .setParameter(2, dialect.uuid(dependency.jobId()))
+              .executeUpdate();
+        }
       } else {
         if (dependency.payload() != null) payloadWriter.accept(dependency);
         int changed =

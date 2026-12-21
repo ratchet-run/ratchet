@@ -485,6 +485,12 @@ class WorkflowConditionEvaluatorTest {
         new TransientKeyProvider(),
         true);
 
+    assertThrows(
+        KeyProviderUnavailableException.class,
+        () ->
+            evaluator.findMissingTarget(
+                conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, expression),
+                parent.getId()));
     // Transient -> retryable: propagates as KeyProviderUnavailableException, not a config error.
     assertThrows(
         KeyProviderUnavailableException.class,
@@ -537,6 +543,12 @@ class WorkflowConditionEvaluatorTest {
         new ForgottenKeyProvider(),
         true);
 
+    assertTrue(
+        evaluator
+            .findMissingTarget(
+                conditionWithExpression(WorkflowCondition.ConditionType.CUSTOM, expression),
+                parent.getId())
+            .isEmpty());
     // Poison -> permanent configuration failure (a WorkflowConditionConfigurationException, which
     // is
     // an IllegalStateException), distinct from the transient KeyProviderUnavailableException above.

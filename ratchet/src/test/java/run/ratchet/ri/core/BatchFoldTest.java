@@ -61,6 +61,7 @@ import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.JobPayloadFactory;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.spi.AfterCommitRegistrar.Result;
 import run.ratchet.spi.BeanResolver;
@@ -80,11 +81,13 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.JobTerminalStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 
 class BatchFoldTest {
+  private final JobStore store = mock(JobStore.class);
   private final BatchStore batches = mock(BatchStore.class);
   private final JobCrudStore jobs = mock(JobCrudStore.class);
   private final JobTerminalStore terminal = mock(JobTerminalStore.class);
@@ -139,7 +142,24 @@ class BatchFoldTest {
             action -> Result.NO_ACTIVE_TRANSACTION,
             new BatchCompletionTransaction(),
             serializer);
-    service.configureFold(executor, RatchetOptions.defaults(), poller, new DefaultErrorSanitizer());
+    service.configureFold(
+        executor, RatchetOptions.defaults(), poller, new DefaultErrorSanitizer(), store);
+  }
+
+  @Test
+  void missingConditionLeavesFoldUnclaimed() {
+    when(workflow.findMissingConditionTarget(id))
+        .thenReturn(
+            Optional.of(
+                new TargetLookup(
+                    TargetLookup.Status.MISSING_CLASS, new SecurityException("missing"))));
+    when(store.getDatabaseTime()).thenReturn(clock.instant());
+    when(store.markMissingTarget(id, clock.instant())).thenReturn(true);
+    service.fold(id);
+    verify(store).markMissingTarget(id, clock.instant());
+    verify(batches, never()).claimFold(any(), any(), any());
+    verify(batches, never()).findSucceededChildResults(any(), any(), anyInt());
+    assertEquals(JobStatus.PENDING, parent.getStatus());
   }
 
   @Test
@@ -359,7 +379,8 @@ class BatchFoldTest {
         executor,
         RatchetOptions.builder().payload(p -> p.maxResultBytes(1L)).build(),
         poller,
-        new DefaultErrorSanitizer());
+        new DefaultErrorSanitizer(),
+        store);
     when(batches.findSucceededChildResults(id, null, 500))
         .thenReturn(List.of(new ChildResult(child, "77", "java.lang.Long")));
     service.fold(id);
@@ -429,7 +450,8 @@ class BatchFoldTest {
             action -> Result.NO_ACTIVE_TRANSACTION,
             new BatchCompletionTransaction(),
             throwing);
-    service.configureFold(executor, RatchetOptions.defaults(), poller, new DefaultErrorSanitizer());
+    service.configureFold(
+        executor, RatchetOptions.defaults(), poller, new DefaultErrorSanitizer(), store);
 
     service.fold(id);
 

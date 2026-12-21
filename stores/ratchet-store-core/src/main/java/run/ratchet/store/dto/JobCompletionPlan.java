@@ -194,7 +194,8 @@ public record JobCompletionPlan(
 
   /**
    * A dependent's snapshot guard and its desired schedule/status. Cancellation releases its key.
-   * Pending and waiting dependents cannot become recurring definitions.
+   * Pending and waiting dependents cannot become recurring definitions. On cancellation the store
+   * saves a supplied error message as the job's last error.
    */
   public record DependencyTransition(
       UUID jobId,
@@ -205,7 +206,8 @@ public record JobCompletionPlan(
       Instant scheduledTime,
       JobExecutionType jobType,
       @Nullable String payload,
-      @Nullable String encryptionKeyId) {
+      @Nullable String encryptionKeyId,
+      @Nullable String errorMessage) {
     public DependencyTransition(
         UUID jobId,
         JobStatus expectedStatus,
@@ -223,10 +225,14 @@ public record JobCompletionPlan(
           scheduledTime,
           jobType,
           null,
+          null,
           null);
     }
 
     public DependencyTransition {
+      if (errorMessage != null && status != JobStatus.CANCELED) {
+        throw new IllegalArgumentException("Only a canceled dependency can have an error message");
+      }
       Objects.requireNonNull(jobId);
       Objects.requireNonNull(expectedStatus);
       Objects.requireNonNull(status);

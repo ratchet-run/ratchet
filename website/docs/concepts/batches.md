@@ -371,6 +371,8 @@ Two timers keep batches moving after a crash. The general crash-recovery scan re
 
 The `BatchRecoveryTimer` handles a different failure mode. A batch can finish all of its children, yet the parent's completion flag is never set because the marking transaction was lost to a crash, network partition, or rollback. The timer scans every 15 minutes for these stuck-but-complete batches, sets the completion flag, and fires the parent's completion handlers and any conditional branches. Each scan goes through all of these batches. If it cannot finish one, for example because the record cannot be decrypted, it logs a warning with the batch id, goes on with the next one, and tries again on the next scan.
 
+The timer also completes a batch that an old node left open because it does not have the class of a workflow condition. See [Jobs and batches with workflow conditions](../deployment/rolling-upgrades.md#jobs-and-batches-with-workflow-conditions).
+
 The parent job tracks progress based on child status counts, so when orphaned children are recovered and re-executed, progress catches up, and the recovery timer closes out batches whose completion was never recorded. With the MongoDB store, the timer also [cancels a streaming batch whose submitting node died](#if-the-submitting-node-dies). It leaves a batch alone while its submission is still adding items.
 
 ## Related

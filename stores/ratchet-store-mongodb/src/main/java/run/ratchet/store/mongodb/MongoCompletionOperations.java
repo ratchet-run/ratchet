@@ -171,6 +171,7 @@ final class MongoCompletionOperations {
               : null;
       List<Bson> changes = new ArrayList<>();
       changes.add(set(STATUS, dep.status().name()));
+      if (dep.errorMessage() != null) changes.add(set(LAST_ERROR, dep.errorMessage()));
       changes.add(set(CANCELED_CLAIM_SEQ, dependencyCancelClaim));
       changes.add(set(SCHEDULED_TIME, DocumentMapper.toDate(dep.scheduledTime())));
       changes.add(set(JOB_TYPE, dep.jobType().name()));

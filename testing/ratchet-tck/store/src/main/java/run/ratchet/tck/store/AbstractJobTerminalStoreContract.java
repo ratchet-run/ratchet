@@ -336,6 +336,15 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
 
   @Test
   void completionCancelOfOrphanedDependencyRecordsNoClaim() {
+    assertDependencyCancellation(null);
+  }
+
+  @Test
+  void completionCancelStoresWorkflowError() {
+    assertDependencyCancellation("condition could not be loaded");
+  }
+
+  private void assertDependencyCancellation(String error) {
     JobEntity parent = attributionClaim();
     JobEntity orphan = attributionClaim();
     assertTrue(store().resetRunningJob(orphan.getId(), "cancel-attribution", orphan.getClaimSeq()));
@@ -348,7 +357,10 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             pending.getScheduledTime(),
             JobStatus.CANCELED,
             pending.getScheduledTime(),
-            pending.getJobType());
+            pending.getJobType(),
+            null,
+            null,
+            error);
     assertTrue(
         store()
             .commitCompletion(
@@ -362,6 +374,7 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             .committed());
     assertEquals(JobStatus.CANCELED, store().getJobStatus(pending.getId()));
     assertFalse(store().wasCanceledUnderClaim(pending.getId(), orphan.getClaimSeq()));
+    assertEquals(error, store().findById(pending.getId()).orElseThrow().getLastError());
   }
 
   @Test
@@ -551,6 +564,7 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
             original.getScheduledTime(),
             original.getJobType(),
             json,
+            null,
             null);
     var wrongParent =
         new JobCompletionPlan(
@@ -839,6 +853,7 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
                         true,
                         List.of("must not be written"),
                         null)),
+            null,
             null);
     var plan =
         completionPlan(

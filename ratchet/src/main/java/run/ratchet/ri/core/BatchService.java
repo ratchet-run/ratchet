@@ -56,13 +56,16 @@ import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.ManagedInvocation;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.SingletonLeaseService;
+import run.ratchet.ri.core.internal.WarnThrottle;
 import run.ratchet.ri.core.internal.WorkflowCompletionPlan;
+import run.ratchet.ri.core.internal.WorkflowCompletionPlan.UndecidedRoute;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.ri.payload.ArgumentCoercion;
 import run.ratchet.ri.payload.ArgumentMaterializer;
 import run.ratchet.ri.payload.MethodDescriptors;
 import run.ratchet.ri.payload.RuntimeArguments;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.security.TargetLookup;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.BeanResolver;
 import run.ratchet.spi.ClassPolicy;
@@ -82,6 +85,7 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.JobTerminalStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
@@ -114,7 +118,10 @@ public class BatchService {
   private final Clock clock;
   private final AfterCommitRegistrar afterCommitRegistrar;
   private final BatchCompletionTransaction batchCompletionTransaction;
+  private final WarnThrottle missingWarnings = new WarnThrottle(System::nanoTime);
 
+  private JobStore store;
+  private Duration missingTargetGrace = Duration.ZERO;
   private ExecutorProvider foldExecutor;
   private SingletonLeaseService submissionLeases;
   private Predicate<UUID> cancelSubmission;
@@ -154,13 +161,16 @@ public class BatchService {
     return submissionLeases.tryAcquireUnique("batch-submit-" + id, SubmissionLease.TTL);
   }
 
-  /** Configures asynchronous folds while preserving the existing concrete test constructor. */
+  /** Configures asynchronous folds and the wait for a node that has the workflow conditions. */
   @Inject
   public void configureFold(
       ExecutorProvider executor,
       RatchetOptions options,
       PollerScheduler poller,
-      ErrorSanitizer errorSanitizer) {
+      ErrorSanitizer errorSanitizer,
+      JobStore store) {
+    this.store = store;
+    this.missingTargetGrace = Duration.ofSeconds(options.execution().missingTargetGraceSeconds());
     this.foldExecutor = executor;
     this.foldPoller = poller;
     this.foldErrorSanitizer = errorSanitizer;
@@ -622,6 +632,16 @@ public class BatchService {
         outcome != null && succeeded
             ? workflowScheduler.planCompletion(parent, false, outcome.value())
             : workflowScheduler.planCompletion(parent, false);
+    UndecidedRoute route = workflow.undecided();
+    if (route != null
+        && route.missingCode() != null
+        && waitsForMissingCode(parent, route.missingCode())) {
+      // Return instead of throwing: this transaction has to commit the stored time, and it can be
+      // the submission of an empty batch. The caller reads the status to see that the batch is
+      // open.
+      parent.setStatus(JobStatus.PENDING);
+      return false;
+    }
     DurableTerminalEvents durable = durableEvents;
     boolean durableEnabled = durable != null && durable.enabled();
     List<AbstractJobSchedulerEvent> terminalEvents = List.of();
@@ -700,6 +720,35 @@ public class BatchService {
         parentId, batch.getTotalItems(), batch.getCompletedItems(), batch.getFailedItems());
 
     return workflow.newWorkAvailable();
+  }
+
+  /**
+   * Leaves a finished batch open when this node lacks the code of a workflow condition, so that
+   * batch recovery on a node with another version of the application can complete it. Returns false
+   * once the code has been missing for too long.
+   */
+  private boolean waitsForMissingCode(JobEntity parent, String missingCode) {
+    if (missingTargetGrace.isZero()) return false;
+    Instant now = store.getDatabaseTime();
+    Instant since = parent.getTargetMissingSince();
+    if (since == null) {
+      // A miss means that another node has completed or canceled the batch.
+      if (!store.markMissingTarget(parent.getId(), now)) return true;
+      since = now;
+    } else if (Duration.between(since, now).compareTo(missingTargetGrace) >= 0) {
+      return false;
+    }
+    try {
+      metricsCollector.jobTargetMissing(parent.getId(), parent.getPublicJobType());
+    } catch (Throwable failure) {
+      log.warnf(failure, "MetricsCollector.jobTargetMissing threw for batch %s", parent.getId());
+    }
+    if (missingWarnings.allow(missingCode)) {
+      log.warnf(
+          "Batch %s left open for another node: %s (first missing at %s, limit %s)",
+          parent.getId(), missingCode, since, missingTargetGrace);
+    }
+    return true;
   }
 
   /** A collector that throws must not undo the completion or stop its events. */
@@ -939,6 +988,14 @@ public class BatchService {
   /** Runs on the job executor with no transaction spanning user code. */
   @Transactional(Transactional.TxType.NOT_SUPPORTED)
   public void fold(UUID batchId) {
+    try {
+      foldIfReady(batchId);
+    } finally {
+      WorkflowScheduler.forgetConditions();
+    }
+  }
+
+  private void foldIfReady(UUID batchId) {
     BatchEntity batch;
     JobEntity parent;
     Instant claimedAt;
@@ -949,6 +1006,10 @@ public class BatchService {
           || parent == null
           || parent.getStatus() != JobStatus.PENDING
           || !readyForFold(batch)) return;
+      // Ask before the claim: a node that cannot complete the batch must not hold the fold.
+      Optional<TargetLookup> missing = workflowScheduler.findMissingConditionTarget(batchId);
+      if (missing.isPresent() && waitsForMissingCode(parent, missing.get().failure().getMessage()))
+        return;
       Instant now = effective().instant().truncatedTo(ChronoUnit.MILLIS);
       if (!batchCompletionTransaction.complete(
           () -> batchStore.claimFold(batchId, now, now.minus(foldTimeout)))) return;
