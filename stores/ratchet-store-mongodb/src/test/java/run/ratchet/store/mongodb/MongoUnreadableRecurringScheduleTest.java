@@ -134,6 +134,15 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
             .claimRecurringExecutions(20, "n", NodeTagFilter.NONE, Set.of(), null, d -> true);
     assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
     assertEquals(good, scan.claims().get(0).definition().id());
+
+    var rows = recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0);
+    assertEquals(
+        Set.of(good, bad),
+        rows.stream().map(row -> row.metadata().id()).collect(Collectors.toSet()));
+    for (var row : rows) {
+      boolean broken = row.metadata().id().equals(bad);
+      assertEquals(broken, row instanceof StoredRecurringJob.Undecodable, field);
+    }
   }
 
   /** MongoDB sorts an array by one of its elements, so it would come back on every scan. */

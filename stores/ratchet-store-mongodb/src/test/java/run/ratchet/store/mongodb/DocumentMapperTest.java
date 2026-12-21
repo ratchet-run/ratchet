@@ -837,12 +837,19 @@ class DocumentMapperTest {
     }
     assertEquals(expected, DocumentMapper.recurringMetadata(doc));
 
-    doc.put("business_key", 42);
-    var failure =
-        assertThrows(ClassCastException.class, () -> DocumentMapper.toStoredRecurringJob(doc));
-    assertEquals(1, failure.getSuppressed().length);
-    assertEquals(
-        StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure.getSuppressed()[0]));
+    // The claim sets such a schedule aside, so the list must still return it.
+    for (String key :
+        List.of("business_key", "is_paused", "priority", "max_retries", "next_fire")) {
+      doc.put(key, List.of(42));
+    }
+    var row =
+        assertInstanceOf(
+            StoredRecurringJob.Undecodable.class, DocumentMapper.toStoredRecurringJob(doc));
+    assertEquals(expected.id(), row.metadata().id());
+    assertNull(row.metadata().businessKey());
+    assertNull(row.metadata().nextFire());
+    assertEquals(expected.createdAt(), row.metadata().createdAt());
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(row.cause()));
   }
 
   @Test

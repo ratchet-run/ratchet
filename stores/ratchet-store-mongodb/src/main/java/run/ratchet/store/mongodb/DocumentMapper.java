@@ -511,19 +511,24 @@ public final class DocumentMapper {
     return doc;
   }
 
+  /**
+   * Reads the plain fields of a master that the list shows when the master cannot be decoded. A
+   * field of the wrong type reads as missing, as in {@link #toJobMetadata}, because the claim sets
+   * such a master aside and the list must still return it.
+   */
   static RecurringJobMetadata recurringMetadata(Document doc) {
-    Number priority = (Number) doc.get("priority");
-    Number maxRetries = (Number) doc.get("max_retries");
+    Number priority = optional(doc, "priority", Number.class);
+    Number maxRetries = optional(doc, "max_retries", Number.class);
     return new RecurringJobMetadata(
-        doc.get("_id", UUID.class),
-        doc.getString("business_key"),
-        doc.getBoolean("is_paused", false),
+        optional(doc, "_id", UUID.class),
+        optional(doc, "business_key", String.class),
+        optional(doc, "is_paused", Boolean.class, false),
         priority != null ? priority.intValue() : DEFAULT_JOB_PRIORITY.persistedCode(),
         maxRetries != null ? maxRetries.intValue() : DEFAULT_COUNT,
-        doc.getString("resource_name"),
-        toInstant(doc.getDate("created_at")),
-        toInstant(doc.getDate("next_fire")),
-        doc.getString("caller_principal"));
+        optional(doc, "resource_name", String.class),
+        toInstant(optional(doc, "created_at", Date.class)),
+        toInstant(optional(doc, "next_fire", Date.class)),
+        optional(doc, "caller_principal", String.class));
   }
 
   public static RecurringJobDefinition toRecurringJobDefinition(Document doc) {
