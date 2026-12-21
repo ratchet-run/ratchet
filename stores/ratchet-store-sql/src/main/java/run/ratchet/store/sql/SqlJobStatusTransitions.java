@@ -151,9 +151,26 @@ public abstract class SqlJobStatusTransitions
                   .getResultList();
           if (results.isEmpty()) return null;
           String pausedFrom = (String) results.get(0);
-          JobStatus target = pausedFrom != null ? JobStatus.valueOf(pausedFrom) : JobStatus.PENDING;
+          JobStatus target =
+              pausedFrom != null ? pausedFromStatus(id, pausedFrom) : JobStatus.PENDING;
           return resume(id, target) ? target : null;
         });
+  }
+
+  /** Decodes a locked paused-from status. An unknown one refuses the resume before any write. */
+  private static JobStatus pausedFromStatus(UUID id, String pausedFrom) {
+    try {
+      return JobStatus.valueOf(pausedFrom);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(
+          "Job "
+              + id
+              + " was paused from status "
+              + pausedFrom
+              + ", which this version of Ratchet does not know, so it stays PAUSED. Resume it on a"
+              + " node that runs the version that paused it.",
+          e);
+    }
   }
 
   private <T> T translated(String operation, Supplier<T> call) {
