@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
@@ -39,7 +40,6 @@ import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
-import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
@@ -60,7 +60,6 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
-import run.ratchet.store.util.EncryptionEnvelope;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
@@ -267,7 +266,7 @@ public final class DocumentMapper {
         DocumentMapper::toJobEntity,
         DocumentMapper::toJobMetadata,
         DocumentMapper::readTags,
-        DocumentMapper::newerEnvelope);
+        DocumentMapper::rankSurfaces);
   }
 
   static StoredJob archivedDocToStoredJob(Document doc) {
@@ -276,7 +275,7 @@ public final class DocumentMapper {
         DocumentMapper::archivedDocToJobEntity,
         DocumentMapper::archivedDocToMetadata,
         ignored -> List.of(),
-        ignored -> null);
+        (ignored, failure) -> failure);
   }
 
   private static JobMetadata archivedDocToMetadata(Document doc) {
@@ -291,10 +290,13 @@ public final class DocumentMapper {
       Function<Document, JobEntity> decode,
       Function<Document, JobMetadata> fallback,
       Function<Document, List<String>> tags,
-      Function<Document, UnsupportedEnvelopeVersionException> checkEnvelope) {
+      BiFunction<Document, RuntimeException, RuntimeException> rankSurfaces) {
     try {
       return new StoredJob.Decoded(decode.apply(doc));
     } catch (RuntimeException failure) {
+      if (StoredDataFailure.needsOtherFields(failure)) {
+        failure = rankSurfaces.apply(doc, failure);
+      }
       StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
         throw failure;
@@ -305,33 +307,36 @@ public final class DocumentMapper {
         metadataFailure.addSuppressed(failure);
         throw metadataFailure;
       }
-      if (kind == StoredDataFailure.UNREADABLE) {
-        var newer = checkEnvelope.apply(doc);
-        if (newer != null) {
-          newer.addSuppressed(failure);
-          failure = newer;
-        }
-      }
       return new StoredJob.Undecodable(metadata, tags.apply(doc), failure);
     }
   }
 
-  private static UnsupportedEnvelopeVersionException newerEnvelope(Document doc) {
-    for (String field : List.of("payload", "on_success_payload", "on_failure_payload")) {
-      if (doc.get(field) instanceof String payload) {
-        var newer = PayloadEncryptor.newerArgsEnvelope(payload);
-        if (newer != null) return newer;
+  private static RuntimeException rankSurfaces(Document doc, RuntimeException failure) {
+    if (!(doc.get("_id") instanceof UUID jobId)) return failure;
+    record Args(String field, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args("payload", ProtectedSurface.PAYLOAD_ARGS),
+            new Args("on_success_payload", ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args("on_failure_payload", ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        decryptArgsValue(doc.get(args.field()), EncryptionTarget.rowBound(args.surface(), jobId));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
       }
     }
     if (doc.get("params") instanceof Document params) {
+      var target = EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, jobId);
       for (Object value : params.values()) {
-        if (value instanceof String string) {
-          var newer = EncryptionEnvelope.newerEnvelope(string);
-          if (newer != null) return newer;
+        if (value == null) continue;
+        try {
+          PayloadEncryptor.decryptValue(String.valueOf(value), target);
+        } catch (RuntimeException candidate) {
+          failure = StoredDataFailure.worse(failure, candidate);
         }
       }
     }
-    return null;
+    return failure;
   }
 
   private static List<String> readTags(Document doc) {

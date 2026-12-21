@@ -152,21 +152,6 @@ public final class EncryptionEnvelope {
   }
 
   /**
-   * Returns the error that {@link #decode} throws for a value that a newer version wrote, or null.
-   * It reads only the header, so it needs no key.
-   */
-  public static UnsupportedEnvelopeVersionException newerEnvelope(String stored) {
-    try {
-      decode(stored);
-    } catch (UnsupportedEnvelopeVersionException newer) {
-      return newer;
-    } catch (PayloadDecryptionException damaged) {
-      return null;
-    }
-    return null;
-  }
-
-  /**
    * Decodes a stored value.
    *
    * @param stored the stored column/field value

@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
-import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.JsonMapConverter;
@@ -31,6 +30,7 @@ import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.RowValues;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Shared row-to-{@link JobEntity} hydration for the JDBC dialects.
@@ -138,12 +138,41 @@ public abstract class AbstractJobRowMapper {
     return copy;
   }
 
-  static UnsupportedEnvelopeVersionException newerEnvelope(Object[] row) {
-    for (int column : List.of(IDX_PAYLOAD, IDX_ON_SUCCESS, IDX_ON_FAILURE)) {
-      var newer = PayloadEncryptor.newerArgsEnvelope(RowValues.stringOrNull(row[column]));
-      if (newer != null) return newer;
+  static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
+    UUID jobId;
+    try {
+      jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
+    } catch (RuntimeException invalidId) {
+      return failure;
     }
-    return PayloadEncryptor.newerParamEnvelope(RowValues.stringOrNull(row[IDX_PARAMS]));
+    if (jobId == null) return failure;
+    record Args(int column, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args(IDX_PAYLOAD, ProtectedSurface.PAYLOAD_ARGS),
+            new Args(IDX_ON_SUCCESS, ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args(IDX_ON_FAILURE, ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        PayloadEncryptor.decryptArgs(
+            RowValues.stringOrNull(row[args.column()]),
+            EncryptionTarget.rowBound(args.surface(), jobId));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
+      }
+    }
+    List<RuntimeException> paramFailures;
+    try {
+      paramFailures =
+          PayloadEncryptor.paramValueFailures(
+              RowValues.stringOrNull(row[IDX_PARAMS]),
+              EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, jobId));
+    } catch (RuntimeException unreadColumn) {
+      paramFailures = List.of(unreadColumn);
+    }
+    for (RuntimeException candidate : paramFailures) {
+      failure = StoredDataFailure.worse(failure, candidate);
+    }
+    return failure;
   }
 
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();

@@ -148,6 +148,9 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
     try {
       job = mapRow.apply(row);
     } catch (RuntimeException failure) {
+      if (StoredDataFailure.needsOtherFields(failure)) {
+        failure = AbstractJobRowMapper.rankSurfaces(row, failure);
+      }
       StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
         throw failure;
@@ -156,13 +159,6 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       } catch (RuntimeException metadataFailure) {
         if (metadataFailure != failure) metadataFailure.addSuppressed(failure);
         throw metadataFailure;
-      }
-      if (kind == StoredDataFailure.UNREADABLE) {
-        var newer = AbstractJobRowMapper.newerEnvelope(row);
-        if (newer != null) {
-          newer.addSuppressed(failure);
-          failure = newer;
-        }
       }
       return new MappedRow(job, failure);
     }

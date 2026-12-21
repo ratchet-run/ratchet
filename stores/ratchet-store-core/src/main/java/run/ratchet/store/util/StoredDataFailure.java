@@ -39,23 +39,61 @@ public enum StoredDataFailure {
   OTHER;
 
   public static StoredDataFailure classify(Throwable failure) {
+    return rank(failure).kind;
+  }
+
+  /**
+   * Returns true when a newer envelope or damaged data is the worst cause. A removed key, damaged
+   * ciphertext or an outage in another protected value of the same row would then rank worse, so
+   * the reader checks those values before it decides.
+   */
+  public static boolean needsOtherFields(Throwable failure) {
+    Rank rank = rank(failure);
+    return rank == Rank.NEWER_ENVELOPE || rank == Rank.DAMAGE;
+  }
+
+  /**
+   * Returns the failure that decides a read, ranked as {@link #classify} ranks causes. A candidate
+   * that ranks worse wins and keeps {@code decided} as suppressed. Otherwise {@code decided} stays.
+   */
+  public static RuntimeException worse(RuntimeException decided, RuntimeException candidate) {
+    if (candidate == null || rank(candidate).compareTo(rank(decided)) >= 0) return decided;
+    candidate.addSuppressed(decided);
+    return candidate;
+  }
+
+  private enum Rank {
+    PERMANENT(UNREADABLE),
+    OUTAGE(StoredDataFailure.OUTAGE),
+    NEWER_ENVELOPE(StoredDataFailure.NEWER_ENVELOPE),
+    DAMAGE(UNREADABLE),
+    OTHER(StoredDataFailure.OTHER);
+
+    private final StoredDataFailure kind;
+
+    Rank(StoredDataFailure kind) {
+      this.kind = kind;
+    }
+  }
+
+  private static Rank rank(Throwable failure) {
     var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
     boolean unavailable = false;
     boolean newer = false;
-    boolean unreadable = false;
+    boolean damage = false;
     for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
       if (cause instanceof PayloadDecryptionException || cause instanceof KeyNotFoundException)
-        return UNREADABLE;
+        return Rank.PERMANENT;
       unavailable |= cause instanceof KeyProviderUnavailableException;
       newer |= cause instanceof UnsupportedEnvelopeVersionException;
-      unreadable |=
+      damage |=
           cause instanceof EncryptionConfigurationException
               || cause instanceof IllegalArgumentException
               || cause instanceof ClassCastException;
     }
-    if (isTransientStoreFailure(failure) || unavailable) return OUTAGE;
-    if (newer) return NEWER_ENVELOPE;
-    return unreadable ? UNREADABLE : OTHER;
+    if (isTransientStoreFailure(failure) || unavailable) return Rank.OUTAGE;
+    if (newer) return Rank.NEWER_ENVELOPE;
+    return damage ? Rank.DAMAGE : Rank.OTHER;
   }
 
   public static boolean isTransientStoreFailure(Throwable failure) {

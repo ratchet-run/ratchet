@@ -17,12 +17,14 @@ package run.ratchet.store.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientException;
 import java.util.List;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.api.exception.KeyNotFoundException;
@@ -80,6 +82,51 @@ class StoredDataFailureTest {
       assertEquals(
           StoredDataFailure.UNREADABLE, StoredDataFailure.classify(new RuntimeException(cause)));
     }
+  }
+
+  @Test
+  void onlyANewerEnvelopeOrDamageNeedsTheOtherFields() {
+    assertTrue(StoredDataFailure.needsOtherFields(new RuntimeException(new ClassCastException())));
+    assertTrue(
+        StoredDataFailure.needsOtherFields(
+            new IllegalArgumentException(new UnsupportedEnvelopeVersionException(2, 1))));
+    assertFalse(StoredDataFailure.needsOtherFields(new RuntimeException()));
+    for (Throwable cause :
+        List.of(
+            new KeyNotFoundException("removed"),
+            new PayloadDecryptionException("damaged"),
+            new SQLTransientException(),
+            new KeyProviderUnavailableException("offline"))) {
+      assertFalse(StoredDataFailure.needsOtherFields(new IllegalArgumentException(cause)));
+    }
+  }
+
+  @Test
+  void worseKeepsTheFirstFailureOnTiesAndSuppressesItOnlyWhenReplaced() {
+    var ranks =
+        List.<Supplier<RuntimeException>>of(
+            () -> new KeyNotFoundException("removed"),
+            () -> new KeyProviderUnavailableException("offline"),
+            () -> new UnsupportedEnvelopeVersionException(2, 1),
+            IllegalArgumentException::new,
+            RuntimeException::new);
+    for (int i = 0; i < ranks.size(); i++) {
+      for (int j = 0; j < ranks.size(); j++) {
+        var decided = ranks.get(i).get();
+        var candidate = ranks.get(j).get();
+        var result = StoredDataFailure.worse(decided, candidate);
+        assertSame(j < i ? candidate : decided, result);
+        assertEquals(0, decided.getSuppressed().length);
+        assertEquals(j < i ? List.of(decided) : List.of(), List.of(candidate.getSuppressed()));
+      }
+    }
+  }
+
+  @Test
+  void worseIgnoresANullCandidate() {
+    var decided = new IllegalArgumentException();
+    assertSame(decided, StoredDataFailure.worse(decided, null));
+    assertEquals(0, decided.getSuppressed().length);
   }
 
   @Test

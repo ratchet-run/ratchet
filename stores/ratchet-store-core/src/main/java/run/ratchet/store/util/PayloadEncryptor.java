@@ -24,10 +24,11 @@ import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import jakarta.json.stream.JsonParsingException;
 import java.io.StringReader;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
-import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.EncryptionContext;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
@@ -206,30 +207,6 @@ public final class PayloadEncryptor {
         || !EncryptionEnvelope.isFramed(((JsonString) args).getString());
   }
 
-  /** Checks stored payload arguments for a newer envelope without decrypting them. */
-  public static UnsupportedEnvelopeVersionException newerArgsEnvelope(String payloadJson) {
-    if (payloadJson == null || payloadJson.isEmpty()) return null;
-    if (tryParse(payloadJson) instanceof JsonObject object
-        && object.get(ARGS) instanceof JsonString args) {
-      return EncryptionEnvelope.newerEnvelope(args.getString());
-    }
-    return null;
-  }
-
-  /** Returns the first newer envelope error among stored parameter values, or null. */
-  public static UnsupportedEnvelopeVersionException newerParamEnvelope(String mapJson) {
-    if (mapJson == null || mapJson.isEmpty()) return null;
-    if (tryParse(mapJson) instanceof JsonObject object) {
-      for (JsonValue value : object.values()) {
-        if (value instanceof JsonString string) {
-          var newer = EncryptionEnvelope.newerEnvelope(string.getString());
-          if (newer != null) return newer;
-        }
-      }
-    }
-    return null;
-  }
-
   /** Reverses {@link #encryptArgs}, restoring the {@code args} value in place. */
   public static String decryptArgs(String payloadJson, EncryptionTarget target) {
     if (payloadJson == null || payloadJson.isEmpty()) {
@@ -262,6 +239,25 @@ public final class PayloadEncryptor {
   /** Reverses {@link #encryptParamMap}, leaving keys untouched. */
   public static String decryptParamMap(String mapJson, EncryptionTarget target) {
     return rebuildMap(mapJson, value -> decryptValue(value, target));
+  }
+
+  /**
+   * Decrypts each stored parameter value on its own, as {@link #decryptParamMap} does, and returns
+   * every failure in map order instead of stopping at the first.
+   */
+  public static List<RuntimeException> paramValueFailures(String mapJson, EncryptionTarget target) {
+    List<RuntimeException> failures = new ArrayList<>();
+    rebuildMap(
+        mapJson,
+        value -> {
+          try {
+            decryptValue(value, target);
+          } catch (RuntimeException failure) {
+            failures.add(failure);
+          }
+          return value;
+        });
+    return failures;
   }
 
   /** Restores plain parameter keys after grouping stored values, leaving ciphertext opaque. */

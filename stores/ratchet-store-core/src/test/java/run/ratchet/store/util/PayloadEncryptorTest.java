@@ -64,43 +64,6 @@ class PayloadEncryptorTest {
   }
 
   @Test
-  void newerEnvelopeChecksFindFramedArgsAndParameterValues() {
-    String newer =
-        EncryptionEnvelope.MARKER
-            + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
-    String payload = "{\"args\":\"%s\"}".formatted(newer);
-    String parameters =
-        """
-        {"count":1,"damaged":"%s!","tenant":"%s"}
-        """
-            .formatted(EncryptionEnvelope.MARKER, newer);
-
-    assertEquals(2, PayloadEncryptor.newerArgsEnvelope(payload).version());
-    assertEquals(2, PayloadEncryptor.newerParamEnvelope(parameters).version());
-    assertNull(PayloadEncryptor.newerArgsEnvelope(parameters));
-  }
-
-  @Test
-  void newerEnvelopeChecksIgnoreInvalidInputAndValuesWithoutNewerFrames() {
-    byte[] header = EncryptionEnvelope.canonicalHeader("AES-256-GCM", "key-1", new byte[0]);
-    String readable = EncryptionEnvelope.encode(header, new byte[0]);
-    for (String json :
-        Arrays.asList(
-            null,
-            "",
-            "not JSON",
-            "[]",
-            "{}",
-            "{\"args\":[]}",
-            "{\"args\":\"plain\"}",
-            "{\"args\":\"%s!\"}".formatted(EncryptionEnvelope.MARKER),
-            "{\"args\":\"%s\"}".formatted(readable))) {
-      assertNull(PayloadEncryptor.newerArgsEnvelope(json), json);
-      assertNull(PayloadEncryptor.newerParamEnvelope(json), json);
-    }
-  }
-
-  @Test
   void reservedPrefixesRoundTripWithoutInterpretingRestoredText() {
     for (String text :
         List.of("rcph:e:", "rcph:e:_w==", "rcph:p:", "rcph:p:rcph:p:x", "rcph:p:rcph:e:x")) {

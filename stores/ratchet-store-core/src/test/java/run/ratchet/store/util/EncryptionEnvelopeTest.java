@@ -36,20 +36,6 @@ class EncryptionEnvelopeTest {
   private static final byte[] BODY = "nonce||ct||tag".getBytes(UTF_8);
 
   @Test
-  void newerEnvelopeReportsOnlyUnsupportedVersions() {
-    String newer =
-        EncryptionEnvelope.MARKER
-            + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
-    byte[] header = EncryptionEnvelope.canonicalHeader("AES-256-GCM", "key-1", new byte[0]);
-
-    assertEquals(2, EncryptionEnvelope.newerEnvelope(newer).version());
-    assertNull(EncryptionEnvelope.newerEnvelope(EncryptionEnvelope.encode(header, BODY)));
-    assertNull(EncryptionEnvelope.newerEnvelope("plain"));
-    assertNull(EncryptionEnvelope.newerEnvelope(EncryptionEnvelope.MARKER + "!"));
-    assertNull(EncryptionEnvelope.newerEnvelope(null));
-  }
-
-  @Test
   void encode_thenDecode_roundTripsAllFields() {
     byte[] header = EncryptionEnvelope.canonicalHeader("AES-256-GCM", "key-1", new byte[0]);
     String stored = EncryptionEnvelope.encode(header, BODY);

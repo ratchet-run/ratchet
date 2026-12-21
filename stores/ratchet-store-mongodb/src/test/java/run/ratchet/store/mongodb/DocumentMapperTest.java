@@ -19,9 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.bson.Document;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
@@ -37,6 +40,15 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadDecryptionException;
+import run.ratchet.spi.EncryptionContext;
+import run.ratchet.spi.EncryptionKey;
+import run.ratchet.spi.KeyProvider;
+import run.ratchet.spi.PayloadEncryption;
+import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -106,26 +118,312 @@ class DocumentMapperTest {
 
   @Test
   void storedJobWaitsForAnUpgradeWhenANewerEnvelopeFollowsAnUnknownValue() {
-    String newerFrame =
-        EncryptionEnvelope.MARKER
-            + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
-    String newerArgs =
-        """
+    for (String field : SURFACES) {
+      Document doc = liveDocument();
+      doc.put("backoff_policy", "FUTURE");
+      put(doc, field, NEWER_FRAME);
+      assertEquals(StoredDataFailure.NEWER_ENVELOPE, failureOf(doc), field);
+    }
+    Document doc = liveDocument();
+    doc.put("backoff_policy", "FUTURE");
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(doc));
+  }
+
+  @Test
+  void removedKeyDecodedFirstOutranksANewerEnvelope() {
+    installKeys();
+    Document doc = encryptedDocument();
+    put(doc, "payload", testFrame(TestKeys.REMOVED));
+    put(doc, "params", NEWER_FRAME);
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(doc));
+  }
+
+  @Test
+  void removedKeyBehindAnUnknownValueOutranksANewerEnvelope() {
+    for (String field : SURFACES) {
+      installKeys();
+      Document doc = encryptedDocument();
+      doc.put("backoff_policy", "FUTURE");
+      put(doc, field, testFrame(TestKeys.REMOVED));
+      put(doc, otherSurface(field), NEWER_FRAME);
+      var cause = undecodable(doc).cause();
+      assertTrue(hasCause(cause, KeyNotFoundException.class), field);
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(cause));
+      assertTrue(keepsFirstError(cause), field);
+    }
+  }
+
+  @Test
+  void keyServiceOutageBehindAnUnknownValueFailsTheStoredJob() {
+    for (String field : SURFACES) {
+      TestKeys keys = installKeys();
+      Document doc = encryptedDocument();
+      doc.put("backoff_policy", "FUTURE");
+      put(doc, field, testFrame(TestKeys.OFFLINE));
+      put(doc, otherSurface(field), NEWER_FRAME);
+      var failure =
+          assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredJob(doc), field);
+      assertSame(keys.outage, failure);
+      assertTrue(keepsFirstError(failure), field);
+    }
+  }
+
+  @Test
+  void newerEnvelopeDecodedFirstDoesNotHideARemovedKey() {
+    installKeys();
+    Document newerFirst = encryptedDocument();
+    put(newerFirst, "payload", NEWER_FRAME);
+    put(newerFirst, "on_success_payload", testFrame(TestKeys.REMOVED));
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(newerFirst));
+    Document removedFirst = encryptedDocument();
+    put(removedFirst, "payload", testFrame(TestKeys.REMOVED));
+    put(removedFirst, "on_success_payload", NEWER_FRAME);
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(removedFirst));
+  }
+
+  @Test
+  void newerEnvelopeDecodedFirstDoesNotHideAKeyServiceOutage() {
+    TestKeys keys = installKeys();
+    Document doc = encryptedDocument();
+    put(doc, "payload", NEWER_FRAME);
+    put(doc, "on_failure_payload", testFrame(TestKeys.OFFLINE));
+    var thrown = assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredJob(doc));
+    assertSame(keys.outage, thrown);
+  }
+
+  @Test
+  void everyParameterValueCountsBehindAnUnknownValue() {
+    installKeys();
+    String removed = testFrame(TestKeys.REMOVED);
+    String offline = testFrame(TestKeys.OFFLINE);
+    assertParams(true, StoredDataFailure.UNREADABLE, NEWER_FRAME, removed);
+    assertParams(true, StoredDataFailure.OUTAGE, NEWER_FRAME, offline);
+    assertParams(true, StoredDataFailure.UNREADABLE, offline, removed);
+  }
+
+  @Test
+  void everyParameterValueCountsBehindANewerEnvelope() {
+    installKeys();
+    assertParams(false, StoredDataFailure.UNREADABLE, NEWER_FRAME, testFrame(TestKeys.REMOVED));
+    assertParams(false, StoredDataFailure.OUTAGE, NEWER_FRAME, testFrame(TestKeys.OFFLINE));
+  }
+
+  @Test
+  void aKeyOrCiphertextFailureDecodedFirstMakesNoFurtherLookups() {
+    String unknownEngine = testFrame("retired", TestKeys.REMOVED);
+    for (String first :
+        List.of(testFrame(TestKeys.REMOVED), testFrame(TestKeys.OFFLINE), unknownEngine)) {
+      TestKeys keys = installKeys();
+      StoredDataFailure expected =
+          first.equals(testFrame(TestKeys.OFFLINE))
+              ? StoredDataFailure.OUTAGE
+              : StoredDataFailure.UNREADABLE;
+      assertVerdict(expected, everySurface(first), first);
+      assertEquals(first.equals(unknownEngine) ? 0 : 1, keys.lookups, first);
+    }
+  }
+
+  @Test
+  void aNewerEnvelopeDecodedFirstLooksUpEachOtherFieldOnce() {
+    TestKeys keys = installKeys();
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(everySurface(NEWER_FRAME)));
+    assertEquals(3, keys.lookups);
+  }
+
+  @Test
+  void eachFieldIsCheckedWithItsOwnBinding() {
+    TestKeys keys = installKeys();
+    Document doc = encryptedDocument();
+    put(doc, "payload", sealed(ProtectedSurface.PAYLOAD_ARGS));
+    put(doc, "on_success_payload", sealed(ProtectedSurface.ON_SUCCESS_PAYLOAD));
+    put(doc, "on_failure_payload", sealed(ProtectedSurface.ON_FAILURE_PAYLOAD));
+    put(doc, "params", sealed(ProtectedSurface.PARAM_VALUE));
+    assertInstanceOf(StoredJob.Decoded.class, DocumentMapper.toStoredJob(doc));
+    assertEquals(4, keys.lookups);
+    keys.lookups = 0;
+    put(doc, "payload", NEWER_FRAME);
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, failureOf(doc));
+    assertEquals(3, keys.lookups);
+  }
+
+  @Test
+  void unknownJobTypeOrStatusStillFailsTheStoredJob() {
+    for (String field : List.of("job_type", "status")) {
+      for (String frame : List.of(NEWER_FRAME, testFrame(TestKeys.REMOVED))) {
+        installKeys();
+        Document doc = encryptedDocument();
+        doc.put(field, "FUTURE");
+        put(doc, "payload", frame);
+        assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredJob(doc), field);
+      }
+    }
+  }
+
+  @AfterEach
+  void disableEncryption() {
+    EncryptionHolder.disable();
+  }
+
+  private static final UUID JOB_ID = UUID.fromString("019ae3d1-3f82-7e18-9f09-a9f000000032");
+
+  private static final List<String> SURFACES =
+      List.of("payload", "on_success_payload", "on_failure_payload", "params");
+
+  private static final String NEWER_FRAME =
+      EncryptionEnvelope.MARKER
+          + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
+
+  private static void assertParams(
+      boolean unknownValue, StoredDataFailure expected, String first, String second) {
+    for (List<String> values : List.of(List.of(first, second), List.of(second, first))) {
+      Document doc = encryptedDocument();
+      if (unknownValue) doc.put("backoff_policy", "FUTURE");
+      doc.put("params", new Document("p0", values.get(0)).append("p1", values.get(1)));
+      assertVerdict(expected, doc, values.toString());
+    }
+  }
+
+  /** Puts {@code first} in the payload and a removed-key frame in every other protected field. */
+  private static Document everySurface(String first) {
+    Document doc = encryptedDocument();
+    put(doc, "payload", first);
+    for (String field : SURFACES.subList(1, SURFACES.size())) {
+      put(doc, field, testFrame(TestKeys.REMOVED));
+    }
+    return doc;
+  }
+
+  private static Document liveDocument() {
+    Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+    doc.put("_id", JOB_ID);
+    return doc;
+  }
+
+  private static Document encryptedDocument() {
+    Document doc = liveDocument();
+    doc.put("encrypted_payload", true);
+    return doc;
+  }
+
+  /** A frame under the working key that decrypts only for this job and {@code surface}. */
+  private static String sealed(ProtectedSurface surface) {
+    return EncryptionEnvelope.encode(
+        EncryptionEnvelope.canonicalHeader(TestEngine.ID, TestKeys.GOOD, new byte[0]),
+        new byte[] {(byte) surface.ordinal()});
+  }
+
+  private static void put(Document doc, String field, String frame) {
+    doc.put(field, field.equals("params") ? new Document("p0", frame) : framedArgs(frame));
+  }
+
+  private static String otherSurface(String field) {
+    return field.equals("params") ? "payload" : "params";
+  }
+
+  private static TestKeys installKeys() {
+    TestKeys keys = new TestKeys();
+    EncryptionHolder.install(List.of(new TestEngine()), TestEngine.ID, keys, false);
+    return keys;
+  }
+
+  private static String testFrame(String keyId) {
+    return testFrame(TestEngine.ID, keyId);
+  }
+
+  private static String testFrame(String algorithmId, String keyId) {
+    return EncryptionEnvelope.encode(
+        EncryptionEnvelope.canonicalHeader(algorithmId, keyId, new byte[0]), new byte[] {1});
+  }
+
+  private static String framedArgs(String frame) {
+    return """
         {"target":"Target","method":"run","methodDescriptor":"()V","isStatic":true,"args":"%s"}
         """
-            .formatted(newerFrame);
-    for (String field : List.of("payload", "on_success_payload", "on_failure_payload", "params")) {
-      Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
-      doc.put("backoff_policy", "FUTURE");
-      doc.put(field, field.equals("params") ? new Document("tenant", newerFrame) : newerArgs);
-      var row = assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
-      assertEquals(
-          StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(row.cause()), field);
+        .formatted(frame);
+  }
+
+  private static boolean hasCause(Throwable failure, Class<? extends Throwable> type) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (type.isInstance(cause)) return true;
     }
-    Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
-    doc.put("backoff_policy", "FUTURE");
-    var row = assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
-    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(row.cause()));
+    return false;
+  }
+
+  /** True when the unknown backoff policy that failed first is still attached. */
+  private static boolean keepsFirstError(Throwable decided) {
+    return Arrays.stream(decided.getSuppressed())
+        .anyMatch(
+            kept -> String.valueOf(kept.getMessage()).contains("FUTURE") || keepsFirstError(kept));
+  }
+
+  /** Expects an outage to be thrown and any other failure to come back as an unreadable job. */
+  private static void assertVerdict(StoredDataFailure expected, Document doc, String message) {
+    if (expected == StoredDataFailure.OUTAGE) {
+      var thrown =
+          assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredJob(doc), message);
+      assertEquals(expected, StoredDataFailure.classify(thrown), message);
+    } else {
+      assertEquals(expected, failureOf(doc), message);
+    }
+  }
+
+  private static StoredDataFailure failureOf(Document doc) {
+    return StoredDataFailure.classify(undecodable(doc).cause());
+  }
+
+  private static StoredJob.Undecodable undecodable(Document doc) {
+    return assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
+  }
+
+  /** Decrypts a value only for this job and the surface its one-byte body names. */
+  private static final class TestEngine implements PayloadEncryption {
+    static final String ID = "test";
+
+    @Override
+    public String algorithmId() {
+      return ID;
+    }
+
+    @Override
+    public byte[] encrypt(byte[] plaintext, EncryptionContext ctx) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public byte[] decrypt(byte[] ciphertext, EncryptionContext ctx) {
+      if (ciphertext.length != 1
+          || ciphertext[0] != ctx.surface().ordinal()
+          || !JOB_ID.equals(ctx.jobId())) {
+        throw new PayloadDecryptionException("bound to another value");
+      }
+      String plain = ctx.surface() == ProtectedSurface.PARAM_VALUE ? "acme" : "[]";
+      return plain.getBytes(StandardCharsets.UTF_8);
+    }
+  }
+
+  /** Counts lookups. Only the good key resolves; the others are removed or behind an outage. */
+  private static final class TestKeys implements KeyProvider {
+    static final String GOOD = "good";
+    static final String REMOVED = "removed";
+    static final String OFFLINE = "offline";
+    int lookups;
+    KeyProviderUnavailableException outage;
+
+    @Override
+    public EncryptionKey currentKey() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      lookups++;
+      if (GOOD.equals(keyId)) return () -> GOOD;
+      if (OFFLINE.equals(keyId)) {
+        outage = new KeyProviderUnavailableException("key service down");
+        throw outage;
+      }
+      throw new KeyNotFoundException(keyId);
+    }
   }
 
   @Test
