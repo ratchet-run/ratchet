@@ -25,6 +25,24 @@ import java.util.Map;
 @Converter
 public class JsonMapConverter extends AbstractJsonAttributeConverter<Map<String, String>> {
 
+  private final boolean dropNullValues;
+
+  public JsonMapConverter() {
+    this(false);
+  }
+
+  private JsonMapConverter(boolean dropNullValues) {
+    this.dropNullValues = dropNullValues;
+  }
+
+  /**
+   * Returns a converter that drops a stored entry whose value is null instead of failing, for the
+   * trace context.
+   */
+  public static JsonMapConverter withoutNullValues() {
+    return new JsonMapConverter(true);
+  }
+
   public String convertToDatabaseColumn(Map<String, String> attribute) {
     return super.convertToDatabaseColumn(attribute);
   }
@@ -36,7 +54,9 @@ public class JsonMapConverter extends AbstractJsonAttributeConverter<Map<String,
 
   @Override
   protected Map<String, String> deserialize(String dbData) {
-    return JsonMapColumns.readStringMap(dbData);
+    return dropNullValues
+        ? JsonMapColumns.readStringMapWithoutNullValues(dbData)
+        : JsonMapColumns.readStringMap(dbData);
   }
 
   @Override

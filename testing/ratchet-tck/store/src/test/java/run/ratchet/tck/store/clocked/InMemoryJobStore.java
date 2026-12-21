@@ -31,6 +31,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1138,13 +1139,21 @@ public class InMemoryJobStore implements JobStore {
     out.setBackoffPolicy(source.getBackoffPolicy());
     out.setPayload(source.getPayload());
     out.setParams(source.getParams());
-    out.setTraceContext(source.getTraceContext());
+    out.setTraceContext(withoutNullValues(source.getTraceContext()));
     out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
     out.setOnSuccessPayload(source.getOnSuccessPayload());
     out.setOnFailurePayload(source.getOnFailurePayload());
     out.setJobResult(source.getJobResult());
     out.setSignalPayload(source.getSignalPayload());
     return out;
+  }
+
+  /** Drops a trace context entry without a value, as a store read does. */
+  private static Map<String, String> withoutNullValues(Map<String, String> traceContext) {
+    if (traceContext == null) return null;
+    Map<String, String> kept = new LinkedHashMap<>(traceContext);
+    kept.values().removeIf(Objects::isNull);
+    return kept;
   }
 
   private static JobEntity copyMetadata(JobEntity source) {

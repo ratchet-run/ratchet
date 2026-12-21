@@ -89,6 +89,17 @@ class JsonMapConverterTest {
   }
 
   @Test
+  void traceContextConverterDropsOnlyNullValues() {
+    JsonMapConverter traceContext = JsonMapConverter.withoutNullValues();
+    String json = "{\"traceparent\":\"parent\",\"tracestate\":null}";
+
+    assertEquals(Map.of("traceparent", "parent"), traceContext.convertToEntityAttribute(json));
+    assertThrows(IllegalArgumentException.class, () -> converter.convertToEntityAttribute(json));
+    assertThrows(
+        IllegalArgumentException.class, () -> traceContext.convertToEntityAttribute("{\"k\":1}"));
+  }
+
+  @Test
   void routesThroughInstalledPayloadSerializer() {
     RecordingSerializer recorder = new RecordingSerializer();
     PayloadSerializerHolder.set(recorder);

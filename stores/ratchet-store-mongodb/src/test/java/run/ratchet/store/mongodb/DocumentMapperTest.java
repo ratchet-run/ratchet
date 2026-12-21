@@ -259,6 +259,19 @@ class DocumentMapperTest {
   }
 
   @Test
+  void traceContextDropsAValueThatIsNull() {
+    Document row = liveDocument();
+    row.put(
+        "trace_context",
+        new Document("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+            .append("tracestate", null));
+    var job = assertInstanceOf(StoredJob.Decoded.class, DocumentMapper.toStoredJob(row)).job();
+    assertEquals(
+        Map.of("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+        job.getTraceContext());
+  }
+
+  @Test
   void aNewerEnvelopeDecodedFirstLooksUpEachOtherFieldOnce() {
     TestKeys keys = installKeys();
     assertEquals(StoredDataFailure.UNREADABLE, failureOf(everySurface(NEWER_FRAME)));
@@ -465,17 +478,15 @@ class DocumentMapperTest {
   }
 
   @Test
-  void storedJobIsUndecodableWhenAMapHoldsANullValue() {
-    for (String field : List.of("params", "trace_context")) {
-      Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
-      Map<String, Object> map = new HashMap<>();
-      map.put("reference", null);
-      doc.put(field, new Document(map));
-      var failure =
-          assertThrows(IllegalArgumentException.class, () -> DocumentMapper.toJobEntity(doc));
-      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
-      assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
-    }
+  void storedJobIsUndecodableWhenAParameterValueIsNull() {
+    Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+    Map<String, Object> map = new HashMap<>();
+    map.put("reference", null);
+    doc.put("params", new Document(map));
+    var failure =
+        assertThrows(IllegalArgumentException.class, () -> DocumentMapper.toJobEntity(doc));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
   }
 
   @Test

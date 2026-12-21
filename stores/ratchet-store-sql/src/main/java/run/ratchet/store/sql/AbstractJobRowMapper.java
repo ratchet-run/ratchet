@@ -177,6 +177,8 @@ public abstract class AbstractJobRowMapper {
 
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
   private static final JsonMapConverter JSON_MAP_CONVERTER = new JsonMapConverter();
+  private static final JsonMapConverter TRACE_CONTEXT_CONVERTER =
+      JsonMapConverter.withoutNullValues();
 
   private final JobHydrationSupport hydration;
 
@@ -278,7 +280,7 @@ public abstract class AbstractJobRowMapper {
     j.setJobResult(RowValues.stringOrNull(row[IDX_JOB_RESULT]));
     j.setResultType((String) row[IDX_RESULT_TYPE]);
     j.setTraceContext(
-        JSON_MAP_CONVERTER.convertToEntityAttribute(
+        TRACE_CONTEXT_CONVERTER.convertToEntityAttribute(
             RowValues.stringOrNull(row[IDX_TRACE_CONTEXT])));
     j.setRecurringMasterId(RowValues.uuidOrNull(row[IDX_RECURRING_MASTER_ID]));
     j.restoreSignalKey((String) row[IDX_Q_SIGNAL_KEY]);

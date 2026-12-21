@@ -64,8 +64,10 @@ public interface TracingCollector {
    * Called at enqueue time on the submitting thread to capture the active trace context.
    *
    * <p>The returned map is a W3C TraceContext carrier (e.g. {@code traceparent} / {@code
-   * tracestate} keys) or any implementation-defined propagation headers. It is stored with the job
-   * and passed back verbatim to {@link #jobExecutionStarted} when execution begins.
+   * tracestate} keys) or any implementation-defined propagation headers. Ratchet stores the entries
+   * that have a non-null key and value with the job and passes them back to {@link
+   * #jobExecutionStarted} when execution begins. When no such entry remains, or the method returns
+   * null, nothing is stored and the job starts with an empty parent context.
    *
    * <p>Default: returns an empty map (no parent context captured; jobs start a new root trace).
    */
@@ -76,9 +78,10 @@ public interface TracingCollector {
   /**
    * Called at the start of a job execution attempt, on the executing thread.
    *
-   * <p>The {@code parentContext} is the carrier map returned by {@link #captureCurrentContext()} at
-   * enqueue time. Implementations should extract the parent span from this map and create a child
-   * span that is active on the current thread for the duration of the returned scope.
+   * <p>The {@code parentContext} holds the entries that {@link #captureCurrentContext()} returned
+   * at enqueue time with a non-null key and value. Implementations should extract the parent span
+   * from this map and create a child span that is active on the current thread for the duration of
+   * the returned scope.
    *
    * @param jobId unique job identifier
    * @param type public job type

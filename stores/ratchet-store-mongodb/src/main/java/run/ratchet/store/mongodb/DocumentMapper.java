@@ -1010,10 +1010,10 @@ public final class DocumentMapper {
           if (!(k instanceof String key)) {
             throw new IllegalArgumentException("MongoDB document map key must be a String: " + k);
           }
-          if (v == null) {
-            throw new IllegalArgumentException("MongoDB document map value is null: " + key);
+          // A trace context entry without a value carries nothing, so the read drops it.
+          if (v != null) {
+            out.put(key, String.valueOf(v));
           }
-          out.put(key, String.valueOf(v));
         });
     return out;
   }

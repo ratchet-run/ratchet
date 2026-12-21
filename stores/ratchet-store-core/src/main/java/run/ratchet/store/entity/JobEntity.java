@@ -412,7 +412,7 @@ public class JobEntity implements JobMetadata, UuidV7EntityListener.UuidV7Assign
 
   public Map<String, String> getTraceContext() {
     if (!Objects.equals(traceContext, traceContextMapJson)) {
-      traceContextMap = JsonMapColumns.readStringMap(traceContext);
+      traceContextMap = JsonMapColumns.readStringMapWithoutNullValues(traceContext);
       traceContextMapJson = traceContext;
     }
     return traceContextMap == null ? null : Collections.unmodifiableMap(traceContextMap);

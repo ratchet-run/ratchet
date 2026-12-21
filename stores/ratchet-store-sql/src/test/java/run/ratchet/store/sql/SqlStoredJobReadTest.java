@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.StringJoiner;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -199,6 +200,19 @@ class SqlStoredJobReadTest {
     assertEquals(
         List.of("gone-failure", "gone-p0", "gone-p1", "gone-success", "offline", "offline"),
         keys.requested.stream().sorted().toList());
+  }
+
+  @Test
+  void traceContextDropsAValueThatIsNull() {
+    Object[] row = liveRow();
+    row[AbstractJobRowMapper.IDX_TRACE_CONTEXT] =
+        """
+        {"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","tracestate":null}
+        """;
+    var job = assertInstanceOf(StoredJob.Decoded.class, read(row)).job();
+    assertEquals(
+        Map.of("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+        job.getTraceContext());
   }
 
   @Test

@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.ConcurrentModificationException;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -159,6 +160,23 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
 
     assertTrue(reloaded.isPresent(), "Persisted job should be reloadable by ID");
     assertEquals(saved.getId(), reloaded.get().getId());
+  }
+
+  @Test
+  void traceContextReadDropsAValueThatIsNull() {
+    String traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    Map<String, String> trace = new LinkedHashMap<>();
+    trace.put("traceparent", traceparent);
+    trace.put("tracestate", null);
+    JobEntity job = newPendingJob();
+    job.setTraceContext(trace);
+    UUID id = persist(job).getId();
+
+    var stored =
+        assertInstanceOf(StoredJob.Decoded.class, store().findStoredJob(id).orElseThrow()).job();
+    for (JobEntity read : List.of(store().findById(id).orElseThrow(), stored)) {
+      assertEquals(Map.of("traceparent", traceparent), read.getTraceContext());
+    }
   }
 
   @Test

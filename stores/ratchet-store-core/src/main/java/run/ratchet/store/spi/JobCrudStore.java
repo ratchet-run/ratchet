@@ -163,7 +163,8 @@ public interface JobCrudStore {
    * the payload, callbacks and each parameter value on their own and keeps the worst failure
    * ({@link StoredDataFailure#worse}), so a field read first does not hide a removed key or an
    * outage in a later one. All other failures propagate, including store and key service outages
-   * that no removed key or damaged ciphertext outranks, and unknown job types or statuses.
+   * that no removed key or damaged ciphertext outranks, and unknown job types or statuses. A trace
+   * context entry whose value is null is dropped, not treated as damage.
    */
   Optional<StoredJob> findStoredJob(UUID id);
 

@@ -964,7 +964,9 @@ it returns `StoredJob.Undecodable` with the metadata, the tags and the failure, 
 `StoredDataFailure.classify(failure)`: return `Undecodable` for `UNREADABLE` and `NEWER_ENVELOPE`, and throw
 every other failure, such as an outage of the database or the key service. Catch the failure inside the
 store method, because a store method that throws can mark the caller's transaction for rollback. Ratchet
-uses this read when a job succeeds, to pass its result to a follow-up, and for `getJobDetail`.
+uses this read when a job succeeds, to pass its result to a follow-up, and for `getJobDetail`. When any read
+meets a trace context entry whose value is null, drop the entry instead of failing the read. The entry
+carries nothing, and the TCK checks that the read drops it.
 
 A read stops at the first field that fails, so that field could hide a worse failure in a later one.
 `StoredDataFailure.needsOtherFields` is true for every first failure about stored data except a removed key
