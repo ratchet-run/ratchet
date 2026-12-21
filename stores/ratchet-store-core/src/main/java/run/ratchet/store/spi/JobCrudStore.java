@@ -252,7 +252,8 @@ public interface JobCrudStore {
   Optional<UUID> findOriginalJobIdByIdempotencyKey(String idempotencyKey);
 
   /**
-   * Returns a page of direct dependant jobs whose {@code dependsOn} points at the supplied parent.
+   * Returns a page of direct dependant jobs whose {@code dependsOn} points at the supplied parent,
+   * ordered by creation time then id.
    *
    * <p>Transaction attribute: {@code SUPPORTS}.
    */

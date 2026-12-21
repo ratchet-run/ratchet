@@ -319,7 +319,7 @@ public class InMemoryJobStore implements JobStore {
   public synchronized List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
     return jobs.values().stream()
         .filter(job -> Objects.equals(job.getDependsOn(), parentJobId))
-        .sorted(Comparator.comparing(JobEntity::getId))
+        .sorted(Comparator.comparing(JobEntity::getCreatedAt).thenComparing(JobEntity::getId))
         .skip(offset)
         .limit(limit)
         .map(this::restore)

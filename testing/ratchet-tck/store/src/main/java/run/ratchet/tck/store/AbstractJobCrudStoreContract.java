@@ -607,6 +607,39 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   }
 
   @Test
+  void dependantReadsShareOneOrderWhenIdsRunAgainstCreationTime() throws InterruptedException {
+    UUID parent = persist(newPendingJob()).getId();
+    long high = UUID.randomUUID().getMostSignificantBits();
+    // The first child is older whether the store keeps the supplied time or uses its own clock.
+    UUID earlier = createDependant(parent, new UUID(high, 2L), "2010-01-01T00:00:00Z");
+    Thread.sleep(5);
+    UUID later = createDependant(parent, new UUID(high, 1L), "2020-01-01T00:00:00Z");
+    assertTrue(
+        store()
+            .findMetadataById(earlier)
+            .orElseThrow()
+            .getCreatedAt()
+            .isBefore(store().findMetadataById(later).orElseThrow().getCreatedAt()));
+    List<UUID> order = List.of(earlier, later);
+    assertEquals(
+        order, store().findDependants(parent, 10, 0).stream().map(JobEntity::getId).toList());
+    assertEquals(
+        order,
+        store().findDependantMetadata(parent, 10, 0).stream().map(JobMetadata::getId).toList());
+    assertEquals(earlier, store().findDependants(parent, 1, 0).get(0).getId());
+    assertEquals(earlier, store().findDependantMetadata(parent, 1, 0).get(0).getId());
+  }
+
+  private UUID createDependant(UUID parent, UUID id, String createdAt) {
+    JobEntity child = newPendingJob();
+    child.setId(id);
+    child.setCreatedAt(Instant.parse(createdAt));
+    child.setDependsOn(parent);
+    child.setStatus(JobStatus.WAITING);
+    return store().create(child).getId();
+  }
+
+  @Test
   void storedJobReturnsTagsAndDecodeFailure() {
     try {
       JobEntity plain = newPendingJob("plain");
