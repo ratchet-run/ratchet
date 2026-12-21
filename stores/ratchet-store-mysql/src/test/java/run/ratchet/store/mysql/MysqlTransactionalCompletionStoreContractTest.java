@@ -53,7 +53,7 @@ class MysqlTransactionalCompletionStoreContractTest
                   RuntimeException.class,
                   () ->
                       transactionalCompletionStore()
-                          .findDependantsForCompletion(parent.getId(), limit, offset)));
+                          .findDependantMetadataForCompletion(parent.getId(), limit, offset)));
         });
 
     assertAll(
@@ -75,7 +75,7 @@ class MysqlTransactionalCompletionStoreContractTest
         () ->
             assertTrue(
                 transactionalCompletionStore()
-                    .findDependantsForCompletion(parent.getId(), 0, 1)
+                    .findDependantMetadataForCompletion(parent.getId(), 0, 1)
                     .isEmpty()));
   }
 

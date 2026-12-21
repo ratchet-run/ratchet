@@ -31,7 +31,6 @@ import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.query.JobQueryCursor;
-import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.util.PropertyValueSupport;
 
 /** Shared, parameterized recurring-master predicates and pagination for SQL backends. */
@@ -46,7 +45,7 @@ public final class RecurringSqlQuery {
   private RecurringSqlQuery() {}
 
   @SuppressWarnings("unchecked")
-  public static List<RecurringJobDefinition> search(
+  public static <T> List<T> search(
       EntityManager em,
       String columns,
       JobFilter filter,
@@ -54,7 +53,7 @@ public final class RecurringSqlQuery {
       int offset,
       Dialect dialect,
       Function<UUID, Object> uuid,
-      Function<Object[], RecurringJobDefinition> hydrate) {
+      Function<Object[], T> hydrate) {
     if (limit < 1 || offset < 0) throw new IllegalArgumentException("Invalid page bounds");
     Parts parts = parts(filter, dialect, true);
     String direction = filter.sortAscending() ? " ASC" : " DESC";

@@ -34,6 +34,7 @@ import java.util.function.Predicate;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -53,6 +54,17 @@ class UnreadableJobTest {
   private static ApplicationContext context;
   private static JobSchedulerService scheduler;
   private static MongoCollection<Document> jobs;
+
+  /** Job code must be in a public class. */
+  public static final class Jobs {
+    private Jobs() {}
+
+    public static String produce() {
+      return "result";
+    }
+
+    public static void consume(String value) {}
+  }
 
   @BeforeAll
   static void start() {
@@ -118,6 +130,40 @@ class UnreadableJobTest {
     assertTrue(scheduler.retryJob(id));
     assertTrue(scheduler.cancelJob(id));
     assertEquals("CANCELED", jobs.find(eq("_id", id)).first().getString("status"));
+  }
+
+  @Test
+  void aFollowUpWithAWrongTypeDoesNotBlockTheJobBeforeIt() throws Exception {
+    UUID canceled =
+        scheduler
+            .schedule(Duration.ofDays(1), MongoTestJob::execute)
+            .then(MongoTestJob::execute)
+            .submit()
+            .id();
+    UUID canceledNext = followUpOf(canceled);
+    update(canceledNext, "params", "not a document");
+    assertTrue(scheduler.cancelJob(canceled));
+    assertEquals("CANCELED", jobs.find(eq("_id", canceledNext)).first().getString("status"));
+
+    UUID first =
+        scheduler
+            .schedule(Duration.ofDays(1), Jobs::produce)
+            .thenWithResult(Jobs::consume)
+            .submit()
+            .id();
+    UUID next = followUpOf(first);
+    update(next, "params", "not a document");
+    update(first, "scheduled_time", new Date());
+    await(first, job -> "SUCCEEDED".equals(job.getString("status")), "The success was not stored");
+    assertUsefulError(
+        await(
+            next,
+            job -> job.getDate("target_missing_since") != null,
+            "The follow-up was not given back"));
+  }
+
+  private static UUID followUpOf(UUID id) {
+    return jobs.find(eq("depends_on", id)).first().get("_id", UUID.class);
   }
 
   private static void assertUsefulError(Document job) {

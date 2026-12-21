@@ -20,6 +20,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /** JSON map column encoding shared by entities and converters without a JPA runtime dependency. */
 public final class JsonMapColumns {
@@ -30,14 +31,31 @@ public final class JsonMapColumns {
     return map == null ? null : PayloadSerializerHolder.get().serialize(map);
   }
 
-  @SuppressWarnings("unchecked")
   public static Map<String, String> readStringMap(String json) {
+    return readStringMap(json, false);
+  }
+
+  /**
+   * Reads a map like {@link #readStringMap}, but drops an entry whose value is null instead of
+   * failing. A trace context entry without a value carries nothing to propagate.
+   */
+  public static Map<String, String> readStringMapWithoutNullValues(String json) {
+    return readStringMap(json, true);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, String> readStringMap(String json, boolean dropNullValues) {
     if (json == null || json.isEmpty()) {
       return null;
     }
     Map<?, ?> raw = PayloadSerializerHolder.get().deserialize(json, Map.class);
     if (raw == null) {
       return null;
+    }
+    if (dropNullValues) {
+      Map<Object, Object> kept = new LinkedHashMap<>(raw);
+      kept.values().removeIf(Objects::isNull);
+      raw = kept;
     }
     for (Map.Entry<?, ?> entry : raw.entrySet()) {
       if (!(entry.getKey() instanceof String) || !(entry.getValue() instanceof String)) {

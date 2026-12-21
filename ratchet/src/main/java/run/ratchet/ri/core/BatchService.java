@@ -81,6 +81,7 @@ import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
@@ -384,7 +385,7 @@ public class BatchService {
   private boolean repairCancelledBatch(UUID batchId) {
     return batchCompletionTransaction.complete(
         () -> {
-          JobEntity parent = jobCrudStore.findById(batchId).orElse(null);
+          JobMetadata parent = jobCrudStore.findMetadataById(batchId).orElse(null);
           if (parent == null || parent.getStatus() != JobStatus.CANCELED) return false;
           cancelBatch(parent);
           return true;
@@ -426,7 +427,7 @@ public class BatchService {
   /**
    * Finishes child and callback cancellation after the parent transition, then closes the batch.
    */
-  public void cancelBatch(JobEntity parent) {
+  public void cancelBatch(JobMetadata parent) {
     if (batchStore == null) {
       return;
     }
@@ -446,7 +447,7 @@ public class BatchService {
    */
   public boolean completeEmptyBatch(UUID parentId, BatchEntity batch) {
     if (batch.getReducer() == null) return processBatchCompletion(parentId, batch);
-    JobEntity parent = jobCrudStore.findById(parentId).orElseThrow();
+    JobMetadata parent = jobCrudStore.findMetadataById(parentId).orElseThrow();
     try {
       BatchReducer.Stored stored = storedReducer(batch);
       var type = BatchResultTypes.parse(stored.type(), classPolicy);
@@ -459,7 +460,7 @@ public class BatchService {
               type.getTypeName(),
               null,
               snapshot(batch));
-      return processBatchCompletion(parentId, batch, parent, outcome);
+      return processBatchCompletion(parentId, batch, parent, outcome).scheduledNext();
     } catch (RuntimeException ex) {
       throw new IllegalArgumentException("Cannot complete empty reducing batch", ex);
     }
@@ -478,19 +479,17 @@ public class BatchService {
               || batch.getCompletedItems() + batch.getFailedItems() < batch.getTotalItems()) {
             return false;
           }
-          JobEntity parent = jobCrudStore.findById(batchId).orElse(null);
+          JobMetadata parent = jobCrudStore.findMetadataById(batchId).orElse(null);
           return parent != null && recoverCompletedBatch(batchId, batch, parent);
         });
   }
 
-  public boolean recoverCompletedBatch(UUID batchId, BatchEntity batch, JobEntity parent) {
+  public boolean recoverCompletedBatch(UUID batchId, BatchEntity batch, JobMetadata parent) {
     if (readyForFold(batch) && parent.getStatus() == JobStatus.PENDING) {
       scheduleFold(batchId);
       return false;
     }
-    JobStatus before = parent.getStatus();
-    boolean scheduledNext = processBatchCompletion(batchId, batch, parent);
-    return scheduledNext || before == JobStatus.PENDING && parent.getStatus() != JobStatus.PENDING;
+    return processBatchCompletion(batchId, batch, parent).committed();
   }
 
   private Method resolveHookMethod(Class<?> clazz, JobPayload payload)
@@ -567,12 +566,15 @@ public class BatchService {
 
   private boolean processBatchCompletion(UUID parentId, BatchEntity batch) {
     return jobCrudStore
-        .findById(parentId)
-        .map(parent -> processBatchCompletion(parentId, batch, parent))
+        .findMetadataById(parentId)
+        .map(parent -> processBatchCompletion(parentId, batch, parent).scheduledNext())
         .orElse(false);
   }
 
-  private boolean processBatchCompletion(UUID parentId, BatchEntity batch, JobEntity parent) {
+  private record BatchCompletionResult(boolean committed, boolean scheduledNext) {}
+
+  private BatchCompletionResult processBatchCompletion(
+      UUID parentId, BatchEntity batch, JobMetadata parent) {
     return processBatchCompletion(
         parentId,
         batch,
@@ -582,12 +584,12 @@ public class BatchService {
             : null);
   }
 
-  private boolean processBatchCompletion(
-      UUID parentId, BatchEntity batch, JobEntity parent, FoldOutcome outcome) {
+  private BatchCompletionResult processBatchCompletion(
+      UUID parentId, BatchEntity batch, JobMetadata parent, FoldOutcome outcome) {
     // A paused or already finished parent completes nothing. Check this first: recovery and
     // resume reach here for a paused reducing batch without a fold outcome.
     if (parent.getStatus() != JobStatus.PENDING) {
-      return false;
+      return new BatchCompletionResult(false, false);
     }
     if (batch.getReducer() != null && outcome == null) {
       throw new IllegalStateException("A reducing batch requires a fold outcome");
@@ -596,7 +598,8 @@ public class BatchService {
       BatchEntity current = batchStore.findBatchById(parentId).orElse(null);
       if (current == null
           || !outcome.counters().equals(snapshot(current))
-          || Boolean.TRUE.equals(current.getCompletionProcessed())) return false;
+          || Boolean.TRUE.equals(current.getCompletionProcessed()))
+        return new BatchCompletionResult(false, false);
     }
     boolean succeeded =
         batch.getFailedItems() == 0 && (outcome == null || outcome.failure() == null);
@@ -607,40 +610,39 @@ public class BatchService {
         batch.getTotalItems() == 0
             ? 0L
             : Math.max(0L, Duration.between(parent.getCreatedAt(), nowTs).toMillis());
-    parent.setStatus(succeeded ? JobStatus.SUCCEEDED : JobStatus.FAILED);
-    parent.setExecutionStartTime(nowTs);
-    parent.setExecutionEndTime(nowTs);
-    parent.setExecutionDurationMs(0L);
-    // The parent never waits for a worker. A zero would lower the queue wait percentile.
-    parent.setQueueWaitMs(null);
+    JobEntity completed = PostExecutionHandler.completionSnapshot(parent, parent.getStatus());
+    completed.setStatus(succeeded ? JobStatus.SUCCEEDED : JobStatus.FAILED);
+    completed.setExecutionStartTime(nowTs);
+    completed.setExecutionEndTime(nowTs);
+    completed.setExecutionDurationMs(0L);
+    // The batch job never waits for a worker. A zero would lower the queue wait percentile.
+    completed.setQueueWaitMs(null);
     if (!succeeded) {
-      parent.setAttempts(0);
-      parent.setLastError(
+      completed.setAttempts(0);
+      completed.setLastError(
           outcome != null && outcome.failure() != null
               ? outcome.failure()
               : batchFailureMessage(batch));
     }
     if (succeeded && outcome != null) {
-      parent.setJobResult(
+      completed.setJobResult(
           PayloadEncryptor.encryptJsonColumn(
               outcome.json(),
               EncryptionHolder.encryptionActiveFor(parent.isEncryptedPayload()),
               EncryptionTarget.rowBound(ProtectedSurface.RESULT, parentId)));
-      parent.setResultType(outcome.type());
+      completed.setResultType(outcome.type());
     }
     WorkflowCompletionPlan workflow =
         outcome != null && succeeded
-            ? workflowScheduler.planCompletion(parent, false, outcome.value())
-            : workflowScheduler.planCompletion(parent, false);
+            ? workflowScheduler.planCompletion(completed, false, outcome.value())
+            : workflowScheduler.planCompletion(completed, false);
     UndecidedRoute route = workflow.undecided();
     if (route != null
         && route.missingCode() != null
         && waitsForMissingCode(parent, route.missingCode())) {
       // Return instead of throwing: this transaction has to commit the stored time, and it can be
-      // the submission of an empty batch. The caller reads the status to see that the batch is
-      // open.
-      parent.setStatus(JobStatus.PENDING);
-      return false;
+      // the submission of an empty batch. The batch stays open.
+      return new BatchCompletionResult(false, false);
     }
     DurableTerminalEvents durable = durableEvents;
     boolean durableEnabled = durable != null && durable.enabled();
@@ -651,12 +653,12 @@ public class BatchService {
         terminalEvents =
             List.of(
                 new JobCompletedEvent(
-                    parent.getId(),
-                    parent.getBusinessKey(),
-                    parent.getRecurringMasterId(),
-                    parent.getPublicJobType(),
-                    parent.getPriority(),
-                    parent.getPickedBy(),
+                    completed.getId(),
+                    completed.getBusinessKey(),
+                    completed.getRecurringMasterId(),
+                    completed.getPublicJobType(),
+                    completed.getPriority(),
+                    completed.getPickedBy(),
                     nowTs,
                     durationMs));
       else {
@@ -664,23 +666,23 @@ public class BatchService {
             durable.prepareDlqEvents(
                 List.of(
                     new JobFailedEvent(
-                        parent.getId(),
-                        parent.getBusinessKey(),
-                        parent.getRecurringMasterId(),
-                        parent.getPublicJobType(),
-                        parent.getPriority(),
-                        parent.getPickedBy(),
+                        completed.getId(),
+                        completed.getBusinessKey(),
+                        completed.getRecurringMasterId(),
+                        completed.getPublicJobType(),
+                        completed.getPriority(),
+                        completed.getPickedBy(),
                         nowTs,
-                        parent.getLastError(),
-                        parent.getAttempts())),
-                deadLetterService.prepareDlqEvent(parent, null));
+                        completed.getLastError(),
+                        completed.getAttempts())),
+                deadLetterService.prepareDlqEvent(completed, null));
         terminalEvents = preparedDlq.events();
       }
       if (preparedDlq == null) terminalEvents = durable.prepare(terminalEvents);
     }
     JobCompletionPlan plan =
         PostExecutionHandler.completionPlan(
-            parent,
+            completed,
             JobStatus.PENDING,
             new JobCompletionPlan.BatchCompletion(
                 batch.getTotalItems(), batch.getCompletedItems(), batch.getFailedItems()),
@@ -689,12 +691,11 @@ public class BatchService {
     if (durableEnabled) plan = durable.withEvents(plan, terminalEvents);
     JobCompletionResult committed = jobTerminalStore.commitCompletion(plan);
     if (!committed.committed()) {
-      parent.setStatus(JobStatus.PENDING);
-      return false;
+      return new BatchCompletionResult(false, false);
     }
 
     if (succeeded) {
-      Runnable count = () -> recordCompletionMetric(parent, durationMs);
+      Runnable count = () -> recordCompletionMetric(completed, durationMs);
       // A durable commit stands even if the caller's transaction rolls back.
       if (committed.durable()) count.run();
       else AfterCommitActions.runOrWarn(afterCommitRegistrar, "batch completion metric", count);
@@ -708,18 +709,18 @@ public class BatchService {
           afterCommitRegistrar,
           "batch events",
           () -> {
-            publishBatchEnvelope(batch, parent);
+            publishBatchEnvelope(batch, completed);
             if (succeeded) durable.publishNow(prepared);
-            else deadLetterService.recordPreparedDlqTransitionAfterCommit(parent, dlqEvents);
+            else deadLetterService.recordPreparedDlqTransitionAfterCommit(completed, dlqEvents);
           });
-    } else publishBatchEvents(batch, parent, succeeded, durationMs);
+    } else publishBatchEvents(batch, completed, succeeded, durationMs);
     workflowScheduler.publishCompletion(workflow);
 
     log.infof(
         "Batch %s completed: %d total, %d succeeded, %d failed",
         parentId, batch.getTotalItems(), batch.getCompletedItems(), batch.getFailedItems());
 
-    return workflow.newWorkAvailable();
+    return new BatchCompletionResult(true, workflow.newWorkAvailable());
   }
 
   /**
@@ -727,7 +728,7 @@ public class BatchService {
    * batch recovery on a node with another version of the application can complete it. Returns false
    * once the code has been missing for too long.
    */
-  private boolean waitsForMissingCode(JobEntity parent, String missingCode) {
+  private boolean waitsForMissingCode(JobMetadata parent, String missingCode) {
     if (missingTargetGrace.isZero()) return false;
     Instant now = store.getDatabaseTime();
     Instant since = parent.getTargetMissingSince();
@@ -752,7 +753,7 @@ public class BatchService {
   }
 
   /** A collector that throws must not undo the completion or stop its events. */
-  private void recordCompletionMetric(JobEntity parent, long durationMs) {
+  private void recordCompletionMetric(JobMetadata parent, long durationMs) {
     try {
       metricsCollector.jobCompleted(parent.getId(), parent.getPublicJobType(), durationMs);
     } catch (Throwable t) {
@@ -803,7 +804,7 @@ public class BatchService {
     deadLetterService.recordDlqTransition(parent, null);
   }
 
-  private void publishBatchEnvelope(BatchEntity batch, JobEntity parent) {
+  private void publishBatchEnvelope(BatchEntity batch, JobMetadata parent) {
     eventPublisher.publish(
         new BatchCompletingEvent(
             batch.getId(),
@@ -997,11 +998,11 @@ public class BatchService {
 
   private void foldIfReady(UUID batchId) {
     BatchEntity batch;
-    JobEntity parent;
+    JobMetadata parent;
     Instant claimedAt;
     try {
       batch = batchStore.findBatchById(batchId).orElse(null);
-      parent = jobCrudStore.findById(batchId).orElse(null);
+      parent = jobCrudStore.findMetadataById(batchId).orElse(null);
       if (batch == null
           || parent == null
           || parent.getStatus() != JobStatus.PENDING
@@ -1105,9 +1106,10 @@ public class BatchService {
       boolean newWork =
           batchCompletionTransaction.complete(
               () -> {
-                JobEntity currentParent = jobCrudStore.findById(batchId).orElse(null);
+                JobMetadata currentParent = jobCrudStore.findMetadataById(batchId).orElse(null);
                 return currentParent != null
-                    && processBatchCompletion(batchId, batch, currentParent, completed);
+                    && processBatchCompletion(batchId, batch, currentParent, completed)
+                        .scheduledNext();
               });
       if (newWork && foldPoller != null) foldPoller.wakeup();
     } catch (RuntimeException ex) {

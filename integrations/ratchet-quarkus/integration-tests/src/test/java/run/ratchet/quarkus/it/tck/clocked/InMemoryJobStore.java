@@ -39,6 +39,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 
 /** Quarkus clocked TCK store with the recurring-store support needed during Quarkus boot. */
 @ApplicationScoped
@@ -283,6 +284,11 @@ public class InMemoryJobStore extends run.ratchet.tck.store.clocked.InMemoryJobS
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
     throw unsupported("searchRecurring");
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    throw unsupported("searchStoredRecurring");
   }
 
   @Override

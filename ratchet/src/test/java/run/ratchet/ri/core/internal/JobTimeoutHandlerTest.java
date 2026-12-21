@@ -114,6 +114,7 @@ import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ExpiredSignalWait;
@@ -1623,9 +1624,8 @@ class JobTimeoutHandlerTest {
   @Test
   void unreadableWaitFailsInNewTransactionWithoutCallback() throws Exception {
     JobEntity job = waitingJob(JOB_ID, 0);
-    job.markMetadataOnly();
     when(jobCrudStore.findById(JOB_ID)).thenThrow(new IllegalArgumentException("bad payload"));
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(lifecycleFacade.completeTimeoutFailure(
             any(), eq(JobStatus.WAITING), eq(true), any(), any()))
         .thenReturn(true);
@@ -1634,7 +1634,13 @@ class JobTimeoutHandlerTest {
 
     verify(lifecycleFacade, times(2)).handleTimeoutTransition(any(), eq(true), any());
     verify(jobCrudStore).findMetadataById(JOB_ID);
-    assertEquals(JobStatus.FAILED, job.getStatus());
+    var failed = ArgumentCaptor.forClass(JobEntity.class);
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(failed.capture(), eq(JobStatus.WAITING), eq(true), any(), any());
+    assertEquals(JobStatus.FAILED, failed.getValue().getStatus());
+    assertEquals(JOB_ID, failed.getValue().getId());
+    assertEquals(1, failed.getValue().getAttempts());
+    assertNull(terminalTimeoutTransition.callbackJob());
     verify(payloadInvoker, never()).invoke(any());
   }
 
@@ -1642,9 +1648,8 @@ class JobTimeoutHandlerTest {
   void unreadableWaitWithRetriesIsRescheduledImmediately() {
     Instant now = Instant.now();
     JobEntity job = waitingJob(JOB_ID, 1);
-    job.markMetadataOnly();
     when(jobCrudStore.findById(JOB_ID)).thenThrow(new IllegalArgumentException("bad payload"));
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobRetryStore.retryWaitingAfterSignalTimeout(
             eq(JOB_ID), anyString(), eq(now), eq(0), eq(4)))
         .thenReturn(true);
@@ -1652,8 +1657,8 @@ class JobTimeoutHandlerTest {
     handler.processSignalTimeout(expiredWait(job), now);
 
     verify(jobCrudStore).findMetadataById(JOB_ID);
-    assertEquals(JobStatus.PENDING, job.getStatus());
-    assertEquals(now, job.getScheduledTime());
+    verify(jobRetryStore)
+        .retryWaitingAfterSignalTimeout(eq(JOB_ID), anyString(), eq(now), eq(0), eq(4));
   }
 
   @Test

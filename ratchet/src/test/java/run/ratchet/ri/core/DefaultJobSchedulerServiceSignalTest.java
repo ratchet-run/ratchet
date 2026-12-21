@@ -67,6 +67,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -116,7 +117,8 @@ class DefaultJobSchedulerServiceSignalTest {
     // 511 two-byte characters, two JSON quotes, and one ASCII character: 1025 bytes.
     String serialized = "\"" + "é".repeat(511) + "x\"";
     when(payloadSerializer.serialize("payload")).thenReturn(serialized);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job(JOB_ID, "key")));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(job(JOB_ID, "key"))));
     SignalDecision decision = SignalDecision.approved("payload");
     PayloadTooLargeException error =
         assertThrows(
@@ -133,7 +135,8 @@ class DefaultJobSchedulerServiceSignalTest {
   void signalPayloadAtBudgetIsAcceptedByEveryRoute() {
     String serialized = "\"" + "é".repeat(511) + "\"";
     when(payloadSerializer.serialize("payload")).thenReturn(serialized);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job(JOB_ID, "key")));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(job(JOB_ID, "key"))));
     SignalDecision decision = SignalDecision.approved("payload");
     service.deliverSignal(JOB_ID, "payload");
     service.deliverSignal(JOB_ID, decision);
@@ -206,8 +209,7 @@ class DefaultJobSchedulerServiceSignalTest {
     try {
       JobEntity job = job(JOB_ID, "approval");
       job.setEncryptedPayload(true);
-      job.markMetadataOnly();
-      when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+      when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
       when(payloadSerializer.serialize("payload")).thenReturn("serialized-payload");
       ArgumentCaptor<String> ciphertext = ArgumentCaptor.forClass(String.class);
       when(signalStore.deliverSignalById(
@@ -239,7 +241,7 @@ class DefaultJobSchedulerServiceSignalTest {
     try {
       JobEntity job = job(JOB_ID, "approval");
       job.restoreSignalKey("approval ");
-      when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+      when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
       when(payloadSerializer.serialize("payload")).thenReturn("serialized-payload");
       ArgumentCaptor<String> ciphertext = ArgumentCaptor.forClass(String.class);
       when(signalStore.deliverSignalById(
@@ -278,7 +280,7 @@ class DefaultJobSchedulerServiceSignalTest {
             eq(FIXED_NOW),
             anyString()))
         .thenReturn(1);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
 
     assertEquals(1, service.deliverSignal(JOB_ID, decision));
     verify(jobCrudStore, never()).findById(any());
@@ -312,7 +314,7 @@ class DefaultJobSchedulerServiceSignalTest {
             eq(JOB_ID), any(), any(), any(), any(), any(), any(), anyString()))
         .thenReturn(1);
     when(jobCrudStore.findMetadataById(JOB_ID))
-        .thenReturn(Optional.of(job(JOB_ID, "approval-key")));
+        .thenReturn(Optional.of(JobMetadata.copyOf(job(JOB_ID, "approval-key"))));
 
     assertThrows(IllegalStateException.class, () -> service.deliverSignal(JOB_ID, decision));
 
@@ -335,7 +337,7 @@ class DefaultJobSchedulerServiceSignalTest {
             eq(FIXED_NOW),
             anyString()))
         .thenReturn(1);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
 
     assertEquals(1, service.deliverSignal(JOB_ID, decision));
 
@@ -361,7 +363,8 @@ class DefaultJobSchedulerServiceSignalTest {
     JobEntity job = job(JOB_ID, "approval-key");
     job.setCallerPrincipal("alice");
     when(payloadSerializer.serialize("approved-payload")).thenReturn("serialized-payload");
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job), Optional.empty());
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(job)), Optional.empty());
     when(signalStore.deliverSignalById(
             eq(JOB_ID),
             eq("serialized-payload"),
@@ -463,7 +466,7 @@ class DefaultJobSchedulerServiceSignalTest {
         newService(payloadSerializer, authorizationPolicy);
     JobEntity job = job(JOB_ID, "approval-key");
     job.setCallerPrincipal("alice");
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(signalStore.deliverSignalById(
             eq(JOB_ID),
             isNull(),
@@ -489,7 +492,7 @@ class DefaultJobSchedulerServiceSignalTest {
         newService(payloadSerializer, authorizationPolicy);
     JobEntity job = job(JOB_ID, "approval-key");
     job.setCallerPrincipal("alice");
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     doThrow(new JobAuthorizationException(JOB_ID, "deliverSignal", "bob", "denied"))
         .when(authorizationPolicy)
         .checkDeliverSignal(JOB_ID, "alice", "bob");
@@ -594,7 +597,7 @@ class DefaultJobSchedulerServiceSignalTest {
             eq(FIXED_NOW),
             anyString()))
         .thenReturn(1);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
 
     assertEquals(1, noMetrics.deliverSignal(JOB_ID, decision));
 
@@ -606,7 +609,7 @@ class DefaultJobSchedulerServiceSignalTest {
     SignalDecision decision = SignalDecision.approved("approved-payload");
     when(payloadSerializer.serialize("approved-payload")).thenReturn("serialized-payload");
     when(jobCrudStore.findMetadataById(JOB_ID))
-        .thenReturn(Optional.of(job(JOB_ID, "approval-key")));
+        .thenReturn(Optional.of(JobMetadata.copyOf(job(JOB_ID, "approval-key"))));
     when(signalStore.deliverSignalById(
             eq(JOB_ID),
             eq("serialized-payload"),

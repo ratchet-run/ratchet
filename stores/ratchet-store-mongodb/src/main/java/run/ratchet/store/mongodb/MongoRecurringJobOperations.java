@@ -74,6 +74,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import org.bson.BsonType;
 import org.bson.Document;
@@ -96,6 +97,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringScan;
 
@@ -226,12 +228,9 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
             scan.examine(
                 new RecurringScanPosition(priority, fire, id),
                 key,
-                () -> {
-                  RecurringJobDefinition definition = hydrate(doc);
-                  // A damaged tag would otherwise fail the entire batch at commit.
-                  List.copyOf(doc.getList(TAGS, String.class, List.of()));
-                  return definition;
-                });
+                // A damaged tag would otherwise fail the entire batch at commit.
+                () -> DocumentMapper.decodeRecurringMaster(doc),
+                failure -> DocumentMapper.rankArgsSurfaces(doc, failure));
         if (scan.acceptedCount() > count) {
           originals.put(id, doc);
         }
@@ -652,6 +651,16 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
+    return search(filter, limit, offset, MongoRecurringJobOperations::hydrate);
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    return search(filter, limit, offset, DocumentMapper::toStoredRecurringJob);
+  }
+
+  private <T> List<T> search(
+      JobFilter filter, int limit, int offset, Function<Document, T> mapper) {
     if (limit < 1 || offset < 0) throw new IllegalArgumentException("Invalid page bounds");
     List<Bson> pipeline = recurringQueryPipeline(filter);
     String sort = recurringSortField(filter);
@@ -683,8 +692,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
     pipeline.add(new Document("$sort", new Document(sort, direction).append("_id", direction)));
     if (!seek && offset > 0) pipeline.add(new Document("$skip", offset));
     pipeline.add(new Document("$limit", limit));
-    List<RecurringJobDefinition> result = new ArrayList<>();
-    for (Document doc : ctx.recurringJobs().aggregate(pipeline)) result.add(hydrate(doc));
+    List<T> result = new ArrayList<>();
+    for (Document doc : ctx.recurringJobs().aggregate(pipeline)) result.add(mapper.apply(doc));
     return result;
   }
 

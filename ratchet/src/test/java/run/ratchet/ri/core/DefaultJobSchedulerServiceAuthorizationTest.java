@@ -55,6 +55,7 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -147,7 +148,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void cancelJob_checksAuthorizationWithOwnerAndCurrentPrincipal() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobBatchStatusStore.compareAndSwapStatus(
             eq(JOB_ID), eq(JobStatus.PENDING), eq(JobStatus.CANCELED), any()))
         .thenReturn(true);
@@ -199,7 +201,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
               }
             },
             () -> Optional.of("resolver-caller"));
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobBatchStatusStore.compareAndSwapStatus(
             eq(JOB_ID), eq(JobStatus.PENDING), eq(JobStatus.CANCELED), any()))
         .thenReturn(true);
@@ -222,7 +225,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
             () -> {
               throw new IllegalStateException("ContextNotActiveException-like failure");
             });
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobBatchStatusStore.compareAndSwapStatus(
             eq(JOB_ID), eq(JobStatus.PENDING), eq(JobStatus.CANCELED), any()))
         .thenReturn(true);
@@ -236,7 +240,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void cancelJob_denial_throwsAndSkipsCas() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     doThrow(new JobAuthorizationException(JOB_ID, "cancel", CALLER, "denied"))
         .when(authorizationPolicy)
         .checkCancel(any(), anyString(), anyString());
@@ -295,7 +300,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void pauseJob_checksAuthorizationBeforeTransition() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobPauseStore.transitionToPaused(JOB_ID, JobStatus.PENDING)).thenReturn(true);
 
     service.pauseJob(JOB_ID);
@@ -305,7 +311,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void pauseJob_denial_throwsAndSkipsTransition() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     doThrow(new JobAuthorizationException(JOB_ID, "pause", CALLER, "denied"))
         .when(authorizationPolicy)
         .checkPause(any(), anyString(), anyString());
@@ -318,7 +325,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void resumeJob_checksAuthorizationBeforeTransition() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobPauseStore.transitionFromPausedAtomic(JOB_ID)).thenReturn(JobStatus.PENDING);
 
     service.resumeJob(JOB_ID);
@@ -328,7 +336,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void resumeJob_denial_throwsAndSkipsTransition() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     doThrow(new JobAuthorizationException(JOB_ID, "resume", CALLER, "denied"))
         .when(authorizationPolicy)
         .checkResume(any(), anyString(), anyString());
@@ -341,7 +350,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void retryJob_checksAuthorizationWithOwnerAndCurrentPrincipal() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     when(jobRetryStore.resetFailedToPending(JOB_ID)).thenReturn(true);
 
     service.retryJob(JOB_ID);
@@ -353,7 +363,8 @@ class DefaultJobSchedulerServiceAuthorizationTest {
 
   @Test
   void retryJob_denial_throwsAndSkipsCas() {
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(ownerJob()));
+    when(jobCrudStore.findMetadataById(JOB_ID))
+        .thenReturn(Optional.of(JobMetadata.copyOf(ownerJob())));
     doThrow(new JobAuthorizationException(JOB_ID, "retry", CALLER, "denied"))
         .when(authorizationPolicy)
         .checkRetry(any(), anyString(), anyString());

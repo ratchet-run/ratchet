@@ -17,6 +17,8 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +49,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -54,8 +58,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.api.event.ChainFailedEvent;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.SystemJobCancellation;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
@@ -65,11 +71,13 @@ import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
@@ -127,13 +135,13 @@ class WorkflowSchedulerTest {
             null,
             new JakartaAfterCommitRegistrar(txRegistry));
     lenient()
-        .when(jobCrudStore.findByIds(anyList()))
+        .when(jobCrudStore.findMetadataByIds(anyList()))
         .thenAnswer(
             invocation -> {
               List<UUID> ids = invocation.getArgument(0);
-              List<JobEntity> jobs = new ArrayList<>();
+              List<JobMetadata> jobs = new ArrayList<>();
               for (UUID id : ids) {
-                jobCrudStore.findById(id).ifPresent(jobs::add);
+                jobCrudStore.findMetadataById(id).ifPresent(jobs::add);
               }
               return jobs;
             });
@@ -147,7 +155,9 @@ class WorkflowSchedulerTest {
     callback.setJobType(JobExecutionType.WORKFLOW_BRANCH);
     when(conditionStore.findConditionsByParentJobId(parent.getId()))
         .thenReturn(List.of(condition(parent.getId(), callback.getId(), 1)));
-    lenient().when(jobCrudStore.findById(callback.getId())).thenReturn(Optional.of(callback));
+    lenient()
+        .when(jobCrudStore.findMetadataById(callback.getId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(callback)));
     when(conditionEvaluator.evaluate(any(), any()))
         .thenThrow(new RatchetTransientStoreException("read failed"));
 
@@ -167,11 +177,12 @@ class WorkflowSchedulerTest {
     step.setJobType(JobExecutionType.CHAIN_STEP);
     when(conditionStore.findConditionsByParentJobId(parent.getId()))
         .thenReturn(List.of(condition(parent.getId(), callback.getId(), 1)));
-    when(jobCrudStore.findById(callback.getId())).thenReturn(Optional.of(callback));
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child, callback));
-    when(jobCrudStore.findDependants(eq(callback.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(step));
+    when(jobCrudStore.findMetadataById(callback.getId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(callback)));
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenAnswer(call -> List.of(JobMetadata.copyOf(child), JobMetadata.copyOf(callback)));
+    when(jobCrudStore.findDependantMetadata(eq(callback.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(step)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             callback.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenAnswer(
@@ -184,6 +195,7 @@ class WorkflowSchedulerTest {
         .thenReturn(true);
 
     assertEquals(1, scheduler.cancelBatchCallbacks(parent));
+    verify(jobCrudStore, never()).findStoredJob(any());
     verify(jobBatchStatusStore)
         .compareAndSwapStatus(callback.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
     verify(jobBatchStatusStore)
@@ -191,7 +203,7 @@ class WorkflowSchedulerTest {
     verify(jobBatchStatusStore, never())
         .compareAndSwapStatus(eq(child.getId()), any(), eq(JobStatus.CANCELED), isNull());
     verify(jobTerminalStore, never()).cancelRunningJob(eq(child.getId()), any());
-    verify(jobCrudStore, never()).findDependants(eq(child.getId()), anyInt(), anyInt());
+    verify(jobCrudStore, never()).findDependantMetadata(eq(child.getId()), anyInt(), anyInt());
   }
 
   @Test
@@ -211,19 +223,20 @@ class WorkflowSchedulerTest {
     firstPage.add(linear);
     when(conditionStore.findConditionsByParentJobId(parent.getId()))
         .thenReturn(List.of(condition(parent.getId(), callback.getId(), 1)));
-    when(jobCrudStore.findById(callback.getId())).thenReturn(Optional.of(callback));
-    when(jobCrudStore.findDependants(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0))
-        .thenReturn(firstPage);
-    when(jobCrudStore.findDependants(
+    when(jobCrudStore.findMetadataById(callback.getId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(callback)));
+    when(jobCrudStore.findDependantMetadata(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0))
+        .thenReturn(firstPage.stream().map(JobMetadata::copyOf).toList());
+    when(jobCrudStore.findDependantMetadata(
             parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, JobCrudStore.DEFAULT_PAGE_LIMIT))
-        .thenReturn(List.of(callback));
-    when(jobCrudStore.findDependants(eq(linear.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(linearDescendant));
-    when(jobCrudStore.findDependants(eq(callback.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(callbackDescendant));
-    when(jobCrudStore.findDependants(eq(linearDescendant.getId()), anyInt(), anyInt()))
+        .thenAnswer(call -> List.of(JobMetadata.copyOf(callback)));
+    when(jobCrudStore.findDependantMetadata(eq(linear.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(linearDescendant)));
+    when(jobCrudStore.findDependantMetadata(eq(callback.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(callbackDescendant)));
+    when(jobCrudStore.findDependantMetadata(eq(linearDescendant.getId()), anyInt(), anyInt()))
         .thenReturn(List.of());
-    when(jobCrudStore.findDependants(eq(callbackDescendant.getId()), anyInt(), anyInt()))
+    when(jobCrudStore.findDependantMetadata(eq(callbackDescendant.getId()), anyInt(), anyInt()))
         .thenReturn(List.of());
     when(jobBatchStatusStore.compareAndSwapStatus(any(), any(), eq(JobStatus.CANCELED), isNull()))
         .thenAnswer(
@@ -241,13 +254,15 @@ class WorkflowSchedulerTest {
     assertEquals(1, scheduler.cancelBatchCallbacks(parent));
 
     InOrder order = inOrder(jobCrudStore, jobBatchStatusStore);
-    order.verify(jobCrudStore).findDependants(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0);
+    order
+        .verify(jobCrudStore)
+        .findDependantMetadata(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0);
     order
         .verify(jobBatchStatusStore)
         .compareAndSwapStatus(linear.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
     order
         .verify(jobCrudStore)
-        .findDependants(
+        .findDependantMetadata(
             parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, JobCrudStore.DEFAULT_PAGE_LIMIT);
     verify(jobBatchStatusStore)
         .compareAndSwapStatus(callback.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
@@ -259,7 +274,7 @@ class WorkflowSchedulerTest {
             callbackDescendant.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
     for (JobEntity child : firstPage) {
       if (child.getJobType() == JobExecutionType.BATCH_CHILD) {
-        verify(jobCrudStore, never()).findDependants(eq(child.getId()), anyInt(), anyInt());
+        verify(jobCrudStore, never()).findDependantMetadata(eq(child.getId()), anyInt(), anyInt());
       }
     }
   }
@@ -287,7 +302,10 @@ class WorkflowSchedulerTest {
     WorkflowConditionEntity condition = condition(parent.getId(), child.getId(), 0);
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(condition));
     when(conditionEvaluator.evaluate(condition, parent)).thenReturn(true);
-    when(jobCrudStore.findById(child.getId())).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(child.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findStoredJob(child.getId()))
+        .thenReturn(Optional.of(new StoredJob.Decoded(child)));
     var serializer = new JsonbTestPayloadSerializer();
     child.setEncryptedPayload(encrypted);
     EncryptionTestKit.install(encrypted);
@@ -341,7 +359,8 @@ class WorkflowSchedulerTest {
     WorkflowConditionEntity condition = condition(parent.getId(), child.getId(), 0);
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(condition));
     when(conditionEvaluator.evaluate(condition, parent)).thenReturn(true);
-    when(jobCrudStore.findById(child.getId())).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(child.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(child)));
     WorkflowCompletionPlan plan = scheduler.planCompletion(parent, false);
     assertEquals(1, plan.dependencies().size());
     var mutation = plan.dependencies().get(0);
@@ -357,6 +376,96 @@ class WorkflowSchedulerTest {
     assertTrue(plan.newWorkAvailable());
   }
 
+  private JobMetadata lockedStep(JobEntity parent) {
+    JobEntity child = job(UUID.randomUUID(), JobStatus.PENDING);
+    child.setJobType(JobExecutionType.CHAIN_STEP);
+    child.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+    JobMetadata metadata = JobMetadata.copyOf(child);
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(metadata));
+    return metadata;
+  }
+
+  @Test
+  void stepWithDamagedArgumentPositionsIsReleasedWithoutItsResult() {
+    JobEntity parent = job(UUID.randomUUID(), JobStatus.SUCCEEDED);
+    parent.setJobResult("\"value\"");
+    JobMetadata step = lockedStep(parent);
+    JobEntity full = job(step.getId(), JobStatus.PENDING);
+    full.setPayload(
+        new JobPayload(
+            "example.Step",
+            "accept",
+            "(Ljava/lang/String;)V",
+            true,
+            Collections.singletonList(null),
+            List.of(1)));
+    when(jobCrudStore.findStoredJob(step.getId()))
+        .thenReturn(Optional.of(new StoredJob.Decoded(full)));
+    PayloadSerializerHolder.set(new JsonbTestPayloadSerializer());
+    try {
+      var release = scheduler.planCompletion(parent, false).dependencies().get(0);
+      assertEquals(step.getId(), release.jobId());
+      assertNull(release.payload());
+    } finally {
+      PayloadSerializerHolder.set(null);
+    }
+  }
+
+  @Test
+  void unreadableStepIsReleasedWithoutRewritingItsPayload() {
+    JobEntity parent = job(UUID.randomUUID(), JobStatus.SUCCEEDED);
+    JobMetadata step = lockedStep(parent);
+    when(jobCrudStore.findStoredJob(step.getId()))
+        .thenReturn(
+            Optional.of(
+                new StoredJob.Undecodable(step, List.of(), new KeyNotFoundException("removed"))));
+    var plan = scheduler.planCompletion(parent, false);
+    assertTrue(plan.newWorkAvailable());
+    var release = plan.dependencies().get(0);
+    assertEquals(step.getId(), release.jobId());
+    assertEquals(FIXED_NOW, release.scheduledTime());
+    assertNull(release.payload());
+  }
+
+  @Test
+  void newerStepEnvelopeDefersCompletion() {
+    JobEntity parent = job(UUID.randomUUID(), JobStatus.SUCCEEDED);
+    JobMetadata step = lockedStep(parent);
+    var cause = new UnsupportedEnvelopeVersionException(2, 1);
+    when(jobCrudStore.findStoredJob(step.getId()))
+        .thenReturn(Optional.of(new StoredJob.Undecodable(step, List.of(), cause)));
+    assertSame(
+        cause,
+        assertThrows(
+            UnsupportedEnvelopeVersionException.class,
+            () -> scheduler.planCompletion(parent, false)));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "SUCCEEDED, BATCH_PARENT, BATCH_SUCCESS",
+    "FAILED, SINGLE, FAILURE",
+    "CANCELED, SINGLE, FAILURE"
+  })
+  void releasesCallbackWithoutDecodingWhenThereIsNoResultToPass(
+      JobStatus status, JobExecutionType type, WorkflowCondition.ConditionType conditionType) {
+    JobEntity parent = job(UUID.randomUUID(), status);
+    parent.setJobType(type);
+    JobEntity child = job(UUID.randomUUID(), JobStatus.PENDING);
+    child.setJobType(JobExecutionType.WORKFLOW_BRANCH);
+    var callback = condition(parent.getId(), child.getId(), 0);
+    callback.setConditionType(conditionType);
+    when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(callback));
+    when(conditionEvaluator.evaluate(callback, parent)).thenReturn(true);
+    when(jobCrudStore.findMetadataById(child.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(child)));
+    var release = scheduler.planCompletion(parent, false).dependencies().get(0);
+    assertEquals(FIXED_NOW, release.scheduledTime());
+    assertNull(release.payload());
+    verify(jobCrudStore, never()).findStoredJob(any());
+  }
+
   @Test
   void failedCompletionPlansCancellationOfAllLinearDescendants() {
     JobEntity parent = job(new UUID(0L, 811L), JobStatus.FAILED);
@@ -364,10 +473,11 @@ class WorkflowSchedulerTest {
     JobEntity child = job(new UUID(0L, 812L), JobStatus.PENDING);
     child.setJobType(JobExecutionType.CHAIN_STEP);
     child.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
     WorkflowCompletionPlan plan = scheduler.planCompletion(parent, false);
     assertEquals(JobStatus.CANCELED, plan.dependencies().get(0).status());
+    verify(jobCrudStore, never()).findStoredJob(any());
     assertEquals(JobStatus.PENDING, child.getStatus());
     verify(jobBatchStatusStore, never())
         .compareAndSwapStatus(any(), any(), eq(JobStatus.CANCELED), isNull());
@@ -383,9 +493,11 @@ class WorkflowSchedulerTest {
     lenient()
         .when(jobCrudStore.findById(root.getId()))
         .thenThrow(new IllegalArgumentException("bad payload"));
-    when(jobCrudStore.findMetadataById(root.getId())).thenReturn(Optional.of(root));
+    when(jobCrudStore.findMetadataById(root.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(root)));
 
-    when(jobCrudStore.findMetadataById(step.getId())).thenReturn(Optional.of(step));
+    when(jobCrudStore.findMetadataById(step.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(step)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             step.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -420,9 +532,10 @@ class WorkflowSchedulerTest {
   void cancelChain_noConditionalBranchesOnlyCancelsLinearDependants() {
     JobEntity parent = job(new UUID(0L, 70L), JobStatus.FAILED);
     JobEntity child = job(new UUID(0L, 71L), JobStatus.PENDING);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of());
     when(jobBatchStatusStore.compareAndSwapStatus(
             child.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
@@ -443,12 +556,16 @@ class WorkflowSchedulerTest {
     WorkflowConditionEntity first = condition(parent.getId(), pending.getId(), 0);
     WorkflowConditionEntity second = condition(parent.getId(), waiting.getId(), 1);
     WorkflowConditionEntity third = condition(parent.getId(), running.getId(), 2);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(conditionStore.findConditionsByParentJobId(parent.getId()))
         .thenReturn(List.of(first, second, third));
-    when(jobCrudStore.findById(pending.getId())).thenReturn(Optional.of(pending));
-    when(jobCrudStore.findById(waiting.getId())).thenReturn(Optional.of(waiting));
-    when(jobCrudStore.findById(running.getId())).thenReturn(Optional.of(running));
+    when(jobCrudStore.findMetadataById(pending.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(pending)));
+    when(jobCrudStore.findMetadataById(waiting.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(waiting)));
+    when(jobCrudStore.findMetadataById(running.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(running)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             pending.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -472,9 +589,10 @@ class WorkflowSchedulerTest {
     JobEntity parent = job(new UUID(0L, 90L), JobStatus.FAILED);
     UUID missingChildId = new UUID(0L, 91L);
     WorkflowConditionEntity condition = condition(parent.getId(), missingChildId, 0);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(condition));
-    when(jobCrudStore.findById(missingChildId)).thenReturn(Optional.empty());
+    when(jobCrudStore.findMetadataById(missingChildId)).thenReturn(Optional.empty());
 
     scheduler.cancelChain(parent);
 
@@ -488,9 +606,11 @@ class WorkflowSchedulerTest {
     JobEntity parent = job(new UUID(0L, 20L), JobStatus.FAILED);
     JobEntity child = job(new UUID(0L, 21L), JobStatus.WAITING);
     WorkflowConditionEntity condition = condition(parent.getId(), child.getId(), 0);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(condition));
-    when(jobCrudStore.findById(child.getId())).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(child.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(child)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             child.getId(), JobStatus.WAITING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -514,9 +634,11 @@ class WorkflowSchedulerTest {
                 + RatchetOptions.defaults().node().orphanGraceSeconds()
                 + RatchetOptions.defaults().node().orphanScanIntervalSeconds());
     WorkflowConditionEntity condition = condition(parent.getId(), child.getId(), 0);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(conditionStore.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(condition));
-    when(jobCrudStore.findById(child.getId())).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(child.getId()))
+        .thenReturn(Optional.of(JobMetadata.copyOf(child)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             child.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(false);

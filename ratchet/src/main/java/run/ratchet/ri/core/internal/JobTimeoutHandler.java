@@ -58,6 +58,7 @@ import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.RetryPolicy;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -546,7 +547,7 @@ public class JobTimeoutHandler {
             cancelChainOnFailure,
             () -> {
               Optional<TerminalTimeoutTransition> outcome = transition.apply(terminalJob::set);
-              outcome.ifPresent(terminal -> terminalJob.set(terminal.job()));
+              outcome.ifPresent(terminal -> terminalJob.set(terminal.callbackJob()));
               return outcome;
             });
     JobEntity job = terminalJob.get();
@@ -580,7 +581,15 @@ public class JobTimeoutHandler {
           timeoutEx,
           true,
           false,
-          prepared -> applySignalTimeoutTransition(wait, now, message, jobCrudStore::findById));
+          prepared ->
+              applySignalTimeoutTransition(
+                  wait,
+                  now,
+                  message,
+                  jobCrudStore
+                      .findById(wait.jobId())
+                      .map(job -> new SignalTimeoutRead(job, job))
+                      .orElse(null)));
     } catch (RuntimeException failure) {
       if (!AttemptCompletions.cannotDecode(failure)) throw failure;
       // The first transaction is marked for rollback, so read again in a new one.
@@ -590,7 +599,14 @@ public class JobTimeoutHandler {
           true,
           false,
           prepared ->
-              applySignalTimeoutTransition(wait, now, message, jobCrudStore::findMetadataById))) {
+              applySignalTimeoutTransition(
+                  wait,
+                  now,
+                  message,
+                  jobCrudStore
+                      .findMetadataById(wait.jobId())
+                      .map(job -> new SignalTimeoutRead(job, null))
+                      .orElse(null)))) {
         log.warnf(
             failure,
             "Job %s timed out with unreadable data. Its onFailure callback, if any, cannot run",
@@ -605,7 +621,7 @@ public class JobTimeoutHandler {
     CONTENDED
   }
 
-  private RetryParentLock lockRetryParent(JobEntity job) {
+  private RetryParentLock lockRetryParent(JobMetadata job) {
     if (job.getJobType() != JobExecutionType.BATCH_CHILD || job.getDependsOn() == null) {
       return RetryParentLock.LOCKED;
     }
@@ -624,7 +640,7 @@ public class JobTimeoutHandler {
     return RetryParentLock.CONTENDED;
   }
 
-  boolean batchAllowsRetry(JobEntity job) {
+  boolean batchAllowsRetry(JobMetadata job) {
     BatchRetryGuard.ParentState parentState = BatchRetryGuard.check(jobCrudStore, job);
     if (parentState.closed()) {
       log.infof(
@@ -635,18 +651,18 @@ public class JobTimeoutHandler {
     return true;
   }
 
+  private record SignalTimeoutRead(JobMetadata job, @Nullable JobEntity full) {}
+
   private Optional<TerminalTimeoutTransition> applySignalTimeoutTransition(
-      ExpiredSignalWait wait,
-      Instant now,
-      String message,
-      Function<UUID, Optional<JobEntity>> read) {
+      ExpiredSignalWait wait, Instant now, String message, @Nullable SignalTimeoutRead loaded) {
     UUID jobId = wait.jobId();
     int waitingVersion = wait.version();
-    JobEntity job = read.apply(jobId).orElse(null);
-    if (job == null) {
+    if (loaded == null) {
       log.infof("Job %s no longer exists when signal timeout scanner ran", jobId);
       return Optional.empty();
     }
+    JobMetadata job = loaded.job();
+    JobEntity full = loaded.full();
     if (job.getStatus() != JobStatus.WAITING
         || !Objects.equals(waitingVersion, job.getVersion())
         || !Objects.equals(wait.timeout(), job.getSignalTimeout())
@@ -674,19 +690,21 @@ public class JobTimeoutHandler {
     }
     if (retryAllowed) {
       long backoffMs =
-          job.getBackoffPolicy() != null
+          full != null && full.getBackoffPolicy() != null
               ? BackoffPolicyHandler.computeDelay(
-                  job.getBackoffPolicy(), job.getBackoffParamMs(), newAttempts)
+                  full.getBackoffPolicy(), full.getBackoffParamMs(), newAttempts)
               : 0L;
       Instant retryTime = now.plusMillis(backoffMs);
       boolean rescheduled =
           jobRetryStore.retryWaitingAfterSignalTimeout(
               jobId, message, retryTime, expectedAttempts, waitingVersion);
       if (rescheduled) {
-        job.setAttempts(newAttempts);
-        job.setLastError(message);
-        job.setScheduledTime(retryTime);
-        job.setStatus(JobStatus.PENDING);
+        if (full != null) {
+          full.setAttempts(newAttempts);
+          full.setLastError(message);
+          full.setScheduledTime(retryTime);
+          full.setStatus(JobStatus.PENDING);
+        }
         publishRetryingEvent(job, message, newAttempts, retryTime, now);
         log.warnf(
             "Job %s signal timed out but has retries remaining (%s/%s) — rescheduled for %s",
@@ -705,7 +723,7 @@ public class JobTimeoutHandler {
     failed.setAttempts(newAttempts);
     failed.setLastError(message);
     TerminalTimeoutTransition outcome =
-        terminalSignalTimeoutTransition(job, message, newAttempts, now);
+        terminalSignalTimeoutTransition(job, full, message, newAttempts, now);
     boolean marked =
         lifecycleFacade.completeTimeoutFailure(
             failed,
@@ -719,9 +737,11 @@ public class JobTimeoutHandler {
     }
 
     log.infof("Job %s FAILED due to signal timeout (key=%s)", jobId, job.getSignalKey());
-    job.setAttempts(newAttempts);
-    job.setLastError(message);
-    job.setStatus(JobStatus.FAILED);
+    if (full != null) {
+      full.setAttempts(newAttempts);
+      full.setLastError(message);
+      full.setStatus(JobStatus.FAILED);
+    }
     if (metricsCollector != null) {
       metricsCollector.signalTimedOut(job.getId(), job.getPublicJobType(), job.getSignalKey());
     }
@@ -736,9 +756,13 @@ public class JobTimeoutHandler {
   }
 
   private TerminalTimeoutTransition terminalSignalTimeoutTransition(
-      JobEntity job, String errorMessage, int retryAttempt, Instant timestamp) {
+      JobMetadata job,
+      @Nullable JobEntity full,
+      String errorMessage,
+      int retryAttempt,
+      Instant timestamp) {
     if (eventPublisher == null && !durableEventsEnabled) {
-      return new TerminalTimeoutTransition(job, List.of());
+      return new TerminalTimeoutTransition(job, full, List.of());
     }
     List<AbstractJobSchedulerEvent> events = new ArrayList<>();
     if (eventPublisher != null) {
@@ -771,7 +795,7 @@ public class JobTimeoutHandler {
             errorMessage,
             retryAttempt);
     events.add(failedEvent);
-    return new TerminalTimeoutTransition(job, events);
+    return new TerminalTimeoutTransition(job, full, events);
   }
 
   void publishHardTimeoutRetryEvents(
@@ -809,7 +833,7 @@ public class JobTimeoutHandler {
   TerminalTimeoutTransition terminalHardTimeoutTransition(
       JobEntity job, String errorMessage, int retryAttempt, long timeoutSec, Duration elapsedTime) {
     if (eventPublisher == null && !durableEventsEnabled) {
-      return new TerminalTimeoutTransition(job, List.of());
+      return new TerminalTimeoutTransition(job, job, List.of());
     }
     Instant timestamp = effective().instant();
     List<AbstractJobSchedulerEvent> events = new ArrayList<>();
@@ -827,7 +851,7 @@ public class JobTimeoutHandler {
             errorMessage,
             retryAttempt);
     events.add(failedEvent);
-    return new TerminalTimeoutTransition(job, events);
+    return new TerminalTimeoutTransition(job, job, events);
   }
 
   private JobExecutionTimedOutEvent executionTimedOutEvent(
@@ -846,7 +870,11 @@ public class JobTimeoutHandler {
   }
 
   private void publishRetryingEvent(
-      JobEntity job, String errorMessage, int retryAttempt, Instant retryTime, Instant timestamp) {
+      JobMetadata job,
+      String errorMessage,
+      int retryAttempt,
+      Instant retryTime,
+      Instant timestamp) {
     if (eventPublisher == null) {
       return;
     }

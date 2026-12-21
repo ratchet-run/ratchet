@@ -43,6 +43,7 @@ import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobBulkStore;
@@ -92,7 +93,7 @@ public class OrphanRecoveryTimer {
   private final Clock clock;
   private final Random random;
   private JobQueryStore queryStore;
-  private Consumer<JobEntity> cancelChain;
+  private Consumer<JobMetadata> cancelChain;
   private Predicate<UUID> cancelJob;
   private final Object scanMonitor = new Object();
 
@@ -182,7 +183,7 @@ public class OrphanRecoveryTimer {
 
   /** Enables interrupted submission cleanup when the store supports job searches. */
   public void configureSubmitRecovery(
-      JobQueryStore queryStore, Consumer<JobEntity> cancelChain, Predicate<UUID> cancelJob) {
+      JobQueryStore queryStore, Consumer<JobMetadata> cancelChain, Predicate<UUID> cancelJob) {
     this.queryStore = queryStore;
     this.cancelChain = cancelChain;
     this.cancelJob = cancelJob;
@@ -549,11 +550,12 @@ public class OrphanRecoveryTimer {
             hydrationError,
             "Cannot hydrate exhausted orphan %s; failing from metadata",
             orphan.jobId());
-        Optional<JobEntity> snapshot = jobCrudStore.findMetadataById(orphan.jobId());
+        Optional<JobMetadata> snapshot = jobCrudStore.findMetadataById(orphan.jobId());
         if (snapshot.isEmpty() || snapshot.get().getStatus() != JobStatus.RUNNING) {
           return false;
         }
-        job = snapshot.get();
+        JobMetadata metadata = snapshot.get();
+        job = PostExecutionHandler.completionSnapshot(metadata, metadata.getStatus());
         hydrated = false;
       }
       job.setClaimSeq(orphan.claimSeq());
@@ -580,8 +582,8 @@ public class OrphanRecoveryTimer {
         return false;
       }
       completed = true;
-      job.setStatus(JobStatus.FAILED);
       if (hydrated) {
+        job.setStatus(JobStatus.FAILED);
         failureCallback.accept(job, failure);
       }
     } catch (Exception failure) {

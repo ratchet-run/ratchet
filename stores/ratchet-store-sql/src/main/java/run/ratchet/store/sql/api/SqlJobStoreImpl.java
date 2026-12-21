@@ -59,6 +59,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
@@ -77,6 +78,8 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.sql.AbstractSqlStoreContext;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -173,20 +176,21 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   @Override
   @Transactional(Transactional.TxType.MANDATORY)
-  public Optional<JobEntity> findByIdForCompletion(UUID id) {
-    return operations.jobs().findByIdForCompletion(id);
+  public Optional<StoredJob> findStoredJobForCompletion(UUID id) {
+    return operations.jobs().findStoredJobForCompletion(id);
   }
 
   @Override
   @Transactional(Transactional.TxType.MANDATORY)
-  public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-    return operations.jobs().findByIdsForCompletion(ids);
+  public List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids) {
+    return operations.jobs().findMetadataByIdsForCompletion(ids);
   }
 
   @Override
   @Transactional(Transactional.TxType.MANDATORY)
-  public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-    return operations.jobs().findDependantsForCompletion(parentJobId, limit, offset);
+  public List<JobMetadata> findDependantMetadataForCompletion(
+      UUID parentJobId, int limit, int offset) {
+    return operations.jobs().findDependantMetadataForCompletion(parentJobId, limit, offset);
   }
 
   @Override
@@ -222,7 +226,22 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public Optional<JobEntity> findMetadataById(UUID id) {
+  public Optional<StoredJob> findStoredJob(UUID id) {
+    return operations.jobs().findStoredJob(id);
+  }
+
+  @Override
+  public List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return operations.jobs().findMetadataByIds(ids);
+  }
+
+  @Override
+  public List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset) {
+    return operations.jobs().findDependantMetadata(parentJobId, limit, offset);
+  }
+
+  @Override
+  public Optional<JobMetadata> findMetadataById(UUID id) {
     return operations.jobs().findMetadataById(id);
   }
 
@@ -1158,6 +1177,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
+  public List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    return operations.query().searchStoredJobs(filter, limit, offset);
+  }
+
+  @Override
   public long countJobs(JobFilter filter) {
     return operations.query().countJobs(filter);
   }
@@ -1340,6 +1364,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
     return operations.recurringJobs().searchRecurring(filter, limit, offset);
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    return operations.recurringJobs().searchStoredRecurring(filter, limit, offset);
   }
 
   @Override

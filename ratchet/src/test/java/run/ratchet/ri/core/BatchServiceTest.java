@@ -96,6 +96,7 @@ import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
@@ -149,13 +150,15 @@ class BatchServiceTest {
     UUID unreadable = UUID.randomUUID();
     when(batchStore.findCancelledOpenBatchIds(null, 100)).thenReturn(List.of(unreadable, first));
     when(batchStore.findCancelledOpenBatchIds(first, 100)).thenReturn(List.of(second));
-    when(jobCrudStore.findById(unreadable)).thenThrow(new IllegalStateException("read failed"));
+    when(jobCrudStore.findMetadataById(unreadable))
+        .thenThrow(new IllegalStateException("read failed"));
     JobEntity broken = parent(first);
     JobEntity repairable = parent(second);
     broken.setStatus(JobStatus.CANCELED);
     repairable.setStatus(JobStatus.CANCELED);
-    when(jobCrudStore.findById(first)).thenReturn(Optional.of(broken));
-    when(jobCrudStore.findById(second)).thenReturn(Optional.of(repairable));
+    when(jobCrudStore.findMetadataById(first)).thenReturn(Optional.of(JobMetadata.copyOf(broken)));
+    when(jobCrudStore.findMetadataById(second))
+        .thenReturn(Optional.of(JobMetadata.copyOf(repairable)));
     when(batchStore.cancelBatchChildren(first))
         .thenThrow(new IllegalStateException("repair failed"));
     when(batchStore.cancelBatchChildren(second)).thenReturn(2);
@@ -288,8 +291,11 @@ class BatchServiceTest {
     UUID id = UUID.randomUUID();
     JobEntity parent = parent(id);
     when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, 2, 2, 0)));
-    when(jobCrudStore.findById(id)).thenReturn(Optional.of(parent));
-    when(workflowScheduler.planCompletion(parent, false)).thenReturn(undecided);
+    // Each read copies the parent as it is now, as a store read would.
+    when(jobCrudStore.findMetadataById(id))
+        .thenAnswer(read -> Optional.of(JobMetadata.copyOf(parent)));
+    when(workflowScheduler.planCompletion(any(JobEntity.class), ArgumentMatchers.eq(false)))
+        .thenReturn(undecided);
     return parent;
   }
 
@@ -305,7 +311,6 @@ class BatchServiceTest {
         .jobTargetMissing(id, JobType.BATCH);
 
     assertFalse(batchService.completeIfFinished(id));
-    assertEquals(JobStatus.PENDING, parent.getStatus());
     parent.setTargetMissingSince(FIXED_NOW);
     assertFalse(batchService.completeIfFinished(id));
     verify(store).markMissingTarget(ArgumentMatchers.eq(id), any());
@@ -314,7 +319,11 @@ class BatchServiceTest {
     verify(workflowScheduler, never()).publishCompletion(any());
 
     assertTrue(batchService.completeIfFinished(id));
-    assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
+    var planned = ArgumentCaptor.forClass(JobEntity.class);
+    verify(workflowScheduler, times(3))
+        .planCompletion(planned.capture(), ArgumentMatchers.eq(false));
+    assertEquals(JobStatus.SUCCEEDED, planned.getValue().getStatus());
+    verify(jobTerminalStore).commitCompletion(any());
     verify(workflowScheduler).publishCompletion(undecided);
   }
 
@@ -340,10 +349,10 @@ class BatchServiceTest {
     UUID id = UUID.randomUUID();
     JobEntity parent = parent(id);
     when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, 2, 2, 0)));
-    when(jobCrudStore.findById(id)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(JobMetadata.copyOf(parent)));
 
     assertTrue(batchService.completeIfFinished(id));
-    assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
+    assertEquals(JobStatus.SUCCEEDED, plannedParent(parent.getId()).getStatus());
     verify(batchCompletionTransaction).complete(any());
     verify(jobTerminalStore).commitCompletion(any());
   }
@@ -439,8 +448,9 @@ class BatchServiceTest {
     JobEntity parent = parent(parentId);
     WorkflowCompletionPlan workflow =
         new WorkflowCompletionPlan(List.of(), List.of(), newWorkAvailable);
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
-    when(workflowScheduler.planCompletion(parent, false)).thenReturn(workflow);
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
+    when(workflowScheduler.planCompletion(any(), ArgumentMatchers.eq(false))).thenReturn(workflow);
 
     assertEquals(
         newWorkAvailable, batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0)));
@@ -451,7 +461,7 @@ class BatchServiceTest {
     assertEquals(JobStatus.PENDING, plan.getValue().expectedStatus());
     assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
     assertEquals(new JobCompletionPlan.BatchCompletion(0, 0, 0), plan.getValue().completedBatch());
-    assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
+    assertEquals(JobStatus.SUCCEEDED, plannedParent(parent.getId()).getStatus());
     verify(workflowScheduler).publishCompletion(workflow);
     verifyNoInteractions(batchCompletionTransaction);
     verify(batchStore, never()).markBatchCompleteIfReady(any());
@@ -505,7 +515,8 @@ class BatchServiceTest {
             null,
             durable);
     UUID parentId = UUID.randomUUID();
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent(parentId))));
     if (total == 0) batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
     else {
       when(batchStore.findBatchById(parentId))
@@ -561,7 +572,8 @@ class BatchServiceTest {
             durable);
     UUID parentId = UUID.randomUUID();
     JobEntity parent = parent(parentId);
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 1, 1)));
     when(deadLetterService.prepareDlqEvent(any(), any()))
         .thenAnswer(
@@ -574,7 +586,7 @@ class BatchServiceTest {
                     parent.getPriority(),
                     parent.getPickedBy(),
                     FIXED_NOW,
-                    parent.getLastError(),
+                    invocation.<JobEntity>getArgument(0).getLastError(),
                     0));
     doAnswer(
             invocation -> {
@@ -607,7 +619,8 @@ class BatchServiceTest {
     // A negative age is a batch created by a node whose clock is ahead of this one.
     parent.setCreatedAt(FIXED_NOW.minusMillis(ageMs));
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
 
     batchService.afterChildCompletion(new BatchProgress(parentId, 2, 2, 0, null));
 
@@ -620,7 +633,8 @@ class BatchServiceTest {
     UUID parentId = UUID.randomUUID();
     when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(parentId));
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent(parentId))));
 
     assertEquals(1, batchService.recoverStuckBatches());
 
@@ -632,7 +646,8 @@ class BatchServiceTest {
   void failedBatchIsNotCountedAsCompleted() {
     UUID parentId = UUID.randomUUID();
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 1, 1)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent(parentId))));
 
     batchService.afterChildCompletion(new BatchProgress(parentId, 2, 1, 1, null));
 
@@ -645,15 +660,23 @@ class BatchServiceTest {
     UUID parentId = UUID.randomUUID();
     JobEntity parent = parent(parentId);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 2, 2, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     doThrow(new IllegalStateException("registry closed"))
         .when(metricsCollector)
         .jobCompleted(any(), any(), anyLong());
 
     batchService.afterChildCompletion(new BatchProgress(parentId, 2, 2, 0, null));
 
-    assertEquals(JobStatus.SUCCEEDED, parent.getStatus());
+    assertEquals(JobStatus.SUCCEEDED, plannedParent(parent.getId()).getStatus());
     assertEquals(BATCH_AGE_MS, publishedCompletion().getExecutionTimeMs());
+  }
+
+  private JobEntity plannedParent(UUID id) {
+    var carrier = ArgumentCaptor.forClass(JobEntity.class);
+    verify(workflowScheduler).planCompletion(carrier.capture(), ArgumentMatchers.eq(false));
+    assertEquals(id, carrier.getValue().getId());
+    return carrier.getValue();
   }
 
   private void endTransaction(int status) {
@@ -674,7 +697,8 @@ class BatchServiceTest {
     UUID parentId = UUID.randomUUID();
     JobEntity parent = parent(parentId);
     parent.setStatus(status);
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
 
     assertFalse(batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0)));
 
@@ -692,7 +716,8 @@ class BatchServiceTest {
   void emptyBatchLostCompletionDoesNotPublishOrRecordMetrics() {
     UUID parentId = UUID.randomUUID();
     JobEntity parent = parent(parentId);
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(any())).thenReturn(JobCompletionResult.notCommitted());
 
     assertFalse(batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0)));
@@ -706,7 +731,8 @@ class BatchServiceTest {
   void emptyBatchRollbackSuppressesCompletionEvents() {
     when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
     UUID parentId = UUID.randomUUID();
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent(parentId))));
 
     batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
 
@@ -720,7 +746,8 @@ class BatchServiceTest {
     when(txRegistry.getTransactionStatus()).thenReturn(Status.STATUS_ACTIVE);
     when(jobTerminalStore.commitCompletion(any())).thenReturn(JobCompletionResult.durable(null));
     UUID parentId = UUID.randomUUID();
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent(parentId)));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent(parentId))));
 
     batchService.completeEmptyBatch(parentId, batch(parentId, 0, 0, 0));
     endTransaction(Status.STATUS_ROLLEDBACK);
@@ -747,7 +774,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 3, 3, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -819,7 +847,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(staleProgress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(currentBatch));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -830,7 +859,8 @@ class BatchServiceTest {
 
     batchService.markChildSucceeded(child);
 
-    assertEquals(JobStatus.FAILED, parent.getStatus());
+    JobEntity failed = plannedParent(parentId);
+    assertEquals(JobStatus.FAILED, failed.getStatus());
     verify(jobTerminalStore, never()).markJobSucceededMinimal(any(), any(), any(), any(), any());
     verify(jobTerminalStore)
         .commitCompletion(
@@ -860,14 +890,14 @@ class BatchServiceTest {
     assertEquals(parentId, failedEvent.getJobId());
     assertEquals("Batch completed with 1 failed children", failedEvent.getErrorMessage());
     assertEquals(0, failedEvent.getRetryAttempt());
-    assertEquals("Batch completed with 1 failed children", parent.getLastError());
-    assertEquals(0, parent.getAttempts());
+    assertEquals("Batch completed with 1 failed children", failed.getLastError());
+    assertEquals(0, failed.getAttempts());
 
     InOrder terminalOrder = inOrder(eventPublisher, deadLetterService);
     terminalOrder.verify(eventPublisher).publish(any(BatchCompletingEvent.class));
     terminalOrder.verify(eventPublisher).publish(any(BatchCompletedEvent.class));
     terminalOrder.verify(eventPublisher).publish(any(JobFailedEvent.class));
-    terminalOrder.verify(deadLetterService).recordDlqTransition(parent, null);
+    terminalOrder.verify(deadLetterService).recordDlqTransition(failed, null);
   }
 
   @Test
@@ -886,7 +916,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -918,7 +949,8 @@ class BatchServiceTest {
     when(batchStore.incrementFailedAtomic(parentId))
         .thenReturn(new BatchProgress(parentId, 1, 0, 1, null));
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 0, 1)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -935,11 +967,12 @@ class BatchServiceTest {
 
     synchronizationCaptor.getValue().afterCompletion(Status.STATUS_COMMITTED);
 
+    JobEntity failed = plannedParent(parentId);
     InOrder terminalOrder = inOrder(eventPublisher, deadLetterService);
     terminalOrder.verify(eventPublisher).publish(any(BatchCompletingEvent.class));
     terminalOrder.verify(eventPublisher).publish(any(BatchCompletedEvent.class));
     terminalOrder.verify(eventPublisher).publish(any(JobFailedEvent.class));
-    terminalOrder.verify(deadLetterService).recordDlqTransition(parent, null);
+    terminalOrder.verify(deadLetterService).recordDlqTransition(failed, null);
   }
 
   @Test
@@ -955,7 +988,8 @@ class BatchServiceTest {
     when(batchStore.incrementFailedAtomic(parentId))
         .thenReturn(new BatchProgress(parentId, 1, 0, 1, null));
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 0, 1)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -985,7 +1019,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(staleSuccessProgress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(freshCompletedBatch));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -996,7 +1031,8 @@ class BatchServiceTest {
 
     batchService.markChildSucceeded(child);
 
-    assertEquals(JobStatus.FAILED, parent.getStatus());
+    JobEntity failed = plannedParent(parentId);
+    assertEquals(JobStatus.FAILED, failed.getStatus());
     verify(jobTerminalStore, never()).markJobSucceededMinimal(any(), any(), any(), any(), any());
     verify(jobTerminalStore)
         .commitCompletion(
@@ -1017,7 +1053,7 @@ class BatchServiceTest {
     assertEquals(3, completingEvent.getTotalItems());
     assertEquals(2, completingEvent.getCompletedItems());
     assertEquals(1, completingEvent.getFailedItems());
-    verify(deadLetterService).recordDlqTransition(parent, null);
+    verify(deadLetterService).recordDlqTransition(failed, null);
   }
 
   @Test
@@ -1036,7 +1072,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
 
     batchService.markChildSucceeded(child);
 
@@ -1064,7 +1101,8 @@ class BatchServiceTest {
 
     when(batchStore.incrementCompletedAtomic(parentId)).thenReturn(progress);
     when(batchStore.findBatchById(parentId)).thenReturn(Optional.of(batch(parentId, 1, 1, 0)));
-    when(jobCrudStore.findById(parentId)).thenReturn(Optional.of(parent));
+    when(jobCrudStore.findMetadataById(parentId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(parent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->
@@ -1089,7 +1127,8 @@ class BatchServiceTest {
     when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(first, second));
     for (UUID id : List.of(first, second)) {
       when(batchStore.findBatchById(id)).thenReturn(Optional.of(batch(id, 1, 1, 0)));
-      when(jobCrudStore.findById(id)).thenReturn(Optional.of(parent(id)));
+      when(jobCrudStore.findMetadataById(id))
+          .thenReturn(Optional.of(JobMetadata.copyOf(parent(id))));
     }
 
     assertEquals(2, batchService.recoverStuckBatches());
@@ -1098,11 +1137,13 @@ class BatchServiceTest {
     for (UUID id : List.of(first, second)) {
       order.verify(batchCompletionTransaction).complete(any());
       order.verify(batchStore).findBatchById(id);
-      order.verify(jobCrudStore).findById(id);
+      order.verify(jobCrudStore).findMetadataById(id);
       order
           .verify(jobTerminalStore)
           .commitCompletion(ArgumentMatchers.argThat(plan -> id.equals(plan.jobId())));
     }
+    verify(jobCrudStore, never()).findById(any());
+    verify(jobCrudStore, never()).findByIds(any());
   }
 
   @Test
@@ -1122,7 +1163,7 @@ class BatchServiceTest {
     for (UUID cursor : new UUID[] {null, first}) {
       order.verify(held).getAsBoolean();
       order.verify(batchStore).findCancelledOpenBatchIds(cursor, 100);
-      order.verify(jobCrudStore).findById(cursor == null ? first : second);
+      order.verify(jobCrudStore).findMetadataById(cursor == null ? first : second);
     }
     order.verify(held).getAsBoolean();
     order.verifyNoMoreInteractions();
@@ -1135,7 +1176,8 @@ class BatchServiceTest {
     BatchEntity batch = batch(batchId, 1, 1, 0);
     when(batchStore.findRecoverableBatchIds(null, 100)).thenReturn(List.of(batchId));
     when(batchStore.findBatchById(batchId)).thenReturn(Optional.of(batch));
-    when(jobCrudStore.findById(batchId)).thenAnswer(call -> Optional.of(parent(batchId)));
+    when(jobCrudStore.findMetadataById(batchId))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(parent(batchId))));
     var planned = workflowScheduler.planCompletion(parent(batchId), false);
     when(workflowScheduler.planCompletion(any(), ArgumentMatchers.eq(false)))
         .thenThrow(new RatchetTransientStoreException("read failed"))
@@ -1166,8 +1208,10 @@ class BatchServiceTest {
     when(batchStore.findBatchById(unreadable)).thenThrow(new IllegalStateException("read failed"));
     when(batchStore.findBatchById(failingId)).thenReturn(Optional.of(failingBatch));
     when(batchStore.findBatchById(succeedingId)).thenReturn(Optional.of(succeedingBatch));
-    when(jobCrudStore.findById(failingId)).thenReturn(Optional.of(failingParent));
-    when(jobCrudStore.findById(succeedingId)).thenReturn(Optional.of(succeedingParent));
+    when(jobCrudStore.findMetadataById(failingId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(failingParent)));
+    when(jobCrudStore.findMetadataById(succeedingId))
+        .thenReturn(Optional.of(JobMetadata.copyOf(succeedingParent)));
     when(jobTerminalStore.commitCompletion(
             ArgumentMatchers.argThat(
                 plan ->

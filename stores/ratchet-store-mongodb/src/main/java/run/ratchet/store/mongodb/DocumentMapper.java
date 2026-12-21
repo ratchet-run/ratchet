@@ -30,6 +30,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
@@ -50,15 +52,20 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Bidirectional mapping between Ratchet store-core entities and MongoDB BSON documents. */
 public final class DocumentMapper {
@@ -241,7 +248,7 @@ public final class DocumentMapper {
     job.setJobResult(doc.getString("job_result"));
     job.setResultType(doc.getString("result_type"));
     job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
-    job.setClaimSeq(((Number) doc.getOrDefault(CLAIM_SEQ, 0L)).longValue());
+    job.setClaimSeq(doc.get(CLAIM_SEQ, (Number) 0L).longValue());
     job.restoreSignalKey(doc.getString("signal_key"));
     job.setSignalTimeout(toInstant(doc.getDate("signal_timeout")));
     job.setSignalPayload(doc.getString("signal_payload"));
@@ -254,7 +261,128 @@ public final class DocumentMapper {
     return job;
   }
 
-  public static JobEntity toJobMetadata(Document doc) {
+  static StoredJob toStoredJob(Document doc) {
+    return readStoredJob(
+        doc,
+        DocumentMapper::toJobEntity,
+        DocumentMapper::toJobMetadata,
+        DocumentMapper::readTags,
+        DocumentMapper::rankSurfaces);
+  }
+
+  static StoredRecurringJob toStoredRecurringJob(Document doc) {
+    return StoredRecurringJob.read(
+        () -> decodeRecurringMaster(doc),
+        () -> recurringMetadata(doc),
+        failure -> rankArgsSurfaces(doc, failure));
+  }
+
+  /**
+   * Decodes a recurring master as the claim and the list both read it. The commit copies the tags
+   * of the master to the jobs it fires, so a damaged tags array is damaged data too: an {@link
+   * IllegalArgumentException}, which the list marks and the claim sets aside.
+   */
+  static RecurringJobDefinition decodeRecurringMaster(Document doc) {
+    RecurringJobDefinition definition = toRecurringJobDefinition(doc);
+    try {
+      List.copyOf(doc.getList("tags", String.class, List.of()));
+    } catch (ClassCastException | NullPointerException damaged) {
+      throw new IllegalArgumentException("The tags are damaged", damaged);
+    }
+    return definition;
+  }
+
+  static StoredJob archivedDocToStoredJob(Document doc) {
+    return readStoredJob(
+        doc,
+        DocumentMapper::archivedDocToJobEntity,
+        DocumentMapper::archivedDocToMetadata,
+        ignored -> List.of(),
+        (ignored, failure) -> failure);
+  }
+
+  private static JobMetadata archivedDocToMetadata(Document doc) {
+    Document metadata = new Document(doc);
+    metadata.remove("job_result");
+    metadata.remove("backoff_policy");
+    return JobMetadata.copyOf(archivedDocToJobEntity(metadata));
+  }
+
+  private static StoredJob readStoredJob(
+      Document doc,
+      Function<Document, JobEntity> decode,
+      Function<Document, JobMetadata> fallback,
+      Function<Document, List<String>> tags,
+      BiFunction<Document, RuntimeException, RuntimeException> rankSurfaces) {
+    try {
+      return new StoredJob.Decoded(decode.apply(doc));
+    } catch (RuntimeException failure) {
+      if (StoredDataFailure.needsOtherFields(failure)) {
+        failure = rankSurfaces.apply(doc, failure);
+      }
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      JobMetadata metadata;
+      try {
+        metadata = fallback.apply(doc);
+      } catch (RuntimeException metadataFailure) {
+        metadataFailure.addSuppressed(failure);
+        throw metadataFailure;
+      }
+      return new StoredJob.Undecodable(metadata, tags.apply(doc), failure);
+    }
+  }
+
+  private static RuntimeException rankSurfaces(Document doc, RuntimeException failure) {
+    failure = rankArgsSurfaces(doc, failure);
+    if (doc.get("_id") instanceof UUID jobId && doc.get("params") instanceof Document params) {
+      var target = EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, jobId);
+      for (Object value : params.values()) {
+        if (value == null) continue;
+        try {
+          PayloadEncryptor.decryptValue(String.valueOf(value), target);
+        } catch (RuntimeException candidate) {
+          failure = StoredDataFailure.worse(failure, candidate);
+        }
+      }
+    }
+    return failure;
+  }
+
+  /**
+   * Decrypts the payload and callback fields of a job or recurring document again after its decode
+   * failed, and returns the worse of {@code failure} and what they throw ({@link
+   * StoredDataFailure#worse}).
+   */
+  static RuntimeException rankArgsSurfaces(Document doc, RuntimeException failure) {
+    if (!(doc.get("_id") instanceof UUID id)) return failure;
+    record Args(String field, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args("payload", ProtectedSurface.PAYLOAD_ARGS),
+            new Args("on_success_payload", ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args("on_failure_payload", ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        decryptArgsValue(doc.get(args.field()), EncryptionTarget.rowBound(args.surface(), id));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
+      }
+    }
+    return failure;
+  }
+
+  private static List<String> readTags(Document doc) {
+    if (!(doc.get("tags") instanceof List<?> tags)) return List.of();
+    List<String> result = new ArrayList<>();
+    for (Object tag : tags) {
+      if (!(tag instanceof String value)) return List.of();
+      result.add(value);
+    }
+    return result;
+  }
+
+  public static JobMetadata toJobMetadata(Document doc) {
     JobEntity job = new JobEntity();
     job.setId(optional(doc, "_id", UUID.class));
     job.setStatus(requiredEnumValue(doc, "status", JobStatus.class));
@@ -264,7 +392,7 @@ public final class DocumentMapper {
     } catch (IllegalArgumentException ignored) {
       // An unknown previous status cannot guide a resume.
     }
-    job.setScheduledTime(toInstant(optional(doc, "scheduled_time", Date.class)));
+    job.setScheduledTime(toInstant(doc.getDate("scheduled_time")));
     job.setJobType(requiredEnumValue(doc, "job_type", JobExecutionType.class));
     job.setPriority(jobPriorityFromPersistedCode(optional(doc, "priority", Integer.class)));
     job.setAttempts(optional(doc, "attempts", Integer.class, DEFAULT_COUNT));
@@ -298,7 +426,7 @@ public final class DocumentMapper {
     job.setExecutionDurationMs(optional(doc, "execution_duration_ms", Long.class));
     job.setQueueWaitMs(optional(doc, "queue_wait_ms", Long.class));
     job.setResultType(optional(doc, "result_type", String.class));
-    job.setVersion(optional(doc, "version", Integer.class, DEFAULT_VERSION));
+    job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
     job.setClaimSeq(optional(doc, CLAIM_SEQ, Number.class, 0L).longValue());
     job.restoreSignalKey(optional(doc, "signal_key", String.class));
     job.setSignalTimeout(toInstant(optional(doc, "signal_timeout", Date.class)));
@@ -308,8 +436,7 @@ public final class DocumentMapper {
     job.setSignalDeliveredAt(toInstant(optional(doc, "signal_delivered_at", Date.class)));
     job.setSignalDeliveredBy(optional(doc, "signal_delivered_by", String.class));
     job.setSignalDeliveryId(optional(doc, "signal_delivery_id", String.class));
-    job.markMetadataOnly();
-    return job;
+    return JobMetadata.copyOf(job);
   }
 
   private static <T> T optional(Document doc, String name, Class<T> type) {
@@ -382,6 +509,26 @@ public final class DocumentMapper {
     doc.append("max_catch_up_executions", definition.misfirePolicy().maxCatchUpExecutions());
     doc.append(OVERLAP_POLICY, definition.overlapPolicy().name());
     return doc;
+  }
+
+  /**
+   * Reads the plain fields of a master that the list shows when the master cannot be decoded. A
+   * field of the wrong type reads as missing, as in {@link #toJobMetadata}, because the claim sets
+   * such a master aside and the list must still return it.
+   */
+  static RecurringJobMetadata recurringMetadata(Document doc) {
+    Number priority = optional(doc, "priority", Number.class);
+    Number maxRetries = optional(doc, "max_retries", Number.class);
+    return new RecurringJobMetadata(
+        optional(doc, "_id", UUID.class),
+        optional(doc, "business_key", String.class),
+        optional(doc, "is_paused", Boolean.class, false),
+        priority != null ? priority.intValue() : DEFAULT_JOB_PRIORITY.persistedCode(),
+        maxRetries != null ? maxRetries.intValue() : DEFAULT_COUNT,
+        optional(doc, "resource_name", String.class),
+        toInstant(optional(doc, "created_at", Date.class)),
+        toInstant(optional(doc, "next_fire", Date.class)),
+        optional(doc, "caller_principal", String.class));
   }
 
   public static RecurringJobDefinition toRecurringJobDefinition(Document doc) {
@@ -878,9 +1025,13 @@ public final class DocumentMapper {
     }
     Map<String, String> out = new LinkedHashMap<>();
     doc.forEach(
-        (k, v) ->
-            out.put(
-                k, v == null ? null : PayloadEncryptor.decryptValue(String.valueOf(v), target)));
+        (k, v) -> {
+          // Ratchet never writes a null value, and a job view cannot hold one.
+          if (v == null) {
+            throw new IllegalArgumentException("MongoDB params value is null: " + k);
+          }
+          out.put(k, PayloadEncryptor.decryptValue(String.valueOf(v), target));
+        });
     return out;
   }
 
@@ -897,7 +1048,10 @@ public final class DocumentMapper {
           if (!(k instanceof String key)) {
             throw new IllegalArgumentException("MongoDB document map key must be a String: " + k);
           }
-          out.put(key, v == null ? null : String.valueOf(v));
+          // A trace context entry without a value carries nothing, so the read drops it.
+          if (v != null) {
+            out.put(key, String.valueOf(v));
+          }
         });
     return out;
   }

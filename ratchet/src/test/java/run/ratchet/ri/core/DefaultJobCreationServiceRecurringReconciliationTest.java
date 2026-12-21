@@ -71,6 +71,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -732,6 +733,11 @@ class DefaultJobCreationServiceRecurringReconciliationTest {
 
     @Override
     public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
+      throw new UnsupportedOperationException("Query not used by creation fixture");
+    }
+
+    @Override
+    public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
       throw new UnsupportedOperationException("Query not used by creation fixture");
     }
 

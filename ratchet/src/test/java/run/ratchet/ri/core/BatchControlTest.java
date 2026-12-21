@@ -51,6 +51,7 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -77,7 +78,8 @@ class BatchControlTest {
     parent.setId(UUID.randomUUID());
     parent.setJobType(JobExecutionType.BATCH_PARENT);
     parent.setStatus(JobStatus.PENDING);
-    when(jobs.findMetadataById(parent.getId())).thenReturn(Optional.of(parent));
+    when(jobs.findMetadataById(parent.getId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(parent)));
     AfterCommitRegistrar registrar =
         action -> {
           afterCommit.add(action);
@@ -129,7 +131,7 @@ class BatchControlTest {
     order
         .verify(statuses)
         .compareAndSwapStatus(parent.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
-    order.verify(batchService).cancelBatch(parent);
+    order.verify(batchService).cancelBatch(JobMetadata.copyOf(parent));
   }
 
   @Test
@@ -349,7 +351,7 @@ class BatchControlTest {
               : systemScheduler.cancelJobAsSystem(parent.getId()));
       verify(statuses)
           .compareAndSwapStatus(parent.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
-      verify(batchService).cancelBatch(parent);
+      verify(batchService).cancelBatch(JobMetadata.copyOf(parent));
       verifyNoInteractions(events);
       afterCommit.forEach(Runnable::run);
       verify(batchService).sweepCancelledBatch(parent.getId());

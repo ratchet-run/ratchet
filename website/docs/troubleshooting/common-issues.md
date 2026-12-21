@@ -245,17 +245,35 @@ runs again after `retryJob(id)`.
 
 `cancelJob`, `pauseJob`, `resumeJob`, `retryJob` and `deliverSignal` work for such a job. `replace` throws an
 `IllegalStateException`, because it has to save the whole job. So does `resumeJob` if a newer version paused
-the job from a status that this node does not know. Job details and job lists that include the job
-still fail with the error of the stored data.
+the job from a status that this node does not know. Job lists and job details show the job with
+[`dataUnreadable`](../api-reference/job-query-service.md#jobs-whose-stored-data-cannot-be-read) set to
+`true`, so you can find it.
 
-A follow-up that cannot be read also affects the job before it. Until the follow-up can be read, that job
-cannot be canceled and cannot store the end of its run. See
+A follow-up that cannot be read does not hold up the job before it. That job can be canceled, and it stores
+the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or
+is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
+after a failure, becomes due as usual, without the earlier job's result. After a success, Ratchet also logs
+an error, because it could not pass the result. A batch that succeeds without a combined result does not
+read its follow-ups, so it logs nothing for them. The follow-up does not go to the dead-letter queue at this
+point. If the node that picks it up still cannot read it,
+it is handled as described above, or fails at once if its encryption key was removed. When a follow-up that
+takes the result can be read again, it fails without running, because the result is missing. A follow-up
+that does not take the result runs as usual. See [Passing a result](../concepts/workflows.md#passing-a-result). Two cases make the success write wait
+instead. If a newer Ratchet version wrote the follow-up, the write waits for an upgraded node. If the key
+service does not answer while Ratchet reads the follow-up, the write waits until it answers. Both cases
+apply only when none of the follow-up's encrypted values (its payload, callbacks and parameters) has a
+removed key or another permanent decryption failure. If one has, the follow-up cannot be read, as described
+above. Neither case applies to a batch that succeeds without a combined result. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 When the node loads the job, a missing key or a value that cannot be decrypted has no such wait: the job
 fails at its first claim. A value in a newer encryption format, or one that needs the key service while it
 is away, is given back with no time limit. See
 [Failure behavior](../advanced/payload-encryption.md#failure-behavior).
+
+A node can stop while it submits a job with follow-ups. Another node then cancels the unfinished
+submission, but it skips a job whose stored data cannot be read and logs a warning with the number of
+skipped jobs. Cancel such a job by its ID.
 
 ### Workflow branches canceled because a condition cannot be loaded
 
@@ -412,7 +430,19 @@ scheduler.cancelRecurringJobByBusinessKey("nightly-report");
 ```
 
 This works when the schedule cannot be read. Calls that have to read the schedule fail until it is
-readable again: cancel, pause and resume by job ID, and the list of recurring schedules.
+readable again: cancel, pause and resume by job ID. The list of recurring schedules still shows it. It sets
+`dataUnreadable()` to `true` only when the stored values of the schedule cannot be read. A schedule without
+a payload counts as such, and on MongoDB so does a damaged tags array.
+
+An encrypted schedule that holds no encrypted value, because neither its payload nor a callback has an
+argument list, is different on a node without encryption. The node can read its stored values, so the list
+shows it with `dataUnreadable()` set to `false`. The node still
+cannot encrypt the jobs that the schedule would start, so the schedule does not run there. Only the log
+shows it, with the `EncryptionConfigurationException` line from the table:
+
+```
+Recurring schedule 0197... (business key nightly-report) is due, but this node cannot read it: run.ratchet.api.exception.EncryptionConfigurationException: ...
+```
 
 When a schedule becomes readable after missing some runs, its
 [misfire policy](../concepts/scheduling.md#downtime-and-misfires) decides which of them still happen.
@@ -439,10 +469,8 @@ A key service outage logs the warning `Signal timeout scan failed`, caused by a
 scan goes on behind it, so other jobs still time out. Ratchet tries that job again later. Wait until the key
 service answers again.
 
-You can still cancel the job, unless it has a follow-up that cannot be read; see
-[Stored data of a job cannot be read](#stored-data-of-a-job-cannot-be-read). You can also deliver the
-signal, by its key or by the job ID, unless it has a payload that Ratchet must encrypt while the key service
-is away. Delivery by key encrypts a payload whenever encryption is configured. Delivery by job ID encrypts it
+You can still cancel the job. You can also deliver the signal, by its key or by the job ID, unless it has a
+payload that Ratchet must encrypt while the key service is away. Delivery by key encrypts a payload whenever encryption is configured. Delivery by job ID encrypts it
 when encryption is on for all jobs or the job itself is encrypted. In that case the call throws and stores
 nothing, so deliver the signal again when the key service answers. The job cannot run until a node can read
 it.

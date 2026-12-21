@@ -164,6 +164,17 @@ class JsonMapColumnsEntityMappingTest {
   }
 
   @Test
+  void loadedTraceContextDropsNullValuesButParamsStayStrict() throws ReflectiveOperationException {
+    String json = "{\"traceparent\":\"parent\",\"tracestate\":null}";
+    JobEntity job = new JobEntity();
+    setJsonColumn(job, "traceContext", json);
+    setJsonColumn(job, "params", json);
+
+    assertEquals(Map.of("traceparent", "parent"), job.getTraceContext());
+    assertThrows(IllegalArgumentException.class, job::getParams);
+  }
+
+  @Test
   void objectMapGettersDecodeMixedTypes() throws ReflectiveOperationException {
     String json = "{\"active\":true,\"count\":2,\"details\":{\"name\":\"worker\"}}";
     JobLogEntity log = new JobLogEntity();

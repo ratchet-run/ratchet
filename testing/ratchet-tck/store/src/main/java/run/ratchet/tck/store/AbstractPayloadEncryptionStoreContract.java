@@ -62,6 +62,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Portability contract: every store MUST route payload arguments and parameter values through the
@@ -338,6 +339,18 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     }
   }
 
+  record FailingKeys(RuntimeException failure) implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw failure;
+    }
+  }
+
   static final class RemovedKey implements KeyProvider {
     @Override
     public EncryptionKey currentKey() {
@@ -350,21 +363,26 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     }
   }
 
-  static UUID persistUnreadable(JobStoreContractFixture fixture) {
+  static void installKeys(KeyProvider provider) {
     EncryptionHolder.install(
-        List.of(new RecordingEngine()),
-        RecordingEngine.ALGORITHM_ID,
-        new SingleKeyProvider(),
-        false);
-    JobEntity job = fixture.newPendingJob();
+        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, provider, false);
+  }
+
+  static JobEntity encryptedJob(JobStoreContractFixture fixture, String... tags) {
+    JobEntity job = fixture.newPendingJob(tags);
     job.setEncryptedPayload(true);
     job.setPayload(
         new JobPayload(
             "com.example.Svc", "charge", "(Ljava/lang/String;)V", true, List.of("secret"), null));
-    UUID id = fixture.persist(job).getId();
-    EncryptionHolder.install(
-        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, new RemovedKey(), false);
-    assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
+    return job;
+  }
+
+  static UUID persistUnreadable(JobStoreContractFixture fixture, String... tags) {
+    installKeys(new SingleKeyProvider());
+    UUID id = fixture.persist(encryptedJob(fixture, tags)).getId();
+    installKeys(new RemovedKey());
+    var failure = assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
     return id;
   }
 

@@ -16,6 +16,7 @@
 package run.ratchet.store.util;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.RecurringMisfirePolicy;
@@ -25,8 +26,10 @@ import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ArchivedRecurringJob;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 
 /**
  * Shared hydration of recurring definitions from live and archive projections. Column order matches
@@ -43,6 +46,55 @@ public final class RecurringJobRows {
         ((Number) row[1]).intValue(),
         RowValues.instantOrNull(row[8]),
         RowValues.uuidOrNull(row[0]));
+  }
+
+  /** Reads only the plain columns needed for a recurring master summary. */
+  public static RecurringJobMetadata metadata(Object[] row) {
+    return new RecurringJobMetadata(
+        RowValues.uuidOrNull(row[0]),
+        (String) row[14],
+        RowValues.booleanOrFalse(row[9]),
+        ((Number) row[1]).intValue(),
+        ((Number) row[2]).intValue(),
+        (String) row[15],
+        RowValues.instantOrNull(row[17]),
+        RowValues.instantOrNull(row[8]),
+        (String) row[18]);
+  }
+
+  /** Reads a row like {@link #hydrate}, but returns a decode failure as a value. */
+  public static StoredRecurringJob readStored(Object[] row) {
+    return StoredRecurringJob.read(
+        () -> hydrate(row), () -> metadata(row), failure -> rankSurfaces(row, failure));
+  }
+
+  /**
+   * Decrypts the payload and callback columns of a row again after its decode failed, and returns
+   * the worse of {@code failure} and what they throw ({@link StoredDataFailure#worse}).
+   */
+  public static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
+    UUID id;
+    try {
+      id = RowValues.uuidOrNull(row[0]);
+    } catch (RuntimeException invalidId) {
+      return failure;
+    }
+    if (id == null) return failure;
+    record Args(int column, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args(11, ProtectedSurface.PAYLOAD_ARGS),
+            new Args(12, ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args(13, ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        PayloadEncryptor.decryptArgs(
+            RowValues.stringOrNull(row[args.column()]),
+            EncryptionTarget.rowBound(args.surface(), id));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
+      }
+    }
+    return failure;
   }
 
   /**

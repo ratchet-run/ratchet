@@ -24,7 +24,9 @@ import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import jakarta.json.stream.JsonParsingException;
 import java.io.StringReader;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 import run.ratchet.spi.EncryptionContext;
@@ -237,6 +239,25 @@ public final class PayloadEncryptor {
   /** Reverses {@link #encryptParamMap}, leaving keys untouched. */
   public static String decryptParamMap(String mapJson, EncryptionTarget target) {
     return rebuildMap(mapJson, value -> decryptValue(value, target));
+  }
+
+  /**
+   * Decrypts each stored parameter value on its own, as {@link #decryptParamMap} does, and returns
+   * every failure in map order instead of stopping at the first.
+   */
+  public static List<RuntimeException> paramValueFailures(String mapJson, EncryptionTarget target) {
+    List<RuntimeException> failures = new ArrayList<>();
+    rebuildMap(
+        mapJson,
+        value -> {
+          try {
+            decryptValue(value, target);
+          } catch (RuntimeException failure) {
+            failures.add(failure);
+          }
+          return value;
+        });
+    return failures;
   }
 
   /** Restores plain parameter keys after grouping stored values, leaving ciphertext opaque. */
