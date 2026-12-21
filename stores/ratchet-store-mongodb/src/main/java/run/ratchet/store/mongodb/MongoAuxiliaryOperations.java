@@ -174,6 +174,11 @@ final class MongoAuxiliaryOperations {
   }
 
   WorkflowConditionEntity saveCondition(WorkflowConditionEntity condition) {
+    return saveCondition(null, condition);
+  }
+
+  WorkflowConditionEntity saveCondition(
+      @Nullable ClientSession session, WorkflowConditionEntity condition) {
     if (condition.getId() == null) {
       condition.setId(UuidV7Factory.create());
       if (condition.getCreatedAt() == null) {
@@ -181,8 +186,13 @@ final class MongoAuxiliaryOperations {
       }
     }
     Document doc = DocumentMapper.toDocument(condition);
-    ctx.workflowConditions()
-        .replaceOne(eq(ID, condition.getId()), doc, new ReplaceOptions().upsert(true));
+    var filter = eq(ID, condition.getId());
+    var options = new ReplaceOptions().upsert(true);
+    if (session == null) {
+      ctx.workflowConditions().replaceOne(filter, doc, options);
+    } else {
+      ctx.workflowConditions().replaceOne(session, filter, doc, options);
+    }
     return condition;
   }
 

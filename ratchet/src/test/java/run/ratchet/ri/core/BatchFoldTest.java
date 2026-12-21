@@ -254,9 +254,7 @@ class BatchFoldTest {
   void allCompletionPathsScheduleFold() {
     service.afterChildCompletion(new BatchProgress(id, 1, 1, 0, null));
     service.completeIfFinished(id);
-    when(batches.findRecoverableBatchIds(100)).thenReturn(List.of(id));
-    when(batches.findBatchesByIds(List.of(id))).thenReturn(List.of(batch));
-    when(jobs.findMetadataByIds(List.of(id))).thenReturn(List.of(JobMetadata.copyOf(parent)));
+    when(batches.findRecoverableBatchIds(null, 100)).thenReturn(List.of(id));
     service.recoverStuckBatches();
     verify(pool, times(3)).submit(any(Runnable.class));
     verifyNoInteractions(terminal);

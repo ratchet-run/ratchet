@@ -24,7 +24,7 @@ import java.util.Map;
  * <p>All counts reflect the store state at the moment the snapshot was taken. The snapshot is not
  * transactionally consistent across all fields — counts are best-effort reads.
  *
- * @param pendingCount jobs waiting to execute
+ * @param pendingCount jobs in PENDING status, including the pending parents of open batches
  * @param runningCount jobs currently executing
  * @param failedCount jobs in terminal FAILED state
  * @param succeededCount jobs in terminal SUCCEEDED state
@@ -32,12 +32,14 @@ import java.util.Map;
  * @param pausedCount jobs currently paused
  * @param waitingCount jobs blocked on a signal (non-terminal WAITING status)
  * @param stuckCount running jobs whose pickup timestamp is suspiciously old
- * @param readyCount pending jobs whose scheduled time is &lt;= now
+ * @param readyCount pending jobs that are due and wait for a worker; the parent of an open batch
+ *     does not count, because it has no work of its own
  * @param retryRate fraction of recently updated jobs that have retried at least once (0.0–1.0)
  * @param avgProcessingTimeMs average execution duration for recently succeeded jobs, in ms
  * @param p95QueueWaitMs 95th-percentile time from due to start for jobs that succeeded in the last
  *     hour and have a recorded wait, in ms, or 0 if there are none
- * @param oldestPendingJobTime scheduled time of the oldest pending job, or null if no pending jobs
+ * @param oldestPendingJobTime earliest scheduled time of the jobs in {@code readyCount}, or null if
+ *     there are none
  * @param pendingByType pending job count keyed by public job type; never {@code null}
  * @param pendingByPriority pending job count keyed by priority; never {@code null}
  */

@@ -21,7 +21,9 @@ import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
@@ -35,10 +37,10 @@ import run.ratchet.store.entity.JobEntity;
  * is sealed. The caller never adds that many children, so the counters cannot reach the total:
  * {@link #markBatchCompleteIfReady} returns false for an open batch and {@link
  * #findRecoverableBatchIds} skips it. Sealing does not complete the batch. If all children have
- * finished, sealing makes it ready, so the caller must check for completion after sealing. A
- * submission that fails partway cancels the parent without sealing. If a submission stops without
- * doing either, recovery changes the size to {@link BatchEntity#ABANDONED_TOTAL_ITEMS}, which
- * prevents a late seal, and then cancels the parent.
+ * finished, sealing makes it ready, so the caller must check for completion after sealing. If
+ * submission fails while the batch is open, the caller rolls back or cancels the parent without
+ * sealing. If submission stops and leaves the batch open, recovery changes the size to {@link
+ * BatchEntity#ABANDONED_TOTAL_ITEMS}, which prevents a late seal, and then cancels the parent.
  *
  * <p>Metrics rows are keyed by the batch parent job id. Increment methods are atomic and are no-ops
  * when the metrics row does not exist. Finalization is idempotent: the first call records {@code
@@ -51,6 +53,23 @@ import run.ratchet.store.entity.JobEntity;
  */
 @Incubating
 public interface BatchStore {
+
+  /**
+   * Stores the parent job, batch row, callback jobs, their conditions and the children in one
+   * transaction so a submission that stops early leaves nothing behind.
+   *
+   * <p>The default works for stores whose writes join the caller's transaction. That transaction
+   * already keeps the writes together, and only {@code create} exempts a duplicate key from
+   * rollback. Other stores must override this method.
+   *
+   * @return true if everything was stored, or false if nothing was written and the caller must make
+   *     the same writes one after another
+   * @throws DuplicateIdempotencyKeyException if the parent's key is already held. Nothing is
+   *     written in that case.
+   */
+  default boolean createBatch(BatchCreation creation) {
+    return false;
+  }
 
   /** Pages succeeded batch children in ascending job-id order, exclusively after the cursor. */
   List<ChildResult> findSucceededChildResults(UUID batchId, @Nullable UUID afterJobId, int limit);
@@ -100,8 +119,14 @@ public interface BatchStore {
   /**
    * Finds cancelled parents whose cascade needs repair. SUPPORTS; never locks or changes rows. SQL
    * cascades are transactional and need no repair.
+   *
+   * <p>Ids are in the store's own ascending order, which may differ between stores. A page may
+   * contain fewer than {@code limit} ids. Only an empty page ends the scan.
+   *
+   * @param afterBatchId exclusive cursor, or null for the first page
+   * @param limit maximum number of batch ids to return
    */
-  default List<UUID> findCancelledOpenBatchIds(int limit) {
+  default List<UUID> findCancelledOpenBatchIds(@Nullable UUID afterBatchId, int limit) {
     return List.of();
   }
 
@@ -136,19 +161,15 @@ public interface BatchStore {
   /**
    * Finds batches that are complete but whose completion flow has not yet been processed.
    *
-   * @param limit maximum number of batch ids to return; implementations may return fewer
+   * <p>Ids are in the store's own ascending order, which may differ between stores. A page may
+   * contain fewer than {@code limit} ids. Only an empty page ends the scan.
+   *
+   * @param afterBatchId exclusive cursor, or null for the first page
+   * @param limit maximum number of batch ids to return
    * @return at most {@code limit} recoverable batch ids
    *     <p>Transaction attribute: {@code SUPPORTS}.
    */
-  List<UUID> findRecoverableBatchIds(int limit);
-
-  /**
-   * Batch-loads batch rows by id. Transaction attribute: {@code SUPPORTS}.
-   *
-   * <p>Callers should keep {@code batchIds} sized for one backend {@code IN} predicate; stores may
-   * split larger lists internally.
-   */
-  List<BatchEntity> findBatchesByIds(List<UUID> batchIds);
+  List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit);
 
   /**
    * Finds batches that were never sealed and whose parent has not ended, in ascending id order

@@ -72,6 +72,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.RatchetConfigurationException;
 import run.ratchet.store.context.StoreKeyValidation;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.dto.JobClaimDto;
@@ -736,6 +737,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public boolean createBatch(BatchCreation creation) {
+    return crud.createBatch(creation, batches, auxiliary);
+  }
+
+  @Override
   public BatchEntity saveBatch(BatchEntity batch) {
     return batches.saveBatch(batch);
   }
@@ -743,11 +749,6 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public Optional<BatchEntity> findBatchById(UUID batchId) {
     return batches.findBatchById(batchId);
-  }
-
-  @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return batches.findBatchesByIds(batchIds);
   }
 
   @Override
@@ -791,8 +792,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<UUID> findCancelledOpenBatchIds(int limit) {
-    return batches.findCancelledOpenBatchIds(limit);
+  public List<UUID> findCancelledOpenBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findCancelledOpenBatchIds(afterBatchId, limit);
   }
 
   @Override
@@ -801,8 +802,8 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    return batches.findRecoverableBatchIds(limit);
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    return batches.findRecoverableBatchIds(afterBatchId, limit);
   }
 
   @Override

@@ -104,6 +104,7 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -607,10 +608,14 @@ final class MongoJobCrudOperations {
     return ctx.nodes().countDocuments();
   }
 
+  /** Matches pending jobs that workers claim. The parent of an open batch is not one of them. */
+  private static Bson pendingForWorker() {
+    return and(eq(STATUS, STATUS_PENDING), in(JOB_TYPE, MongoStoreContext.EXECUTABLE_JOB_TYPES));
+  }
+
   long countReadyJobs(Instant now) {
     return ctx.jobs()
-        .countDocuments(
-            and(eq(STATUS, STATUS_PENDING), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
+        .countDocuments(and(pendingForWorker(), lte(SCHEDULED_TIME, DocumentMapper.toDate(now))));
   }
 
   long countStuckJobs(Instant stuckThreshold) {
@@ -755,7 +760,7 @@ final class MongoJobCrudOperations {
   Optional<Instant> getOldestPendingJobTime() {
     Document doc =
         ctx.jobs()
-            .find(eq(STATUS, STATUS_PENDING))
+            .find(pendingForWorker())
             .sort(ascending(SCHEDULED_TIME))
             .projection(new Document(SCHEDULED_TIME, 1))
             .limit(1)
@@ -820,6 +825,34 @@ final class MongoJobCrudOperations {
 
   private static Object fieldValue(Document document, String field) {
     return document == null ? null : document.get(field);
+  }
+
+  boolean createBatch(
+      BatchCreation creation, MongoBatchOperations batches, MongoAuxiliaryOperations auxiliary) {
+    JobWriteSupport.requireOrdinaryJob(creation.parent());
+    creation.callbacks().forEach(JobWriteSupport::requireOrdinaryJob);
+    creation.children().forEach(JobWriteSupport::requireOrdinaryJob);
+    List<Document> docs = prepareBulkDocuments(creation.children());
+    return ctx.reportingTransientFailures(
+        "create batch",
+        () -> {
+          try (ClientSession session = ctx.startSession()) {
+            return session.withTransaction(
+                () -> {
+                  create(session, creation.parent());
+                  batches.saveBatch(session, creation.batch());
+                  creation.callbacks().forEach(callback -> create(session, callback));
+                  creation
+                      .conditions()
+                      .forEach(condition -> auxiliary.saveCondition(session, condition));
+                  if (!docs.isEmpty()) {
+                    insertPreparedDocuments(session, creation.children(), docs);
+                  }
+                  return true;
+                },
+                TRANSACTION_OPTIONS);
+          }
+        });
   }
 
   void bulkInsert(List<JobEntity> jobList) {

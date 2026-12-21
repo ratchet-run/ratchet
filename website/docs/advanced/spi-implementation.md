@@ -761,7 +761,7 @@ A store advertises each of these by implementing the interface; the engine probe
 | Capability | Responsibility | Key Methods |
 |-----------|---------------|-------------|
 | `RecurringJobStore` | Recurring-master persistence | `claimRecurringExecutions()`, `commitRecurringExecutions()`, `cancelRecurringAndArchive()` |
-| `BatchStore` | Batch progress tracking and metrics | `saveBatch()`, `incrementCompletedAtomic()`, `markBatchCompleteIfReady()` |
+| `BatchStore` | Batch progress tracking and metrics | `createBatch()`, `saveBatch()`, `incrementCompletedAtomic()`, `markBatchCompleteIfReady()` |
 | `WorkflowConditionStore` | Workflow branch conditions | `saveCondition()`, `findConditionsByParentJobId()` |
 | `SignalStore` | Signal-waiting jobs | `deliverSignalById()`, `deliverSignalByKey()`, `findTimedOutSignalJobs()` |
 | `ResourcePermitStore` | Resource permits and their waiting line | `tryAcquirePermit()`, `releasePermit()`, `wakeWaiters()` |

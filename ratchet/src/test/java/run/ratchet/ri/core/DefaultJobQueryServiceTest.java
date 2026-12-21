@@ -1208,6 +1208,16 @@ class DefaultJobQueryServiceTest {
     verify(analyticsStore).getQueueWaitTimePercentile(0.95, FIXED_NOW.minusSeconds(3600));
   }
 
+  @Test
+  void getQueueHealth_oldestPendingTimeCoversOnlyDueJobs() {
+    when(analyticsStore.countReadyJobs(FIXED_NOW)).thenReturn(0L, 1L);
+    when(analyticsStore.getOldestPendingJobTime())
+        .thenReturn(Optional.of(FIXED_NOW.plusMillis(1)), Optional.of(FIXED_NOW));
+
+    assertNull(service.getQueueHealth().oldestPendingJobTime(), "not due yet");
+    assertEquals(FIXED_NOW, service.getQueueHealth().oldestPendingJobTime(), "due now");
+  }
+
   // ── helpers ─────────────────────────────────────────────────────────────
 
   @Test

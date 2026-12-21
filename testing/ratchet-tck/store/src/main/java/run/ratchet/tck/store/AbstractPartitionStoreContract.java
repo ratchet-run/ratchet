@@ -147,9 +147,6 @@ public abstract class AbstractPartitionStoreContract implements JobStoreContract
     var batch = batchStore().findBatchById(preset).orElseThrow();
     assertEquals(write.set().getSetId(), batch.getPartitionSetId());
     assertEquals(1, batch.getGeneration());
-    batch = batchStore().findBatchesByIds(List.of(preset)).get(0);
-    assertEquals(write.set().getSetId(), batch.getPartitionSetId());
-    assertEquals(1, batch.getGeneration());
     batchStore().saveBatch(batch);
     assertEquals(
         write.set().getSetId(),

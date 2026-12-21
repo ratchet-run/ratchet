@@ -21,11 +21,11 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
@@ -89,34 +89,17 @@ public final class SqlBatchStatements {
     }
   }
 
-  // The input list determines the placeholder count. All IDs are bound.
-  @SuppressWarnings("SqlSourceToSinkFlow")
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    if (batchIds == null || batchIds.isEmpty()) {
-      return List.of();
-    }
-    String delimiter =
-        dialect == SqlDialectCodec.MYSQL || dialect == SqlDialectCodec.ORACLE ? ", " : ",";
-    String placeholders = String.join(delimiter, Collections.nCopies(batchIds.size(), "?"));
+  public Optional<BatchEntity> findNativeBatchById(UUID batchId) {
     String sql =
         """
         SELECT batch_id, total_items, completed_items, failed_items,
                completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
         FROM scheduler_batch
-        WHERE batch_id IN (%s)
-        """
-            .formatted(placeholders);
-    var query = NativeQueries.create(ctx.em(), sql);
-    for (int i = 0; i < batchIds.size(); i++) {
-      query.setParameter(i + 1, dialect.uuid(batchIds.get(i)));
-    }
-    @SuppressWarnings("unchecked")
-    List<Object[]> rows = query.getResultList();
-    List<BatchEntity> batches = new ArrayList<>(rows.size());
-    for (Object[] row : rows) {
-      batches.add(mapBatchRow(row));
-    }
-    return batches;
+        WHERE batch_id = ?
+        """;
+    List<?> rows =
+        NativeQueries.create(ctx.em(), sql).setParameter(1, dialect.uuid(batchId)).getResultList();
+    return rows.isEmpty() ? Optional.empty() : Optional.of(mapBatchRow((Object[]) rows.get(0)));
   }
 
   public BatchEntity mapBatchRow(Object[] row) {
@@ -313,17 +296,20 @@ public final class SqlBatchStatements {
   }
 
   @SuppressWarnings("SqlSourceToSinkFlow")
-  public List<UUID> findRecoverableBatchIds(int limit) {
-    String order = dialect == SqlDialectCodec.SQLSERVER ? "ORDER BY (SELECT 1) " : "";
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
+    String cursor = afterBatchId == null ? "" : " AND batch_id > ?";
     String sql =
         """
         SELECT batch_id FROM scheduler_batch
         WHERE completion_processed = %s
           AND (completed_items + failed_items) >= total_items
-        %s%s
+        %s ORDER BY batch_id %s
         """
-            .formatted(falseSql, order, rowLimit());
-    List<?> rows = NativeQueries.create(ctx.em(), sql).setParameter(1, limit).getResultList();
+            .formatted(falseSql, cursor, rowLimit());
+    var query = NativeQueries.create(ctx.em(), sql);
+    int parameter = 1;
+    if (afterBatchId != null) query.setParameter(parameter++, dialect.uuid(afterBatchId));
+    List<?> rows = query.setParameter(parameter, limit).getResultList();
     return rows.stream().map(RowValues::uuidOrNull).toList();
   }
 

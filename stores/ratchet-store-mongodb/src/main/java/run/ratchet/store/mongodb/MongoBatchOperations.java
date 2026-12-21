@@ -271,14 +271,17 @@ final class MongoBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<UUID> findCancelledOpenBatchIds(int limit) {
+  public List<UUID> findCancelledOpenBatchIds(@Nullable UUID afterBatchId, int limit) {
     if (limit <= 0) {
       return List.of();
     }
     List<UUID> ids = new ArrayList<>();
+    Document match = new Document(COMPLETION_PROCESSED, false);
+    if (afterBatchId != null) match.append(ID, new Document("$gt", afterBatchId));
     List<Document> pipeline =
         List.of(
-            new Document("$match", new Document(COMPLETION_PROCESSED, false)),
+            new Document("$match", match),
+            new Document("$sort", new Document(ID, 1)),
             parentLookup(),
             new Document("$match", new Document("parent." + STATUS, "CANCELED")),
             new Document("$limit", limit));
@@ -346,18 +349,6 @@ final class MongoBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    if (batchIds == null || batchIds.isEmpty()) {
-      return List.of();
-    }
-    List<BatchEntity> result = new ArrayList<>();
-    for (Document doc : ctx.batches().find(in(ID, batchIds))) {
-      result.add(DocumentMapper.toBatchEntity(doc));
-    }
-    return result;
-  }
-
-  @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
     return incrementCompletedAtomic(null, batchId);
   }
@@ -411,23 +402,21 @@ final class MongoBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
     List<UUID> ids = new ArrayList<>();
+    Bson filter =
+        and(
+            eq(COMPLETION_PROCESSED, false),
+            new Document(
+                "$expr",
+                new Document(
+                    "$gte",
+                    List.of(
+                        new Document("$add", List.of("$" + COMPLETED_ITEMS, "$" + FAILED_ITEMS)),
+                        "$" + TOTAL_ITEMS))));
+    if (afterBatchId != null) filter = and(filter, gt(ID, afterBatchId));
     FindIterable<Document> results =
-        ctx.batches()
-            .find(
-                and(
-                    eq(COMPLETION_PROCESSED, false),
-                    new Document(
-                        "$expr",
-                        new Document(
-                            "$gte",
-                            List.of(
-                                new Document(
-                                    "$add", List.of("$" + COMPLETED_ITEMS, "$" + FAILED_ITEMS)),
-                                "$" + TOTAL_ITEMS)))))
-            .projection(new Document(ID, 1))
-            .limit(limit);
+        ctx.batches().find(filter).sort(ascending(ID)).projection(new Document(ID, 1)).limit(limit);
     for (Document doc : results) {
       ids.add(doc.get(ID, UUID.class));
     }

@@ -449,13 +449,13 @@ class StreamingBatchIT extends BaseRatchetIT {
               UUID id = batchId.get();
               awaitFinished(id, 2);
               try {
-                executor.submit(batchService::recoverStuckBatches).get(30, TimeUnit.SECONDS);
+                executor.submit(() -> batchService.recoverStuckBatches()).get(30, TimeUnit.SECONDS);
                 assertEquals(JobStatus.PENDING, jobCrudStore.getJobStatus(id));
                 assertEquals(
                     BatchEntity.OPEN_TOTAL_ITEMS,
                     batchStore.findBatchById(id).orElseThrow().getTotalItems());
                 dataManipulator.expireLease("batch-submit-" + id);
-                executor.submit(batchService::recoverStuckBatches).get(30, TimeUnit.SECONDS);
+                executor.submit(() -> batchService.recoverStuckBatches()).get(30, TimeUnit.SECONDS);
                 assertEquals(JobStatus.CANCELED, jobCrudStore.getJobStatus(id));
               } catch (Exception ex) {
                 throw new IllegalStateException(ex);
