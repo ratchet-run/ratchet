@@ -26,6 +26,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -2134,12 +2135,25 @@ public class DefaultJobCreationService
    * are created in tight loops where per-item context capture adds overhead without proportional
    * signal, and recurring jobs fire on a future cron schedule where the scheduling-time span is
    * long-closed by execution time.
+   *
+   * <p>An entry without a key or a value carries nothing to propagate, so it is dropped before the
+   * context is stored.
    */
   private void captureTraceContext(JobEntity job) {
     if (tracingCollector == null) {
       return;
     }
-    Map<String, String> ctx = tracingCollector.captureCurrentContext();
+    Map<String, String> captured = tracingCollector.captureCurrentContext();
+    if (captured == null) {
+      return;
+    }
+    Map<String, String> ctx = new LinkedHashMap<>();
+    captured.forEach(
+        (key, value) -> {
+          if (key != null && value != null) {
+            ctx.put(key, value);
+          }
+        });
     if (!ctx.isEmpty()) {
       job.setTraceContext(ctx);
     }

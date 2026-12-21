@@ -23,6 +23,7 @@ import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
@@ -45,6 +46,7 @@ import run.ratchet.store.spi.PartitionStore;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -66,15 +68,17 @@ public record SqlOperations(
   public interface Jobs extends JobCrudStore, JobBulkStore, JobAnalyticsStore {
     Optional<ClaimState> currentClaim(UUID jobId);
 
-    Optional<JobEntity> findByIdForCompletion(UUID id);
+    Optional<StoredJob> findStoredJobForCompletion(UUID id);
 
-    List<JobEntity> findByIdsForCompletion(List<UUID> ids);
+    List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids);
 
-    List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset);
+    List<JobMetadata> findDependantMetadataForCompletion(UUID parentJobId, int limit, int offset);
   }
 
   public interface Queries {
     List<JobEntity> searchJobs(JobFilter filter, int limit, int offset);
+
+    List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset);
 
     long countJobs(JobFilter filter);
 

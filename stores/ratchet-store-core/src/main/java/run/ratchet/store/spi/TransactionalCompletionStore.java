@@ -21,6 +21,7 @@ import java.util.UUID;
 import run.ratchet.api.Incubating;
 import run.ratchet.api.Nullable;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.util.ExtensionValidation;
@@ -100,22 +101,23 @@ public interface TransactionalCompletionStore {
       @Nullable Integer expectedVersion);
 
   /**
-   * Reads a job like JobCrudStore.findById, using current rows for completion planning. Requires
-   * the caller's transaction; MySQL takes shared locks until that transaction completes.
+   * Reads a job like JobCrudStore.findStoredJob, using current rows for completion planning.
+   * Requires the caller's transaction. MySQL takes shared locks until that transaction completes.
    */
-  Optional<JobEntity> findByIdForCompletion(UUID id);
+  Optional<StoredJob> findStoredJobForCompletion(UUID id);
 
   /**
-   * Reads jobs like JobCrudStore.findByIds, using current rows for completion planning. Requires
-   * the caller's transaction; MySQL takes shared locks until that transaction completes.
+   * Reads jobs like JobCrudStore.findMetadataByIds, using current rows for completion planning.
+   * Requires the caller's transaction. MySQL takes shared locks until that transaction completes.
    */
-  List<JobEntity> findByIdsForCompletion(List<UUID> ids);
+  List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids);
 
   /**
-   * Reads a page like JobCrudStore.findDependants, with the same ordering and paging. Requires the
-   * caller's transaction; MySQL takes shared locks to read current rows.
+   * Reads a page like JobCrudStore.findDependantMetadata, using current rows for completion
+   * planning. Requires the caller's transaction. MySQL takes shared locks until that transaction
+   * completes.
    */
-  List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset);
+  List<JobMetadata> findDependantMetadataForCompletion(UUID parentJobId, int limit, int offset);
 
   /**
    * Reads conditions like WorkflowConditionStore.findConditionsByParentJobId. Requires the caller's

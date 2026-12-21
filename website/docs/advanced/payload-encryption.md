@@ -192,8 +192,12 @@ A recurring schedule is such a row too. It keeps the key it was written with unt
 changes, so a schedule that has run unchanged for years still needs its first key. Changing the
 current key does not rewrite it.
 
-A missing key also affects jobs that do not use it themselves. A job whose waiting follow-up cannot be
-decrypted [cannot store its success](../concepts/execution-model.md#when-the-success-write-has-to-wait).
+A missing key also affects jobs that do not use it themselves. When a job succeeds and its waiting
+follow-up cannot be decrypted, the job still stores its success, but it cannot pass its result to that
+follow-up. The follow-up becomes due without the result. While its key is missing, it fails when a node
+picks it up. If you restore the key first and the follow-up takes the result, it still fails without
+running, because the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result)
+and [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 ## Failure behavior
 
@@ -224,8 +228,12 @@ version encrypted stays `WAITING` after its deadline until a node can read it.
 See [A job that waits for a signal does not time out](../troubleshooting/common-issues.md#a-job-that-waits-for-a-signal-does-not-time-out).
 
 A key service outage is different. When the `KeyProvider` throws `KeyProviderUnavailableException`,
-Ratchet cannot tell which schedules are readable. The whole poll fails, no schedule is reported as
-unreadable, and the next poll tries again.
+Ratchet cannot tell which schedules are readable. The whole poll fails and the next poll tries again.
+The poll also fails when a schedule holds an unknown value, or a value from a newer Ratchet version, and
+another of its values needs the key service. Before the poll fails, Ratchet checks the other encrypted
+values of the schedule. If one of them has a removed key or damaged ciphertext, the schedule stays
+unreadable after the outage. Ratchet then reports it as unreadable and the poll goes on. The order in
+which Ratchet reads the values does not change the result.
 
 The check for expired signal waits also stops at the first job that needs the key service. The next
 check on the same node continues behind that job, so jobs without encrypted data still time out.

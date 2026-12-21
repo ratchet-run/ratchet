@@ -29,8 +29,10 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
@@ -50,13 +53,18 @@ import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.UnreadableRecurringJob;
+import run.ratchet.store.util.EncryptionEnvelope;
+import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
@@ -111,6 +119,171 @@ public abstract class AbstractUnreadableRecurringScheduleContract
     EncryptionHolder.disable();
     cleanupStore();
     allowAnyEnumName(false);
+  }
+
+  @Test
+  void searchStoredRecurringKeepsUnreadableSchedulesInOrder() {
+    create(null, 2);
+    create(null, 4);
+    UUID bad = create(Cause.REMOVED_KEY, 3);
+    install(new SingleKeyProvider());
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var before = recurringStore().searchRecurring(filter, 3, 0);
+    assertEquals(bad, before.get(1).id());
+    assertEquals(3, recurringStore().countRecurring(filter));
+
+    makeUnreadable(bad, Cause.REMOVED_KEY);
+    var rows = recurringStore().searchStoredRecurring(filter, 3, 0);
+    assertEquals(
+        before.stream().map(RecurringJobDefinition::id).toList(),
+        rows.stream().map(row -> row.metadata().id()).toList());
+    for (int i : List.of(0, 2)) {
+      var decoded = assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(i)).definition();
+      assertEquals(before.get(i).payload(), decoded.payload());
+      assertEquals(before.get(i).paused(), decoded.paused());
+      assertEquals(before.get(i).nextFire(), decoded.nextFire());
+    }
+    var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, rows.get(1));
+    assertEquals(RecurringJobMetadata.of(before.get(1)), broken.metadata());
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(broken.cause()));
+    assertEquals(
+        List.of(bad),
+        recurringStore().searchStoredRecurring(filter, 1, 1).stream()
+            .map(row -> row.metadata().id())
+            .toList());
+    assertEquals(3, recurringStore().countRecurring(filter));
+    // A cursor taken from an unreadable schedule must continue the walk like any other.
+    List<UUID> walked = new ArrayList<>();
+    String cursor = null;
+    for (int guard = 0; guard < 5; guard++) {
+      var page =
+          recurringStore().searchStoredRecurring(filter.toBuilder().cursor(cursor).build(), 1, 0);
+      if (page.isEmpty()) break;
+      RecurringJobMetadata last = page.get(0).metadata();
+      walked.add(last.id());
+      cursor =
+          new JobQueryCursor(
+                  JobQuerySortField.PRIORITY, true, Integer.toString(last.priority()), last.id())
+              .encode();
+    }
+    assertEquals(before.stream().map(RecurringJobDefinition::id).toList(), walked);
+    var failure =
+        assertThrows(RuntimeException.class, () -> recurringStore().searchRecurring(filter, 3, 0));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+  }
+
+  @Test
+  void searchStoredRecurringKeepsEveryKindOfUnreadableSchedule() {
+    UUID readable = create(null, 2);
+    Map<UUID, Cause> unreadable = new HashMap<>();
+    for (Cause cause : Cause.values()) {
+      if (cause != Cause.REMOVED_KEY) {
+        unreadable.put(create(cause, 3), cause);
+      }
+    }
+    // Last, because it leaves the removed key installed.
+    unreadable.put(create(Cause.REMOVED_KEY, 3), Cause.REMOVED_KEY);
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(Cause.values().length + 1, rows.size());
+    assertEquals(readable, rows.get(0).metadata().id());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    for (var row : rows.subList(1, rows.size())) {
+      Cause cause = unreadable.remove(row.metadata().id());
+      assertNotNull(cause, "Unexpected schedule " + row.metadata().id());
+      var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, row, cause.name());
+      StoredDataFailure expected =
+          switch (cause) {
+            case NEWER_ENVELOPE, UNREADABLE_CALLBACK -> StoredDataFailure.NEWER_ENVELOPE;
+            default -> StoredDataFailure.UNREADABLE;
+          };
+      assertEquals(expected, StoredDataFailure.classify(broken.cause()), cause.name());
+    }
+    assertTrue(unreadable.isEmpty(), "Missing schedules " + unreadable);
+  }
+
+  @Test
+  void searchStoredRecurringDistinguishesOutageFromNewerEnvelope() {
+    UUID id = create(Cause.REMOVED_KEY, 2);
+    JobFilter filter = JobFilter.builder().build();
+    install(new UnavailableKeys());
+    var failure =
+        assertThrows(
+            RuntimeException.class, () -> recurringStore().searchStoredRecurring(filter, 1, 0));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(failure));
+
+    install(new SingleKeyProvider());
+    makeUnreadable(id, Cause.NEWER_ENVELOPE);
+    var row =
+        assertInstanceOf(
+            StoredRecurringJob.Undecodable.class,
+            recurringStore().searchStoredRecurring(filter, 1, 0).get(0));
+    assertEquals(id, row.metadata().id());
+    assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(row.cause()));
+  }
+
+  /** The claim and the list give the same verdict, whichever protected value they read first. */
+  @Test
+  void anOutageReadFirstDoesNotHideARemovedKey() {
+    UUID good = create(null, 2);
+    UUID outageFirst = create(null, 3);
+    overwrite(outageFirst, "payload", payload(frame(OfflineKey.OFFLINE)));
+    overwrite(outageFirst, "on_success_payload", payload(frame("removed")));
+    UUID removedFirst = create(null, 4);
+    overwrite(removedFirst, "payload", payload(frame("removed")));
+    overwrite(removedFirst, "on_success_payload", payload(frame(OfflineKey.OFFLINE)));
+    install(new OfflineKey());
+
+    var scan = claim(20, null);
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(
+        Set.of(outageFirst, removedFirst),
+        scan.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+    for (var report : scan.unreadable()) {
+      assertInstanceOf(KeyNotFoundException.class, report.cause(), report.id().toString());
+    }
+
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(
+        List.of(good, outageFirst, removedFirst),
+        rows.stream().map(row -> row.metadata().id()).toList());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    for (var row : rows.subList(1, 3)) {
+      var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, row);
+      assertInstanceOf(KeyNotFoundException.class, broken.cause(), row.metadata().id().toString());
+    }
+  }
+
+  @Test
+  void anOutageAfterAnUnknownOrNewerValueFailsTheClaimAndTheList() {
+    allowAnyEnumName(true);
+    for (String first : List.of("backoff_policy", "payload")) {
+      cleanupStore();
+      EncryptionHolder.disable();
+      UUID id = create(null, 3);
+      if (first.equals("backoff_policy")) {
+        overwrite(id, "backoff_policy", "FIBONACCI");
+        overwrite(id, "payload", payload(frame(OfflineKey.OFFLINE)));
+      } else {
+        overwrite(id, "payload", payload("\"" + FRAME_FROM_A_NEWER_VERSION + "\""));
+        overwrite(id, "on_failure_payload", payload(frame(OfflineKey.OFFLINE)));
+      }
+      install(new OfflineKey());
+
+      var claimed = assertThrows(RuntimeException.class, () -> claim(20, null), first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(claimed), first);
+      var listed =
+          assertThrows(
+              RuntimeException.class,
+              () -> recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0),
+              first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed), first);
+    }
   }
 
   @Test
@@ -277,13 +450,30 @@ public abstract class AbstractUnreadableRecurringScheduleContract
     assertEquals(Set.of(good, encrypted), ids(claim(20, null)));
   }
 
-  /** The JSON value null passes decoding, so it fails later, when the child jobs are written. */
+  /**
+   * A schedule without a payload has nothing to fire. The claim sets it aside and the list marks
+   * it, so that the readable schedules still fire.
+   */
   @Test
   void aNullPayloadDoesNotRollBackTheOtherSchedules() {
     assumeTrue(acceptsNullPayload(), "The schema refuses a null payload");
     UUID bad = create(null, 4);
     overwrite(bad, "payload", "null");
-    assertFiresWithTheRest(create(null, 2));
+    UUID good = create(null, 2);
+
+    var scan = claim(20, null);
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(List.of(good, bad), rows.stream().map(row -> row.metadata().id()).toList());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, rows.get(1));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(broken.cause()));
+
+    expireLeases();
+    assertFiresWithTheRest(good);
   }
 
   /** Without arguments there is nothing to decrypt, so only the child insert needs encryption. */
@@ -431,6 +621,33 @@ public abstract class AbstractUnreadableRecurringScheduleContract
         + " \"methodDescriptor\": \"()V\", \"isStatic\": true, \"args\": "
         + args
         + "}";
+  }
+
+  /** A JSON string holding a frame that names {@code keyId}. The key decides the read. */
+  private static String frame(String keyId) {
+    return "\""
+        + EncryptionEnvelope.encode(
+            EncryptionEnvelope.canonicalHeader(RecordingEngine.ALGORITHM_ID, keyId, new byte[0]),
+            new byte[] {1})
+        + "\"";
+  }
+
+  /** The key service is down for one key, and every other key is gone. */
+  private static final class OfflineKey implements KeyProvider {
+    static final String OFFLINE = "offline";
+
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      if (OFFLINE.equals(keyId)) {
+        throw new KeyProviderUnavailableException("The key service is down");
+      }
+      throw new KeyNotFoundException(keyId);
+    }
   }
 
   private static final class RemovedKey implements KeyProvider {

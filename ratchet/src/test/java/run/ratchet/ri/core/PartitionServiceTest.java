@@ -47,6 +47,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionOutcome;
 import run.ratchet.store.entity.PartitionSetEntity;
@@ -96,7 +97,8 @@ class PartitionServiceTest {
     parent = new JobEntity();
     parent.setId(set.getLatestBatchId());
     parent.setStatus(JobStatus.FAILED);
-    when(jobs.findById(parent.getId())).thenReturn(Optional.of(parent));
+    when(jobs.findMetadataById(parent.getId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(parent)));
     when(store.findPartitionSet("set")).thenReturn(Optional.of(set));
     when(sanitizer.sanitize(any())).thenReturn("safe");
   }
@@ -104,7 +106,8 @@ class PartitionServiceTest {
   @Test
   void submissionSealingAndReloadUseFreshTransaction() {
     parent.setStatus(JobStatus.FAILED);
-    when(jobs.findById(set.getLatestBatchId())).thenReturn(Optional.of(parent));
+    when(jobs.findMetadataById(set.getLatestBatchId()))
+        .thenAnswer(call -> Optional.of(JobMetadata.copyOf(parent)));
     when(store.countUnfinishedBatchChildren(set.getLatestBatchId())).thenReturn(0L);
     var transactions = mock(BatchCompletionTransaction.class);
     when(transactions.complete(any())).thenAnswer(call -> call.<Supplier<?>>getArgument(0).get());
@@ -139,7 +142,7 @@ class PartitionServiceTest {
     assertSame(refreshed, snapshot.set());
     assertEquals(List.of(row), snapshot.rows());
     var order = inOrder(jobs, store, transactions, submissionService);
-    order.verify(jobs).findById(set.getLatestBatchId());
+    order.verify(jobs).findMetadataById(set.getLatestBatchId());
     order.verify(store).countUnfinishedBatchChildren(set.getLatestBatchId());
     order.verify(transactions).complete(any());
     order.verify(submissionService).trySeal(set);
@@ -200,7 +203,8 @@ class PartitionServiceTest {
       child.setId(row.getChildJobId());
       child.setStatus(status);
       child.setLastError("secret");
-      when(jobs.findById(child.getId())).thenReturn(Optional.of(child));
+      when(jobs.findMetadataById(child.getId()))
+          .thenAnswer(call -> Optional.of(JobMetadata.copyOf(child)));
     }
     return row;
   }
@@ -310,7 +314,7 @@ class PartitionServiceTest {
 
   @Test
   void missingParentPreservesEverySeed() {
-    when(jobs.findById(parent.getId())).thenReturn(Optional.empty());
+    when(jobs.findMetadataById(parent.getId())).thenReturn(Optional.empty());
     var row = row(0, JobStatus.SUCCEEDED, true);
     when(store.findGenerationPartitions(set.getSetId(), 1, -1, 500)).thenReturn(List.of(row));
     assertTrue(service.trySeal(set));
@@ -359,7 +363,7 @@ class PartitionServiceTest {
 
   @Test
   void sweepCascadesCanceledParentBeforeSealingOnEveryTick() {
-    Consumer<JobEntity> cascade = mock(Consumer.class);
+    Consumer<JobMetadata> cascade = mock(Consumer.class);
     var recovery = spy(service);
     recovery.configureBatchCancellation(cascade);
     parent.setStatus(JobStatus.CANCELED);
@@ -367,18 +371,18 @@ class PartitionServiceTest {
     doReturn(false).when(recovery).trySeal(set);
     assertEquals(0, recovery.sweep());
     var order = inOrder(cascade, recovery);
-    order.verify(cascade).accept(parent);
+    order.verify(cascade).accept(JobMetadata.copyOf(parent));
     order.verify(recovery).trySeal(set);
     doReturn(true).when(recovery).trySeal(set);
     assertEquals(1, recovery.sweep());
-    order.verify(cascade).accept(parent);
+    order.verify(cascade).accept(JobMetadata.copyOf(parent));
     order.verify(recovery).trySeal(set);
-    verify(cascade, times(2)).accept(parent);
+    verify(cascade, times(2)).accept(JobMetadata.copyOf(parent));
   }
 
   @Test
   void sweepDoesNotCascadeForOtherParentStatuses() {
-    Consumer<JobEntity> cascade = mock(Consumer.class);
+    Consumer<JobMetadata> cascade = mock(Consumer.class);
     service.configureBatchCancellation(cascade);
     when(store.findUnsealedSets(null, 100)).thenReturn(List.of(set));
     for (JobStatus status :

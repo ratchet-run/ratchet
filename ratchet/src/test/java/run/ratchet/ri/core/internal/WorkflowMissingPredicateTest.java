@@ -56,6 +56,7 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.BeanResolver;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.BatchStore;
@@ -130,7 +131,7 @@ public class WorkflowMissingPredicateTest {
     when(conditions.findConditionsByParentJobId(parent.getId()))
         .thenReturn(List.of(first, fallback));
     var missing = scheduler.findMissingConditionTarget(parent.getId()).orElseThrow();
-    when(jobs.findByIds(any())).thenReturn(children);
+    when(jobs.findMetadataByIds(any())).thenReturn(metadata(children));
     var plan = scheduler.planCompletion(parent, false);
     verify(conditions).findConditionsByParentJobId(parent.getId());
     assertEquals(missing.failure().getMessage(), plan.undecided().missingCode());
@@ -253,7 +254,8 @@ public class WorkflowMissingPredicateTest {
   void brokenPredicateStillReleasesLinearChildAndLogsOnlyAfterCommit(String method, String type) {
     JobEntity linear = job(JobStatus.PENDING, JobExecutionType.CHAIN_STEP);
     linear.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
-    when(jobs.findDependants(eq(parent.getId()), anyInt(), eq(0))).thenReturn(List.of(linear));
+    when(jobs.findDependantMetadata(eq(parent.getId()), anyInt(), eq(0)))
+        .thenReturn(List.of(JobMetadata.copyOf(linear)));
     List<String> errors = new ArrayList<>();
     Handler handler =
         new Handler() {
@@ -346,8 +348,12 @@ public class WorkflowMissingPredicateTest {
 
   private WorkflowCompletionPlan plan(WorkflowConditionEntity... branches) {
     when(conditions.findConditionsByParentJobId(parent.getId())).thenReturn(List.of(branches));
-    when(jobs.findByIds(any())).thenReturn(children);
+    when(jobs.findMetadataByIds(any())).thenReturn(metadata(children));
     return scheduler.planCompletion(parent, false);
+  }
+
+  private static List<JobMetadata> metadata(List<JobEntity> jobs) {
+    return jobs.stream().map(JobMetadata::copyOf).toList();
   }
 
   private WorkflowConditionEntity branch(

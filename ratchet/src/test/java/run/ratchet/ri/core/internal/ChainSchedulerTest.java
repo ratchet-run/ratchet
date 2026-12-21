@@ -50,6 +50,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
@@ -108,10 +109,10 @@ class ChainSchedulerTest {
     callback.setJobType(JobExecutionType.WORKFLOW_BRANCH);
     JobEntity step = job(JobStatus.PAUSED);
     step.setJobType(JobExecutionType.CHAIN_STEP);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(callback));
-    when(jobCrudStore.findDependants(eq(callback.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(step));
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(callback)));
+    when(jobCrudStore.findDependantMetadata(eq(callback.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(step)));
 
     when(jobBatchStatusStore.compareAndSwapStatus(
             callback.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
@@ -134,8 +135,8 @@ class ChainSchedulerTest {
     root.setJobType(JobExecutionType.CHAIN_STEP);
     JobEntity child = job(JobStatus.PAUSED);
     child.setJobType(JobExecutionType.CHAIN_STEP);
-    when(jobCrudStore.findDependants(eq(root.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
+    when(jobCrudStore.findDependantMetadata(eq(root.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
 
     scheduler.cancelChain(root);
 
@@ -149,7 +150,8 @@ class ChainSchedulerTest {
   @Test
   void cancelChain_noChildren_noop() {
     JobEntity failed = pendingJob();
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -173,17 +175,18 @@ class ChainSchedulerTest {
     }
     children.add(first);
     children.add(second);
-    when(jobCrudStore.findDependants(eq(parent.getId()), anyInt(), anyInt()))
+    when(jobCrudStore.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt()))
         .thenAnswer(
             invocation -> {
               int limit = invocation.getArgument(1);
               int offset = invocation.getArgument(2);
               // Canceling changes status, but leaves rows in this ordered result set.
-              return List.copyOf(
-                  children.subList(offset, Math.min(offset + limit, children.size())));
+              return children.subList(offset, Math.min(offset + limit, children.size())).stream()
+                  .map(JobMetadata::copyOf)
+                  .toList();
             });
-    when(jobCrudStore.findDependants(eq(second.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(descendant));
+    when(jobCrudStore.findDependantMetadata(eq(second.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(descendant)));
     when(jobBatchStatusStore.compareAndSwapStatus(any(), any(), eq(JobStatus.CANCELED), isNull()))
         .thenAnswer(
             invocation -> {
@@ -202,13 +205,15 @@ class ChainSchedulerTest {
     scheduler.cancelChain(parent);
 
     InOrder order = inOrder(jobCrudStore, jobBatchStatusStore);
-    order.verify(jobCrudStore).findDependants(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0);
+    order
+        .verify(jobCrudStore)
+        .findDependantMetadata(parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, 0);
     order
         .verify(jobBatchStatusStore)
         .compareAndSwapStatus(first.getId(), JobStatus.PENDING, JobStatus.CANCELED, null);
     order
         .verify(jobCrudStore)
-        .findDependants(
+        .findDependantMetadata(
             parent.getId(), JobCrudStore.DEFAULT_PAGE_LIMIT, JobCrudStore.DEFAULT_PAGE_LIMIT);
     verify(jobBatchStatusStore)
         .compareAndSwapStatus(second.getId(), JobStatus.WAITING, JobStatus.CANCELED, null);
@@ -219,7 +224,7 @@ class ChainSchedulerTest {
         verify(jobBatchStatusStore, never())
             .compareAndSwapStatus(eq(child.getId()), any(), eq(JobStatus.CANCELED), isNull());
         verify(jobTerminalStore, never()).cancelRunningJob(eq(child.getId()), any());
-        verify(jobCrudStore, never()).findDependants(eq(child.getId()), anyInt(), anyInt());
+        verify(jobCrudStore, never()).findDependantMetadata(eq(child.getId()), anyInt(), anyInt());
       }
     }
   }
@@ -229,9 +234,10 @@ class ChainSchedulerTest {
     JobEntity failed = pendingJob();
     JobEntity child = pendingJob();
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -247,9 +253,10 @@ class ChainSchedulerTest {
     JobEntity child = pendingJob();
     child.setScheduledTime(Instant.parse("2025-01-01T00:00:00Z"));
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -262,9 +269,10 @@ class ChainSchedulerTest {
     JobEntity failed = pendingJob();
     JobEntity child = job(JobStatus.RUNNING);
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -279,9 +287,10 @@ class ChainSchedulerTest {
     JobEntity failed = pendingJob();
     JobEntity child = job(JobStatus.WAITING);
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     when(jobBatchStatusStore.compareAndSwapStatus(
             child.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
@@ -313,9 +322,10 @@ class ChainSchedulerTest {
     JobEntity child = pendingJob();
     child.setJobType(JobExecutionType.CHAIN_STEP);
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -343,9 +353,10 @@ class ChainSchedulerTest {
     canceled.setJobType(JobExecutionType.SINGLE);
     JobEntity child = pendingJob();
     child.setJobType(JobExecutionType.CHAIN_STEP);
-    when(jobCrudStore.findDependants(eq(canceled.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(canceled.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(canceled);
 
@@ -368,9 +379,10 @@ class ChainSchedulerTest {
             30
                 + RatchetOptions.defaults().node().orphanGraceSeconds()
                 + RatchetOptions.defaults().node().orphanScanIntervalSeconds());
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
     when(jobBatchStatusStore.compareAndSwapStatus(
             child.getId(), JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(false);
@@ -399,9 +411,10 @@ class ChainSchedulerTest {
     failed.setLastError("boom");
     JobEntity child = pendingJob();
     child.setJobType(JobExecutionType.CHAIN_STEP);
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
     synchronization.get().afterCompletion(Status.STATUS_ROLLEDBACK);
@@ -429,9 +442,10 @@ class ChainSchedulerTest {
     failed.setLastError("boom");
     JobEntity child = pendingJob();
     child.setJobType(JobExecutionType.CHAIN_STEP);
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(jobCrudStore.findDependants(eq(child.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(jobCrudStore.findDependantMetadata(eq(child.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -447,10 +461,12 @@ class ChainSchedulerTest {
     JobEntity b = pendingJob();
     JobEntity c = pendingJob();
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(b));
-    when(jobCrudStore.findDependants(eq(b.getId()), anyInt(), anyInt())).thenReturn(List.of(c));
-    when(jobCrudStore.findDependants(eq(c.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(b)));
+    when(jobCrudStore.findDependantMetadata(eq(b.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(c)));
+    when(jobCrudStore.findDependantMetadata(eq(c.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 
@@ -471,11 +487,14 @@ class ChainSchedulerTest {
     JobEntity c = job(JobStatus.RUNNING);
     JobEntity d = job(JobStatus.SUCCEEDED);
 
-    when(jobCrudStore.findDependants(eq(failed.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(b, c, d));
-    when(jobCrudStore.findDependants(eq(b.getId()), anyInt(), anyInt())).thenReturn(List.of());
-    when(jobCrudStore.findDependants(eq(c.getId()), anyInt(), anyInt())).thenReturn(List.of());
-    when(jobCrudStore.findDependants(eq(d.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(failed.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(b), JobMetadata.copyOf(c), JobMetadata.copyOf(d)));
+    when(jobCrudStore.findDependantMetadata(eq(b.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(c.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
+    when(jobCrudStore.findDependantMetadata(eq(d.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of());
 
     scheduler.cancelChain(failed);
 

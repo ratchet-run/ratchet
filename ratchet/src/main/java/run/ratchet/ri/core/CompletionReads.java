@@ -18,35 +18,42 @@ package run.ratchet.ri.core;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
 /** Internal, explicitly selected read view for completion planning. */
 public interface CompletionReads {
-  Optional<JobEntity> findById(UUID id);
+  Optional<JobMetadata> findById(UUID id);
 
-  List<JobEntity> findByIds(List<UUID> ids);
+  List<JobMetadata> findByIds(List<UUID> ids);
 
-  List<JobEntity> findDependants(UUID parentId, int limit, int offset);
+  List<JobMetadata> findDependants(UUID parentId, int limit, int offset);
+
+  Optional<StoredJob> findStoredJob(UUID id);
 
   List<WorkflowConditionEntity> findConditionsByParentJobId(UUID parentId);
 
   static CompletionReads plain(JobCrudStore jobs, WorkflowConditionStore conditions) {
     return new CompletionReads() {
-      public Optional<JobEntity> findById(UUID id) {
+      public Optional<JobMetadata> findById(UUID id) {
         // Walking to the chain root needs only the parent links.
         return jobs.findMetadataById(id);
       }
 
-      public List<JobEntity> findByIds(List<UUID> ids) {
-        return jobs.findByIds(ids);
+      public List<JobMetadata> findByIds(List<UUID> ids) {
+        return jobs.findMetadataByIds(ids);
       }
 
-      public List<JobEntity> findDependants(UUID id, int limit, int offset) {
-        return jobs.findDependants(id, limit, offset);
+      public List<JobMetadata> findDependants(UUID id, int limit, int offset) {
+        return jobs.findDependantMetadata(id, limit, offset);
+      }
+
+      public Optional<StoredJob> findStoredJob(UUID id) {
+        return jobs.findStoredJob(id);
       }
 
       public List<WorkflowConditionEntity> findConditionsByParentJobId(UUID id) {
@@ -57,16 +64,20 @@ public interface CompletionReads {
 
   static CompletionReads transactional(TransactionalCompletionStore store) {
     return new CompletionReads() {
-      public Optional<JobEntity> findById(UUID id) {
-        return store.findByIdForCompletion(id);
+      public Optional<JobMetadata> findById(UUID id) {
+        return store.findMetadataByIdsForCompletion(List.of(id)).stream().findFirst();
       }
 
-      public List<JobEntity> findByIds(List<UUID> ids) {
-        return store.findByIdsForCompletion(ids);
+      public List<JobMetadata> findByIds(List<UUID> ids) {
+        return store.findMetadataByIdsForCompletion(ids);
       }
 
-      public List<JobEntity> findDependants(UUID id, int limit, int offset) {
-        return store.findDependantsForCompletion(id, limit, offset);
+      public List<JobMetadata> findDependants(UUID id, int limit, int offset) {
+        return store.findDependantMetadataForCompletion(id, limit, offset);
+      }
+
+      public Optional<StoredJob> findStoredJob(UUID id) {
+        return store.findStoredJobForCompletion(id);
       }
 
       public List<WorkflowConditionEntity> findConditionsByParentJobId(UUID id) {

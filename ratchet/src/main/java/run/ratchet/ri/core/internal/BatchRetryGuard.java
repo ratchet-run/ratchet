@@ -16,15 +16,15 @@
 package run.ratchet.ri.core.internal;
 
 import run.ratchet.api.JobStatus;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobCrudStore;
 
 /** Prevents another attempt after a batch has stopped accepting child work. */
 final class BatchRetryGuard {
   private BatchRetryGuard() {}
 
-  static ParentState check(JobCrudStore store, JobEntity job) {
+  static ParentState check(JobCrudStore store, JobMetadata job) {
     if (job.getJobType() != JobExecutionType.BATCH_CHILD || job.getDependsOn() == null) {
       return new ParentState(false, null);
     }

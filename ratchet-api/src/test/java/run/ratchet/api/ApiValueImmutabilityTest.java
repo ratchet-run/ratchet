@@ -184,6 +184,7 @@ class ApiValueImmutabilityTest {
         null,
         0,
         3,
-        null);
+        null,
+        false);
   }
 }

@@ -31,8 +31,8 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.event.ChainFailedEvent;
 import run.ratchet.ri.core.CompletionReads;
 import run.ratchet.spi.AfterCommitRegistrar;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
@@ -97,11 +97,11 @@ public class ChainScheduler {
     this.afterCommitRegistrar = afterCommitRegistrar;
   }
 
-  public void cancelChain(JobEntity failed) {
+  public void cancelChain(JobMetadata failed) {
     cancelChain(failed, Set.of());
   }
 
-  protected void cancelChain(JobEntity failed, Set<UUID> skippedDirectChildren) {
+  protected void cancelChain(JobMetadata failed, Set<UUID> skippedDirectChildren) {
     Deque<UUID> stack = new ArrayDeque<>();
     stack.push(failed.getId());
     boolean canceled = false;
@@ -112,9 +112,9 @@ public class ChainScheduler {
       while (true) {
         // Dependants are ordered by immutable created-at/id and include terminal rows, so
         // cancellation does not shift offsets. Discard batch children before loading another page.
-        List<JobEntity> children =
-            jobCrudStore.findDependants(parentId, DEPENDANT_PAGE_SIZE, offset);
-        for (JobEntity child : children) {
+        List<JobMetadata> children =
+            jobCrudStore.findDependantMetadata(parentId, DEPENDANT_PAGE_SIZE, offset);
+        for (JobMetadata child : children) {
           if (parentId.equals(failed.getId()) && skippedDirectChildren.contains(child.getId())) {
             continue;
           }
@@ -150,7 +150,7 @@ public class ChainScheduler {
    * Cancels a dependant that had not started when it was loaded. If a worker has claimed it since,
    * the store keeps its business key until its body ends and the node tick asks the body to stop.
    */
-  protected boolean cancelDependant(JobEntity child) {
+  protected boolean cancelDependant(JobMetadata child) {
     return LiveJobCancellation.cancel(
             child.getId(),
             LiveJobCancellation.keyHeldUntil(child, clock.instant(), options),
@@ -160,11 +160,11 @@ public class ChainScheduler {
         != null;
   }
 
-  protected List<JobEntity> findAllDependants(UUID parentId, CompletionReads reads) {
-    List<JobEntity> dependants = new ArrayList<>();
+  protected List<JobMetadata> findAllDependants(UUID parentId, CompletionReads reads) {
+    List<JobMetadata> dependants = new ArrayList<>();
     int offset = 0;
     while (true) {
-      List<JobEntity> page = reads.findDependants(parentId, DEPENDANT_PAGE_SIZE, offset);
+      List<JobMetadata> page = reads.findDependants(parentId, DEPENDANT_PAGE_SIZE, offset);
       dependants.addAll(page);
       if (page.size() < DEPENDANT_PAGE_SIZE) {
         return dependants;
@@ -173,7 +173,7 @@ public class ChainScheduler {
     }
   }
 
-  private void publishChainFailed(JobEntity failed) {
+  private void publishChainFailed(JobMetadata failed) {
     if (eventPublisher == null) {
       return;
     }
@@ -204,16 +204,16 @@ public class ChainScheduler {
     AfterCommitActions.runOrWarn(afterCommitRegistrar, event.getClass().getSimpleName(), publish);
   }
 
-  protected UUID findRootJobId(JobEntity job) {
+  protected UUID findRootJobId(JobMetadata job) {
     return findRootJobId(job, CompletionReads.plain(jobCrudStore, null));
   }
 
-  protected UUID findRootJobId(JobEntity job, CompletionReads reads) {
+  protected UUID findRootJobId(JobMetadata job, CompletionReads reads) {
     UUID rootId = job.getId();
     UUID parentId = job.getDependsOn();
     Set<UUID> seen = new HashSet<>();
     while (parentId != null && seen.add(parentId)) {
-      JobEntity parent = reads.findById(parentId).orElse(null);
+      JobMetadata parent = reads.findById(parentId).orElse(null);
       if (parent == null) {
         return parentId;
       }

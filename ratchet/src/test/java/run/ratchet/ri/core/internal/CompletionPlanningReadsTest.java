@@ -28,8 +28,10 @@ import run.ratchet.ri.core.CompletionReads;
 import run.ratchet.ri.core.WorkflowConditionEvaluator;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
 
@@ -52,6 +54,23 @@ class CompletionPlanningReadsTest {
   }
 
   @Test
+  void transactionalReleaseReadsStoredJobInsideCompletion() {
+    JobEntity parent = job(JobExecutionType.SINGLE);
+    JobEntity child = job(JobExecutionType.CHAIN_STEP);
+    child.setStatus(JobStatus.PENDING);
+    child.setScheduledTime(ChainScheduler.CHAIN_LOCK_TIME);
+    when(transactional.findDependantMetadataForCompletion(eq(parent.getId()), anyInt(), eq(0)))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(transactional.findStoredJobForCompletion(child.getId()))
+        .thenReturn(Optional.of(new StoredJob.Decoded(child)));
+    var plan =
+        scheduler.planCompletion(parent, false, null, CompletionReads.transactional(transactional));
+    assertEquals(child.getId(), plan.dependencies().get(0).jobId());
+    verify(transactional).findStoredJobForCompletion(child.getId());
+    verifyNoInteractions(jobs, conditions);
+  }
+
+  @Test
   void explicitViewSuppliesConditionsChildrenDependantsAndAncestors() {
     JobEntity parent = job(JobExecutionType.CHAIN_STEP);
     JobEntity root = job(JobExecutionType.SINGLE);
@@ -62,16 +81,18 @@ class CompletionPlanningReadsTest {
     condition.setId(UUID.randomUUID());
     condition.setChildJobId(child.getId());
     when(transactional.findConditionsForCompletion(parent.getId())).thenReturn(List.of(condition));
-    when(transactional.findByIdsForCompletion(List.of(child.getId()))).thenReturn(List.of(child));
-    when(transactional.findDependantsForCompletion(eq(parent.getId()), anyInt(), anyInt()))
+    when(transactional.findMetadataByIdsForCompletion(List.of(child.getId())))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(transactional.findDependantMetadataForCompletion(eq(parent.getId()), anyInt(), anyInt()))
         .thenReturn(List.of());
-    when(transactional.findByIdForCompletion(root.getId())).thenReturn(Optional.of(root));
+    when(transactional.findMetadataByIdsForCompletion(List.of(root.getId())))
+        .thenReturn(List.of(JobMetadata.copyOf(root)));
     var plan =
         scheduler.planCompletion(parent, false, null, CompletionReads.transactional(transactional));
     assertEquals(1, plan.dependencies().size());
     assertEquals(JobStatus.CANCELED, plan.dependencies().get(0).status());
-    verify(transactional).findByIdsForCompletion(List.of(child.getId()));
-    verify(transactional).findByIdForCompletion(root.getId());
+    verify(transactional).findMetadataByIdsForCompletion(List.of(child.getId()));
+    verify(transactional).findMetadataByIdsForCompletion(List.of(root.getId()));
     verifyNoInteractions(jobs, conditions);
   }
 
@@ -79,11 +100,11 @@ class CompletionPlanningReadsTest {
   void oldOverloadsKeepPlainReadBehavior() {
     JobEntity parent = job(JobExecutionType.SINGLE);
     when(conditions.findConditionsByParentJobId(parent.getId())).thenReturn(List.of());
-    when(jobs.findDependants(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
+    when(jobs.findDependantMetadata(eq(parent.getId()), anyInt(), anyInt())).thenReturn(List.of());
     scheduler.planCompletion(parent, false);
     scheduler.planCompletion(parent, false, "combined");
     verify(conditions, times(2)).findConditionsByParentJobId(parent.getId());
-    verify(jobs, times(2)).findDependants(eq(parent.getId()), anyInt(), eq(0));
+    verify(jobs, times(2)).findDependantMetadata(eq(parent.getId()), anyInt(), eq(0));
     verifyNoInteractions(transactional);
   }
 
@@ -93,15 +114,16 @@ class CompletionPlanningReadsTest {
     JobEntity child = job(JobExecutionType.CHAIN_STEP);
     child.setStatus(JobStatus.PENDING);
     parent.setDependsOn(UUID.randomUUID());
-    when(transactional.findByIdForCompletion(parent.getDependsOn())).thenReturn(Optional.empty());
-    when(transactional.findDependantsForCompletion(eq(parent.getId()), anyInt(), anyInt()))
-        .thenReturn(List.of(child));
-    when(transactional.findDependantsForCompletion(eq(child.getId()), anyInt(), anyInt()))
+    when(transactional.findMetadataByIdsForCompletion(List.of(parent.getDependsOn())))
+        .thenReturn(List.of());
+    when(transactional.findDependantMetadataForCompletion(eq(parent.getId()), anyInt(), anyInt()))
+        .thenReturn(List.of(JobMetadata.copyOf(child)));
+    when(transactional.findDependantMetadataForCompletion(eq(child.getId()), anyInt(), anyInt()))
         .thenReturn(List.of());
     var plan =
         scheduler.planCompletion(parent, true, null, CompletionReads.transactional(transactional));
     assertEquals(JobStatus.CANCELED, plan.dependencies().get(0).status());
-    verify(transactional).findByIdForCompletion(parent.getDependsOn());
+    verify(transactional).findMetadataByIdsForCompletion(List.of(parent.getDependsOn()));
     verifyNoInteractions(jobs, conditions);
   }
 }

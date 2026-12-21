@@ -72,6 +72,7 @@ import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -173,7 +174,7 @@ class DefaultJobSchedulerServiceEventTest {
         });
     JobEntity child = job(previous, JobExecutionType.BATCH_CHILD);
     child.setDependsOn(REPLACEMENT_ID);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(child)));
     stubCancellationSwap(previous, child, true);
     when(batchService.completeIfFinished(REPLACEMENT_ID)).thenReturn(true);
 
@@ -228,7 +229,8 @@ class DefaultJobSchedulerServiceEventTest {
           return AfterCommitRegistrar.Result.REGISTERED;
         });
     when(jobCrudStore.findMetadataById(JOB_ID))
-        .thenReturn(Optional.of(job(JobStatus.PENDING, JobExecutionType.SINGLE)));
+        .thenReturn(
+            Optional.of(JobMetadata.copyOf(job(JobStatus.PENDING, JobExecutionType.SINGLE))));
     when(jobBatchStatusStore.compareAndSwapStatus(
             JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -245,7 +247,7 @@ class DefaultJobSchedulerServiceEventTest {
     setUp(registrar);
     JobEntity child = job(JobStatus.FAILED, JobExecutionType.BATCH_CHILD);
     child.setDependsOn(REPLACEMENT_ID);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(child)));
 
     assertFalse(service.cancelJob(JOB_ID));
     verifyNoInteractions(registrar, batchService);
@@ -255,7 +257,7 @@ class DefaultJobSchedulerServiceEventTest {
   void failedBatchFollowupIsDeferredToRecovery() {
     JobEntity child = job(JobStatus.PENDING, JobExecutionType.BATCH_CHILD);
     child.setDependsOn(REPLACEMENT_ID);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(child));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(child)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -273,7 +275,7 @@ class DefaultJobSchedulerServiceEventTest {
       names = {"BATCH_PARENT", "BATCH_CHILD"})
   void retryRejectedFailedBatchJobDoesNotPublishOrWake(JobExecutionType type) {
     when(jobCrudStore.findMetadataById(JOB_ID))
-        .thenReturn(Optional.of(job(JobStatus.FAILED, type)));
+        .thenReturn(Optional.of(JobMetadata.copyOf(job(JobStatus.FAILED, type))));
     lenient().when(jobCrudStore.getJobStatus(JOB_ID)).thenReturn(JobStatus.FAILED);
 
     assertFalse(service.retryJob(JOB_ID));
@@ -423,7 +425,7 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJobFailsWhenAfterCommitRegistrationFails() {
     setUp(action -> AfterCommitRegistrar.Result.REGISTRATION_FAILED);
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -438,7 +440,7 @@ class DefaultJobSchedulerServiceEventTest {
     setUp(action -> AfterCommitRegistrar.Result.REGISTRATION_FAILED);
     JobEntity job = job(JobStatus.WAITING, JobExecutionType.SINGLE);
     job.setSignalKey("approval-key");
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             eq(JOB_ID), any(JobStatus.class), eq(JobStatus.CANCELED), isNull()))
         .thenAnswer(inv -> inv.getArgument(1) == JobStatus.WAITING);
@@ -453,7 +455,7 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJobSuppressesEventWhenTransactionIsRollbackOnly() {
     setUp(action -> AfterCommitRegistrar.Result.ROLLBACK_ONLY);
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobBatchStatusStore.compareAndSwapStatus(
             JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null))
         .thenReturn(true);
@@ -482,7 +484,7 @@ class DefaultJobSchedulerServiceEventTest {
   @Test
   void cancelJobRunningCancellationPublishesCancelledEventAfterStateChange() {
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, holdUntil(job))).thenReturn(true);
 
     assertTrue(service.cancelJob(JOB_ID));
@@ -532,7 +534,7 @@ class DefaultJobSchedulerServiceEventTest {
   void retryJobPublishesRetryingEventAndWakesPoller() {
     JobEntity job = job(JobStatus.FAILED, JobExecutionType.SINGLE);
     job.setLastError("boom");
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobRetryStore.resetFailedToPending(JOB_ID)).thenReturn(true);
 
     assertTrue(service.retryJob(JOB_ID));
@@ -590,7 +592,7 @@ class DefaultJobSchedulerServiceEventTest {
   @Test
   void pauseJobPendingPublishesPausedEvent() {
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobPauseStore.transitionToPaused(JOB_ID, JobStatus.PENDING)).thenReturn(true);
 
     assertTrue(service.pauseJob(JOB_ID));
@@ -618,7 +620,7 @@ class DefaultJobSchedulerServiceEventTest {
   @Test
   void pauseJobAlreadyPausedDoesNotRepublishPausedEvent() {
     JobEntity job = job(JobStatus.PAUSED, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
 
     assertTrue(service.pauseJob(JOB_ID));
 
@@ -628,7 +630,7 @@ class DefaultJobSchedulerServiceEventTest {
   @Test
   void resumeJobPausedPublishesResumedEvent() {
     JobEntity job = job(JobStatus.PAUSED, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobPauseStore.transitionFromPausedAtomic(JOB_ID)).thenReturn(JobStatus.PENDING);
 
     assertTrue(service.resumeJob(JOB_ID));
@@ -657,7 +659,7 @@ class DefaultJobSchedulerServiceEventTest {
   @Test
   void resumeJobNotPausedDoesNotPublishResumedEvent() {
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
 
     assertFalse(service.resumeJob(JOB_ID));
 
@@ -721,7 +723,7 @@ class DefaultJobSchedulerServiceEventTest {
     // A keyed running hold covers the timeout, grace and one orphan scan.
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
     job.setTimeoutSec(30);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, FIXED_NOW.plusSeconds(87))).thenReturn(true);
     assertTrue(service.cancelJob(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, FIXED_NOW.plusSeconds(87));
@@ -732,7 +734,7 @@ class DefaultJobSchedulerServiceEventTest {
     // A missing job timeout uses the configured default SLA when calculating the hold.
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
     job.setTimeoutSec(0);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, FIXED_NOW.plusSeconds(177))).thenReturn(true);
     assertTrue(service.cancelJob(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, FIXED_NOW.plusSeconds(177));
@@ -743,7 +745,7 @@ class DefaultJobSchedulerServiceEventTest {
     // Canceling a keyless running job never creates a held reservation.
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
     job.setBusinessKey(null);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, null)).thenReturn(true);
     assertTrue(service.cancelJob(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, null);
@@ -753,7 +755,7 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJobAsSystem_runningKeyedJob_holdsKey() {
     // System cancellation retains the keyed running claim.
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, holdUntil(job))).thenReturn(true);
     assertTrue(service.cancelJobAsSystem(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, holdUntil(job));
@@ -764,7 +766,7 @@ class DefaultJobSchedulerServiceEventTest {
     // A keyless system cancellation needs no hold.
     JobEntity job = job(JobStatus.RUNNING, JobExecutionType.SINGLE);
     job.setBusinessKey(null);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobTerminalStore.cancelRunningJob(JOB_ID, null)).thenReturn(true);
     assertTrue(service.cancelJobAsSystem(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, null);
@@ -787,12 +789,13 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJobAndReplace_cancelChainOncePerCancel(JobStatus previous) {
     // Both public cancel operations cascade a single job's workflow exactly once.
     JobEntity job = replacementJob(previous, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     stubCancellationSwap(previous, job, true);
     assertTrue(service.cancelJob(JOB_ID));
-    verify(workflowScheduler).cancelChain(job);
+    verify(workflowScheduler).cancelChain(JobMetadata.copyOf(job));
     replace();
-    verify(workflowScheduler, times(2)).cancelChain(job);
+    verify(workflowScheduler).cancelChain(job);
+    verify(workflowScheduler, times(2)).cancelChain(any());
   }
 
   @ParameterizedTest
@@ -803,11 +806,12 @@ class DefaultJobSchedulerServiceEventTest {
     // Batch cancellation uses its batch cascade rather than a direct workflow chain cascade.
     JobEntity job = job(JobStatus.PENDING, type);
     if (type == JobExecutionType.BATCH_CHILD) job.setDependsOn(REPLACEMENT_ID);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     stubCancellationSwap(JobStatus.PENDING, job, true);
     assertTrue(service.cancelJob(JOB_ID));
     verify(workflowScheduler, never()).cancelChain(any());
-    if (type == JobExecutionType.BATCH_PARENT) verify(batchService).cancelBatch(job);
+    if (type == JobExecutionType.BATCH_PARENT)
+      verify(batchService).cancelBatch(JobMetadata.copyOf(job));
     else verify(batchService).completeIfFinished(REPLACEMENT_ID);
   }
 
@@ -845,7 +849,7 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJob_allSwapsMissButJobStillLive_retriesOnce() {
     // One live status refresh permits one retry pass and publishes only the winning transition.
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobCrudStore.getJobStatus(JOB_ID)).thenReturn(JobStatus.PENDING);
     when(jobBatchStatusStore.compareAndSwapStatus(
             JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null))
@@ -854,14 +858,14 @@ class DefaultJobSchedulerServiceEventTest {
     verify(jobBatchStatusStore, times(2))
         .compareAndSwapStatus(JOB_ID, JobStatus.PENDING, JobStatus.CANCELED, null);
     assertEquals("PENDING", published(JobCancelledEvent.class).getPreviousStatus());
-    verify(workflowScheduler).cancelChain(job);
+    verify(workflowScheduler).cancelChain(JobMetadata.copyOf(job));
   }
 
   @Test
   void cancelJob_allSwapsMissAndJobTerminal_doesNotRetry() {
     // A terminal status after the missed swaps prevents a redundant retry pass.
     JobEntity job = job(JobStatus.CANCELED, JobExecutionType.SINGLE);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     when(jobCrudStore.getJobStatus(JOB_ID)).thenReturn(JobStatus.CANCELED);
     assertFalse(service.cancelJob(JOB_ID));
     verify(jobTerminalStore).cancelRunningJob(JOB_ID, holdUntil(job));
@@ -874,7 +878,7 @@ class DefaultJobSchedulerServiceEventTest {
   void cancelJob_failedSwap_runsNoCascade() {
     // Unsuccessful cancellation never cascades into workflow or batch operations.
     JobEntity job = job(JobStatus.PENDING, JobExecutionType.BATCH_PARENT);
-    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     assertFalse(service.cancelJob(JOB_ID));
     verifyNoInteractions(workflowScheduler, batchService);
   }

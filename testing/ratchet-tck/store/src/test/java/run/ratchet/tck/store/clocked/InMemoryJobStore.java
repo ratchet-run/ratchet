@@ -31,6 +31,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +58,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimState;
@@ -65,10 +67,12 @@ import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.BulkRetryFilters;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.JsonProviderHolder;
 import run.ratchet.store.util.StatusClassifier;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Monitor-protected, clock-driven implementation of the mandatory job store contract. */
 // @Priority is what enables this alternative on some app servers even though
@@ -201,7 +205,6 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized JobEntity save(JobEntity job) {
-    job.requireFullyRead();
     if (job.getId() == null) return create(job);
     JobEntity current = jobs.get(job.getId());
     if (current == null) {
@@ -238,14 +241,52 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
-  public synchronized Optional<JobEntity> findMetadataById(UUID id) {
-    return Optional.ofNullable(jobs.get(id))
-        .map(
-            row -> {
-              JobEntity job = copyMetadata(row);
-              job.markMetadataOnly();
-              return job;
-            });
+  public synchronized Optional<JobMetadata> findMetadataById(UUID id) {
+    return Optional.ofNullable(jobs.get(id)).map(JobMetadata::copyOf);
+  }
+
+  @Override
+  public synchronized Optional<StoredJob> findStoredJob(UUID id) {
+    JobEntity row = jobs.get(id);
+    if (row == null) return Optional.empty();
+    try {
+      return Optional.of(new StoredJob.Decoded(restore(row)));
+    } catch (RuntimeException failure) {
+      // Rank the other protected values only here: the strict findById decides by the first
+      // failure, as the production stores do.
+      RuntimeException decided =
+          StoredDataFailure.needsOtherFields(failure)
+              ? payloads.get(id).rankSurfaces(row, failure)
+              : failure;
+      StoredDataFailure kind = StoredDataFailure.classify(decided);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw decided;
+      return Optional.of(
+          new StoredJob.Undecodable(
+              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), decided));
+    }
+  }
+
+  @Override
+  public synchronized List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return ids.stream()
+        .distinct()
+        .map(jobs::get)
+        .filter(Objects::nonNull)
+        .map(JobMetadata::copyOf)
+        .toList();
+  }
+
+  @Override
+  public synchronized List<JobMetadata> findDependantMetadata(
+      UUID parentJobId, int limit, int offset) {
+    return jobs.values().stream()
+        .filter(job -> Objects.equals(job.getDependsOn(), parentJobId))
+        .sorted(Comparator.comparing(JobEntity::getCreatedAt).thenComparing(JobEntity::getId))
+        .skip(offset)
+        .limit(limit)
+        .map(JobMetadata::copyOf)
+        .toList();
   }
 
   @Override
@@ -285,7 +326,7 @@ public class InMemoryJobStore implements JobStore {
   public synchronized List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
     return jobs.values().stream()
         .filter(job -> Objects.equals(job.getDependsOn(), parentJobId))
-        .sorted(Comparator.comparing(JobEntity::getId))
+        .sorted(Comparator.comparing(JobEntity::getCreatedAt).thenComparing(JobEntity::getId))
         .skip(offset)
         .limit(limit)
         .map(this::restore)
@@ -1104,13 +1145,21 @@ public class InMemoryJobStore implements JobStore {
     out.setBackoffPolicy(source.getBackoffPolicy());
     out.setPayload(source.getPayload());
     out.setParams(source.getParams());
-    out.setTraceContext(source.getTraceContext());
+    out.setTraceContext(withoutNullValues(source.getTraceContext()));
     out.setTags(source.getTags() == null ? null : new ArrayList<>(source.getTags()));
     out.setOnSuccessPayload(source.getOnSuccessPayload());
     out.setOnFailurePayload(source.getOnFailurePayload());
     out.setJobResult(source.getJobResult());
     out.setSignalPayload(source.getSignalPayload());
     return out;
+  }
+
+  /** Drops a trace context entry without a value, as a store read does. */
+  private static Map<String, String> withoutNullValues(Map<String, String> traceContext) {
+    if (traceContext == null) return null;
+    Map<String, String> kept = new LinkedHashMap<>(traceContext);
+    kept.values().removeIf(Objects::isNull);
+    return kept;
   }
 
   private static JobEntity copyMetadata(JobEntity source) {

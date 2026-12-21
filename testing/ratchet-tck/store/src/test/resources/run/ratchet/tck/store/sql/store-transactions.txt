@@ -91,19 +91,18 @@ findBatchById(UUID) REQUIRED
 findBatchMetrics(UUID) REQUIRED
 findBusinessKeyHolder(String) REQUIRED
 findById(UUID) REQUIRED
-findByIdForCompletion(UUID) MANDATORY
 findByIdLatest(UUID) REQUIRED
 findByIdempotencyKey(String) REQUIRED
 findByIds(List) REQUIRED
-findByIdsForCompletion(List) MANDATORY
 findCancelledOpenBatchIds(UUID,int) REQUIRED inherited-default
 findConditionById(UUID) REQUIRED
 findConditionsByChildJobId(UUID) REQUIRED
 findConditionsByParentJobId(UUID) REQUIRED
 findConditionsByType(UUID,ConditionType) REQUIRED
 findConditionsForCompletion(UUID) MANDATORY
+findDependantMetadata(UUID,int,int) REQUIRED
+findDependantMetadataForCompletion(UUID,int,int) MANDATORY
 findDependants(UUID,int,int) REQUIRED
-findDependantsForCompletion(UUID,int,int) MANDATORY
 findEarliestRecurringNextFire(Set) REQUIRED
 findEventsCreatedBefore(Instant,int) REQUIRED
 findExecutionsByJobId(UUID,int,int) REQUIRED
@@ -114,6 +113,8 @@ findJobIdsForArchiving(Instant,int) REQUIRED
 findJobsBySignalDeliveryId(String) REQUIRED
 findLatestExecution(UUID) REQUIRED
 findMetadataById(UUID) REQUIRED
+findMetadataByIds(List) REQUIRED
+findMetadataByIdsForCompletion(List) MANDATORY
 findNodeById(String) REQUIRED
 findOriginalJobIdByIdempotencyKey(String) REQUIRED
 findPartitionByChild(UUID) REQUIRED
@@ -126,6 +127,8 @@ findRecurringByBusinessKey(String) REQUIRED
 findResourceLimit(String) REQUIRED
 findResourcesWithWaiters(String,int) REQUIRED
 findStatusesByIds(Collection) REQUIRED
+findStoredJob(UUID) REQUIRED
+findStoredJobForCompletion(UUID) MANDATORY
 findSucceededChildResults(UUID,UUID,int) REQUIRED
 findTimedOutSignalJobs(Instant,int,ExpiredSignalWait) REQUIRED
 findUnsealedBatchIds(UUID,int) REQUIRED inherited-default
@@ -198,6 +201,8 @@ scheduleJobRetry(UUID,String,Instant,int,Long) REQUIRED
 sealPartitions(UUID,int,List) REQUIRED
 searchJobs(JobFilter,int,int) REQUIRED
 searchRecurring(JobFilter,int,int) REQUIRED
+searchStoredJobs(JobFilter,int,int) REQUIRED
+searchStoredRecurring(JobFilter,int,int) REQUIRED
 settleClaim(UUID,String,long) REQUIRES_NEW
 supportsOverlapPolicy(RecurringOverlapPolicy) REQUIRED
 sweepUnownedPermits(String,UUID,int,Predicate) REQUIRES_NEW

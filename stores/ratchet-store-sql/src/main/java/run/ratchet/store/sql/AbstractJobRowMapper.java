@@ -30,6 +30,7 @@ import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.RowValues;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Shared row-to-{@link JobEntity} hydration for the JDBC dialects.
@@ -123,8 +124,61 @@ public abstract class AbstractJobRowMapper {
   protected static final int IDX_EXECUTION_TARGET = 55;
   protected static final int IDX_Q_TARGET_MISSING_SINCE = 56;
 
+  // Match METADATA_SELECT without fetching the row again.
+  static Object[] metadataRow(Object[] row) {
+    Object[] copy = row.clone();
+    copy[IDX_BACKOFF_POLICY] = "NONE";
+    copy[IDX_PAYLOAD] = null;
+    copy[IDX_PARAMS] = null;
+    copy[IDX_ON_SUCCESS] = null;
+    copy[IDX_ON_FAILURE] = null;
+    copy[IDX_JOB_RESULT] = null;
+    copy[IDX_TRACE_CONTEXT] = null;
+    copy[IDX_Q_SIGNAL_PAYLOAD] = null;
+    return copy;
+  }
+
+  static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
+    UUID jobId;
+    try {
+      jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
+    } catch (RuntimeException invalidId) {
+      return failure;
+    }
+    if (jobId == null) return failure;
+    record Args(int column, ProtectedSurface surface) {}
+    for (Args args :
+        List.of(
+            new Args(IDX_PAYLOAD, ProtectedSurface.PAYLOAD_ARGS),
+            new Args(IDX_ON_SUCCESS, ProtectedSurface.ON_SUCCESS_PAYLOAD),
+            new Args(IDX_ON_FAILURE, ProtectedSurface.ON_FAILURE_PAYLOAD))) {
+      try {
+        PayloadEncryptor.decryptArgs(
+            RowValues.stringOrNull(row[args.column()]),
+            EncryptionTarget.rowBound(args.surface(), jobId));
+      } catch (RuntimeException candidate) {
+        failure = StoredDataFailure.worse(failure, candidate);
+      }
+    }
+    List<RuntimeException> paramFailures;
+    try {
+      paramFailures =
+          PayloadEncryptor.paramValueFailures(
+              RowValues.stringOrNull(row[IDX_PARAMS]),
+              EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, jobId));
+    } catch (RuntimeException unreadColumn) {
+      paramFailures = List.of(unreadColumn);
+    }
+    for (RuntimeException candidate : paramFailures) {
+      failure = StoredDataFailure.worse(failure, candidate);
+    }
+    return failure;
+  }
+
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
   private static final JsonMapConverter JSON_MAP_CONVERTER = new JsonMapConverter();
+  private static final JsonMapConverter TRACE_CONTEXT_CONVERTER =
+      JsonMapConverter.withoutNullValues();
 
   private final JobHydrationSupport hydration;
 
@@ -226,7 +280,7 @@ public abstract class AbstractJobRowMapper {
     j.setJobResult(RowValues.stringOrNull(row[IDX_JOB_RESULT]));
     j.setResultType((String) row[IDX_RESULT_TYPE]);
     j.setTraceContext(
-        JSON_MAP_CONVERTER.convertToEntityAttribute(
+        TRACE_CONTEXT_CONVERTER.convertToEntityAttribute(
             RowValues.stringOrNull(row[IDX_TRACE_CONTEXT])));
     j.setRecurringMasterId(RowValues.uuidOrNull(row[IDX_RECURRING_MASTER_ID]));
     j.restoreSignalKey((String) row[IDX_Q_SIGNAL_KEY]);

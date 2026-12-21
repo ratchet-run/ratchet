@@ -48,6 +48,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.RecurringScanPosition;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.TagStore;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.RecurringJobRows;
@@ -253,7 +254,8 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
           if (!scan.examine(
               RecurringJobRows.position(row),
               (String) row[14],
-              () -> RecurringJobRows.hydrate(row))) {
+              () -> RecurringJobRows.hydrate(row),
+              failure -> RecurringJobRows.rankSurfaces(row, failure))) {
             return result(scan, due.last() == null && i + 1 == due.rows().size());
           }
         }
@@ -376,15 +378,19 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   @Override
   public final List<RecurringJobDefinition> searchRecurring(
       JobFilter filter, int limit, int offset) {
+    return search(filter, limit, offset, RecurringJobRows::hydrate);
+  }
+
+  @Override
+  public final List<StoredRecurringJob> searchStoredRecurring(
+      JobFilter filter, int limit, int offset) {
+    return search(filter, limit, offset, RecurringJobRows::readStored);
+  }
+
+  private <T> List<T> search(
+      JobFilter filter, int limit, int offset, Function<Object[], T> mapper) {
     return RecurringSqlQuery.search(
-        context.em(),
-        selectColumns,
-        filter,
-        limit,
-        offset,
-        queryDialect,
-        codec::uuid,
-        RecurringJobRows::hydrate);
+        context.em(), selectColumns, filter, limit, offset, queryDialect, codec::uuid, mapper);
   }
 
   @Override

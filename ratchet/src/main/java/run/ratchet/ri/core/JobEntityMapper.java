@@ -15,19 +15,18 @@
  */
 package run.ratchet.ri.core;
 
-import java.util.Collections;
 import java.util.List;
 import run.ratchet.api.ExecutionHistorySummary;
 import run.ratchet.api.JobSummary;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobMetadata;
 
 /** Static mapping utilities from store entities to public read-model types. */
 final class JobEntityMapper {
 
   private JobEntityMapper() {}
 
-  static JobSummary toSummary(JobEntity e) {
+  static JobSummary toSummary(JobMetadata e, List<String> tags, boolean dataUnreadable) {
     return new JobSummary(
         e.getId(),
         e.getStatus(),
@@ -37,7 +36,7 @@ final class JobEntityMapper {
         e.getIdempotencyKey(),
         e.getTargetClass(),
         e.getMethodName(),
-        e.getTags() != null ? List.copyOf(e.getTags()) : Collections.emptyList(),
+        tags,
         e.getResourceName(),
         e.getPickedBy(),
         e.getCreatedAt(),
@@ -47,7 +46,8 @@ final class JobEntityMapper {
         e.getLastError(),
         e.getAttempts(),
         e.getMaxRetries(),
-        e.getDependsOn());
+        e.getDependsOn(),
+        dataUnreadable);
   }
 
   static ExecutionHistorySummary toExecutionSummary(JobExecutionEntity e) {

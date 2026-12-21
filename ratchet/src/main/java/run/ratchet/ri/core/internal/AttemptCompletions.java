@@ -18,8 +18,6 @@ package run.ratchet.ri.core.internal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.sql.SQLException;
-import java.sql.SQLRecoverableException;
-import java.sql.SQLTransientException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -27,10 +25,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
-import run.ratchet.api.exception.EncryptionConfigurationException;
-import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.SerializedJobResult;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Supplies the store writes, retry timing and observations used to complete a worker attempt. */
 @ApplicationScoped
@@ -173,20 +170,7 @@ public class AttemptCompletions {
 
   /** Transaction interceptors can fail before the store translates a JDBC exception. */
   public static boolean isTransientStoreFailure(Throwable failure) {
-    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
-    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
-      if (cause instanceof RatchetTransientStoreException
-          || cause instanceof SQLTransientException
-          || cause instanceof SQLRecoverableException) return true;
-      if (cause instanceof SQLException sql) {
-        String state = sql.getSQLState();
-        if (state != null && (state.startsWith("08") || state.startsWith("40"))) return true;
-        // Hikari's closed-connection sentinel has no SQL state. It can replace the original
-        // connection exception when Spring rolls back a failed completion transaction.
-        if (state == null && "Connection is closed".equals(sql.getMessage())) return true;
-      }
-    }
-    return false;
+    return StoredDataFailure.isTransientStoreFailure(failure);
   }
 
   /**
@@ -214,15 +198,7 @@ public class AttemptCompletions {
    * ClassCastException}.
    */
   public static boolean cannotDecode(Throwable failure) {
-    if (JobTask.isPoison(failure)) return true;
-    if (AttemptOutcome.mayPassLater(failure)) return false;
-    var visited = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
-    for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
-      if (cause instanceof EncryptionConfigurationException
-          || cause instanceof IllegalArgumentException
-          || cause instanceof ClassCastException) return true;
-    }
-    return false;
+    return StoredDataFailure.classify(failure) == StoredDataFailure.UNREADABLE;
   }
 
   boolean sleepBeforeRetry(JobEntity job, int attempt) {

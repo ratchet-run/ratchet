@@ -221,6 +221,7 @@
               <includes>
                 <include>**/RatchetJpaBootTest.java</include>
                 <include>**/UnreadableJobPostgresTest.java</include>
+                <include>**/UnreadableFollowUpPostgresTest.java</include>
               </includes>
               <classpathDependencyExcludes>
                 <classpathDependencyExclude>run.ratchet:ratchet-store-mysql</classpathDependencyExclude>

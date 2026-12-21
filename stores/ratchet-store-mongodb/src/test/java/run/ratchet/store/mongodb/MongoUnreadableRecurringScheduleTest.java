@@ -19,6 +19,7 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 import com.mongodb.client.MongoCollection;
 import java.util.Arrays;
@@ -35,11 +36,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.spi.UnreadableRecurringJob;
 import run.ratchet.store.util.RecurringScan;
+import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractUnreadableRecurringScheduleContract;
 
 class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringScheduleContract {
@@ -87,13 +92,31 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
     schedules().updateMany(new Document(), set("claim_expires_at", new Date(0)));
   }
 
-  /** The commit copies the tags of a schedule to its jobs, and SQL has no untyped tag column. */
+  /**
+   * The commit copies the tags of a schedule to its jobs, and SQL has no untyped tag column. The
+   * claim sets the schedule aside and the list marks it, so both give the same verdict.
+   */
   @ParameterizedTest
   @MethodSource
   void aDamagedTagDoesNotRollBackTheOtherSchedules(List<Object> tags) {
     UUID bad = create(null, 4);
     schedules().updateOne(eq("_id", bad), set("tags", tags));
-    assertFiresWithTheRest(create(null, 2));
+    UUID good = create(null, 2);
+
+    var scan =
+        recurringStore()
+            .claimRecurringExecutions(20, "n", NodeTagFilter.NONE, Set.of(), null, d -> true);
+    assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
+    JobFilter filter =
+        JobFilter.builder().sortField(JobQuerySortField.PRIORITY).sortAscending(true).build();
+    var rows = recurringStore().searchStoredRecurring(filter, 10, 0);
+    assertEquals(List.of(good, bad), rows.stream().map(row -> row.metadata().id()).toList());
+    assertInstanceOf(StoredRecurringJob.Decoded.class, rows.get(0));
+    var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, rows.get(1));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(broken.cause()));
+
+    expireLeases();
+    assertFiresWithTheRest(good);
   }
 
   static Stream<List<Object>> aDamagedTagDoesNotRollBackTheOtherSchedules() {
@@ -111,6 +134,15 @@ class MongoUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
             .claimRecurringExecutions(20, "n", NodeTagFilter.NONE, Set.of(), null, d -> true);
     assertEquals(List.of(bad), scan.unreadable().stream().map(UnreadableRecurringJob::id).toList());
     assertEquals(good, scan.claims().get(0).definition().id());
+
+    var rows = recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0);
+    assertEquals(
+        Set.of(good, bad),
+        rows.stream().map(row -> row.metadata().id()).collect(Collectors.toSet()));
+    for (var row : rows) {
+      boolean broken = row.metadata().id().equals(bad);
+      assertEquals(broken, row instanceof StoredRecurringJob.Undecodable, field);
+    }
   }
 
   /** MongoDB sorts an array by one of its elements, so it would come back on every scan. */

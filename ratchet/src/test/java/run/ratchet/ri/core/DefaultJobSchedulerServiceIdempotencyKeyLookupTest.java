@@ -44,6 +44,7 @@ import run.ratchet.spi.JobInvocationResolver;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
@@ -147,7 +148,7 @@ class DefaultJobSchedulerServiceIdempotencyKeyLookupTest {
     JobEntity job = new JobEntity();
     job.setJobType(JobExecutionType.BATCH_CHILD);
     job.setStatus(JobStatus.RUNNING);
-    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(job));
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(JobMetadata.copyOf(job)));
     assertEquals(
         new IdempotencyKeyHolder(id, Retention.LIVE, JobType.BATCH, JobStatus.RUNNING),
         service.findIdempotencyKeyHolder("key").orElseThrow());

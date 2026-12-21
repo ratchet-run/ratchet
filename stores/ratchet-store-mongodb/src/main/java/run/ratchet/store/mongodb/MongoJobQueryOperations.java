@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.bson.Document;
@@ -55,8 +56,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.query.ArchiveSearch;
 import run.ratchet.store.query.JobQueryCursor;
+import run.ratchet.store.spi.StoredJob;
 
 /**
  * Dashboard-oriented search and count queries over the MongoDB job store.
@@ -304,24 +307,24 @@ final class MongoJobQueryOperations {
     };
   }
 
-  private static Comparator<JobEntity> mergeComparator(JobFilter filter) {
+  private static Comparator<JobMetadata> mergeComparator(JobFilter filter) {
     JobQuerySortField field =
         (filter == null || filter.sortField() == null)
             ? JobQuerySortField.CREATED_AT
             : filter.sortField();
     boolean asc = filter != null && filter.sortAscending();
 
-    Comparator<JobEntity> cmp =
+    Comparator<JobMetadata> cmp =
         switch (field) {
           case CREATED_AT ->
               Comparator.comparing(
-                  JobEntity::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
+                  JobMetadata::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
           case SCHEDULED_TIME ->
               Comparator.comparing(
-                  JobEntity::getScheduledTime, Comparator.nullsLast(Comparator.naturalOrder()));
+                  JobMetadata::getScheduledTime, Comparator.nullsLast(Comparator.naturalOrder()));
           case UPDATED_AT ->
               Comparator.comparing(
-                  JobEntity::getUpdatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
+                  JobMetadata::getUpdatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
           case PRIORITY ->
               Comparator.comparing(
                   e ->
@@ -336,9 +339,9 @@ final class MongoJobQueryOperations {
       cmp = cmp.reversed();
     }
     // UUID tiebreaker: UUIDv7 is monotonically increasing so natural UUID comparison is correct
-    Comparator<JobEntity> finalCmp = cmp;
+    Comparator<JobMetadata> finalCmp = cmp;
     return finalCmp.thenComparing(
-        JobEntity::getId, Comparator.nullsLast(Comparator.naturalOrder()));
+        JobMetadata::getId, Comparator.nullsLast(Comparator.naturalOrder()));
   }
 
   private static boolean useArchive(JobFilter filter) {
@@ -348,6 +351,32 @@ final class MongoJobQueryOperations {
   // ── Sort builders ────────────────────────────────────────────────────────
 
   List<JobEntity> searchJobs(JobFilter filter, int limit, int offset) {
+    return search(
+        filter,
+        limit,
+        offset,
+        DocumentMapper::toJobEntity,
+        DocumentMapper::archivedDocToJobEntity,
+        job -> job);
+  }
+
+  List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    return search(
+        filter,
+        limit,
+        offset,
+        DocumentMapper::toStoredJob,
+        DocumentMapper::archivedDocToStoredJob,
+        StoredJob::metadata);
+  }
+
+  private <T> List<T> search(
+      JobFilter filter,
+      int limit,
+      int offset,
+      Function<Document, T> liveMapper,
+      Function<Document, T> archiveMapper,
+      Function<T, JobMetadata> metadata) {
     int safeLimit = Math.min(limit, MAX_SEARCH_FETCH_LIMIT);
     boolean archive = useArchive(filter);
     if (offset > OFFSET_WARNING_THRESHOLD && (filter == null || filter.cursor() == null)) {
@@ -358,7 +387,7 @@ final class MongoJobQueryOperations {
     }
 
     if (!archive) {
-      return searchLive(filter, safeLimit, offset);
+      return searchLive(null, filter, safeLimit, offset, false, liveMapper);
     }
 
     if (offset > ARCHIVE_OFFSET_LIMIT) {
@@ -372,13 +401,13 @@ final class MongoJobQueryOperations {
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
           () -> {
-            List<JobEntity> live = searchLive(session, filter, fetchLimit, 0);
-            List<JobEntity> archived = searchArchive(session, filter, fetchLimit);
+            List<T> live = searchLive(session, filter, fetchLimit, 0, false, liveMapper);
+            List<T> archived = searchArchive(session, filter, fetchLimit, archiveMapper);
 
-            List<JobEntity> merged = new ArrayList<>(live.size() + archived.size());
+            List<T> merged = new ArrayList<>(live.size() + archived.size());
             merged.addAll(live);
             merged.addAll(archived);
-            merged.sort(mergeComparator(filter));
+            merged.sort(Comparator.comparing(metadata, mergeComparator(filter)));
             int from = Math.min(offset, merged.size());
             int to = Math.min(from + safeLimit, merged.size());
             return new ArrayList<>(merged.subList(from, to));
@@ -410,7 +439,8 @@ final class MongoJobQueryOperations {
     List<UUID> ids = new ArrayList<>();
     int offset = 0;
     while (ids.size() < limit) {
-      List<JobEntity> candidates = searchLive(session, filter, limit, offset, true);
+      List<JobEntity> candidates =
+          searchLive(session, filter, limit, offset, true, DocumentMapper::toJobEntity);
       if (candidates.isEmpty()) {
         break;
       }
@@ -452,20 +482,17 @@ final class MongoJobQueryOperations {
     return ids;
   }
 
-  private List<JobEntity> searchLive(JobFilter filter, int limit, int offset) {
-    return searchLive(null, filter, limit, offset);
-  }
-
-  List<JobEntity> searchLive(ClientSession session, JobFilter filter, int limit, int offset) {
-    return searchLive(session, filter, limit, offset, false);
-  }
-
-  private List<JobEntity> searchLive(
-      ClientSession session, JobFilter filter, int limit, int offset, boolean retry) {
+  private <T> List<T> searchLive(
+      ClientSession session,
+      JobFilter filter,
+      int limit,
+      int offset,
+      boolean retry,
+      Function<Document, T> mapper) {
     Bson query =
         retry ? and(buildFilter(filter), ne(JOB_TYPE, "BATCH_PARENT")) : buildFilter(filter);
     Bson sort = buildSort(filter);
-    List<JobEntity> result = new ArrayList<>(limit);
+    List<T> result = new ArrayList<>(limit);
     Iterable<Document> documents;
     if (hasPropertyFilters(filter)) {
       List<Bson> pipeline = propertyPipeline(filter);
@@ -490,26 +517,22 @@ final class MongoJobQueryOperations {
               : ctx.jobs().find(session, query).sort(sort).skip(offset).limit(limit);
     }
     for (Document doc : documents) {
-      JobEntity job = DocumentMapper.toJobEntity(doc);
-      result.add(job);
+      result.add(mapper.apply(doc));
     }
     return result;
   }
 
-  private List<JobEntity> searchArchive(JobFilter filter, int limit) {
-    return searchArchive(null, filter, limit);
-  }
-
-  private List<JobEntity> searchArchive(ClientSession session, JobFilter filter, int limit) {
+  private <T> List<T> searchArchive(
+      ClientSession session, JobFilter filter, int limit, Function<Document, T> mapper) {
     Bson query = buildArchiveFilter(filter);
     Bson sort = buildArchiveSort(filter);
-    List<JobEntity> result = new ArrayList<>(limit);
+    List<T> result = new ArrayList<>(limit);
     Iterable<Document> documents =
         session == null
             ? ctx.archives().find(query).sort(sort).limit(limit)
             : ctx.archives().find(session, query).sort(sort).limit(limit);
     for (Document doc : documents) {
-      JobEntity job = DocumentMapper.archivedDocToJobEntity(doc);
+      T job = mapper.apply(doc);
       if (job != null) {
         result.add(job);
       }

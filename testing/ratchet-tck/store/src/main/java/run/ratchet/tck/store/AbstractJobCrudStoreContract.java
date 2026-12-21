@@ -17,12 +17,15 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.encryptedJob;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.installKeys;
 import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.persistUnreadable;
 
 import jakarta.persistence.PersistenceException;
@@ -31,10 +34,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.ConcurrentModificationException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -42,14 +49,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ArchiveStore;
@@ -66,8 +77,13 @@ import run.ratchet.store.spi.PartitionStore;
 import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.util.StoredDataFailure;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.FailingKeys;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 import run.ratchet.tck.util.ConcurrentTestRunner;
 
 /** Base contract tests for {@code JobCrudStore}. */
@@ -144,6 +160,23 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
 
     assertTrue(reloaded.isPresent(), "Persisted job should be reloadable by ID");
     assertEquals(saved.getId(), reloaded.get().getId());
+  }
+
+  @Test
+  void traceContextReadDropsAValueThatIsNull() {
+    String traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    Map<String, String> trace = new LinkedHashMap<>();
+    trace.put("traceparent", traceparent);
+    trace.put("tracestate", null);
+    JobEntity job = newPendingJob();
+    job.setTraceContext(trace);
+    UUID id = persist(job).getId();
+
+    var stored =
+        assertInstanceOf(StoredJob.Decoded.class, store().findStoredJob(id).orElseThrow()).job();
+    for (JobEntity read : List.of(store().findById(id).orElseThrow(), stored)) {
+      assertEquals(Map.of("traceparent", traceparent), read.getTraceContext());
+    }
   }
 
   @Test
@@ -377,76 +410,72 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
         "Caller principal must round-trip through save/findById");
   }
 
-  private record Field(String name, Function<JobEntity, Object> read) {}
+  private record Field(String name, Function<JobMetadata, Object> read) {}
 
   private static final List<Field> METADATA_FIELDS =
       List.of(
-          new Field("getId", JobEntity::getId),
-          new Field("getStatus", JobEntity::getStatus),
-          new Field("getPausedFromStatus", JobEntity::getPausedFromStatus),
-          new Field("getScheduledTime", JobEntity::getScheduledTime),
-          new Field("getJobType", JobEntity::getJobType),
-          new Field("getPublicJobType", JobEntity::getPublicJobType),
-          new Field("getPriority", JobEntity::getPriority),
-          new Field("getAttempts", JobEntity::getAttempts),
-          new Field("getMaxRetries", JobEntity::getMaxRetries),
-          new Field("getBackoffParamMs", JobEntity::getBackoffParamMs),
-          new Field("getTimeoutSec", JobEntity::getTimeoutSec),
-          new Field("getCronExpr", JobEntity::getCronExpr),
-          new Field("getZoneId", JobEntity::getZoneId),
-          new Field("getNextFire", JobEntity::getNextFire),
-          new Field("isEncryptedPayload", JobEntity::isEncryptedPayload),
-          new Field("getEncryptionKeyId", JobEntity::getEncryptionKeyId),
-          new Field("getTargetClass", JobEntity::getTargetClass),
-          new Field("getMethodName", JobEntity::getMethodName),
-          new Field("getIdempotencyKey", JobEntity::getIdempotencyKey),
-          new Field("getBusinessKey", JobEntity::getBusinessKey),
-          new Field("getResourceName", JobEntity::getResourceName),
-          new Field("getExecutionTarget", JobEntity::getExecutionTarget),
-          new Field("getDependsOn", JobEntity::getDependsOn),
-          new Field("getRecurringMasterId", JobEntity::getRecurringMasterId),
-          new Field("getSupersededBy", JobEntity::getSupersededBy),
-          new Field("getPickedBy", JobEntity::getPickedBy),
-          new Field("getPickedAt", JobEntity::getPickedAt),
-          new Field("getLastError", JobEntity::getLastError),
-          new Field("getCreatedAt", JobEntity::getCreatedAt),
-          new Field("getCallerPrincipal", JobEntity::getCallerPrincipal),
-          new Field("getUpdatedAt", JobEntity::getUpdatedAt),
-          new Field("getExecutionStartTime", JobEntity::getExecutionStartTime),
-          new Field("getExecutionEndTime", JobEntity::getExecutionEndTime),
-          new Field("getExecutionDurationMs", JobEntity::getExecutionDurationMs),
-          new Field("getQueueWaitMs", JobEntity::getQueueWaitMs),
-          new Field("getResultType", JobEntity::getResultType),
-          new Field("getRowVersion", JobEntity::getRowVersion),
-          new Field("getVersion", JobEntity::getVersion),
-          new Field("getClaimSeq", JobEntity::getClaimSeq),
-          new Field("getSignalKey", JobEntity::getSignalKey),
-          new Field("getSignalTimeout", JobEntity::getSignalTimeout),
-          new Field("getSignalPayloadType", JobEntity::getSignalPayloadType),
-          new Field("getSignalOutcome", JobEntity::getSignalOutcome),
-          new Field("getSignalRejectionReason", JobEntity::getSignalRejectionReason),
-          new Field("getSignalDeliveredAt", JobEntity::getSignalDeliveredAt),
-          new Field("getSignalDeliveredBy", JobEntity::getSignalDeliveredBy),
-          new Field("getSignalDeliveryId", JobEntity::getSignalDeliveryId),
-          new Field("getTargetMissingSince", JobEntity::getTargetMissingSince),
-          new Field("getTerminalStatus", JobEntity::getTerminalStatus));
+          new Field("getId", JobMetadata::getId),
+          new Field("getStatus", JobMetadata::getStatus),
+          new Field("getPausedFromStatus", JobMetadata::getPausedFromStatus),
+          new Field("getScheduledTime", JobMetadata::getScheduledTime),
+          new Field("getJobType", JobMetadata::getJobType),
+          new Field("getPublicJobType", JobMetadata::getPublicJobType),
+          new Field("getPriority", JobMetadata::getPriority),
+          new Field("getAttempts", JobMetadata::getAttempts),
+          new Field("getMaxRetries", JobMetadata::getMaxRetries),
+          new Field("getBackoffParamMs", JobMetadata::getBackoffParamMs),
+          new Field("getTimeoutSec", JobMetadata::getTimeoutSec),
+          new Field("getCronExpr", JobMetadata::getCronExpr),
+          new Field("getZoneId", JobMetadata::getZoneId),
+          new Field("getNextFire", JobMetadata::getNextFire),
+          new Field("isEncryptedPayload", JobMetadata::isEncryptedPayload),
+          new Field("getEncryptionKeyId", JobMetadata::getEncryptionKeyId),
+          new Field("getTargetClass", JobMetadata::getTargetClass),
+          new Field("getMethodName", JobMetadata::getMethodName),
+          new Field("getIdempotencyKey", JobMetadata::getIdempotencyKey),
+          new Field("getBusinessKey", JobMetadata::getBusinessKey),
+          new Field("getResourceName", JobMetadata::getResourceName),
+          new Field("getExecutionTarget", JobMetadata::getExecutionTarget),
+          new Field("getDependsOn", JobMetadata::getDependsOn),
+          new Field("getRecurringMasterId", JobMetadata::getRecurringMasterId),
+          new Field("getSupersededBy", JobMetadata::getSupersededBy),
+          new Field("getPickedBy", JobMetadata::getPickedBy),
+          new Field("getPickedAt", JobMetadata::getPickedAt),
+          new Field("getLastError", JobMetadata::getLastError),
+          new Field("getCreatedAt", JobMetadata::getCreatedAt),
+          new Field("getCallerPrincipal", JobMetadata::getCallerPrincipal),
+          new Field("getUpdatedAt", JobMetadata::getUpdatedAt),
+          new Field("getExecutionStartTime", JobMetadata::getExecutionStartTime),
+          new Field("getExecutionEndTime", JobMetadata::getExecutionEndTime),
+          new Field("getExecutionDurationMs", JobMetadata::getExecutionDurationMs),
+          new Field("getQueueWaitMs", JobMetadata::getQueueWaitMs),
+          new Field("getResultType", JobMetadata::getResultType),
+          new Field("getRowVersion", JobMetadata::getRowVersion),
+          new Field("getVersion", JobMetadata::getVersion),
+          new Field("getClaimSeq", JobMetadata::getClaimSeq),
+          new Field("getSignalKey", JobMetadata::getSignalKey),
+          new Field("getSignalTimeout", JobMetadata::getSignalTimeout),
+          new Field("getSignalPayloadType", JobMetadata::getSignalPayloadType),
+          new Field("getSignalOutcome", JobMetadata::getSignalOutcome),
+          new Field("getSignalRejectionReason", JobMetadata::getSignalRejectionReason),
+          new Field("getSignalDeliveredAt", JobMetadata::getSignalDeliveredAt),
+          new Field("getSignalDeliveredBy", JobMetadata::getSignalDeliveredBy),
+          new Field("getSignalDeliveryId", JobMetadata::getSignalDeliveryId),
+          new Field("getTargetMissingSince", JobMetadata::getTargetMissingSince),
+          new Field("getTerminalStatus", JobMetadata::getTerminalStatus));
 
   private void assertMetadata(UUID id, JobStatus status) {
     JobEntity full = store().findById(id).orElseThrow();
-    JobEntity metadata = store().findMetadataById(id).orElseThrow();
+    JobMetadata metadata = store().findMetadataById(id).orElseThrow();
     assertEquals(status, full.getStatus());
+    assertMetadata(full, metadata);
+  }
+
+  private static void assertMetadata(JobEntity full, JobMetadata metadata) {
+    assertFalse(metadata instanceof JobEntity);
     for (Field field : METADATA_FIELDS) {
       assertEquals(field.read().apply(full), field.read().apply(metadata), field.name());
     }
-    assertNull(metadata.getPayload());
-    assertNull(metadata.getParams());
-    assertNull(metadata.getOnSuccessPayload());
-    assertNull(metadata.getOnFailurePayload());
-    assertNull(metadata.getJobResult());
-    assertNull(metadata.getSignalPayload());
-    assertNull(metadata.getTraceContext());
-    assertNull(metadata.getTags());
-    assertEquals(BackoffPolicy.NONE, metadata.getBackoffPolicy());
   }
 
   @Test
@@ -509,7 +538,7 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   void metadataSurvivesKeyRemovalAndFailure() {
     try {
       UUID id = persistUnreadable(this);
-      JobEntity live = store().findMetadataById(id).orElseThrow();
+      JobMetadata live = store().findMetadataById(id).orElseThrow();
       assertEquals(JobStatus.PENDING, live.getStatus());
       assertTrue(live.isEncryptedPayload());
       assertTrue(store().tryPickUpJob(id, "worker"));
@@ -523,18 +552,219 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void saveRejectsMetadataBeforeChangingTheRow() {
-    JobEntity job = newPendingJob();
-    job.setPayload(new JobPayload("example.Service", "call", "()V", false, List.of(), null));
-    UUID id = persist(job).getId();
-    JobEntity full = store().findById(id).orElseThrow();
-    JobEntity metadata = store().findMetadataById(id).orElseThrow();
-    assertThrows(IllegalArgumentException.class, () -> store().save(metadata));
-    JobEntity after = store().findById(id).orElseThrow();
-    assertNotNull(full.getPayload());
-    assertEquals(full.getPayload(), after.getPayload());
-    assertEquals(full.getVersion(), after.getVersion());
-    assertEquals(full.getRowVersion(), after.getRowVersion());
+  void metadataByIdsIncludesUnreadableJobsOnce() {
+    try {
+      JobEntity first = persist(newPendingJob());
+      JobEntity second = persist(newPendingJob());
+      UUID unreadable = persistUnreadable(this);
+      var jobs =
+          store()
+              .findMetadataByIds(
+                  List.of(
+                      first.getId(), unreadable, second.getId(), UUID.randomUUID(), unreadable));
+      assertEquals(3, jobs.size());
+      assertEquals(
+          Set.of(first.getId(), second.getId(), unreadable),
+          new HashSet<>(jobs.stream().map(JobMetadata::getId).toList()));
+      for (JobMetadata job : jobs) {
+        if (job.getId().equals(unreadable)) {
+          assertFalse(job instanceof JobEntity);
+          assertTrue(job.isEncryptedPayload());
+          assertEquals(JobStatus.PENDING, job.getStatus());
+        } else {
+          assertMetadata(store().findById(job.getId()).orElseThrow(), job);
+        }
+      }
+      assertTrue(store().findMetadataByIds(List.of()).isEmpty());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void dependantMetadataPreservesPagesAcrossKeyRemoval() {
+    try {
+      UUID parent = persist(newPendingJob()).getId();
+      installKeys(new SingleKeyProvider());
+      List<UUID> encrypted = new ArrayList<>();
+      for (int i = 0; i < 5; i++) {
+        boolean protect = i == 1 || i == 3;
+        JobEntity child = protect ? encryptedJob(this) : newPendingJob();
+        child.setEncryptedPayload(protect);
+        child.setDependsOn(parent);
+        child.setStatus(JobStatus.WAITING);
+        UUID id = persist(child).getId();
+        if (protect) encrypted.add(id);
+      }
+      var expected = store().findDependants(parent, 10, 0);
+      assertEquals(5, expected.size());
+      assertEquals(
+          expected.stream().map(JobEntity::getId).toList(),
+          store().findDependantMetadata(parent, 10, 0).stream().map(JobMetadata::getId).toList());
+      installKeys(new RemovedKey());
+      for (UUID id : encrypted) {
+        assertInstanceOf(StoredJob.Undecodable.class, store().findStoredJob(id).orElseThrow());
+      }
+      var all = store().findDependantMetadata(parent, 10, 0);
+      assertEquals(5, all.size());
+      for (int i = 0; i < 5; i++) {
+        assertMetadata(expected.get(i), all.get(i));
+        if (i > 0) assertFalse(all.get(i).getCreatedAt().isBefore(all.get(i - 1).getCreatedAt()));
+      }
+      List<JobMetadata> pages = new ArrayList<>();
+      for (int offset : List.of(0, 2, 4)) {
+        var page = store().findDependantMetadata(parent, 2, offset);
+        assertEquals(Math.min(2, 5 - offset), page.size());
+        pages.addAll(page);
+      }
+      assertEquals(all, pages);
+      assertTrue(store().findDependantMetadata(UUID.randomUUID(), 2, 0).isEmpty());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void dependantReadsShareOneOrderWhenIdsRunAgainstCreationTime() throws InterruptedException {
+    UUID parent = persist(newPendingJob()).getId();
+    long high = UUID.randomUUID().getMostSignificantBits();
+    // The first child is older whether the store keeps the supplied time or uses its own clock.
+    UUID earlier = createDependant(parent, new UUID(high, 2L), "2010-01-01T00:00:00Z");
+    Thread.sleep(5);
+    UUID later = createDependant(parent, new UUID(high, 1L), "2020-01-01T00:00:00Z");
+    assertTrue(
+        store()
+            .findMetadataById(earlier)
+            .orElseThrow()
+            .getCreatedAt()
+            .isBefore(store().findMetadataById(later).orElseThrow().getCreatedAt()));
+    List<UUID> order = List.of(earlier, later);
+    assertEquals(
+        order, store().findDependants(parent, 10, 0).stream().map(JobEntity::getId).toList());
+    assertEquals(
+        order,
+        store().findDependantMetadata(parent, 10, 0).stream().map(JobMetadata::getId).toList());
+    assertEquals(earlier, store().findDependants(parent, 1, 0).get(0).getId());
+    assertEquals(earlier, store().findDependantMetadata(parent, 1, 0).get(0).getId());
+  }
+
+  private UUID createDependant(UUID parent, UUID id, String createdAt) {
+    JobEntity child = newPendingJob();
+    child.setId(id);
+    child.setCreatedAt(Instant.parse(createdAt));
+    child.setDependsOn(parent);
+    child.setStatus(JobStatus.WAITING);
+    return store().create(child).getId();
+  }
+
+  @Test
+  void storedJobReturnsTagsAndDecodeFailure() {
+    try {
+      JobEntity plain = newPendingJob("plain");
+      plain.setPayload(
+          new JobPayload(
+              "example.Step",
+              "accept",
+              "(Ljava/lang/String;)V",
+              true,
+              Collections.singletonList(null),
+              List.of(0)));
+      UUID readable = persist(plain).getId();
+      JobEntity strict = store().findById(readable).orElseThrow();
+      var decoded =
+          assertInstanceOf(StoredJob.Decoded.class, store().findStoredJob(readable).orElseThrow());
+      assertSame(decoded.job(), decoded.metadata());
+      assertEquals(readable, decoded.job().getId());
+      assertEquals(strict.getPayload(), decoded.job().getPayload());
+      assertEquals(List.of(0), decoded.job().getPayload().runtimeArgIndexes());
+      assertMetadata(strict, JobMetadata.copyOf(decoded.job()));
+      assertEquals(List.of("plain"), decoded.tags());
+      assertTrue(store().findStoredJob(UUID.randomUUID()).isEmpty());
+      UUID id = persistUnreadable(this, "protected");
+      var result =
+          assertInstanceOf(StoredJob.Undecodable.class, store().findStoredJob(id).orElseThrow());
+      assertEquals(store().findMetadataById(id).orElseThrow(), result.metadata());
+      assertEquals(List.of("protected"), result.tags());
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(result.cause()));
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void storedJobDistinguishesOutageFromNewerEnvelope() {
+    try {
+      UUID id = persistUnreadable(this);
+      installKeys(new FailingKeys(new KeyProviderUnavailableException("offline")));
+      var failure = assertThrows(RuntimeException.class, () -> store().findStoredJob(id));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(failure));
+      installKeys(new FailingKeys(new UnsupportedEnvelopeVersionException(2, 1)));
+      var result =
+          assertInstanceOf(StoredJob.Undecodable.class, store().findStoredJob(id).orElseThrow());
+      assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(result.cause()));
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void fullListsAndLegacyClaimStillRequireDecoding() {
+    try {
+      UUID parent = persist(newPendingJob()).getId();
+      installKeys(new SingleKeyProvider());
+      JobEntity plain = newPendingJob();
+      plain.setEncryptedPayload(false);
+      JobEntity encrypted = encryptedJob(this);
+      for (JobEntity child : List.of(plain, encrypted)) {
+        child.setDependsOn(parent);
+        persist(child);
+      }
+      installKeys(new RemovedKey());
+      for (var read :
+          List.<Executable>of(
+              () -> store().findByIds(List.of(plain.getId(), encrypted.getId())),
+              () -> store().findDependants(parent, 2, 0),
+              () -> store().claimNextBatch(10, "strict-worker"))) {
+        var failure = assertThrows(RuntimeException.class, read);
+        assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void archivingNeverStoresPartOfAnUnreadableJob() {
+    try {
+      installKeys(new SingleKeyProvider());
+      UUID id = persist(encryptedJob(this)).getId();
+      store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
+      store()
+          .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 1000L, 0L);
+      installKeys(new RemovedKey());
+      var archive = archiveStore();
+      RuntimeException refused = null;
+      try {
+        archive.archiveAndDeleteJobsBatch(List.of(id), "tck", "tck");
+      } catch (RuntimeException failure) {
+        refused = failure;
+      }
+      if (refused != null) {
+        // A store that decodes while archiving refuses the job and leaves it as it was.
+        assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(refused));
+        assertEquals(JobStatus.SUCCEEDED, store().findMetadataById(id).orElseThrow().getStatus());
+        assertTrue(archive.findArchivedJob(id).isEmpty());
+      } else {
+        // A store that archives without decoding takes the summary from the stored row.
+        var archived = archive.findArchivedJob(id).orElseThrow();
+        assertEquals(JobStatus.SUCCEEDED, archived.getFinalStatus());
+        assertEquals("com.example.Svc", archived.getTargetClass());
+        assertEquals("charge", archived.getMethodName());
+        assertTrue(store().findMetadataById(id).isEmpty());
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   @Test

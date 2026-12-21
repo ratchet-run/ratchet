@@ -47,6 +47,13 @@ public interface JobQueryStore {
   List<JobEntity> searchJobs(JobFilter filter, int limit, int offset);
 
   /**
+   * Uses the same filters, ordering and limits as {@link #searchJobs}. Returns rows with unreadable
+   * data or a newer envelope as {@link StoredJob.Undecodable} with their metadata and tags. Store
+   * errors and key service outages still fail the search.
+   */
+  List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset);
+
+  /**
    * Returns the total number of jobs matching the given filter, regardless of limit/offset.
    *
    * @param filter filter criteria; null fields are ignored

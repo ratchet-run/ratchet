@@ -87,6 +87,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionSetEntity;
@@ -105,6 +106,8 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.RecurringScanPosition;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.spi.StoredRecurringJob;
 import run.ratchet.store.util.JobWriteSupport;
 
 /**
@@ -229,7 +232,22 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public Optional<JobEntity> findMetadataById(UUID id) {
+  public Optional<StoredJob> findStoredJob(UUID id) {
+    return crud.findStoredJob(id);
+  }
+
+  @Override
+  public List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return crud.findMetadataByIds(ids);
+  }
+
+  @Override
+  public List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset) {
+    return crud.findDependantMetadata(parentJobId, limit, offset);
+  }
+
+  @Override
+  public Optional<JobMetadata> findMetadataById(UUID id) {
     return crud.findMetadataById(id);
   }
 
@@ -1210,6 +1228,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public List<StoredJob> searchStoredJobs(JobFilter filter, int limit, int offset) {
+    return query.searchStoredJobs(filter, limit, offset);
+  }
+
+  @Override
   public long countJobs(JobFilter filter) {
     return query.countJobs(filter);
   }
@@ -1412,6 +1435,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset) {
     return recurringJobs.searchRecurring(filter, limit, offset);
+  }
+
+  @Override
+  public List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset) {
+    return recurringJobs.searchStoredRecurring(filter, limit, offset);
   }
 
   @Override
