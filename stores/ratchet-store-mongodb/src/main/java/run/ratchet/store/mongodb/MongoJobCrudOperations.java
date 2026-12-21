@@ -107,14 +107,17 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.StatusClassifier;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Core CRUD + read-side stats for the {@code scheduler_job} collection. The longest op class
@@ -132,6 +135,18 @@ final class MongoJobCrudOperations {
   private static final String STATUS_FAILED = JobStatus.FAILED.name();
   private static final String TYPE_BATCH_CHILD = JobExecutionType.BATCH_CHILD.name();
   private static final String TYPE_RECURRING = JobExecutionType.RECURRING.name();
+
+  private static final Bson METADATA_PROJECTION =
+      Projections.exclude(
+          "payload",
+          "params",
+          "on_success_payload",
+          "on_failure_payload",
+          "job_result",
+          "signal_payload",
+          "trace_context",
+          "tags",
+          "backoff_policy");
 
   private final MongoStoreContext ctx;
   private final MongoBusinessKeyReservations reservations;
@@ -201,7 +216,6 @@ final class MongoJobCrudOperations {
   }
 
   JobEntity save(JobEntity job) {
-    job.requireFullyRead();
     Instant now = Instant.now();
     if (job.getId() == null) {
       return create(job);
@@ -326,22 +340,68 @@ final class MongoJobCrudOperations {
     return doc == null ? Optional.empty() : Optional.of(DocumentMapper.toJobEntity(doc));
   }
 
-  Optional<JobEntity> findMetadataById(UUID id) {
-    Document doc =
+  Optional<StoredJob> findStoredJob(UUID id) {
+    Document doc = ctx.jobs().withReadPreference(ReadPreference.primary()).find(eq(ID, id)).first();
+    if (doc == null) return Optional.empty();
+    try {
+      return Optional.of(new StoredJob.Decoded(DocumentMapper.toJobEntity(doc)));
+    } catch (RuntimeException failure) {
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      JobMetadata metadata;
+      try {
+        metadata = DocumentMapper.toJobMetadata(doc);
+      } catch (RuntimeException metadataFailure) {
+        metadataFailure.addSuppressed(failure);
+        throw metadataFailure;
+      }
+      return Optional.of(new StoredJob.Undecodable(metadata, readTags(doc), failure));
+    }
+  }
+
+  private static List<String> readTags(Document doc) {
+    if (!(doc.get("tags") instanceof List<?> tags)) return List.of();
+    List<String> result = new ArrayList<>();
+    for (Object tag : tags) {
+      if (!(tag instanceof String value)) return List.of();
+      result.add(value);
+    }
+    return result;
+  }
+
+  List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    List<JobMetadata> results = new ArrayList<>();
+    for (Document doc :
         ctx.jobs()
-            .find(eq(ID, id))
-            .projection(
-                Projections.exclude(
-                    "payload",
-                    "params",
-                    "on_success_payload",
-                    "on_failure_payload",
-                    "job_result",
-                    "signal_payload",
-                    "trace_context",
-                    "tags",
-                    "backoff_policy"))
-            .first();
+            .withReadPreference(ReadPreference.primary())
+            .find(in(ID, ids))
+            .projection(METADATA_PROJECTION)) {
+      results.add(DocumentMapper.toJobMetadata(doc));
+    }
+    return results;
+  }
+
+  List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset) {
+    List<JobMetadata> results = new ArrayList<>();
+    for (Document doc :
+        ctx.jobs()
+            .withReadPreference(ReadPreference.primary())
+            .find(eq(DEPENDS_ON, parentJobId))
+            .projection(METADATA_PROJECTION)
+            .sort(ascending(CREATED_AT, ID))
+            .skip(offset)
+            .limit(limit)) {
+      results.add(DocumentMapper.toJobMetadata(doc));
+    }
+    return results;
+  }
+
+  Optional<JobMetadata> findMetadataById(UUID id) {
+    Document doc = ctx.jobs().find(eq(ID, id)).projection(METADATA_PROJECTION).first();
     return Optional.ofNullable(doc).map(DocumentMapper::toJobMetadata);
   }
 

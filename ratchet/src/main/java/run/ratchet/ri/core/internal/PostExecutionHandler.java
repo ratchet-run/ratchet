@@ -47,6 +47,7 @@ import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobRetryStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
@@ -94,7 +95,9 @@ public class PostExecutionHandler {
    * one after-commit callback on this handler's transaction.
    */
   public record TerminalTimeoutTransition(
-      JobEntity job, List<AbstractJobSchedulerEvent> eventsBeforeDlq) {
+      JobMetadata job,
+      @Nullable JobEntity callbackJob,
+      List<AbstractJobSchedulerEvent> eventsBeforeDlq) {
 
     public TerminalTimeoutTransition {
       Objects.requireNonNull(job, "job must not be null");
@@ -860,7 +863,7 @@ public class PostExecutionHandler {
             : null);
   }
 
-  static JobEntity completionSnapshot(JobEntity source, JobStatus status) {
+  public static JobEntity completionSnapshot(JobMetadata source, JobStatus status) {
     JobEntity snapshot = new JobEntity();
     snapshot.setId(source.getId());
     snapshot.setClaimSeq(source.getClaimSeq());
@@ -934,15 +937,14 @@ public class PostExecutionHandler {
           }
 
           TerminalTimeoutTransition outcome = terminalTransition.orElseThrow();
-          JobEntity job = outcome.job();
-          requireFailureRoutingMetadata(job);
+          requireFailureRoutingMetadata(outcome.job());
           // The callback's atomic completion already registered timeout/failure/DLQ events and
           // downstream events in order, in this transaction.
           return true;
         });
   }
 
-  private static void requireFailureRoutingMetadata(JobEntity job) {
+  private static void requireFailureRoutingMetadata(JobMetadata job) {
     Objects.requireNonNull(job, "job must not be null");
     Objects.requireNonNull(job.getJobType(), "job type must not be null");
   }

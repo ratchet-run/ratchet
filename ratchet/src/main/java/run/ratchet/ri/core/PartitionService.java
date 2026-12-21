@@ -46,7 +46,7 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.converter.EncryptionHolder;
-import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.PartitionEntity;
 import run.ratchet.store.entity.PartitionOutcome;
 import run.ratchet.store.entity.PartitionSetEntity;
@@ -73,7 +73,7 @@ public class PartitionService {
   private final JobAuthorizationPolicy policy;
   private final CallerPrincipalProvider principalProvider;
   private Consumer<UUID> cancel;
-  private Consumer<JobEntity> cancelBatch = parent -> {};
+  private Consumer<JobMetadata> cancelBatch = parent -> {};
 
   protected PartitionService() {
     this(null, null, null, null, null, null, null, null, null, null, null);
@@ -139,7 +139,7 @@ public class PartitionService {
     this.cancel = cancel;
   }
 
-  public void configureBatchCancellation(Consumer<JobEntity> cancelBatch) {
+  public void configureBatchCancellation(Consumer<JobMetadata> cancelBatch) {
     this.cancelBatch = cancelBatch;
   }
 
@@ -170,7 +170,7 @@ public class PartitionService {
    * the first lock the submission transaction takes.
    */
   SubmissionSnapshot sealForSubmission(PartitionSetEntity set) {
-    JobEntity parent = jobs.findById(set.getLatestBatchId()).orElse(null);
+    JobMetadata parent = jobs.findMetadataById(set.getLatestBatchId()).orElse(null);
     if (parent != null && !terminal(parent.getStatus())) {
       return new SubmissionSnapshot(set, List.of());
     }
@@ -199,7 +199,7 @@ public class PartitionService {
     if (store == null) return false;
     int generation = set.getLatestGeneration();
     if (set.getSealedGeneration() >= generation) return true;
-    JobEntity parent = jobs.findById(set.getLatestBatchId()).orElse(null);
+    JobMetadata parent = jobs.findMetadataById(set.getLatestBatchId()).orElse(null);
     if (parent == null)
       log.warnf("Missing parent %s for partition set %s", set.getLatestBatchId(), set.getSetId());
     else if (!terminal(parent.getStatus())) return false;
@@ -212,10 +212,10 @@ public class PartitionService {
       transactions.required(
           () -> {
             for (PartitionEntity row : page) {
-              JobEntity child =
+              JobMetadata child =
                   row.getChildJobId() == null
                       ? null
-                      : jobs.findById(row.getChildJobId()).orElse(null);
+                      : jobs.findMetadataById(row.getChildJobId()).orElse(null);
               if (child == null) {
                 row.setOutcome(PartitionOutcome.ABANDONED);
                 row.setLastError(null);
@@ -258,7 +258,7 @@ public class PartitionService {
       if (page.isEmpty()) break;
       for (PartitionSetEntity set : page) {
         try {
-          JobEntity parent = jobs.findById(set.getLatestBatchId()).orElse(null);
+          JobMetadata parent = jobs.findMetadataById(set.getLatestBatchId()).orElse(null);
           if (parent != null && parent.getStatus() == JobStatus.CANCELED) {
             cancelBatch.accept(parent);
           }
@@ -341,8 +341,10 @@ public class PartitionService {
     }
     List<BatchPartition> result = new ArrayList<>();
     for (var row : store.findPartitions(set.getSetId(), offset - 1, limit)) {
-      JobEntity child =
-          row.getChildJobId() == null ? null : jobs.findById(row.getChildJobId()).orElse(null);
+      JobMetadata child =
+          row.getChildJobId() == null
+              ? null
+              : jobs.findMetadataById(row.getChildJobId()).orElse(null);
       PartitionStatus status =
           row.getOutcome() != null
               ? PartitionStatus.valueOf(row.getOutcome().name())
@@ -388,7 +390,7 @@ public class PartitionService {
     return true;
   }
 
-  private String error(JobEntity job) {
+  private String error(JobMetadata job) {
     return job.getLastError() == null
         ? null
         : sanitizer.sanitize(new IllegalStateException(job.getLastError()));

@@ -174,6 +174,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
@@ -13121,7 +13122,7 @@ class JobTaskTest {
               if (later) attempt.claimTimeoutForWatchdog();
               throw new IllegalArgumentException("bad payload");
             });
-    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(JobMetadata.copyOf(row)));
     when(jobStore.getDatabaseTime()).thenReturn(STORE_NOW);
     when(jobStore.releaseClaimForMissingTarget(any(), any(), any(), anyInt(), anyLong(), any()))
         .thenReturn(true);
@@ -13162,7 +13163,7 @@ class JobTaskTest {
     }
     var cause = new IllegalArgumentException("bad payload");
     when(jobStore.findById(JOB_UUID)).thenThrow(cause);
-    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+    when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(JobMetadata.copyOf(row)));
     when(lifecycleFacade.moveToDlqAndHandlePermanentFailure(any(), any(), eq(2))).thenReturn(true);
 
     jobTask.call();
@@ -13200,7 +13201,7 @@ class JobTaskTest {
     when(jobStore.findById(JOB_UUID)).thenThrow(new IllegalArgumentException("bad payload"));
     var failure = new RatchetTransientStoreException("down");
     if (clock) {
-      when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(row));
+      when(jobStore.findMetadataById(JOB_UUID)).thenReturn(Optional.of(JobMetadata.copyOf(row)));
       when(jobStore.getDatabaseTime()).thenThrow(failure);
     } else {
       when(jobStore.findMetadataById(JOB_UUID)).thenThrow(failure);

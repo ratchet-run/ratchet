@@ -59,15 +59,18 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan.DependencyTransition;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Extends {@link ChainScheduler} with conditional branching. Falls back to linear chaining when no
@@ -147,18 +150,18 @@ public class WorkflowScheduler extends ChainScheduler {
    * Transactional}.
    */
   @Override
-  public void cancelChain(JobEntity parentJob) {
+  public void cancelChain(JobMetadata parentJob) {
     super.cancelChain(parentJob);
 
     List<WorkflowConditionEntity> conditions =
         conditionStore == null
             ? List.of()
             : conditionStore.findConditionsByParentJobId(parentJob.getId());
-    Map<UUID, JobEntity> childJobs = loadChildJobs(conditions);
+    Map<UUID, JobMetadata> childJobs = loadChildJobs(conditions);
 
     AtomicInteger canceledCount = new AtomicInteger(0);
     for (WorkflowConditionEntity condition : conditions) {
-      JobEntity childJob = childJobs.get(condition.getChildJobId());
+      JobMetadata childJob = childJobs.get(condition.getChildJobId());
       if (childJob == null
           || (childJob.getStatus() != JobStatus.PENDING
               && childJob.getStatus() != JobStatus.WAITING)) {
@@ -180,14 +183,14 @@ public class WorkflowScheduler extends ChainScheduler {
   }
 
   /** Cancels batch callback branches and their unstarted descendants. */
-  public int cancelBatchCallbacks(JobEntity parent) {
+  public int cancelBatchCallbacks(JobMetadata parent) {
     List<WorkflowConditionEntity> conditions =
         conditionStore == null
             ? List.of()
             : conditionStore.findConditionsByParentJobId(parent.getId());
-    Map<UUID, JobEntity> children = loadChildJobs(conditions);
+    Map<UUID, JobMetadata> children = loadChildJobs(conditions);
     int count = 0;
-    for (JobEntity child : children.values()) {
+    for (JobMetadata child : children.values()) {
       if ((child.getStatus() == JobStatus.PENDING || child.getStatus() == JobStatus.WAITING)
           && cancelDependant(child)) {
         count++;
@@ -205,11 +208,11 @@ public class WorkflowScheduler extends ChainScheduler {
     return condition.getConditionType().name();
   }
 
-  private Map<UUID, JobEntity> loadChildJobs(List<WorkflowConditionEntity> conditions) {
+  private Map<UUID, JobMetadata> loadChildJobs(List<WorkflowConditionEntity> conditions) {
     return loadChildJobs(conditions, CompletionReads.plain(jobCrudStore, conditionStore));
   }
 
-  private Map<UUID, JobEntity> loadChildJobs(
+  private Map<UUID, JobMetadata> loadChildJobs(
       List<WorkflowConditionEntity> conditions, CompletionReads reads) {
     List<UUID> childIds =
         conditions.stream().map(WorkflowConditionEntity::getChildJobId).distinct().toList();
@@ -217,7 +220,7 @@ public class WorkflowScheduler extends ChainScheduler {
       return Map.of();
     }
     return reads.findByIds(childIds).stream()
-        .collect(Collectors.toMap(JobEntity::getId, Function.identity(), (left, right) -> left));
+        .collect(Collectors.toMap(JobMetadata::getId, Function.identity(), (left, right) -> left));
   }
 
   private static boolean needsBinding(JobEntity child) {
@@ -261,7 +264,7 @@ public class WorkflowScheduler extends ChainScheduler {
         parent.getStatus() == JobStatus.SUCCEEDED
             ? successConditions(reads, parent.getId())
             : reads.findConditionsByParentJobId(parent.getId());
-    Map<UUID, JobEntity> children = loadChildJobs(conditions, reads);
+    Map<UUID, JobMetadata> children = loadChildJobs(conditions, reads);
     Set<UUID> conditionalIds =
         conditions.stream().map(WorkflowConditionEntity::getChildJobId).collect(Collectors.toSet());
     WorkflowConditionEntity selected = null;
@@ -277,12 +280,12 @@ public class WorkflowScheduler extends ChainScheduler {
         log.warnf(permanentFailure, "Condition %s cannot be evaluated", condition.getId());
         continue;
       }
-      JobEntity child = children.get(condition.getChildJobId());
+      JobMetadata child = children.get(condition.getChildJobId());
       if (matched && isUnstarted(child)) {
         selected = condition;
         mutations.put(
             child.getId(),
-            release(parent, child, JobExecutionType.WORKFLOW_BRANCH, combinedResult));
+            release(parent, child, JobExecutionType.WORKFLOW_BRANCH, combinedResult, reads));
         events.add(
             new WorkflowBranchTriggeredEvent(
                 parent.getId(),
@@ -298,7 +301,7 @@ public class WorkflowScheduler extends ChainScheduler {
     }
     UUID selectedId = selected == null ? null : selected.getChildJobId();
     for (WorkflowConditionEntity condition : conditions) {
-      JobEntity child = children.get(condition.getChildJobId());
+      JobMetadata child = children.get(condition.getChildJobId());
       if (!Objects.equals(selectedId, condition.getChildJobId()) && isUnstarted(child)) {
         mutations.put(
             child.getId(),
@@ -309,7 +312,7 @@ public class WorkflowScheduler extends ChainScheduler {
     if (parent.getStatus() == JobStatus.FAILED || parent.getStatus() == JobStatus.CANCELED) {
       planCanceledChain(parent, conditionalIds, mutations, events, reads);
     } else {
-      List<JobEntity> linearChildren =
+      List<JobMetadata> linearChildren =
           findAllDependants(parent.getId(), reads).stream()
               .filter(child -> !conditionalIds.contains(child.getId()))
               .toList();
@@ -324,9 +327,10 @@ public class WorkflowScheduler extends ChainScheduler {
                 parent.getPickedBy(),
                 findRootJobId(parent, reads)));
       }
-      for (JobEntity child : linearChildren) {
+      for (JobMetadata child : linearChildren) {
         if (isUnstarted(child) && CHAIN_LOCK_TIME.equals(child.getScheduledTime())) {
-          mutations.put(child.getId(), release(parent, child, child.getJobType(), combinedResult));
+          mutations.put(
+              child.getId(), release(parent, child, child.getJobType(), combinedResult, reads));
           newWork = true;
           if (child.getJobType() == JobExecutionType.CHAIN_STEP
               && parent.getJobType() != JobExecutionType.CHAIN_STEP) {
@@ -347,9 +351,25 @@ public class WorkflowScheduler extends ChainScheduler {
   }
 
   private DependencyTransition release(
-      JobEntity parent, JobEntity child, JobExecutionType type, List<Object> combinedResult) {
-    DependencyTransition change = transition(child, child.getStatus(), effective().instant(), type);
-    if (!needsBinding(child) || parent.getStatus() != JobStatus.SUCCEEDED) return change;
+      JobEntity parent,
+      JobMetadata metadata,
+      JobExecutionType type,
+      List<Object> combinedResult,
+      CompletionReads reads) {
+    DependencyTransition change =
+        transition(metadata, metadata.getStatus(), effective().instant(), type);
+    if (parent.getStatus() != JobStatus.SUCCEEDED
+        || (parent.getJobType() == JobExecutionType.BATCH_PARENT && combinedResult == null))
+      return change;
+    StoredJob stored = reads.findStoredJob(metadata.getId()).orElse(null);
+    if (stored instanceof StoredJob.Undecodable unreadable) {
+      RuntimeException cause = unreadable.cause();
+      if (StoredDataFailure.classify(cause) == StoredDataFailure.NEWER_ENVELOPE) throw cause;
+      return unbound(parent, metadata, change, "its stored data cannot be decoded: " + cause);
+    }
+    if (!(stored instanceof StoredJob.Decoded decoded)) return change;
+    JobEntity child = decoded.job();
+    if (!needsBinding(child)) return change;
     if (SerializedJobResult.isTruncatedType(parent.getResultType())) {
       return unbound(
           parent,
@@ -361,7 +381,6 @@ public class WorkflowScheduler extends ChainScheduler {
     // A singleton can carry a null batch result. Ordinary jobs use the completion snapshot.
     List<Object> values = combinedResult;
     if (values == null) {
-      if (parent.getJobType() == JobExecutionType.BATCH_PARENT) return change;
       String json;
       try {
         json =
@@ -375,7 +394,13 @@ public class WorkflowScheduler extends ChainScheduler {
           Collections.singletonList(
               json == null ? null : PayloadSerializerHolder.get().deserialize(json, Object.class));
     }
-    JobPayload bound = RuntimeArguments.bind(child.getPayload(), values, "Workflow result");
+    JobPayload bound;
+    try {
+      bound = RuntimeArguments.bind(child.getPayload(), values, "Workflow result");
+    } catch (IllegalStateException failure) {
+      // Damaged argument positions in the follow-up must not hold up the earlier job.
+      return unbound(parent, child, change, failure.getMessage());
+    }
     JobPayload resolved =
         new JobPayload(
             bound.target(),
@@ -412,13 +437,13 @@ public class WorkflowScheduler extends ChainScheduler {
   }
 
   private static DependencyTransition unbound(
-      JobEntity parent, JobEntity child, DependencyTransition change, String reason) {
+      JobMetadata parent, JobMetadata child, DependencyTransition change, String reason) {
     log.errorf("Cannot pass result of job %s to job %s: %s", parent.getId(), child.getId(), reason);
     return change;
   }
 
   private void planCanceledChain(
-      JobEntity parent,
+      JobMetadata parent,
       Set<UUID> skipped,
       Map<UUID, DependencyTransition> mutations,
       List<Object> events,
@@ -432,7 +457,7 @@ public class WorkflowScheduler extends ChainScheduler {
       if (!visited.add(id)) {
         continue;
       }
-      for (JobEntity child : findAllDependants(id, reads)) {
+      for (JobMetadata child : findAllDependants(id, reads)) {
         if (id.equals(parent.getId()) && skipped.contains(child.getId())) {
           continue;
         }
@@ -459,13 +484,13 @@ public class WorkflowScheduler extends ChainScheduler {
     }
   }
 
-  private static boolean isUnstarted(JobEntity child) {
+  private static boolean isUnstarted(JobMetadata child) {
     return child != null
         && (child.getStatus() == JobStatus.PENDING || child.getStatus() == JobStatus.WAITING);
   }
 
   private static DependencyTransition transition(
-      JobEntity child, JobStatus status, Instant scheduledTime, JobExecutionType type) {
+      JobMetadata child, JobStatus status, Instant scheduledTime, JobExecutionType type) {
     return new DependencyTransition(
         child.getId(),
         child.getStatus(),

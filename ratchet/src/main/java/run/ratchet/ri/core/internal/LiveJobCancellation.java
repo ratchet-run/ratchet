@@ -22,7 +22,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
-import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
@@ -38,7 +38,7 @@ public final class LiveJobCancellation {
    * The limit passes only after the attempt's own hard deadline has fired and one scan has run.
    */
   public static @Nullable Instant keyHeldUntil(
-      @Nullable JobEntity job, Instant now, RatchetOptions options) {
+      @Nullable JobMetadata job, Instant now, RatchetOptions options) {
     if (job == null || job.getBusinessKey() == null) {
       return null;
     }

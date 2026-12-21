@@ -17,9 +17,12 @@ package run.ratchet.tck.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.encryptedJob;
+import static run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.installKeys;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -49,9 +52,11 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.ClaimSettlement;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.spi.JobStateStore.VersionedState;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TerminalOutcome;
 import run.ratchet.store.util.ExtensionValidation;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /** Contract for resolving transactional completion and reading its current planning inputs. */
@@ -263,45 +268,66 @@ public abstract class AbstractTransactionalCompletionStoreContract
   }
 
   @Test
-  void planningJobReadsMatchPlainReadsIncludingEmptyResults() {
-    var capability = transactionalCompletionStore();
-    JobEntity job = persist(newPendingJob("completion-tag"));
-    JobEntity other = persist(newPendingJob());
-    UUID missing = UUID.randomUUID();
-    assertEquals(store().findById(job.getId()), capability.findByIdForCompletion(job.getId()));
-    assertEquals(
-        store().findById(job.getId()).orElseThrow().getTags(),
-        capability.findByIdForCompletion(job.getId()).orElseThrow().getTags());
-    assertEquals(store().findById(missing), capability.findByIdForCompletion(missing));
-    List<UUID> ids = List.of(job.getId(), other.getId(), missing);
-    assertEquals(
-        new HashSet<>(store().findByIds(ids)),
-        new HashSet<>(capability.findByIdsForCompletion(ids)));
-    assertEquals(store().findByIds(List.of()), capability.findByIdsForCompletion(List.of()));
-    assertEquals(
-        store().findByIds(List.of(missing)), capability.findByIdsForCompletion(List.of(missing)));
+  void planningJobReadsMatchPlainReadsIncludingUnreadableJobs() {
+    try {
+      var capability = transactionalCompletionStore();
+      UUID readable = persist(newPendingJob("completion-tag")).getId();
+      installKeys(new SingleKeyProvider());
+      UUID encrypted = persist(encryptedJob(this, "protected")).getId();
+      installKeys(new RemovedKey());
+      UUID missing = UUID.randomUUID();
+      for (UUID id : List.of(readable, encrypted)) {
+        var plain = store().findStoredJob(id).orElseThrow();
+        var current = capability.findStoredJobForCompletion(id).orElseThrow();
+        assertEquals(plain.metadata(), current.metadata());
+        assertEquals(plain.tags(), current.tags());
+        if (id.equals(readable)) {
+          JobEntity expected = assertInstanceOf(StoredJob.Decoded.class, plain).job();
+          JobEntity actual = assertInstanceOf(StoredJob.Decoded.class, current).job();
+          assertEquals(expected.getId(), actual.getId());
+          assertEquals(store().findById(id).orElseThrow().getPayload(), actual.getPayload());
+          assertEquals(expected.getPayload(), actual.getPayload());
+        } else {
+          assertInstanceOf(StoredJob.Undecodable.class, plain);
+          assertInstanceOf(StoredJob.Undecodable.class, current);
+        }
+      }
+      assertTrue(capability.findStoredJobForCompletion(missing).isEmpty());
+      List<UUID> ids = List.of(readable, encrypted, missing, readable);
+      var jobs = capability.findMetadataByIdsForCompletion(ids);
+      assertEquals(2, jobs.size());
+      assertEquals(new HashSet<>(store().findMetadataByIds(ids)), new HashSet<>(jobs));
+      assertTrue(capability.findMetadataByIdsForCompletion(List.of()).isEmpty());
+      assertTrue(capability.findMetadataByIdsForCompletion(List.of(missing)).isEmpty());
+    } finally {
+      EncryptionHolder.disable();
+    }
   }
 
   @Test
-  void planningDependantsMatchPlainPagesAndEmptyResults() {
-    var capability = transactionalCompletionStore();
-    JobEntity parent = persist(newPendingJob());
-    for (int i = 0; i < 3; i++) {
-      JobEntity child = newPendingJob("child-tag");
-      child.setDependsOn(parent.getId());
-      child.setStatus(JobStatus.WAITING);
-      persist(child);
+  void planningDependantMetadataMatchesPlainPagesAndEmptyResults() {
+    try {
+      var capability = transactionalCompletionStore();
+      UUID parent = persist(newPendingJob()).getId();
+      installKeys(new SingleKeyProvider());
+      for (int i = 0; i < 3; i++) {
+        JobEntity child = i == 1 ? encryptedJob(this, "child-tag") : newPendingJob("child-tag");
+        child.setEncryptedPayload(i == 1);
+        child.setDependsOn(parent);
+        child.setStatus(JobStatus.WAITING);
+        persist(child);
+      }
+      installKeys(new RemovedKey());
+      assertEquals(3, capability.findDependantMetadataForCompletion(parent, 10, 0).size());
+      for (int offset : List.of(0, 1, 2, 3)) {
+        assertEquals(
+            store().findDependantMetadata(parent, 2, offset),
+            capability.findDependantMetadataForCompletion(parent, 2, offset));
+      }
+      assertTrue(capability.findDependantMetadataForCompletion(UUID.randomUUID(), 2, 0).isEmpty());
+    } finally {
+      EncryptionHolder.disable();
     }
-    assertEquals(3, capability.findDependantsForCompletion(parent.getId(), 10, 0).size());
-    for (int offset : List.of(0, 1, 2, 3)) {
-      assertEquals(
-          store().findDependants(parent.getId(), 2, offset),
-          capability.findDependantsForCompletion(parent.getId(), 2, offset));
-    }
-    UUID missing = UUID.randomUUID();
-    assertEquals(
-        store().findDependants(missing, 2, 0),
-        capability.findDependantsForCompletion(missing, 2, 0));
   }
 
   @Test

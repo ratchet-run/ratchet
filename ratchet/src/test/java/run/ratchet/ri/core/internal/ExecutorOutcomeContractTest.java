@@ -133,6 +133,7 @@ import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.WorkflowConditionStore;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
@@ -753,7 +754,7 @@ public class ExecutorOutcomeContractTest {
               return call.callRealMethod();
             })
         .when(store)
-        .findByIds(any());
+        .findStoredJob(child);
 
     runWorker();
 
@@ -2137,16 +2138,20 @@ public class ExecutorOutcomeContractTest {
             default -> {}
           }
         });
-    addStep(id);
+    UUID step = addStep(id);
     switch (where) {
-      case FOLLOW_UP -> doAnswer(read).when(store).findDependants(eq(id), anyInt(), anyInt());
-      case FOLLOW_UP_AFTER_AN_OUTAGE -> {
-        var outage = new RatchetTransientStoreException("database is away");
-        // Five quick tries and two slow ones.
-        doThrow(outage, outage, outage, outage, outage, outage, outage)
-            .doAnswer(read)
-            .when(store)
-            .findDependants(eq(id), anyInt(), anyInt());
+      case FOLLOW_UP, FOLLOW_UP_AFTER_AN_OUTAGE -> {
+        var unreadable =
+            Optional.of(
+                new StoredJob.Undecodable(
+                    store.findMetadataById(step).orElseThrow(), List.of(), failure));
+        if (where == Undecodable.FOLLOW_UP_AFTER_AN_OUTAGE) {
+          var outage = new RatchetTransientStoreException("database is away");
+          doThrow(outage, outage, outage, outage, outage, outage, outage)
+              .doReturn(unreadable)
+              .when(store)
+              .findStoredJob(step);
+        } else doReturn(unreadable).when(store).findStoredJob(step);
       }
       case CONDITION ->
           when(conditions.findConditionsByParentJobId(id))
@@ -2167,9 +2172,18 @@ public class ExecutorOutcomeContractTest {
 
     runWorker();
 
+    if (where == Undecodable.FOLLOW_UP || where == Undecodable.FOLLOW_UP_AFTER_AN_OUTAGE) {
+      verify(store, times(where == Undecodable.FOLLOW_UP ? 1 : 8)).findStoredJob(step);
+      assertEquals(JobStatus.SUCCEEDED, store.getJobStatus(id));
+      assertEquals(clock.instant(), store.findById(step).orElseThrow().getScheduledTime());
+      assertEquals(1, bodies.get());
+      assertEquals(1, callbacks.get());
+      assertEquals(0, FAILURE_CALLBACKS.get());
+      return;
+    }
     assertTrue(reads.get() <= 4, () -> "the worker waited: " + reads.get() + " reads");
     if (where == Undecodable.RETRY) assertEquals(JobStatus.FAILED, store.getJobStatus(id));
-    // A retry write must end without the key. The follow-ups hold back the FAILED write until then.
+    // A retry write must end without the key.
     if (!retries) keyIsBack.set(true);
     scheduler.advance(Duration.ofMinutes(1));
     keyIsBack.set(true);

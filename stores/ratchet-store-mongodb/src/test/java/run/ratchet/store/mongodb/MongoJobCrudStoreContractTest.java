@@ -30,9 +30,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobCrudStoreContract;
 
@@ -40,6 +40,18 @@ import run.ratchet.tck.store.AbstractJobCrudStoreContract;
 class MongoJobCrudStoreContractTest extends AbstractJobCrudStoreContract {
 
   private static final MongoTestFixture fixture = new MongoTestFixture();
+
+  @Test
+  void metadataRejectsInvalidCompareAndSwapFields() {
+    for (String field : List.of("version", "scheduled_time")) {
+      var id = persist(newPendingJob()).getId();
+      fixture
+          .database()
+          .getCollection("scheduler_job")
+          .updateOne(eq(ID, id), set(field, "invalid"));
+      assertThrows(ClassCastException.class, () -> store().findMetadataById(id));
+    }
+  }
 
   @Test
   void metadataToleratesDamagedOptionalFieldsButChecksTheOwner() {
@@ -52,14 +64,14 @@ class MongoJobCrudStoreContractTest extends AbstractJobCrudStoreContract {
     jobs.updateOne(eq(ID, id), set("backoff_policy", "FIBONACCI"));
     jobs.updateOne(eq(ID, id), set("paused_from_status", "UNKNOWN"));
     jobs.updateOne(eq(ID, id), set("target_missing_since", "yesterday"));
-    JobEntity job = store().findMetadataById(id).orElseThrow();
-    assertEquals(BackoffPolicy.NONE, job.getBackoffPolicy());
+    JobMetadata job = store().findMetadataById(id).orElseThrow();
+    assertFalse(job instanceof JobEntity);
     assertNull(job.getPausedFromStatus());
     assertNull(job.getTargetMissingSince());
     assertFalse(job.isEncryptedPayload());
 
     assertTrue(store().tryPickUpJob(id, "worker"));
-    JobEntity claim = store().findMetadataById(id).orElseThrow();
+    JobMetadata claim = store().findMetadataById(id).orElseThrow();
     Instant now = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
     assertTrue(
         store()

@@ -192,8 +192,9 @@ A recurring schedule is such a row too. It keeps the key it was written with unt
 changes, so a schedule that has run unchanged for years still needs its first key. Changing the
 current key does not rewrite it.
 
-A missing key also affects jobs that do not use it themselves. A job whose waiting follow-up cannot be
-decrypted [cannot store its success](../concepts/execution-model.md#when-the-success-write-has-to-wait).
+A missing key also affects jobs that do not use it themselves. When a job succeeds and its waiting
+follow-up cannot be decrypted, the job still stores its success, but it cannot pass its result to that
+follow-up. See [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 ## Failure behavior
 

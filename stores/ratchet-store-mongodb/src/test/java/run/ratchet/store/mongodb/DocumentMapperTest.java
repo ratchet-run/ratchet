@@ -163,6 +163,17 @@ class DocumentMapperTest {
   }
 
   @Test
+  void readsMissingOrNullClaimSequenceAsZero() {
+    Document doc = DocumentMapper.toDocument(job(null));
+    doc.remove("claim_seq");
+    assertEquals(0L, DocumentMapper.toJobEntity(doc).getClaimSeq());
+
+    doc.put("claim_seq", null);
+    assertEquals(0L, DocumentMapper.toJobEntity(doc).getClaimSeq());
+    assertEquals(0L, DocumentMapper.toJobMetadata(doc).getClaimSeq());
+  }
+
+  @Test
   void readsMissingOrInvalidJobPriorityAsNormal() {
     Document doc = DocumentMapper.toDocument(job(null));
     doc.remove("priority");

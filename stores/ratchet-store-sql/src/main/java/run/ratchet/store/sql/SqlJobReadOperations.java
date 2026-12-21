@@ -32,12 +32,15 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.JobCrudStore;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.BusinessKeyReservations;
 import run.ratchet.store.util.RowValues;
 import run.ratchet.store.util.StatusClassifier;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Reads job rows with the installed dialect projection, mapper and tag loader. */
 public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
@@ -50,6 +53,9 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       FROM scheduler_job c
       LEFT JOIN scheduler_job_queue q ON q.job_id = c.job_id
       """;
+
+  private static final String SELECT_METADATA =
+      "SELECT " + AbstractJobRowMapper.METADATA_SELECT + " " + HYDRATION_FROM;
 
   private final AbstractSqlStoreContext ctx;
   private final SqlDialectCodec codec;
@@ -83,44 +89,70 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
 
   @Override
   public Optional<JobEntity> findById(UUID id) {
-    return findById(id, false);
+    try {
+      return singleJob(selectJobs + " WHERE c.job_id = ?", codec.uuid(id));
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("find job by id", e);
+    }
   }
 
   @Override
   @SuppressWarnings("unchecked")
-  public Optional<JobEntity> findMetadataById(UUID id) {
+  public Optional<JobMetadata> findMetadataById(UUID id) {
     try {
-      String sql =
-          "SELECT "
-              + AbstractJobRowMapper.METADATA_SELECT
-              + " "
-              + HYDRATION_FROM
-              + " WHERE c.job_id = ?";
+      String sql = SELECT_METADATA + " WHERE c.job_id = ?";
       List<Object[]> rows =
           NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(id)).getResultList();
       if (rows.isEmpty()) return Optional.empty();
-      JobEntity job = mapRow.apply(rows.get(0));
-      job.markMetadataOnly();
-      return Optional.of(job);
+      return Optional.of(JobMetadata.copyOf(mapRow.apply(rows.get(0))));
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find job metadata by id", e);
     }
   }
 
-  @SuppressWarnings("unchecked")
   @Override
-  public Optional<JobEntity> findByIdForCompletion(UUID id) {
-    return findById(id, codec == SqlDialectCodec.MYSQL);
+  public Optional<StoredJob> findStoredJob(UUID id) {
+    return findStoredJob(id, false);
   }
 
-  private Optional<JobEntity> findById(UUID id, boolean sharedLock) {
+  @Override
+  public Optional<StoredJob> findStoredJobForCompletion(UUID id) {
+    return findStoredJob(id, codec == SqlDialectCodec.MYSQL);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Optional<StoredJob> findStoredJob(UUID id, boolean sharedLock) {
     try {
-      // language=SQL
       String sql = selectJobs + " WHERE c.job_id = ?" + (sharedLock ? " LOCK IN SHARE MODE" : "");
-      return singleJob(sql, codec.uuid(id));
+      List<Object[]> rows =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(id)).getResultList();
+      if (rows.isEmpty()) return Optional.empty();
+      return Optional.of(readStoredJob(rows.get(0)));
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find job by id", e);
+      throw ctx.translateTransientStoreException("find stored job", e);
     }
+  }
+
+  private StoredJob readStoredJob(Object[] row) {
+    JobEntity job;
+    try {
+      job = mapRow.apply(row);
+    } catch (RuntimeException failure) {
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      try {
+        job = mapRow.apply(AbstractJobRowMapper.metadataRow(row));
+      } catch (RuntimeException metadataFailure) {
+        if (metadataFailure != failure) metadataFailure.addSuppressed(failure);
+        throw metadataFailure;
+      }
+      loadTags.accept(job);
+      return new StoredJob.Undecodable(
+          JobMetadata.copyOf(job), job.getTags() == null ? List.of() : job.getTags(), failure);
+    }
+    loadTags.accept(job);
+    return new StoredJob.Decoded(job);
   }
 
   @SuppressWarnings("unchecked")
@@ -255,16 +287,24 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
 
   @Override
   public List<JobEntity> findByIds(List<UUID> ids) {
-    return findByIds(ids, false);
+    return findByIds(ids, false, false);
   }
 
-  @SuppressWarnings("unchecked")
   @Override
-  public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-    return findByIds(ids, codec == SqlDialectCodec.MYSQL);
+  public List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return findMetadataByIds(ids, false);
   }
 
-  private List<JobEntity> findByIds(List<UUID> ids, boolean sharedLock) {
+  @Override
+  public List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids) {
+    return findMetadataByIds(ids, codec == SqlDialectCodec.MYSQL);
+  }
+
+  private List<JobMetadata> findMetadataByIds(List<UUID> ids, boolean sharedLock) {
+    return findByIds(ids, true, sharedLock).stream().map(JobMetadata::copyOf).toList();
+  }
+
+  private List<JobEntity> findByIds(List<UUID> ids, boolean metadataOnly, boolean sharedLock) {
     try {
       if (ids.isEmpty()) {
         return List.of();
@@ -276,21 +316,23 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
             findByIdsChunk(
                 uniqueIds.subList(
                     start, Math.min(start + FIND_BY_IDS_CHUNK_SIZE, uniqueIds.size())),
+                metadataOnly,
                 sharedLock));
       }
-      loadBatchTags.accept(jobs);
+      if (!metadataOnly) loadBatchTags.accept(jobs);
       return jobs;
     } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("find jobs by ids", e);
+      throw ctx.translateTransientStoreException(
+          metadataOnly ? "find job metadata by ids" : "find jobs by ids", e);
     }
   }
 
   @SuppressWarnings("unchecked")
-  private List<JobEntity> findByIdsChunk(List<UUID> ids, boolean sharedLock) {
+  private List<JobEntity> findByIdsChunk(List<UUID> ids, boolean metadataOnly, boolean sharedLock) {
     String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
     // language=SQL
     String sql =
-        selectJobs
+        (metadataOnly ? SELECT_METADATA : selectJobs)
             + " WHERE c.job_id IN ("
             + placeholders
             + ")"
@@ -378,24 +420,37 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
 
   @Override
   public List<JobEntity> findDependants(UUID parentJobId, int limit, int offset) {
-    return findDependants(parentJobId, limit, offset, false);
+    return findDependants(parentJobId, limit, offset, false, false);
+  }
+
+  @Override
+  public List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset) {
+    return findDependantMetadata(parentJobId, limit, offset, false);
+  }
+
+  @Override
+  public List<JobMetadata> findDependantMetadataForCompletion(
+      UUID parentJobId, int limit, int offset) {
+    return findDependantMetadata(parentJobId, limit, offset, codec == SqlDialectCodec.MYSQL);
+  }
+
+  private List<JobMetadata> findDependantMetadata(
+      UUID parentJobId, int limit, int offset, boolean sharedLock) {
+    return findDependants(parentJobId, limit, offset, true, sharedLock).stream()
+        .map(JobMetadata::copyOf)
+        .toList();
   }
 
   @SuppressWarnings("unchecked")
-  @Override
-  public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-    return findDependants(parentJobId, limit, offset, codec == SqlDialectCodec.MYSQL);
-  }
-
   private List<JobEntity> findDependants(
-      UUID parentJobId, int limit, int offset, boolean sharedLock) {
+      UUID parentJobId, int limit, int offset, boolean metadataOnly, boolean sharedLock) {
     if (sharedLock && (limit < 0 || offset < 0)) {
       throw new IllegalArgumentException("limit and offset must be non-negative");
     }
     try {
       // language=SQL
       String sql =
-          selectJobs
+          (metadataOnly ? SELECT_METADATA : selectJobs)
               + " WHERE c.depends_on = ? ORDER BY c.created_at ASC, c.job_id ASC"
               + (sharedLock ? " LIMIT ? OFFSET ? LOCK IN SHARE MODE" : "");
       Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(parentJobId));
@@ -405,10 +460,15 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       } else {
         query.setFirstResult(offset).setMaxResults(limit);
       }
-      return hydrateRowsWithTags(query.getResultList());
+      return metadataOnly
+          ? hydrateRows(query.getResultList())
+          : hydrateRowsWithTags(query.getResultList());
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException(
-          usesLegacyReadLabels() ? "find dependants" : "find dependant jobs", e);
+          metadataOnly
+              ? "find dependant metadata"
+              : usesLegacyReadLabels() ? "find dependants" : "find dependant jobs",
+          e);
     }
   }
 

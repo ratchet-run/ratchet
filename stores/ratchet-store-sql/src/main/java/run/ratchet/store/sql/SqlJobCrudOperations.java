@@ -28,8 +28,10 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.ClaimState;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.PayloadEncryptor;
 
@@ -41,7 +43,7 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
     Optional<JobEntity> findByIdLatest(UUID id);
 
-    Optional<JobEntity> findMetadataById(UUID id);
+    Optional<JobMetadata> findMetadataById(UUID id);
 
     Optional<ClaimState> currentClaim(UUID jobId);
 
@@ -61,17 +63,17 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
     Map<UUID, JobStatus> findStatusesByIds(Collection<UUID> ids);
 
-    default Optional<JobEntity> findByIdForCompletion(UUID id) {
-      return findById(id);
-    }
+    Optional<StoredJob> findStoredJob(UUID id);
 
-    default List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-      return findByIds(ids);
-    }
+    List<JobMetadata> findMetadataByIds(List<UUID> ids);
 
-    default List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-      return findDependants(parentJobId, limit, offset);
-    }
+    List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset);
+
+    Optional<StoredJob> findStoredJobForCompletion(UUID id);
+
+    List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids);
+
+    List<JobMetadata> findDependantMetadataForCompletion(UUID parentJobId, int limit, int offset);
   }
 
   public interface Counts {
@@ -189,7 +191,6 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
 
   @Override
   public JobEntity save(JobEntity job) {
-    job.requireFullyRead();
     return writes.save(job);
   }
 
@@ -204,7 +205,22 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
   }
 
   @Override
-  public Optional<JobEntity> findMetadataById(UUID id) {
+  public Optional<StoredJob> findStoredJob(UUID id) {
+    return reads.findStoredJob(id);
+  }
+
+  @Override
+  public List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return reads.findMetadataByIds(ids);
+  }
+
+  @Override
+  public List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset) {
+    return reads.findDependantMetadata(parentJobId, limit, offset);
+  }
+
+  @Override
+  public Optional<JobMetadata> findMetadataById(UUID id) {
     return reads.findMetadataById(id);
   }
 
@@ -419,17 +435,18 @@ public final class SqlJobCrudOperations implements SqlOperations.Jobs {
   }
 
   @Override
-  public Optional<JobEntity> findByIdForCompletion(UUID id) {
-    return reads.findByIdForCompletion(id);
+  public Optional<StoredJob> findStoredJobForCompletion(UUID id) {
+    return reads.findStoredJobForCompletion(id);
   }
 
   @Override
-  public List<JobEntity> findByIdsForCompletion(List<UUID> ids) {
-    return reads.findByIdsForCompletion(ids);
+  public List<JobMetadata> findMetadataByIdsForCompletion(List<UUID> ids) {
+    return reads.findMetadataByIdsForCompletion(ids);
   }
 
   @Override
-  public List<JobEntity> findDependantsForCompletion(UUID parentJobId, int limit, int offset) {
-    return reads.findDependantsForCompletion(parentJobId, limit, offset);
+  public List<JobMetadata> findDependantMetadataForCompletion(
+      UUID parentJobId, int limit, int offset) {
+    return reads.findDependantMetadataForCompletion(parentJobId, limit, offset);
   }
 }

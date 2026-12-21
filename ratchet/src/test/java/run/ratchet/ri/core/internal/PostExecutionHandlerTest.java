@@ -278,7 +278,8 @@ class PostExecutionHandlerTest {
                         assertTrue(
                             handler.completeTimeoutFailure(
                                 source, JobStatus.RUNNING, false, lateFailure, List.of()));
-                        return Optional.of(new TerminalTimeoutTransition(source, List.of()));
+                        return Optional.of(
+                            new TerminalTimeoutTransition(source, source, List.of()));
                       });
               case "success" ->
                   handler.completeSuccess(
@@ -713,7 +714,7 @@ class PostExecutionHandlerTest {
                   handler.completeTimeoutFailure(
                       child, JobStatus.RUNNING, false, failure, List.of()));
               verifyNoInteractions(batchService, afterCommitRegistrar);
-              return Optional.of(new TerminalTimeoutTransition(child, List.of()));
+              return Optional.of(new TerminalTimeoutTransition(child, child, List.of()));
             }));
 
     verify(completionTransaction).complete(any());
@@ -923,7 +924,7 @@ class PostExecutionHandlerTest {
   void timeoutWrapperDoesNotDuplicateEventsOrBookkeepingCommittedByCallback() {
     JobEntity job = job(JobExecutionType.SINGLE);
     when(timeoutTransition.get())
-        .thenReturn(Optional.of(new TerminalTimeoutTransition(job, List.of())));
+        .thenReturn(Optional.of(new TerminalTimeoutTransition(job, job, List.of())));
     assertTrue(
         handler.handleTimeoutTransition(new RuntimeException("boom"), true, timeoutTransition));
     verify(timeoutTransition).get();

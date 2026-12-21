@@ -70,6 +70,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -87,6 +88,7 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.JobBulkStore;
@@ -106,7 +108,7 @@ class OrphanRecoveryTimerTest {
 
   @Mock private JobBulkStore jobBulkStore;
   @Mock private JobCrudStore jobCrudStore;
-  @Mock private Consumer<JobEntity> cancelChain;
+  @Mock private Consumer<JobMetadata> cancelChain;
   @Mock private Predicate<UUID> cancelJob;
   @Mock private PostExecutionHandler lifecycleFacade;
   @Mock private BiConsumer<JobEntity, Throwable> callbackInvoker;
@@ -1021,7 +1023,7 @@ class OrphanRecoveryTimerTest {
     JobEntity released = new JobEntity();
     released.setId(id);
     released.setStatus(JobStatus.PENDING);
-    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(released));
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(JobMetadata.copyOf(released)));
 
     timer.recoverNow();
 
@@ -1083,14 +1085,20 @@ class OrphanRecoveryTimerTest {
         .thenReturn(new OrphanRecovery(1, 0, 0, List.of(new ExhaustedOrphan(id, 7, 3, null))));
     when(jobCrudStore.findById(id)).thenThrow(new IllegalStateException("decrypt failed"));
     snapshot.setStatus(JobStatus.RUNNING);
-    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(snapshot));
-    when(lifecycleFacade.completeFailure(snapshot, JobStatus.RUNNING, false, null))
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(JobMetadata.copyOf(snapshot)));
+    var failed = ArgumentCaptor.forClass(JobEntity.class);
+    when(lifecycleFacade.completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(null)))
         .thenReturn(true);
 
     timer.recoverNow();
 
-    assertEquals(7L, snapshot.getClaimSeq());
-    verify(lifecycleFacade).completeFailure(snapshot, JobStatus.RUNNING, false, null);
+    verify(lifecycleFacade)
+        .completeFailure(failed.capture(), eq(JobStatus.RUNNING), eq(false), eq(null));
+    assertEquals(id, failed.getValue().getId());
+    assertEquals(7L, failed.getValue().getClaimSeq());
+    assertEquals(
+        "Node unknown stopped while running this job; crash redelivery limit (3) reached",
+        failed.getValue().getLastError());
     verifyNoMoreInteractions(callbackInvoker);
   }
 

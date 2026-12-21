@@ -244,12 +244,21 @@ runs again after `retryJob(id)`.
 `IllegalStateException`, because it has to save the whole job. Job details and job lists that include the job
 still fail with the error of the stored data.
 
-A follow-up that cannot be read also affects the job before it. Until the follow-up can be read, that job
-cannot be canceled and cannot store the end of its run. See
+A follow-up that cannot be read does not hold up the job before it. That job can be canceled, and it stores
+the end of its run as usual. A follow-up that waits for the job's success is canceled when the job fails or
+is canceled. A follow-up that the job's end makes due, such as the next step after a success or a `thenOnFailure` branch
+after a failure, becomes due as usual and is then handled as described above. It does not get the earlier
+job's result. When a follow-up that takes the result can be read again, it fails without running, because
+the result is missing. See [Passing a result](../concepts/workflows.md#passing-a-result). Only a follow-up that a newer Ratchet
+version wrote makes the success write wait for an upgraded node. See
 [When the success write has to wait](../concepts/execution-model.md#when-the-success-write-has-to-wait).
 
 A missing key or a value that cannot be decrypted has no such wait. See
 [Failure behavior](../advanced/payload-encryption.md#failure-behavior).
+
+A node can stop while it submits a job with follow-ups. Another node then cancels the unfinished
+submission, but it skips a job whose stored data cannot be read and logs a warning with the number of
+skipped jobs. Cancel such a job by its ID.
 
 ### Method is not public
 

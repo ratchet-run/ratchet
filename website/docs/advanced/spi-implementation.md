@@ -947,14 +947,33 @@ read. It must therefore work when any of the fields that it leaves out is damage
   payload, trace context, tags and backoff policy. Do not read or decode those.
 - Read the status, the job version, the row version and the claim sequence in one read. Use the same
   transaction attribute, isolation and error translation as `findById`, and take no lock.
-- Call `JobEntity.markMetadataOnly()` on the result. Start `save()` with `JobEntity.requireFullyRead()`, which
-  rejects such an entity. Saving it would delete the stored payload.
+- Return the fields as a `JobMetadata` that is not a `JobEntity`. `JobMetadata.copyOf(entity)` makes such a
+  copy. Ratchet cannot pass it to `save()`, which would delete the stored payload.
 - If your database does not check the type of a field, treat a field of the wrong type as missing. Fail for a
-  wrong status, job type or caller principal, because the authorization policy needs the caller. Treat an
-  unclear `encryptedPayload` as true, so that a delivered signal is not stored in plain text.
+  wrong status, job type, caller principal, job version or scheduled time, because the authorization policy
+  needs the caller and status writes compare the version and the time. Treat an unclear `encryptedPayload`
+  as true, so that a delivered signal is not stored in plain text.
 
-`AbstractJobCrudStoreContract` checks the returned fields, a job whose encryption key is gone and the
-rejection in `save()`. The method replaces
+`findMetadataByIds(ids)` and `findDependantMetadata(parentId, limit, offset)` return the same fields for a
+list of jobs. They return the same rows, in the same order, as `findByIds` and `findDependants`. Ratchet uses
+them to cancel and end chains, branches and batch callbacks, and to recover batches. One job with damaged
+data must not fail the whole list.
+
+`findStoredJob(id)` reads the whole job with its tags, like `findById`. If the stored data cannot be decoded,
+it returns `StoredJob.Undecodable` with the metadata, the tags and the failure, instead of throwing. Use
+`StoredDataFailure.classify(failure)`: return `Undecodable` for `UNREADABLE` and `NEWER_ENVELOPE`, and throw
+every other failure, such as an outage of the database or the key service. Catch the failure inside the
+store method, because a store method that throws can mark the caller's transaction for rollback. Ratchet
+uses this read when a job succeeds, to pass its result to a follow-up.
+
+`TransactionalCompletionStore` has the planning twins `findStoredJobForCompletion`,
+`findMetadataByIdsForCompletion` and `findDependantMetadataForCompletion`. They return what the plain reads
+return, require the caller's transaction and read current rows. The MySQL store takes shared locks until
+the transaction ends.
+
+`AbstractJobCrudStoreContract` and `AbstractTransactionalCompletionStoreContract` check the returned fields,
+jobs whose encryption key is gone among readable ones, order and paging, and that `findById`, `findByIds`,
+`findDependants` and `claimNextBatch` still fail for such a job. `findMetadataById` replaces
 `JobBulkStore.findOrphanCompletionSnapshot`, which returned fewer fields and only worked for running jobs.
 
 ### Release a claim whose code is missing
@@ -1323,7 +1342,6 @@ public class CustomDocumentJobStore implements JobStore {
 
     @Override
     public JobEntity save(JobEntity job) {
-        job.requireFullyRead();
         MongoCollection<Document> collection = database.getCollection("ratchet_jobs");
         if (job.getId() == null) {
             job.setId(UuidV7Factory.create());

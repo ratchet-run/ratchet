@@ -34,8 +34,8 @@ import run.ratchet.ri.core.internal.LiveJobCancellation;
 import run.ratchet.ri.core.internal.WorkflowScheduler;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.MetricsCollector;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
 import run.ratchet.store.spi.JobTerminalStore;
@@ -92,7 +92,7 @@ public class SystemJobCancellation {
     return cancelLoadedJob(jobId, jobCrudStore.findMetadataById(jobId).orElse(null));
   }
 
-  boolean cancelLoadedJob(UUID jobId, JobEntity job) {
+  boolean cancelLoadedJob(UUID jobId, JobMetadata job) {
     JobStatus previous = cancelLive(jobId, job);
     if (previous != null) {
       publishCancelledEvent(jobId, previous, job);
@@ -120,7 +120,7 @@ public class SystemJobCancellation {
     return false;
   }
 
-  JobStatus cancelLive(UUID jobId, JobEntity job) {
+  JobStatus cancelLive(UUID jobId, JobMetadata job) {
     Instant keyHeldUntil = LiveJobCancellation.keyHeldUntil(job, effective().instant(), options);
     JobStatus previous =
         LiveJobCancellation.cancel(
@@ -140,7 +140,7 @@ public class SystemJobCancellation {
   /**
    * Cancels the rest of a batch for a parent, or checks whether a cancelled child ended its batch.
    */
-  private void cascadeCancel(JobEntity job) {
+  private void cascadeCancel(JobMetadata job) {
     if (batchService != null && job != null && job.getJobType() == JobExecutionType.BATCH_PARENT) {
       batchService.cancelBatch(job);
       UUID batchId = job.getId();
@@ -162,7 +162,7 @@ public class SystemJobCancellation {
     completeCancelledChildBatch(job);
   }
 
-  private void completeCancelledChildBatch(JobEntity job) {
+  private void completeCancelledChildBatch(JobMetadata job) {
     if (batchService == null
         || job == null
         || job.getJobType() != JobExecutionType.BATCH_CHILD
@@ -184,7 +184,7 @@ public class SystemJobCancellation {
         });
   }
 
-  void publishCancelledEvent(UUID jobId, JobStatus previousStatus, JobEntity job) {
+  void publishCancelledEvent(UUID jobId, JobStatus previousStatus, JobMetadata job) {
     Instant timestamp = effective().instant();
     JobCancelledEvent event =
         job == null

@@ -28,6 +28,8 @@ import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobMetadata;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Core CRUD and primary-key lookup operations for jobs. */
 @Incubating
@@ -102,11 +104,6 @@ public interface JobCrudStore {
    * <p>A CANCELED transition records the live claim only when the stored status was RUNNING. Other
    * cancels record no claim. Moving out of CANCELED clears that value. Whole-row saves preserve an
    * existing cancel attribution. CANCELED completion plans and dependencies follow the same rule.
-   *
-   * <p>Rejects a job that was read without its payload before it writes anything, because the write
-   * would delete the stored payload.
-   *
-   * @throws IllegalArgumentException if the job was read with {@link #findMetadataById}
    */
   JobEntity save(JobEntity job);
 
@@ -131,18 +128,40 @@ public interface JobCrudStore {
    *
    * <p>Fills every field that {@code findById} fills except payload, params, onSuccessPayload,
    * onFailurePayload, jobResult, signalPayload, traceContext, tags and backoffPolicy. Stores must
-   * neither read nor decode these columns. They keep the defaults of a new entity, so the backoff
-   * policy is {@code NONE} even when the stored one differs.
+   * neither read nor decode these columns.
    *
    * <p>A store whose rows have no fixed types treats an optional field of the wrong type as
-   * missing, and an unclear encryption flag as true. It still fails for a wrong job type, status or
-   * caller principal.
+   * missing, and an unclear encryption flag as true. It still fails for a wrong job type, status,
+   * caller principal, version or scheduled time. Version and scheduled time guide compare-and-swap
+   * writes.
    *
-   * <p>The store marks the result with {@link JobEntity#markMetadataOnly()}. Never pass it to
-   * {@link #save} or another full write because that would delete the stored payload. Save must
-   * reject it with {@link IllegalArgumentException} before writing anything.
+   * <p>Returns an immutable {@link JobMetadata} that is never a {@link JobEntity}.
    */
-  Optional<JobEntity> findMetadataById(UUID id);
+  Optional<JobMetadata> findMetadataById(UUID id);
+
+  /**
+   * Reads each existing id once, omitting missing ids and duplicates. An empty list returns an
+   * empty list without a query. Like {@link #findMetadataById}, this never reads or decodes stored
+   * data.
+   *
+   * <p>Transaction attribute: {@code SUPPORTS}.
+   */
+  List<JobMetadata> findMetadataByIds(List<UUID> ids);
+
+  /**
+   * Reads the same page as {@link #findDependants}, ordered by creation time then id. Like {@link
+   * #findMetadataById}, this never reads or decodes stored data.
+   */
+  List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset);
+
+  /**
+   * Reads a job with tags like {@link #findById}. The store catches decode failures itself so the
+   * caller's transaction is not marked for rollback. When {@link StoredDataFailure#classify}
+   * returns UNREADABLE or NEWER_ENVELOPE, {@link StoredJob.Undecodable} carries the same metadata
+   * as {@link #findMetadataById}, the tags and the failure. All other failures propagate, including
+   * store and key service outages and unknown job types or statuses.
+   */
+  Optional<StoredJob> findStoredJob(UUID id);
 
   /**
    * Deletes a job row by primary key. Transaction attribute: {@code REQUIRED}.

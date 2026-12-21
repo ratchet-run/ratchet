@@ -50,6 +50,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.entity.ResourcePermitEntity;
@@ -241,7 +242,7 @@ public final class DocumentMapper {
     job.setJobResult(doc.getString("job_result"));
     job.setResultType(doc.getString("result_type"));
     job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
-    job.setClaimSeq(((Number) doc.getOrDefault(CLAIM_SEQ, 0L)).longValue());
+    job.setClaimSeq(doc.get(CLAIM_SEQ, (Number) 0L).longValue());
     job.restoreSignalKey(doc.getString("signal_key"));
     job.setSignalTimeout(toInstant(doc.getDate("signal_timeout")));
     job.setSignalPayload(doc.getString("signal_payload"));
@@ -254,7 +255,7 @@ public final class DocumentMapper {
     return job;
   }
 
-  public static JobEntity toJobMetadata(Document doc) {
+  public static JobMetadata toJobMetadata(Document doc) {
     JobEntity job = new JobEntity();
     job.setId(optional(doc, "_id", UUID.class));
     job.setStatus(requiredEnumValue(doc, "status", JobStatus.class));
@@ -264,7 +265,7 @@ public final class DocumentMapper {
     } catch (IllegalArgumentException ignored) {
       // An unknown previous status cannot guide a resume.
     }
-    job.setScheduledTime(toInstant(optional(doc, "scheduled_time", Date.class)));
+    job.setScheduledTime(toInstant(doc.getDate("scheduled_time")));
     job.setJobType(requiredEnumValue(doc, "job_type", JobExecutionType.class));
     job.setPriority(jobPriorityFromPersistedCode(optional(doc, "priority", Integer.class)));
     job.setAttempts(optional(doc, "attempts", Integer.class, DEFAULT_COUNT));
@@ -298,7 +299,7 @@ public final class DocumentMapper {
     job.setExecutionDurationMs(optional(doc, "execution_duration_ms", Long.class));
     job.setQueueWaitMs(optional(doc, "queue_wait_ms", Long.class));
     job.setResultType(optional(doc, "result_type", String.class));
-    job.setVersion(optional(doc, "version", Integer.class, DEFAULT_VERSION));
+    job.setVersion(doc.getInteger("version", DEFAULT_VERSION));
     job.setClaimSeq(optional(doc, CLAIM_SEQ, Number.class, 0L).longValue());
     job.restoreSignalKey(optional(doc, "signal_key", String.class));
     job.setSignalTimeout(toInstant(optional(doc, "signal_timeout", Date.class)));
@@ -308,8 +309,7 @@ public final class DocumentMapper {
     job.setSignalDeliveredAt(toInstant(optional(doc, "signal_delivered_at", Date.class)));
     job.setSignalDeliveredBy(optional(doc, "signal_delivered_by", String.class));
     job.setSignalDeliveryId(optional(doc, "signal_delivery_id", String.class));
-    job.markMetadataOnly();
-    return job;
+    return JobMetadata.copyOf(job);
   }
 
   private static <T> T optional(Document doc, String name, Class<T> type) {

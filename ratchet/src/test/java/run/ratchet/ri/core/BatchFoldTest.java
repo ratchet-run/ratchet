@@ -77,6 +77,7 @@ import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobCrudStore;
@@ -97,6 +98,7 @@ class BatchFoldTest {
   private final UUID id = UUID.randomUUID();
   private final UUID child = UUID.randomUUID();
   private final BatchEntity batch = new BatchEntity();
+  private final ArgumentCaptor<JobEntity> completed = ArgumentCaptor.forClass(JobEntity.class);
   private final JobEntity parent = new JobEntity();
   private final MutableClock clock =
       new MutableClock(Instant.parse("2026-11-10T00:00:00Z"), ZoneOffset.UTC);
@@ -113,14 +115,15 @@ class BatchFoldTest {
     batch.setCompletedItems(1);
     setCombiner(Long::sum);
     when(batches.findBatchById(id)).thenReturn(Optional.of(batch));
-    when(jobs.findById(id)).thenReturn(Optional.of(parent));
+    when(jobs.findMetadataById(id)).thenAnswer(call -> Optional.of(JobMetadata.copyOf(parent)));
     when(batches.claimFold(eq(id), any(), any())).thenReturn(true);
     when(batches.findSucceededChildResults(id, null, 500))
         .thenReturn(List.of(new ChildResult(child, "7", "java.lang.Long")));
     when(batches.findSucceededChildResults(id, child, 500)).thenReturn(List.of());
-    when(workflow.planCompletion(any(), eq(false), any()))
+    when(workflow.planCompletion(completed.capture(), eq(false), any()))
         .thenReturn(WorkflowCompletionPlan.empty());
-    when(workflow.planCompletion(any(), eq(false))).thenReturn(WorkflowCompletionPlan.empty());
+    when(workflow.planCompletion(completed.capture(), eq(false)))
+        .thenReturn(WorkflowCompletionPlan.empty());
     when(terminal.commitCompletion(any())).thenReturn(JobCompletionResult.joined(null));
     when(executor.getJobExecutor()).thenReturn(pool);
     service =
@@ -149,7 +152,7 @@ class BatchFoldTest {
     verify(terminal).commitCompletion(plan.capture());
     assertEquals(JobStatus.SUCCEEDED, plan.getValue().terminalStatus());
     assertEquals("7", plan.getValue().resultJson());
-    verify(workflow).planCompletion(parent, false, 7L);
+    verify(workflow).planCompletion(completed.getValue(), false, 7L);
   }
 
   @Test
@@ -233,7 +236,7 @@ class BatchFoldTest {
     service.completeIfFinished(id);
     when(batches.findRecoverableBatchIds(100)).thenReturn(List.of(id));
     when(batches.findBatchesByIds(List.of(id))).thenReturn(List.of(batch));
-    when(jobs.findByIds(List.of(id))).thenReturn(List.of(parent));
+    when(jobs.findMetadataByIds(List.of(id))).thenReturn(List.of(JobMetadata.copyOf(parent)));
     service.recoverStuckBatches();
     verify(pool, times(3)).submit(any(Runnable.class));
     verifyNoInteractions(terminal);
@@ -274,11 +277,10 @@ class BatchFoldTest {
             new ChildResult(child, "null", "java.lang.Long"),
             new ChildResult(
                 child, "{\"_truncated\":true}", SerializedJobResult.TRUNCATED_RESULT_TYPE))) {
-      parent.setStatus(JobStatus.PENDING);
       when(batches.findSucceededChildResults(id, null, 500)).thenReturn(List.of(value));
       service.fold(id);
-      assertEquals(JobStatus.FAILED, parent.getStatus());
-      assertTrue(parent.getLastError().contains(child.toString()));
+      assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+      assertTrue(completed.getValue().getLastError().contains(child.toString()));
     }
   }
 
@@ -296,7 +298,7 @@ class BatchFoldTest {
     var completion = ArgumentCaptor.forClass(JobCompletionPlan.class);
     verify(terminal).commitCompletion(completion.capture());
     assertEquals(JobStatus.SUCCEEDED, completion.getValue().terminalStatus());
-    verify(workflow).planCompletion(parent, false, Map.of("_truncated", true));
+    verify(workflow).planCompletion(completed.getValue(), false, Map.of("_truncated", true));
   }
 
   public static Map<String, Boolean> takePartial(
@@ -310,8 +312,8 @@ class BatchFoldTest {
     service.fold(id);
     verifyNoInteractions(terminal);
     service.fold(id);
-    assertEquals(JobStatus.FAILED, parent.getStatus());
-    assertTrue(parent.getLastError().contains("count mismatch"));
+    assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+    assertTrue(completed.getValue().getLastError().contains("count mismatch"));
   }
 
   @Test
@@ -342,11 +344,10 @@ class BatchFoldTest {
         List.of(
             new PayloadDecryptionException("bad ciphertext"),
             new KeyNotFoundException("missing key"))) {
-      parent.setStatus(JobStatus.PENDING);
       doThrow(failure).when(batches).findSucceededChildResults(id, null, 500);
       service.fold(id);
-      assertEquals(JobStatus.FAILED, parent.getStatus());
-      assertTrue(parent.getLastError().contains(failure.getClass().getSimpleName()));
+      assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+      assertTrue(completed.getValue().getLastError().contains(failure.getClass().getSimpleName()));
     }
   }
 
@@ -355,8 +356,7 @@ class BatchFoldTest {
     when(batches.findSucceededChildResults(id, null, 500))
         .thenReturn(List.of(new ChildResult(child, "{broken", "java.lang.Long")));
     service.fold(id);
-    assertEquals(JobStatus.FAILED, parent.getStatus());
-    parent.setStatus(JobStatus.PENDING);
+    assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
     service.configureFold(
         executor,
         RatchetOptions.builder().payload(p -> p.maxResultBytes(1L)).build(),
@@ -365,8 +365,8 @@ class BatchFoldTest {
     when(batches.findSucceededChildResults(id, null, 500))
         .thenReturn(List.of(new ChildResult(child, "77", "java.lang.Long")));
     service.fold(id);
-    assertEquals(JobStatus.FAILED, parent.getStatus());
-    assertTrue(parent.getLastError().contains("PayloadTooLarge"));
+    assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+    assertTrue(completed.getValue().getLastError().contains("PayloadTooLarge"));
   }
 
   @Test
@@ -375,7 +375,6 @@ class BatchFoldTest {
         .thenReturn(new WorkflowCompletionPlan(List.of(), List.of(), true));
     service.fold(id);
     verify(poller).wakeup();
-    parent.setStatus(JobStatus.PENDING);
     BatchEntity changed = new BatchEntity();
     changed.setTotalItems(2);
     changed.setCompletedItems(1);
@@ -388,18 +387,20 @@ class BatchFoldTest {
   void reducingCompletionRequiresAnOutcome() throws Exception {
     var method =
         BatchService.class.getDeclaredMethod(
-            "processBatchCompletion", UUID.class, BatchEntity.class, JobEntity.class);
+            "processBatchCompletion", UUID.class, BatchEntity.class, JobMetadata.class);
     method.setAccessible(true);
     var failure =
         assertThrows(
-            InvocationTargetException.class, () -> method.invoke(service, id, batch, parent));
+            InvocationTargetException.class,
+            () -> method.invoke(service, id, batch, JobMetadata.copyOf(parent)));
     assertTrue(failure.getCause() instanceof IllegalStateException);
   }
 
   @Test
   void pausedReducingBatchIsLeftAloneByRecoveryAndResumeChecks() {
     parent.setStatus(JobStatus.PAUSED);
-    assertDoesNotThrow(() -> assertFalse(service.recoverCompletedBatch(id, batch, parent)));
+    assertDoesNotThrow(
+        () -> assertFalse(service.recoverCompletedBatch(id, batch, JobMetadata.copyOf(parent))));
     assertDoesNotThrow(() -> assertFalse(service.completeIfFinished(id)));
     verify(pool, never()).submit(any(Runnable.class));
     verifyNoInteractions(terminal);
@@ -435,8 +436,8 @@ class BatchFoldTest {
 
     service.fold(id);
 
-    assertEquals(JobStatus.FAILED, parent.getStatus());
-    assertTrue(parent.getLastError().contains("NoClassDefFoundError"));
+    assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+    assertTrue(completed.getValue().getLastError().contains("NoClassDefFoundError"));
   }
 
   @Test
@@ -444,9 +445,9 @@ class BatchFoldTest {
     when(policy.isAllowed(BatchFoldTest.class.getName())).thenReturn(true);
     setCombiner(BatchFoldTest::broken);
     service.fold(id);
-    assertEquals(JobStatus.FAILED, parent.getStatus());
-    assertTrue(parent.getLastError().contains("broken reducer"));
-    assertFalse(parent.getLastError().contains("s3cret"));
+    assertEquals(JobStatus.FAILED, completed.getValue().getStatus());
+    assertTrue(completed.getValue().getLastError().contains("broken reducer"));
+    assertFalse(completed.getValue().getLastError().contains("s3cret"));
   }
 
   @Test
@@ -454,7 +455,7 @@ class BatchFoldTest {
     batch.setTotalItems(0);
     batch.setCompletedItems(0);
     service.completeEmptyBatch(id, batch);
-    assertEquals("0", parent.getJobResult());
+    assertEquals("0", completed.getValue().getJobResult());
     verify(batches, never()).findSucceededChildResults(any(), any(), anyInt());
   }
 

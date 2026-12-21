@@ -81,6 +81,7 @@ import run.ratchet.spi.TracingCollector;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.ClaimExecutionAuditStore;
 import run.ratchet.store.spi.JobStateStore;
@@ -939,7 +940,7 @@ public class JobTask implements Callable<Void> {
         new IllegalStateException("The stored data of this job cannot be read", cause);
     UUID master = null;
     try {
-      JobEntity job = jobStore.findMetadataById(jobId).orElseThrow();
+      JobMetadata job = jobStore.findMetadataById(jobId).orElseThrow();
       master = job.getRecurringMasterId();
       if (!missingTargetGrace.isZero()) {
         Instant since = withinGraceSince(job, jobStore.getDatabaseTime());
@@ -971,7 +972,7 @@ public class JobTask implements Callable<Void> {
     admission().unreadableClaim(jobId, wrapped, master);
   }
 
-  private @Nullable Instant withinGraceSince(JobEntity job, Instant now) {
+  private @Nullable Instant withinGraceSince(JobMetadata job, Instant now) {
     Instant since = Objects.requireNonNullElse(job.getTargetMissingSince(), now);
     return Duration.between(since, now).compareTo(missingTargetGrace) < 0 ? since : null;
   }

@@ -94,16 +94,16 @@ class TransactionalCompletionTest {
     JobEntity job = source(JobExecutionType.SINGLE);
     when(jobs.capability(TransactionalCompletionStore.class)).thenReturn(Optional.of(reads));
     when(reads.findConditionsForCompletion(job.getId())).thenReturn(List.of());
-    when(reads.findDependantsForCompletion(eq(job.getId()), anyInt(), anyInt()))
+    when(reads.findDependantMetadataForCompletion(eq(job.getId()), anyInt(), anyInt()))
         .thenReturn(List.of());
     when(jobs.commitCompletion(any())).thenReturn(JobCompletionResult.joined(null));
     carrier.run(() -> complete(job));
     var ordered = inOrder(reads, jobs);
     ordered.verify(reads).requireJoinedTransaction();
     ordered.verify(reads).findConditionsForCompletion(job.getId());
-    ordered.verify(reads).findDependantsForCompletion(eq(job.getId()), anyInt(), eq(0));
+    ordered.verify(reads).findDependantMetadataForCompletion(eq(job.getId()), anyInt(), eq(0));
     ordered.verify(jobs).commitCompletion(any());
-    verify(jobs, never()).findDependants(any(), anyInt(), anyInt());
+    verify(jobs, never()).findDependantMetadata(any(), anyInt(), anyInt());
     verifyNoInteractions(boundary, registrar);
   }
 

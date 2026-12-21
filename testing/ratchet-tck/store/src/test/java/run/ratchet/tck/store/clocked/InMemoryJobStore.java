@@ -57,6 +57,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.NodeEntity;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ClaimState;
@@ -65,10 +66,12 @@ import run.ratchet.store.spi.ExhaustedOrphan;
 import run.ratchet.store.spi.ExpiredSignalWait;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.BulkRetryFilters;
 import run.ratchet.store.util.JobWriteSupport;
 import run.ratchet.store.util.JsonProviderHolder;
 import run.ratchet.store.util.StatusClassifier;
+import run.ratchet.store.util.StoredDataFailure;
 
 /** Monitor-protected, clock-driven implementation of the mandatory job store contract. */
 // @Priority is what enables this alternative on some app servers even though
@@ -201,7 +204,6 @@ public class InMemoryJobStore implements JobStore {
 
   @Override
   public synchronized JobEntity save(JobEntity job) {
-    job.requireFullyRead();
     if (job.getId() == null) return create(job);
     JobEntity current = jobs.get(job.getId());
     if (current == null) {
@@ -238,14 +240,46 @@ public class InMemoryJobStore implements JobStore {
   }
 
   @Override
-  public synchronized Optional<JobEntity> findMetadataById(UUID id) {
-    return Optional.ofNullable(jobs.get(id))
-        .map(
-            row -> {
-              JobEntity job = copyMetadata(row);
-              job.markMetadataOnly();
-              return job;
-            });
+  public synchronized Optional<JobMetadata> findMetadataById(UUID id) {
+    return Optional.ofNullable(jobs.get(id)).map(JobMetadata::copyOf);
+  }
+
+  @Override
+  public synchronized Optional<StoredJob> findStoredJob(UUID id) {
+    JobEntity row = jobs.get(id);
+    if (row == null) return Optional.empty();
+    try {
+      return Optional.of(new StoredJob.Decoded(restore(row)));
+    } catch (RuntimeException failure) {
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
+        throw failure;
+      return Optional.of(
+          new StoredJob.Undecodable(
+              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), failure));
+    }
+  }
+
+  @Override
+  public synchronized List<JobMetadata> findMetadataByIds(List<UUID> ids) {
+    return ids.stream()
+        .distinct()
+        .map(jobs::get)
+        .filter(Objects::nonNull)
+        .map(JobMetadata::copyOf)
+        .toList();
+  }
+
+  @Override
+  public synchronized List<JobMetadata> findDependantMetadata(
+      UUID parentJobId, int limit, int offset) {
+    return jobs.values().stream()
+        .filter(job -> Objects.equals(job.getDependsOn(), parentJobId))
+        .sorted(Comparator.comparing(JobEntity::getCreatedAt).thenComparing(JobEntity::getId))
+        .skip(offset)
+        .limit(limit)
+        .map(JobMetadata::copyOf)
+        .toList();
   }
 
   @Override

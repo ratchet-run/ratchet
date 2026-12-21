@@ -40,6 +40,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetryResult;
@@ -457,7 +458,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
       Instant first = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
       for (int i = 0; i < 2; i++) {
         assertTrue(store().tryPickUpJob(id, "worker"));
-        JobEntity claim = store().findMetadataById(id).orElseThrow();
+        JobMetadata claim = store().findMetadataById(id).orElseThrow();
         assertTrue(
             store()
                 .releaseClaimForMissingTarget(

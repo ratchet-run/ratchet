@@ -54,13 +54,11 @@ import run.ratchet.store.spi.RecurringJobStore;
 @Entity
 @Table(name = "scheduler_job")
 @EntityListeners(UuidV7EntityListener.class)
-public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
+public class JobEntity implements JobMetadata, UuidV7EntityListener.UuidV7Assignable {
 
   @Id
   @Column(name = "job_id")
   private UUID id;
-
-  @Transient private boolean metadataOnly;
 
   // Live queue state is hydrated by native store projections from scheduler_job_queue. It must
   // remain a POJO carrier so lifecycle code can use it, but is not a scheduler_job JPA column.
@@ -256,25 +254,6 @@ public class JobEntity implements UuidV7EntityListener.UuidV7Assignable {
   // populated by MysqlJobStore hydrator from cold.terminal_status; never persisted via JPA
   // (PG schema does not have the column yet — added in CP3).
   @Transient private JobStatus terminalStatus;
-
-  /** Marks this entity as read without its payload, so that a store refuses to save it. */
-  public void markMetadataOnly() {
-    metadataOnly = true;
-  }
-
-  /**
-   * Fails if this entity was read without its payload. Every store calls it first in {@code save}.
-   *
-   * @throws IllegalArgumentException if saving this entity would delete the stored payload
-   */
-  public void requireFullyRead() {
-    if (metadataOnly) {
-      throw new IllegalArgumentException(
-          "Job "
-              + getId()
-              + " was read without its payload and cannot be saved. Read it with findById first.");
-    }
-  }
 
   public UUID getId() {
     return id;

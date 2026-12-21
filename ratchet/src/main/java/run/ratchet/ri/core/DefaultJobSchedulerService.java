@@ -73,6 +73,7 @@ import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
@@ -348,7 +349,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public boolean cancelJob(UUID jobId) {
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     // Recurring masters do not live in scheduler_job. Fall back to RecurringJobStore so the
     // authorization policy sees the master's captured callerPrincipal instead of a null owner.
     String recurringOwner = null;
@@ -605,7 +606,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     }
 
     // Idempotent: already paused is a no-op success
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (job == null) {
       log.debugf("Cannot pause job %s — not found", jobId);
       return false;
@@ -671,7 +672,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       return false;
     }
 
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (job == null) {
       log.debugf("Cannot resume job %s — not found", jobId);
       return false;
@@ -738,7 +739,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public boolean retryJob(UUID jobId) {
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     if (authorizationPolicy != null) {
       // Pre-load to obtain ownerPrincipal. TOCTOU: if the job is deleted between this load
       // and the CAS below, ownerPrincipal will be null — the policy must tolerate null.
@@ -891,7 +892,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
    * the event so downstream observers (audit logs, monitoring) get the same shape for each
    * cancellable source state.
    */
-  private void publishRetryingEventAndWakeup(UUID jobId, JobEntity job) {
+  private void publishRetryingEventAndWakeup(UUID jobId, JobMetadata job) {
     Instant retryAt = effective().instant();
     if (eventPublisher != null) {
       JobRetryingEvent event =
@@ -930,7 +931,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     return systemCancellation.cancelLive(jobId, existing);
   }
 
-  private void publishPausedEvent(UUID jobId, JobEntity job) {
+  private void publishPausedEvent(UUID jobId, JobMetadata job) {
     JobPausedEvent event =
         new JobPausedEvent(
             jobId,
@@ -943,7 +944,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     publishAfterCommit(event);
   }
 
-  private void publishResumedEvent(UUID jobId, JobEntity job) {
+  private void publishResumedEvent(UUID jobId, JobMetadata job) {
     JobResumedEvent event =
         new JobResumedEvent(
             jobId,
@@ -994,7 +995,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       log.warn("deliverSignal called but no SignalStore is wired — returning 0");
       return 0;
     }
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     String principal =
         CallerPrincipalResolution.resolve(callerPrincipalResolver, callerPrincipalProvider)
             .orElse(null);
@@ -1029,7 +1030,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
       log.warn("deliverSignal called but no SignalStore is wired — returning 0");
       return 0;
     }
-    JobEntity job = jobCrudStore.findMetadataById(jobId).orElse(null);
+    JobMetadata job = jobCrudStore.findMetadataById(jobId).orElse(null);
     String principal =
         CallerPrincipalResolution.resolve(callerPrincipalResolver, callerPrincipalProvider)
             .orElse(null);
@@ -1149,7 +1150,7 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
 
   private void publishSignaledEvent(
       UUID jobId,
-      JobEntity job,
+      JobMetadata job,
       String principal,
       Instant timestamp,
       SignalDecision.Outcome outcome,
@@ -1173,13 +1174,13 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
     }
   }
 
-  private static String signalKeyOf(JobEntity job) {
+  private static String signalKeyOf(JobMetadata job) {
     // Targeted delivery retains the same normalized encryption binding as broadcast delivery.
     return job != null ? KeyRule.SIGNAL_KEY.normalizeOptionalForLookup(job.getSignalKey()) : null;
   }
 
   /** Targeted delivery: encrypt iff the global switch is on or the target job opted in. */
-  private static boolean signalActive(JobEntity job) {
+  private static boolean signalActive(JobMetadata job) {
     return job != null && EncryptionHolder.encryptionActiveFor(job.isEncryptedPayload());
   }
 

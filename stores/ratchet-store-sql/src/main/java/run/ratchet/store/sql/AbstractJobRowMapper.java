@@ -123,6 +123,20 @@ public abstract class AbstractJobRowMapper {
   protected static final int IDX_EXECUTION_TARGET = 55;
   protected static final int IDX_Q_TARGET_MISSING_SINCE = 56;
 
+  // Match METADATA_SELECT without fetching the row again.
+  static Object[] metadataRow(Object[] row) {
+    Object[] copy = row.clone();
+    copy[IDX_BACKOFF_POLICY] = "NONE";
+    copy[IDX_PAYLOAD] = null;
+    copy[IDX_PARAMS] = null;
+    copy[IDX_ON_SUCCESS] = null;
+    copy[IDX_ON_FAILURE] = null;
+    copy[IDX_JOB_RESULT] = null;
+    copy[IDX_TRACE_CONTEXT] = null;
+    copy[IDX_Q_SIGNAL_PAYLOAD] = null;
+    return copy;
+  }
+
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
   private static final JsonMapConverter JSON_MAP_CONVERTER = new JsonMapConverter();
 

@@ -349,20 +349,24 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     }
   }
 
-  static UUID persistUnreadable(JobStoreContractFixture fixture) {
+  static void installKeys(KeyProvider provider) {
     EncryptionHolder.install(
-        List.of(new RecordingEngine()),
-        RecordingEngine.ALGORITHM_ID,
-        new SingleKeyProvider(),
-        false);
-    JobEntity job = fixture.newPendingJob();
+        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, provider, false);
+  }
+
+  static JobEntity encryptedJob(JobStoreContractFixture fixture, String... tags) {
+    JobEntity job = fixture.newPendingJob(tags);
     job.setEncryptedPayload(true);
     job.setPayload(
         new JobPayload(
             "com.example.Svc", "charge", "(Ljava/lang/String;)V", true, List.of("secret"), null));
-    UUID id = fixture.persist(job).getId();
-    EncryptionHolder.install(
-        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, new RemovedKey(), false);
+    return job;
+  }
+
+  static UUID persistUnreadable(JobStoreContractFixture fixture, String... tags) {
+    installKeys(new SingleKeyProvider());
+    UUID id = fixture.persist(encryptedJob(fixture, tags)).getId();
+    installKeys(new RemovedKey());
     assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
     return id;
   }
