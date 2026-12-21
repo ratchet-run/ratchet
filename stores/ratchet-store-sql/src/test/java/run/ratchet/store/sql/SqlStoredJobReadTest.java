@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -106,7 +107,7 @@ class SqlStoredJobReadTest {
       put(row, column, frame(TestKeys.OFFLINE));
       put(row, otherSurface(column), NEWER_FRAME);
       var failure = assertThrows(RuntimeException.class, () -> read(row), "column " + column);
-      assertSame(keys.outage, failure);
+      assertSame(keys.outages.get(0), failure);
       assertTrue(keepsFirstError(failure), "column " + column);
     }
   }
@@ -131,7 +132,7 @@ class SqlStoredJobReadTest {
     put(row, AbstractJobRowMapper.IDX_PAYLOAD, NEWER_FRAME);
     put(row, AbstractJobRowMapper.IDX_ON_FAILURE, frame(TestKeys.OFFLINE));
     var thrown = assertThrows(RuntimeException.class, () -> read(row));
-    assertSame(keys.outage, thrown);
+    assertSame(keys.outages.get(0), thrown);
   }
 
   @Test
@@ -152,17 +153,52 @@ class SqlStoredJobReadTest {
   }
 
   @Test
-  void aKeyOrCiphertextFailureDecodedFirstMakesNoFurtherLookups() {
+  void aPermanentFailureDecodedFirstMakesNoFurtherLookups() {
     String unknownEngine = frame("retired", TestKeys.REMOVED);
-    for (String first : List.of(frame(TestKeys.REMOVED), frame(TestKeys.OFFLINE), unknownEngine)) {
+    for (String first : List.of(frame(TestKeys.REMOVED), unknownEngine)) {
       TestKeys keys = installKeys();
-      StoredDataFailure expected =
-          first.equals(frame(TestKeys.OFFLINE))
-              ? StoredDataFailure.OUTAGE
-              : StoredDataFailure.UNREADABLE;
-      assertVerdict(expected, everySurface(first), first);
+      assertEquals(StoredDataFailure.UNREADABLE, failureOf(everySurface(first)), first);
       assertEquals(first.equals(unknownEngine) ? 0 : 1, keys.lookups, first);
     }
+  }
+
+  @Test
+  void anOutageDecodedFirstDoesNotHideARemovedKey() {
+    TestKeys keys = installKeys();
+    Object[] outageFirst = encryptedRow();
+    put(outageFirst, AbstractJobRowMapper.IDX_PAYLOAD, frame(TestKeys.OFFLINE));
+    put(outageFirst, AbstractJobRowMapper.IDX_ON_SUCCESS, frame(TestKeys.REMOVED));
+    var cause = undecodable(outageFirst).cause();
+    assertTrue(hasCause(cause, KeyNotFoundException.class));
+    assertTrue(Arrays.asList(cause.getSuppressed()).contains(keys.outages.get(0)));
+    Object[] removedFirst = encryptedRow();
+    put(removedFirst, AbstractJobRowMapper.IDX_PAYLOAD, frame(TestKeys.REMOVED));
+    put(removedFirst, AbstractJobRowMapper.IDX_ON_SUCCESS, frame(TestKeys.OFFLINE));
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(removedFirst));
+  }
+
+  @Test
+  void anOutageDecodedFirstIsThrownWhenNothingRanksWorse() {
+    TestKeys keys = installKeys();
+    Object[] row = encryptedRow();
+    put(row, AbstractJobRowMapper.IDX_PAYLOAD, frame(TestKeys.OFFLINE));
+    put(row, AbstractJobRowMapper.IDX_ON_SUCCESS, NEWER_FRAME);
+    var thrown = assertThrows(RuntimeException.class, () -> read(row));
+    assertSame(keys.outages.get(0), thrown);
+  }
+
+  @Test
+  void anOutageDecodedFirstLooksUpEachProtectedValueOnceMore() {
+    TestKeys keys = installKeys();
+    Object[] row = encryptedRow();
+    put(row, AbstractJobRowMapper.IDX_PAYLOAD, frame(TestKeys.OFFLINE));
+    put(row, AbstractJobRowMapper.IDX_ON_SUCCESS, frame("gone-success"));
+    put(row, AbstractJobRowMapper.IDX_ON_FAILURE, frame("gone-failure"));
+    row[AbstractJobRowMapper.IDX_PARAMS] = params(frame("gone-p0"), frame("gone-p1"));
+    assertEquals(StoredDataFailure.UNREADABLE, failureOf(row));
+    assertEquals(
+        List.of("gone-failure", "gone-p0", "gone-p1", "gone-success", "offline", "offline"),
+        keys.requested.stream().sorted().toList());
   }
 
   @Test
@@ -344,7 +380,8 @@ class SqlStoredJobReadTest {
     static final String REMOVED = "removed";
     static final String OFFLINE = "offline";
     int lookups;
-    KeyProviderUnavailableException outage;
+    final List<String> requested = new ArrayList<>();
+    final List<KeyProviderUnavailableException> outages = new ArrayList<>();
 
     @Override
     public EncryptionKey currentKey() {
@@ -354,9 +391,11 @@ class SqlStoredJobReadTest {
     @Override
     public EncryptionKey keyById(String keyId) {
       lookups++;
+      requested.add(keyId);
       if (GOOD.equals(keyId)) return () -> GOOD;
       if (OFFLINE.equals(keyId)) {
-        outage = new KeyProviderUnavailableException("key service down");
+        var outage = new KeyProviderUnavailableException("key service down");
+        outages.add(outage);
         throw outage;
       }
       throw new KeyNotFoundException(keyId);

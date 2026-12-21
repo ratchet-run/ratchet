@@ -85,18 +85,18 @@ class StoredDataFailureTest {
   }
 
   @Test
-  void onlyANewerEnvelopeOrDamageNeedsTheOtherFields() {
+  void everyStoredDataFailureButAPermanentOneNeedsTheOtherFields() {
     assertTrue(StoredDataFailure.needsOtherFields(new RuntimeException(new ClassCastException())));
-    assertTrue(
-        StoredDataFailure.needsOtherFields(
-            new IllegalArgumentException(new UnsupportedEnvelopeVersionException(2, 1))));
-    assertFalse(StoredDataFailure.needsOtherFields(new RuntimeException()));
     for (Throwable cause :
         List.of(
-            new KeyNotFoundException("removed"),
-            new PayloadDecryptionException("damaged"),
+            new UnsupportedEnvelopeVersionException(2, 1),
             new SQLTransientException(),
             new KeyProviderUnavailableException("offline"))) {
+      assertTrue(StoredDataFailure.needsOtherFields(new IllegalArgumentException(cause)));
+    }
+    assertFalse(StoredDataFailure.needsOtherFields(new RuntimeException()));
+    for (Throwable cause :
+        List.of(new KeyNotFoundException("removed"), new PayloadDecryptionException("damaged"))) {
       assertFalse(StoredDataFailure.needsOtherFields(new IllegalArgumentException(cause)));
     }
   }

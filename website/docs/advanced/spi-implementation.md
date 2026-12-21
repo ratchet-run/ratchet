@@ -966,15 +966,16 @@ every other failure, such as an outage of the database or the key service. Catch
 store method, because a store method that throws can mark the caller's transaction for rollback. Ratchet
 uses this read when a job succeeds, to pass its result to a follow-up, and for `getJobDetail`.
 
-A read stops at the first field that fails, so a newer envelope or damaged data in that field could hide a
-worse failure in a later one. `StoredDataFailure.needsOtherFields` is true for those first failures, for
-example a value that a newer Ratchet version wrote or an unknown backoff policy. Then check the payload,
-both callbacks and every parameter value before you decide: decrypt each one on its own and keep the worst
-failure with `StoredDataFailure.worse`, which uses the same ranking as `classify`. A removed key or damaged
-ciphertext makes the job unreadable. Otherwise a key service outage makes the read throw, and a newer
-envelope makes the success write wait for an upgraded node. This costs at most one more decrypt per
-protected value, and only on this path. A read that decodes, or that fails first on a removed key, damaged
-ciphertext or an outage, makes no extra key calls.
+A read stops at the first field that fails, so that field could hide a worse failure in a later one.
+`StoredDataFailure.needsOtherFields` is true for every first failure about stored data except a removed key
+or damaged ciphertext, for example a key service outage, a value that a newer Ratchet version wrote or an
+unknown backoff policy. Then check the payload, both callbacks and every parameter value before you decide:
+decrypt each one on its own and keep the worst failure with `StoredDataFailure.worse`, which uses the same
+ranking as `classify`. A removed key or damaged ciphertext makes the job unreadable. Otherwise a key service
+outage makes the read throw, and a newer envelope makes the success write wait for an upgraded node. This
+costs at most one more decrypt per protected value, and only on this path. During a key service outage
+those decrypts ask the key service again. A read that decodes, or that fails first on a removed key or
+damaged ciphertext, makes no extra key calls.
 
 `JobQueryStore.searchStoredJobs(filter, limit, offset)` is the same rule for searches. It returns the rows
 that `searchJobs` returns, with the same filters, order, paging, limits and tags, including archived rows.

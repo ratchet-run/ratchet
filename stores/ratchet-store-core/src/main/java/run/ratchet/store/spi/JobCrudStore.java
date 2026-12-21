@@ -158,12 +158,12 @@ public interface JobCrudStore {
    * Reads a job with tags like {@link #findById}. The store catches decode failures itself so the
    * caller's transaction is not marked for rollback. When {@link StoredDataFailure#classify}
    * returns UNREADABLE or NEWER_ENVELOPE, {@link StoredJob.Undecodable} carries the same metadata
-   * as {@link #findMetadataById}, the tags and the failure. When the failure is a newer envelope or
-   * damaged data ({@link StoredDataFailure#needsOtherFields}), the store first decrypts the
-   * payload, callbacks and each parameter value on their own and keeps the worst failure ({@link
-   * StoredDataFailure#worse}), so a field read first does not hide a removed key or an outage in a
-   * later one. All other failures propagate, including store and key service outages and unknown
-   * job types or statuses.
+   * as {@link #findMetadataById}, the tags and the failure. When the failure is an outage, a newer
+   * envelope or damaged data ({@link StoredDataFailure#needsOtherFields}), the store first decrypts
+   * the payload, callbacks and each parameter value on their own and keeps the worst failure
+   * ({@link StoredDataFailure#worse}), so a field read first does not hide a removed key or an
+   * outage in a later one. All other failures propagate, including store and key service outages
+   * that no removed key or damaged ciphertext outranks, and unknown job types or statuses.
    */
   Optional<StoredJob> findStoredJob(UUID id);
 

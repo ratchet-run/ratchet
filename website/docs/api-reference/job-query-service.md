@@ -195,7 +195,8 @@ During a rolling upgrade, an older node sets `dataUnreadable()` to `true` for a 
 A node that runs the newer version can read the job.
 
 A key service that does not answer and a database error still make the call fail. Both can pass on their
-own, so the job is not marked.
+own, so the job is not marked. A job whose payload, callbacks or parameter values also hold a removed key or
+damaged ciphertext is marked, because it stays unreadable when the key service answers again.
 
 To fix such a job, see
 [Stored data of a job cannot be read](../troubleshooting/common-issues.md#stored-data-of-a-job-cannot-be-read).

@@ -43,13 +43,14 @@ public enum StoredDataFailure {
   }
 
   /**
-   * Returns true when a newer envelope or damaged data is the worst cause. A removed key, damaged
-   * ciphertext or an outage in another protected value of the same row would then rank worse, so
-   * the reader checks those values before it decides.
+   * Returns true when an outage, a newer envelope or damaged data is the worst cause. A removed key
+   * or damaged ciphertext in another protected value of the same row would then rank worse, so the
+   * reader checks those values before it decides. A removed key or damaged ciphertext already
+   * decides the read, and any other failure is not about stored data.
    */
   public static boolean needsOtherFields(Throwable failure) {
     Rank rank = rank(failure);
-    return rank == Rank.NEWER_ENVELOPE || rank == Rank.DAMAGE;
+    return rank == Rank.OUTAGE || rank == Rank.NEWER_ENVELOPE || rank == Rank.DAMAGE;
   }
 
   /**
