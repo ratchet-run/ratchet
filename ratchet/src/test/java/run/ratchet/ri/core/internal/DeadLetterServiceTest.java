@@ -17,14 +17,18 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
@@ -52,6 +56,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -433,5 +438,75 @@ class DeadLetterServiceTest {
 
   private Optional<SingletonLease> acquiredLease() {
     return Optional.of(new SingletonLease(lockStore, "dlqPurger", "node-1"));
+  }
+
+  @Test
+  void runShortlyBeforeItsTimeDoesNotPlanThatTimeAgain() {
+    Instant cronTime =
+        ExecutionTime.forCron(parsedCron())
+            .nextExecution(FIXED_NOW.atZone(ZoneId.systemDefault()))
+            .map(ZonedDateTime::toInstant)
+            .orElseThrow();
+    Clock clock = Clock.fixed(cronTime.minusMillis(5), ZoneOffset.UTC);
+    service =
+        new DeadLetterService(
+            jobBulkStore,
+            jobTerminalStore,
+            singletonLeaseService,
+            eventPublisher,
+            errorSanitizer,
+            clock,
+            new JakartaAfterCommitRegistrar(txRegistry));
+    service.init(scheduledExecutor, 7, parsedCron());
+    service.run();
+
+    var order = inOrder(scheduledExecutor);
+    order
+        .verify(scheduledExecutor)
+        .schedule(any(Runnable.class), eq(5L), eq(TimeUnit.MILLISECONDS));
+    order
+        .verify(scheduledExecutor)
+        .schedule(any(Runnable.class), longThat(delay -> delay > 5), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  void stopCancelsPlanAndPreventsPurge() {
+    var handle = mock(ScheduledFuture.class);
+    when(scheduledExecutor.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
+        .thenAnswer(call -> handle);
+    service.init(scheduledExecutor, 7, parsedCron());
+    service.stop();
+    service.run();
+    verify(handle).cancel(false);
+    verify(singletonLeaseService, never()).tryAcquire(any(), any());
+    verify(scheduledExecutor).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+  }
+
+  @Test
+  void initAfterStopDoesNotSchedule() {
+    service.stop();
+    service.init(scheduledExecutor, 7, parsedCron());
+    verify(scheduledExecutor, never())
+        .schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
+  }
+
+  @Test
+  void stopDuringRunPreventsRescheduling() {
+    service.init(scheduledExecutor, 7, parsedCron());
+    when(singletonLeaseService.tryAcquire(any(), any()))
+        .thenAnswer(
+            call -> {
+              assertFalse(Thread.holdsLock(service));
+              service.stop();
+              return Optional.empty();
+            });
+    service.run();
+    verify(scheduledExecutor).schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class));
+  }
+
+  @Test
+  void stopDuringScheduleCancelsPlan() throws InterruptedException {
+    TimerStopAssertions.assertStopDuringSchedule(
+        scheduledExecutor, () -> service.init(scheduledExecutor, 7, parsedCron()), service::stop);
   }
 }

@@ -83,7 +83,7 @@ class MysqlUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringSc
   }
 
   private static final String[] LOOSEN = {
-    "ALTER TABLE scheduler_recurring_job DROP CHECK chk_rec_misfire_policy",
+    "ALTER TABLE scheduler_recurring_job DROP CONSTRAINT chk_rec_misfire_policy",
     "ALTER TABLE scheduler_recurring_job"
         + " MODIFY backoff_policy ENUM ('NONE','FIXED','EXPONENTIAL','FIBONACCI') NOT NULL DEFAULT 'NONE',"
         + " MODIFY misfire_policy ENUM ('SKIP','FIRE_ONCE','CATCH_UP','FIRE_LAST')"

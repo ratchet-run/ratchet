@@ -36,6 +36,25 @@ class RecurringFireTimeTest {
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.QUARTZ));
 
   @ParameterizedTest
+  @CsvSource(
+      nullValues = "none",
+      value = {
+        // The timer starts just before a cron time, and then runs a little early.
+        "2026-12-20T01:59:59.500Z, none, 2026-12-20T02:00:00Z",
+        "2026-12-20T01:59:59.500Z, 2026-12-20T02:00:00Z, 2026-12-21T02:00:00Z",
+        "2026-12-20T02:00:00Z, 2026-12-20T02:00:00Z, 2026-12-21T02:00:00Z",
+        // The wall clock was set back by an hour, or by years, during the wait.
+        "2026-12-20T01:00:00Z, 2026-12-20T02:00:00Z, 2026-12-21T02:00:00Z",
+        "2026-12-20T01:00:00Z, 2030-01-01T02:00:00Z, 2026-12-20T02:00:00Z"
+      })
+  void maintenanceSkipsOnlyTheCronTimeThatIsDone(Instant now, Instant planned, Instant next) {
+    var daily = PARSER.parse("0 0 2 * * ?");
+    assertEquals(
+        Optional.of(next),
+        RecurringFireTime.nextMaintenance(daily, now, planned, ZoneId.of("UTC")));
+  }
+
+  @ParameterizedTest
   @CsvSource({
     "America/Chicago, 2026-11-01T06:30:00Z, 2026-11-02T07:30:00Z",
     "Europe/London, 2026-10-25T00:30:00Z, 2026-10-26T01:30:00Z"

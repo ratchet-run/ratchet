@@ -104,9 +104,7 @@ class MysqlRepeatableReadClaimTest {
       long original = writerStore.claimNextBatch(1, "node-1").get(0).getClaimSeq();
       writer.getTransaction().commit();
       reader.getTransaction().begin();
-      assertEquals(
-          "REPEATABLE-READ",
-          reader.createNativeQuery("SELECT @@transaction_isolation").getSingleResult());
+      assertEquals("REPEATABLE-READ", MysqlTestFixture.sessionIsolation(reader));
       String sql =
           """
           SELECT claim_seq FROM scheduler_job_queue WHERE job_id = ?
@@ -547,9 +545,7 @@ class MysqlRepeatableReadClaimTest {
     try {
       var store = store(em);
       em.getTransaction().begin();
-      assertEquals(
-          "REPEATABLE-READ",
-          em.createNativeQuery("SELECT @@transaction_isolation").getSingleResult());
+      assertEquals("REPEATABLE-READ", MysqlTestFixture.sessionIsolation(em));
       var claims = store.claimNextBatchOptimized(JobExecutionType.SINGLE, 10, "claiming-node");
       assertEquals(populated ? 1 : 0, claims.size());
       var enqueue =

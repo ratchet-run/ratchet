@@ -15,6 +15,14 @@
  */
 package run.ratchet.store.mysql;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractJobRetryStoreContract;
@@ -22,6 +30,24 @@ import run.ratchet.tck.store.AbstractJobRetryStoreContract;
 class MysqlJobRetryStoreContractTest extends AbstractJobRetryStoreContract {
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+
+  @Test
+  void resetFailedToPending_reportsAHeldBusinessKeyAsTransient() {
+    String businessKey = "single-retry-conflict-" + UUID.randomUUID();
+    var failed = newPendingJob();
+    failed.setBusinessKey(businessKey);
+    var failedId = persist(failed).getId();
+    assertTrue(store().compareAndSwapStatus(failedId, JobStatus.PENDING, JobStatus.RUNNING, null));
+    assertTrue(
+        store().compareAndSwapStatus(failedId, JobStatus.RUNNING, JobStatus.FAILED, "failed"));
+    var owner = newPendingJob();
+    owner.setBusinessKey(businessKey);
+    persist(owner);
+
+    assertThrows(
+        RatchetTransientStoreException.class, () -> store().resetFailedToPending(failedId));
+    assertEquals(JobStatus.FAILED, store().getJobStatus(failedId));
+  }
 
   @Override
   public JobStore store() {

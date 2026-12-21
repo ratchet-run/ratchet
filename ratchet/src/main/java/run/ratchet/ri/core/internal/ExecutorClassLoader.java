@@ -43,6 +43,11 @@ public final class ExecutorClassLoader {
     return new ContextScheduler(executor);
   }
 
+  /** Wraps a scheduler that belongs to the server and outlives the application. */
+  public ScheduledExecutorService wrapManaged(ScheduledExecutorService executor) {
+    return new ContextScheduler(new ServerScheduler(executor));
+  }
+
   /** Preserves the registering thread's loader across a container transaction callback. */
   public static Runnable preserveContext(Runnable action) {
     return withLoader(action, Thread.currentThread().getContextClassLoader());
