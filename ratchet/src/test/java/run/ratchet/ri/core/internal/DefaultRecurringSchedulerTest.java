@@ -22,14 +22,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import jakarta.enterprise.context.ContextNotActiveException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Clock;
@@ -40,11 +44,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -120,7 +128,8 @@ class DefaultRecurringSchedulerTest {
     var executor = mock(ScheduledExecutorService.class);
     var scheduledScan = mock(ScheduledFuture.class);
     var renewalTask = mock(ScheduledFuture.class);
-    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
         .thenReturn(scheduledScan);
     AtomicReference<Runnable> renewal = new AtomicReference<>();
     when(executor.scheduleWithFixedDelay(
@@ -174,7 +183,9 @@ class DefaultRecurringSchedulerTest {
     verify(lockStore).unlock("recurringScheduler", "node-1");
     verify(renewalTask).cancel(false);
     verify(pollerScheduler, never()).wakeup();
-    verify(executor).schedule(any(Runnable.class), eq(1000L), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), eq(1000L), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   @ParameterizedTest
@@ -204,17 +215,27 @@ class DefaultRecurringSchedulerTest {
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
+    var plan = mock(ScheduledFuture.class);
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
+        .thenReturn(plan);
     scheduler.init(engine);
     var scan = ArgumentCaptor.forClass(Runnable.class);
-    verify(executor).schedule(scan.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
-    assertSame(failure, assertThrows(OutOfMemoryError.class, scan.getValue()::run));
+    verify(executor)
+        .scheduleWithFixedDelay(scan.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    scan.getValue().run();
+    verify(plan).cancel(false);
     if (releaseFails) assertSame(release, failure.getSuppressed()[0]);
     verify(locks).unlock("recurringScheduler", "node-1");
-    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
     fixture.assertClaims(0);
     clearInvocations(executor);
     scheduler.kick();
-    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   @Test
@@ -242,7 +263,9 @@ class DefaultRecurringSchedulerTest {
     scheduler.run();
 
     verify(locks).unlock("recurringScheduler", "node-1");
-    verify(executor).schedule(any(Runnable.class), eq(1000L), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), eq(1000L), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   @Test
@@ -268,7 +291,9 @@ class DefaultRecurringSchedulerTest {
 
     scheduler.run();
 
-    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   @Test
@@ -293,25 +318,37 @@ class DefaultRecurringSchedulerTest {
             mock(PollerScheduler.class),
             Clock.fixed(NOW, ZoneOffset.UTC),
             300);
+    var plan = mock(ScheduledFuture.class);
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
+        .thenReturn(plan);
     scheduler.init(engine);
     var scan = ArgumentCaptor.forClass(Runnable.class);
-    verify(executor).schedule(scan.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(scan.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
     clearInvocations(executor);
 
-    assertSame(failure, assertThrows(OutOfMemoryError.class, scan.getValue()::run));
+    scan.getValue().run();
+    verify(plan).cancel(false);
 
-    verify(executor, never()).schedule(any(Runnable.class), anyLong(), any());
+    verify(locks).unlock("recurringScheduler", "node-1");
+    verify(executor, never())
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
     fixture.assertClaims(0);
     clearInvocations(executor);
     scheduler.kick();
-    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   @Test
   void kick_duringInFlightScanCoalescesIntoSingleChain() {
     var executor = mock(ScheduledExecutorService.class);
     var scheduledScan = mock(ScheduledFuture.class);
-    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
         .thenReturn(scheduledScan);
 
     var singletonLeaseService = mock(SingletonLeaseService.class);
@@ -348,7 +385,9 @@ class DefaultRecurringSchedulerTest {
 
     // Exactly one reschedule from the finishing cycle — the in-flight kick was coalesced, not a
     // second self-perpetuating chain.
-    verify(executor).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    verify(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
   }
 
   /** Registration can publish on another thread while the scheduler starts. */
@@ -357,7 +396,8 @@ class DefaultRecurringSchedulerTest {
   void init_publicationDuringTheStartLeavesOneScanPlanned() throws Exception {
     List<ScheduledFuture<?>> planned = new ArrayList<>();
     var executor = mock(ScheduledExecutorService.class);
-    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
         .thenAnswer(
             call -> {
               var scan = mock(ScheduledFuture.class);
@@ -392,7 +432,8 @@ class DefaultRecurringSchedulerTest {
   void kick_rejectedByTheExecutorKeepsThePlannedScan() {
     var plannedScan = mock(ScheduledFuture.class);
     var executor = mock(ScheduledExecutorService.class);
-    when(executor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+    when(executor.scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS)))
         .thenReturn(plannedScan)
         .thenThrow(new RejectedExecutionException("busy"));
     var state = new RecurringRegistrationState();
@@ -409,16 +450,202 @@ class DefaultRecurringSchedulerTest {
     verify(plannedScan).cancel(false);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void refusedPlansKeepRepeatingUntilAcceptedOrStopped(boolean stop) {
+    var executor = mock(ScheduledExecutorService.class);
+    var handle = mock(ScheduledFuture.class);
+    var scheduler = scheduler(mock(RecurringJobStore.class));
+    var next = mock(ScheduledFuture.class);
+    var cycle = ArgumentCaptor.forClass(Runnable.class);
+    doReturn(handle)
+        .doThrow(new RejectedExecutionException("busy"))
+        .doThrow(new RejectedExecutionException("busy"))
+        .doThrow(new RejectedExecutionException("busy"))
+        .doReturn(next)
+        .when(executor)
+        .scheduleWithFixedDelay(cycle.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    scheduler.init(executor);
+    Runnable current = cycle.getValue();
+
+    for (int i = 0; i < 3; i++) {
+      current.run();
+      verify(handle, never()).cancel(anyBoolean());
+    }
+    if (stop) {
+      scheduler.stop();
+    } else {
+      current.run();
+      verify(next, never()).cancel(anyBoolean());
+    }
+    verify(handle).cancel(false);
+    verify(executor, times(stop ? 4 : 5))
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    if (!stop) {
+      scheduler.stop();
+      verify(next).cancel(false);
+    }
+  }
+
+  @Test
+  void refusedPlansWarnOnceUntilOneIsAccepted() {
+    var executor = mock(ScheduledExecutorService.class);
+    var handle = mock(ScheduledFuture.class);
+    var scheduler = scheduler(mock(RecurringJobStore.class));
+    var cycle = ArgumentCaptor.forClass(Runnable.class);
+    var busy = new RejectedExecutionException("busy");
+    doReturn(handle)
+        .doThrow(busy, busy)
+        .doReturn(handle)
+        .doThrow(busy)
+        .doReturn(handle)
+        .doThrow(busy)
+        .when(executor)
+        .scheduleWithFixedDelay(cycle.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    scheduler.init(executor);
+    Runnable current = cycle.getValue();
+    var log = mock(Handler.class);
+    var logger = Logger.getLogger(DefaultRecurringScheduler.class.getName());
+    logger.addHandler(log);
+    try {
+      for (int i = 0; i < 5; i++) current.run();
+      // A refusal while the server stops is expected.
+      when(executor.isShutdown()).thenReturn(true);
+      current.run();
+    } finally {
+      logger.removeHandler(log);
+    }
+    verify(executor, times(7))
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    verify(log, times(2))
+        .publish(argThat(entry -> entry.getLevel().intValue() == Level.WARNING.intValue()));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "true,true"})
+  void scanCancelsItsOwnPlanAfterStop(boolean restart, boolean memoryFailure) {
+    var executor = mock(ScheduledExecutorService.class);
+    var current = mock(ScheduledFuture.class);
+    var restarted = mock(ScheduledFuture.class);
+    var next = mock(ScheduledFuture.class);
+    doReturn(current, restarted, next)
+        .when(executor)
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    var leases = mock(SingletonLeaseService.class);
+    var scheduler =
+        scheduler(mock(RecurringJobStore.class), new RecurringRegistrationState(), leases);
+    var failure = new OutOfMemoryError("scan");
+    when(leases.tryAcquire(any(), any()))
+        .thenAnswer(
+            call -> {
+              scheduler.stop();
+              if (restart) scheduler.init(executor);
+              if (memoryFailure) throw failure;
+              return Optional.empty();
+            });
+    scheduler.init(executor);
+
+    if (memoryFailure) {
+      assertSame(failure, assertThrows(OutOfMemoryError.class, scheduler::run));
+    } else {
+      scheduler.run();
+    }
+
+    verify(current).cancel(false);
+    verify(executor, times(!restart ? 1 : memoryFailure ? 2 : 3))
+        .scheduleWithFixedDelay(
+            any(Runnable.class), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    if (restart && !memoryFailure) verify(restarted).cancel(false);
+    else verify(restarted, never()).cancel(anyBoolean());
+    verify(next, never()).cancel(anyBoolean());
+    scheduler.stop();
+    if (restart) verify(memoryFailure ? restarted : next).cancel(false);
+  }
+
+  @Test
+  void lostCdiContextCancelsThePlanOfARestart() {
+    var executor = mock(ScheduledExecutorService.class);
+    var current = mock(ScheduledFuture.class);
+    var leases = mock(SingletonLeaseService.class);
+    var scheduler =
+        scheduler(mock(RecurringJobStore.class), new RecurringRegistrationState(), leases);
+    var restarted = mock(ScheduledFuture.class);
+    var cycle = ArgumentCaptor.forClass(Runnable.class);
+    doReturn(current, restarted)
+        .when(executor)
+        .scheduleWithFixedDelay(cycle.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    when(leases.tryAcquire(any(), any()))
+        .thenAnswer(
+            call -> {
+              scheduler.stop();
+              scheduler.init(executor);
+              throw new ContextNotActiveException("undeployed");
+            });
+    scheduler.init(executor);
+
+    cycle.getValue().run();
+
+    verify(current).cancel(false);
+    verify(restarted).cancel(false);
+    assertEquals(2, cycle.getAllValues().size());
+  }
+
+  @Test
+  @Timeout(30)
+  void kickWhileScanWaitsForLockLeavesOnePlan() throws Exception {
+    var scheduler = scheduler(mock(RecurringJobStore.class));
+    var executor = mock(ScheduledExecutorService.class);
+    var current = mock(ScheduledFuture.class);
+    var kicked = mock(ScheduledFuture.class);
+    var next = mock(ScheduledFuture.class);
+    var scan = ArgumentCaptor.forClass(Runnable.class);
+    doReturn(current, kicked, next)
+        .when(executor)
+        .scheduleWithFixedDelay(scan.capture(), anyLong(), eq(5000L), eq(TimeUnit.MILLISECONDS));
+    scheduler.init(executor);
+    var lock = DefaultRecurringScheduler.class.getDeclaredField("scheduleLock");
+    lock.setAccessible(true);
+    var task = new FutureTask<Void>(scan.getValue(), null);
+    var thread = new Thread(task);
+    synchronized (lock.get(scheduler)) {
+      thread.start();
+      while (thread.getState() != Thread.State.BLOCKED) {
+        if (!thread.isAlive() || Thread.interrupted())
+          throw new AssertionError("Scan did not block");
+        Thread.onSpinWait();
+      }
+      scheduler.kick();
+    }
+    task.get(5, TimeUnit.SECONDS);
+
+    verify(current).cancel(false);
+    verify(kicked).cancel(false);
+    verify(next, never()).cancel(anyBoolean());
+    assertEquals(3, scan.getAllValues().size());
+    scheduler.stop();
+    verify(next).cancel(false);
+  }
+
   private static DefaultRecurringScheduler scheduler(RecurringJobStore recurringJobStore) {
     return scheduler(recurringJobStore, new RecurringRegistrationState());
   }
 
   private static DefaultRecurringScheduler scheduler(
       RecurringJobStore recurringJobStore, RecurringRegistrationState registrationState) {
+    return scheduler(recurringJobStore, registrationState, mock(SingletonLeaseService.class));
+  }
+
+  private static DefaultRecurringScheduler scheduler(
+      RecurringJobStore recurringJobStore,
+      RecurringRegistrationState registrationState,
+      SingletonLeaseService leases) {
     DefaultRecurringScheduler scheduler =
         new DefaultRecurringScheduler(
             recurringJobStore,
-            mock(SingletonLeaseService.class),
+            leases,
             mock(NodeIdentityProvider.class),
             mock(RecurringJobExecutor.class),
             registrationState,
