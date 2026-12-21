@@ -252,12 +252,18 @@ public class InMemoryJobStore implements JobStore {
     try {
       return Optional.of(new StoredJob.Decoded(restore(row)));
     } catch (RuntimeException failure) {
-      StoredDataFailure kind = StoredDataFailure.classify(failure);
+      // Rank the other protected values only here: the strict findById decides by the first
+      // failure, as the production stores do.
+      RuntimeException decided =
+          StoredDataFailure.needsOtherFields(failure)
+              ? payloads.get(id).rankSurfaces(row, failure)
+              : failure;
+      StoredDataFailure kind = StoredDataFailure.classify(decided);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
-        throw failure;
+        throw decided;
       return Optional.of(
           new StoredJob.Undecodable(
-              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), failure));
+              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), decided));
     }
   }
 

@@ -24,6 +24,7 @@ import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 
 /**
  * Serialized columns retained by the clocked store, bound to the same row and surface as
@@ -71,6 +72,37 @@ record StoredPayloads(String body, String success, String failure) {
     row.setOnSuccessPayload(decode(row, success, ProtectedSurface.ON_SUCCESS_PAYLOAD));
     row.setOnFailurePayload(decode(row, failure, ProtectedSurface.ON_FAILURE_PAYLOAD));
     row.setParams(transformParams(row, false, false));
+  }
+
+  /**
+   * Reads every protected value of the stored row again and returns the failure that decides the
+   * read, ranked as the production readers rank it ({@link StoredDataFailure#worse}). A removed key
+   * or damaged ciphertext in any value then outranks an outage, whichever value was read first.
+   */
+  RuntimeException rankSurfaces(JobEntity row, RuntimeException decided) {
+    decided = worse(decided, () -> decrypt(row, body, ProtectedSurface.PAYLOAD_ARGS));
+    decided = worse(decided, () -> decrypt(row, success, ProtectedSurface.ON_SUCCESS_PAYLOAD));
+    decided = worse(decided, () -> decrypt(row, failure, ProtectedSurface.ON_FAILURE_PAYLOAD));
+    if (row.getParams() != null) {
+      var target = EncryptionTarget.rowBound(ProtectedSurface.PARAM_VALUE, row.getId());
+      for (String value : row.getParams().values()) {
+        decided = worse(decided, () -> PayloadEncryptor.decryptValue(value, target));
+      }
+    }
+    return decided;
+  }
+
+  private static RuntimeException worse(RuntimeException decided, Runnable read) {
+    try {
+      read.run();
+      return decided;
+    } catch (RuntimeException candidate) {
+      return StoredDataFailure.worse(decided, candidate);
+    }
+  }
+
+  private static void decrypt(JobEntity row, String value, ProtectedSurface surface) {
+    PayloadEncryptor.decryptArgs(value, EncryptionTarget.rowBound(surface, row.getId()));
   }
 
   private static Map<String, String> transformParams(

@@ -17,6 +17,7 @@ package run.ratchet.tck.store.clocked;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +50,8 @@ import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobQuerySortField;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.KeyNotFoundException;
+import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.LocalEncryptionKey;
@@ -64,9 +67,11 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.OrphanRecovery;
+import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
 import run.ratchet.store.util.PayloadEncryptor;
+import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractActiveBusinessKeyContract;
 import run.ratchet.tck.store.AbstractBusinessKeyReservationContract;
 import run.ratchet.tck.store.AbstractCoreOnlyStoreContract;
@@ -753,6 +758,53 @@ class InMemoryCoreContractsTest {
       memory.save(updated);
       assertEquals(
           Map.of("mutable", "value"), memory.findById(job.getId()).orElseThrow().getParams());
+    }
+
+    /**
+     * The stored read ranks every protected value, as the production readers do. The body keeps the
+     * first key and the parameters move to the next one, so each order is tried: a removed key
+     * decides the read whichever value the read meets first.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRemovedKeyOutranksAnOutageWhicheverValueIsReadFirst(boolean bodyOffline) {
+      var job = newPendingJob();
+      job.setPayload(
+          new JobPayload(
+              "example.Main", "run", "(Ljava/lang/String;)V", false, List.of("body"), null));
+      memory.create(job);
+      var stored = memory.findById(job.getId()).orElseThrow();
+      var first = (LocalEncryptionKey) EncryptionHolder.keyProvider().currentKey();
+      var next = mock(LocalEncryptionKey.class);
+      when(next.keyId()).thenReturn("next");
+      when(next.material()).thenReturn(first.material());
+      var rotation = mock(KeyProvider.class);
+      when(rotation.currentKey()).thenReturn(next);
+      when(rotation.keyById(first.keyId())).thenReturn(first);
+      when(rotation.keyById(next.keyId())).thenReturn(next);
+      var engine = EncryptionHolder.writeEngine();
+      EncryptionHolder.install(List.of(engine), engine.algorithmId(), rotation, true);
+      stored.setParams(Map.of("param", "value"));
+      memory.save(stored);
+
+      String offline = bodyOffline ? first.keyId() : next.keyId();
+      var keys = mock(KeyProvider.class);
+      when(keys.currentKey()).thenReturn(next);
+      when(keys.keyById(any()))
+          .thenAnswer(
+              call -> {
+                String keyId = call.getArgument(0);
+                throw keyId.equals(offline)
+                    ? new KeyProviderUnavailableException("The key service is down")
+                    : new KeyNotFoundException(keyId);
+              });
+      EncryptionHolder.install(List.of(engine), engine.algorithmId(), keys, true);
+
+      var read =
+          assertInstanceOf(
+              StoredJob.Undecodable.class, memory.findStoredJob(job.getId()).orElseThrow());
+      assertInstanceOf(KeyNotFoundException.class, read.cause());
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(read.cause()));
     }
 
     @Test
