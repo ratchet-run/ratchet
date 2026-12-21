@@ -157,6 +157,13 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
         if (metadataFailure != failure) metadataFailure.addSuppressed(failure);
         throw metadataFailure;
       }
+      if (kind == StoredDataFailure.UNREADABLE) {
+        var newer = AbstractJobRowMapper.newerEnvelope(row);
+        if (newer != null) {
+          newer.addSuppressed(failure);
+          failure = newer;
+        }
+      }
       return new MappedRow(job, failure);
     }
     return new MappedRow(job, null);

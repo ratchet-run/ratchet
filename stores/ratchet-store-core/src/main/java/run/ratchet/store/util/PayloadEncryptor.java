@@ -27,6 +27,7 @@ import java.io.StringReader;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.UnaryOperator;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.EncryptionContext;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
@@ -203,6 +204,30 @@ public final class PayloadEncryptor {
     // a string without the frame marker) is plaintext the flag promised would be ciphertext.
     return args.getValueType() != JsonValue.ValueType.STRING
         || !EncryptionEnvelope.isFramed(((JsonString) args).getString());
+  }
+
+  /** Checks stored payload arguments for a newer envelope without decrypting them. */
+  public static UnsupportedEnvelopeVersionException newerArgsEnvelope(String payloadJson) {
+    if (payloadJson == null || payloadJson.isEmpty()) return null;
+    if (tryParse(payloadJson) instanceof JsonObject object
+        && object.get(ARGS) instanceof JsonString args) {
+      return EncryptionEnvelope.newerEnvelope(args.getString());
+    }
+    return null;
+  }
+
+  /** Returns the first newer envelope error among stored parameter values, or null. */
+  public static UnsupportedEnvelopeVersionException newerParamEnvelope(String mapJson) {
+    if (mapJson == null || mapJson.isEmpty()) return null;
+    if (tryParse(mapJson) instanceof JsonObject object) {
+      for (JsonValue value : object.values()) {
+        if (value instanceof JsonString string) {
+          var newer = EncryptionEnvelope.newerEnvelope(string.getString());
+          if (newer != null) return newer;
+        }
+      }
+    }
+    return null;
   }
 
   /** Reverses {@link #encryptArgs}, restoring the {@code args} value in place. */

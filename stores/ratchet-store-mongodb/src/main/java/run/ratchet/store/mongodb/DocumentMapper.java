@@ -39,6 +39,7 @@ import run.ratchet.api.KeyRule;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
@@ -59,6 +60,7 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
+import run.ratchet.store.util.EncryptionEnvelope;
 import run.ratchet.store.util.EncryptionIntegrity;
 import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.JobEncryption;
@@ -261,7 +263,11 @@ public final class DocumentMapper {
 
   static StoredJob toStoredJob(Document doc) {
     return readStoredJob(
-        doc, DocumentMapper::toJobEntity, DocumentMapper::toJobMetadata, DocumentMapper::readTags);
+        doc,
+        DocumentMapper::toJobEntity,
+        DocumentMapper::toJobMetadata,
+        DocumentMapper::readTags,
+        DocumentMapper::newerEnvelope);
   }
 
   static StoredJob archivedDocToStoredJob(Document doc) {
@@ -269,7 +275,8 @@ public final class DocumentMapper {
         doc,
         DocumentMapper::archivedDocToJobEntity,
         DocumentMapper::archivedDocToMetadata,
-        ignored -> List.of());
+        ignored -> List.of(),
+        ignored -> null);
   }
 
   private static JobMetadata archivedDocToMetadata(Document doc) {
@@ -283,7 +290,8 @@ public final class DocumentMapper {
       Document doc,
       Function<Document, JobEntity> decode,
       Function<Document, JobMetadata> fallback,
-      Function<Document, List<String>> tags) {
+      Function<Document, List<String>> tags,
+      Function<Document, UnsupportedEnvelopeVersionException> checkEnvelope) {
     try {
       return new StoredJob.Decoded(decode.apply(doc));
     } catch (RuntimeException failure) {
@@ -297,8 +305,33 @@ public final class DocumentMapper {
         metadataFailure.addSuppressed(failure);
         throw metadataFailure;
       }
+      if (kind == StoredDataFailure.UNREADABLE) {
+        var newer = checkEnvelope.apply(doc);
+        if (newer != null) {
+          newer.addSuppressed(failure);
+          failure = newer;
+        }
+      }
       return new StoredJob.Undecodable(metadata, tags.apply(doc), failure);
     }
+  }
+
+  private static UnsupportedEnvelopeVersionException newerEnvelope(Document doc) {
+    for (String field : List.of("payload", "on_success_payload", "on_failure_payload")) {
+      if (doc.get(field) instanceof String payload) {
+        var newer = PayloadEncryptor.newerArgsEnvelope(payload);
+        if (newer != null) return newer;
+      }
+    }
+    if (doc.get("params") instanceof Document params) {
+      for (Object value : params.values()) {
+        if (value instanceof String string) {
+          var newer = EncryptionEnvelope.newerEnvelope(string);
+          if (newer != null) return newer;
+        }
+      }
+    }
+    return null;
   }
 
   private static List<String> readTags(Document doc) {

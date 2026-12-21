@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,7 @@ import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobMetadata;
 import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.StoredRecurringJob;
+import run.ratchet.store.util.EncryptionEnvelope;
 import run.ratchet.store.util.StoredDataFailure;
 
 class DocumentMapperTest {
@@ -100,6 +102,30 @@ class DocumentMapperTest {
     assertEquals(List.of("billing", "nightly"), row.tags());
     doc.put("job_type", "UNKNOWN");
     assertThrows(IllegalArgumentException.class, () -> DocumentMapper.toStoredJob(doc));
+  }
+
+  @Test
+  void storedJobWaitsForAnUpgradeWhenANewerEnvelopeFollowsAnUnknownValue() {
+    String newerFrame =
+        EncryptionEnvelope.MARKER
+            + Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] {2, 0, 0, 0, 0});
+    String newerArgs =
+        """
+        {"target":"Target","method":"run","methodDescriptor":"()V","isStatic":true,"args":"%s"}
+        """
+            .formatted(newerFrame);
+    for (String field : List.of("payload", "on_success_payload", "on_failure_payload", "params")) {
+      Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+      doc.put("backoff_policy", "FUTURE");
+      doc.put(field, field.equals("params") ? new Document("tenant", newerFrame) : newerArgs);
+      var row = assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
+      assertEquals(
+          StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(row.cause()), field);
+    }
+    Document doc = DocumentMapper.toDocument(job(payload("Target", "run")));
+    doc.put("backoff_policy", "FUTURE");
+    var row = assertInstanceOf(StoredJob.Undecodable.class, DocumentMapper.toStoredJob(doc));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(row.cause()));
   }
 
   @Test

@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.JsonMapConverter;
@@ -135,6 +136,14 @@ public abstract class AbstractJobRowMapper {
     copy[IDX_TRACE_CONTEXT] = null;
     copy[IDX_Q_SIGNAL_PAYLOAD] = null;
     return copy;
+  }
+
+  static UnsupportedEnvelopeVersionException newerEnvelope(Object[] row) {
+    for (int column : List.of(IDX_PAYLOAD, IDX_ON_SUCCESS, IDX_ON_FAILURE)) {
+      var newer = PayloadEncryptor.newerArgsEnvelope(RowValues.stringOrNull(row[column]));
+      if (newer != null) return newer;
+    }
+    return PayloadEncryptor.newerParamEnvelope(RowValues.stringOrNull(row[IDX_PARAMS]));
   }
 
   private static final JobPayloadConverter JOB_PAYLOAD_CONVERTER = new JobPayloadConverter();
