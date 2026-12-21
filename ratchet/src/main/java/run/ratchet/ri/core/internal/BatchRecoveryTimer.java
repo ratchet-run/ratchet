@@ -22,6 +22,8 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.BatchService;
@@ -112,22 +114,34 @@ public class BatchRecoveryTimer {
           return;
         }
 
-        try (SingletonLease ignored = lease.get()) {
-          recoverBatchesWithLease();
+        try (SingletonLease held = lease.get()) {
+          recoverBatchesWithLease(renewalOf(held));
         }
         return;
       }
 
-      recoverBatchesWithLease();
+      recoverBatchesWithLease(() -> true);
     } catch (Exception e) {
       EngineScheduler.rethrowOutOfMemory(e);
       log.error("Batch recovery scan failed", e);
     }
   }
 
-  private void recoverBatchesWithLease() {
-    int recovered = batchService.recoverStuckBatches();
-    if (partitions != null) partitions.sweep();
+  /** Renews the lease on every call. Once it is lost, it stays lost for this scan. */
+  private BooleanSupplier renewalOf(SingletonLease lease) {
+    var held = new AtomicBoolean(true);
+    return () -> {
+      if (held.get() && !lease.renew(leaseTtl)) {
+        held.set(false);
+        log.warn("Batch recovery stopped because the singleton lease was lost");
+      }
+      return held.get();
+    };
+  }
+
+  private void recoverBatchesWithLease(BooleanSupplier leaseHeld) {
+    int recovered = batchService.recoverStuckBatches(leaseHeld);
+    if (partitions != null && leaseHeld.getAsBoolean()) partitions.sweep();
     if (recovered > 0) {
       log.infof("Batch recovery timer recovered %s stuck batch(es)", recovered);
     }

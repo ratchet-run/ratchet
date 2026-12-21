@@ -27,14 +27,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.function.Function;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BatchContext;
 import run.ratchet.api.JobStatus;
@@ -324,77 +323,72 @@ public class BatchService {
    */
   @Transactional(Transactional.TxType.NOT_SUPPORTED)
   public int recoverStuckBatches() {
+    return recoverStuckBatches(() -> true);
+  }
+
+  /**
+   * Recovers stuck batches while the recovery lease is held.
+   *
+   * @param leaseHeld checked before every page. The scan stops when it returns false.
+   * @return the number of batches recovered
+   */
+  @Transactional(Transactional.TxType.NOT_SUPPORTED)
+  public int recoverStuckBatches(BooleanSupplier leaseHeld) {
     if (batchStore == null) {
       // No BatchStore capability: batch fan-out is unavailable, so there are no batches to recover.
       return 0;
     }
-    int repaired = 0;
-    for (UUID batchId : batchStore.findCancelledOpenBatchIds(100)) {
-      try {
-        if (batchCompletionTransaction.complete(
-            () -> {
-              JobEntity parent = jobCrudStore.findById(batchId).orElse(null);
-              if (parent == null || parent.getStatus() != JobStatus.CANCELED) {
-                return false;
-              }
-              cancelBatch(parent);
-              return true;
-            })) {
-          repaired++;
-        }
-      } catch (RuntimeException ex) {
-        log.warnf(ex, "Failed to repair cancelled batch %s", batchId);
-      }
+    var scan = new RecoveryScan(leaseHeld);
+    if (!scan.run(
+        "repair cancelled", batchStore::findCancelledOpenBatchIds, this::repairCancelledBatch)) {
+      return scan.recovered;
     }
-    repaired += recoverUnsealedBatches();
-    List<UUID> recoverableIds = batchStore.findRecoverableBatchIds(100);
-    if (recoverableIds.isEmpty()) {
-      return repaired;
+    // Without a lock store every lease is granted, so a live submission would look dead.
+    if (submissionLeases != null
+        && submissionLeases.hasLockStore()
+        && !scan.run(
+            "recover unsealed", batchStore::findUnsealedBatchIds, this::recoverUnsealedBatch)) {
+      return scan.recovered;
     }
-
-    Map<UUID, BatchEntity> batchMap =
-        batchStore.findBatchesByIds(recoverableIds).stream()
-            .collect(Collectors.toMap(BatchEntity::getId, Function.identity()));
-
-    int recovered = repaired;
-    Map<UUID, JobEntity> parentMap =
-        jobCrudStore.findByIds(recoverableIds).stream()
-            .collect(Collectors.toMap(JobEntity::getId, Function.identity()));
-    for (UUID batchId : recoverableIds) {
-      BatchEntity batch = batchMap.get(batchId);
-      JobEntity parent = parentMap.get(batchId);
-      if (batch != null && parent != null) {
-        try {
-          if (batchCompletionTransaction.complete(
-              () -> recoverCompletedBatch(batchId, batch, parent))) {
-            recovered++;
-          }
-        } catch (RuntimeException ex) {
-          log.warnf(ex, "Failed to recover completed batch %s", batchId);
-        }
-      }
-    }
-    return recovered;
+    scan.run("recover completed", batchStore::findRecoverableBatchIds, this::completeIfFinished);
+    return scan.recovered;
   }
 
-  /** Cancels streaming batches whose submission stopped before it stored the size. */
-  private int recoverUnsealedBatches() {
-    // Without a lock store every lease is granted, so a live submission would look dead.
-    if (submissionLeases == null || !submissionLeases.hasLockStore()) return 0;
-    int recovered = 0;
-    UUID after = null;
-    while (true) {
-      List<UUID> page = batchStore.findUnsealedBatchIds(after, 100);
-      if (page.isEmpty()) return recovered;
-      for (UUID id : page) {
-        after = id;
-        try {
-          if (recoverUnsealedBatch(id)) recovered++;
-        } catch (RuntimeException ex) {
-          log.warnf(ex, "Failed to recover unsealed batch %s", id);
-        }
-      }
+  private static final class RecoveryScan {
+    private final BooleanSupplier leaseHeld;
+    private int recovered;
+
+    RecoveryScan(BooleanSupplier leaseHeld) {
+      this.leaseHeld = leaseHeld;
     }
+
+    private boolean run(
+        String action, BiFunction<UUID, Integer, List<UUID>> query, Predicate<UUID> recover) {
+      UUID after = null;
+      while (leaseHeld.getAsBoolean()) {
+        List<UUID> page = query.apply(after, 100);
+        if (page.isEmpty()) return true;
+        for (UUID id : page) {
+          try {
+            if (recover.test(id)) recovered++;
+          } catch (RuntimeException ex) {
+            log.warnf(ex, "Failed to %s batch %s", action, id);
+          }
+        }
+        after = page.get(page.size() - 1);
+      }
+      return false;
+    }
+  }
+
+  private boolean repairCancelledBatch(UUID batchId) {
+    return batchCompletionTransaction.complete(
+        () -> {
+          JobEntity parent = jobCrudStore.findById(batchId).orElse(null);
+          if (parent == null || parent.getStatus() != JobStatus.CANCELED) return false;
+          cancelBatch(parent);
+          return true;
+        });
   }
 
   private boolean recoverUnsealedBatch(UUID id) {

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
@@ -264,11 +265,6 @@ final class OracleBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<BatchEntity> findBatchesByIds(List<UUID> batchIds) {
-    return statements.findBatchesByIds(batchIds);
-  }
-
-  @Override
   public BatchProgress incrementCompletedAtomic(UUID batchId) {
     return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED);
   }
@@ -288,9 +284,9 @@ final class OracleBatchOperations implements BatchStore {
   }
 
   @Override
-  public List<UUID> findRecoverableBatchIds(int limit) {
+  public List<UUID> findRecoverableBatchIds(@Nullable UUID afterBatchId, int limit) {
     try {
-      return statements.findRecoverableBatchIds(limit);
+      return statements.findRecoverableBatchIds(afterBatchId, limit);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("find recoverable batch ids", e);
     }

@@ -1089,7 +1089,6 @@ class DefaultJobCreationServiceAuthorizationTest {
   @ParameterizedTest
   @MethodSource("nestedDuplicateKeys")
   void batchSubmit_nestedDuplicateForChildRollsBack(RuntimeException nested) {
-    when(jobCrudStore.create(any())).thenReturn(savedEntity());
     doNothing().doThrow(nested).when(authorizationPolicy).checkCreate(any(), any());
     DefaultBatchBuilder builder = new DefaultBatchBuilder("duplicate", service);
     builder.forEach(List.of("one"), DefaultJobCreationServiceAuthorizationTest::consumeString);
@@ -1097,7 +1096,8 @@ class DefaultJobCreationServiceAuthorizationTest {
     IllegalStateException exception = assertThrows(IllegalStateException.class, builder::submit);
 
     assertSame(nested, exception.getCause());
-    verify(jobCrudStore).create(any());
+    verify(jobCrudStore, never()).create(any());
+    verifyNoInteractions(batchStore, jobBulkStore);
     verify(authorizationPolicy, times(2)).checkCreate(any(), any());
   }
 
@@ -1266,7 +1266,6 @@ class DefaultJobCreationServiceAuthorizationTest {
 
   @Test
   void batchSubmit_nestedMissingLimitForChildRollsBack() {
-    when(jobCrudStore.create(any())).thenReturn(savedEntity());
     ResourceNotConfiguredException nested = new ResourceNotConfiguredException("nested");
     doNothing().doThrow(nested).when(authorizationPolicy).checkCreate(any(), any());
     DefaultBatchBuilder builder = new DefaultBatchBuilder("resource", service);
@@ -1275,7 +1274,8 @@ class DefaultJobCreationServiceAuthorizationTest {
     IllegalStateException exception = assertThrows(IllegalStateException.class, builder::submit);
 
     assertSame(nested, exception.getCause());
-    verify(jobCrudStore).create(any());
+    verify(jobCrudStore, never()).create(any());
+    verifyNoInteractions(batchStore, jobBulkStore);
     verify(authorizationPolicy, times(2)).checkCreate(any(), any());
   }
 
@@ -1448,8 +1448,7 @@ class DefaultJobCreationServiceAuthorizationTest {
 
   @Test
   void streamingBatchSubmit_savesBatchBeforeChildrenAndUpdatesFinalTotal() {
-    JobEntity saved = savedEntity();
-    when(jobCrudStore.create(any())).thenReturn(saved);
+    when(jobCrudStore.create(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
     DefaultStreamingBatchBuilder<String> builder =
         new DefaultStreamingBatchBuilder<>("test-batch", service);
@@ -1457,25 +1456,24 @@ class DefaultJobCreationServiceAuthorizationTest {
     builder.withChunkSize(2);
     builder.process(DefaultJobCreationServiceAuthorizationTest::consumeString);
 
-    service.submit(builder);
+    var handle = service.submit(builder);
 
     InOrder inOrder = Mockito.inOrder(batchStore, jobBulkStore);
     inOrder.verify(batchStore).saveBatch(any());
     inOrder.verify(jobBulkStore, times(2)).bulkInsert(any());
-    inOrder.verify(batchStore).updateBatchTotalItems(saved.getId(), 3);
+    inOrder.verify(batchStore).updateBatchTotalItems(handle.id(), 3);
   }
 
   @Test
   void emptyBatchSubmit_delegatesCompletionToBatchService() {
-    JobEntity saved = savedEntity();
-    when(jobCrudStore.create(any())).thenReturn(saved);
+    when(jobCrudStore.create(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
     DefaultBatchBuilder builder = new DefaultBatchBuilder("empty-batch", service);
 
-    service.submit(builder);
+    var handle = service.submit(builder);
 
-    verify(batchService).completeEmptyBatch(eq(saved.getId()), any());
-    verify(batchStore, never()).markBatchCompleteIfReady(saved.getId());
+    verify(batchService).completeEmptyBatch(eq(handle.id()), any());
+    verify(batchStore, never()).markBatchCompleteIfReady(handle.id());
   }
 
   @Test

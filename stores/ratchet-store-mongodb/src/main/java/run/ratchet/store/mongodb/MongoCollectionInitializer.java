@@ -100,23 +100,22 @@ class MongoCollectionInitializer {
   }
 
   /**
-   * Creates the (depends_on, _id) index that pages batch partial results. A database created before
-   * the batch reducer has a single-field index under the same name; MongoDB rejects the new key
-   * shape for that name (IndexOptionsConflict 85 / IndexKeySpecsConflict 86), so replace it.
+   * Creates an index whose keys changed in a later version. An older database has the index under
+   * the same name with other keys; MongoDB rejects the new key shape for that name
+   * (IndexOptionsConflict 85 / IndexKeySpecsConflict 86), so replace it.
    */
-  void createDependsOnIndex(MongoCollection<Document> coll) {
-    Bson keys = Indexes.ascending(DEPENDS_ON, "_id");
+  void createReshapedIndex(MongoCollection<Document> coll, Bson keys, String name) {
     if (creating) {
       try {
-        coll.createIndex(keys, new IndexOptions().name("idx_job_depends_on"));
+        coll.createIndex(keys, new IndexOptions().name(name));
         return;
       } catch (MongoCommandException e) {
         if (e.getErrorCode() != 85 && e.getErrorCode() != 86) {
-          log.warnf(e, "Index creation error: idx_job_depends_on on %s", coll.getNamespace());
+          log.warnf(e, "Index creation error: %s on %s", name, coll.getNamespace());
           return;
         }
         try {
-          coll.dropIndex("idx_job_depends_on");
+          coll.dropIndex(name);
         } catch (MongoCommandException dropFailure) {
           if (dropFailure.getErrorCode() != 27) {
             throw dropFailure;
@@ -124,7 +123,7 @@ class MongoCollectionInitializer {
         }
       }
     }
-    createIndex(coll, keys, "idx_job_depends_on");
+    createIndex(coll, keys, name);
   }
 
   private void createRequiredIndex(
@@ -607,7 +606,8 @@ class MongoCollectionInitializer {
         new IndexOptions().name("idx_job_recurring_master_status"));
     createIndex(coll, Indexes.ascending(TAGS), "idx_job_tags");
     createIndex(coll, Indexes.ascending(PICKED_BY), "idx_job_picked_by");
-    createDependsOnIndex(coll);
+    // Pages batch partial results. Before the batch reducer it had only depends_on.
+    createReshapedIndex(coll, Indexes.ascending(DEPENDS_ON, "_id"), "idx_job_depends_on");
     createIndex(coll, Indexes.ascending(TARGET_CLASS), "idx_job_target_class");
     createIndex(coll, Indexes.ascending(METHOD_NAME), "idx_job_method_name");
     createIndex(coll, Indexes.ascending(CREATED_AT), "idx_job_created_at");
@@ -669,10 +669,11 @@ class MongoCollectionInitializer {
 
   private void createBatchIndexes() {
     var coll = database.getCollection("scheduler_batch");
-    // Backs findRecoverableBatchIds, which filters by completion_processed=false on a recurring
-    // timer. Without this index, recovery does a full collection scan over every batch ever
-    // created.
-    createIndex(coll, Indexes.ascending(COMPLETION_PROCESSED), "idx_batch_completion_processed");
+    // Backs the recovery scans, which page through the batches with completion_processed=false in
+    // _id order. Without _id in the key, a page sorts every open batch or walks every batch ever
+    // created. Before 0.7.0 it had only completion_processed.
+    createReshapedIndex(
+        coll, Indexes.ascending(COMPLETION_PROCESSED, "_id"), "idx_batch_completion_processed");
   }
 
   private void createBatchMetricsIndexes() {}

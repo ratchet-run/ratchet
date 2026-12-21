@@ -34,6 +34,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 import run.ratchet.api.BusinessKeyHolder;
@@ -90,6 +91,7 @@ import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.JobPayloadConverter;
 import run.ratchet.store.converter.PayloadSerializerHolder;
+import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.JobEntity;
@@ -538,13 +540,14 @@ public class DefaultJobCreationService
       }
 
       if (!branches.isEmpty()) {
-        createWorkflowBranches(
-            jobId,
-            branches,
-            opts,
-            state.executionTarget(),
-            saved.isEncryptedPayload(),
-            callerPrincipal);
+        workflowBranches(
+                jobId,
+                branches,
+                opts,
+                state.executionTarget(),
+                saved.isEncryptedPayload(),
+                callerPrincipal)
+            .forEachOrdered(this::persistWorkflowBranch);
       }
       if (hasChildren) {
         releaseParent(saved, scheduledTime);
@@ -706,15 +709,10 @@ public class DefaultJobCreationService
             builder.reducer() == null ? null : builder.reducer().successBranch());
     String callerPrincipal = resolveCallerPrincipal();
     JobEntity parent = newBatchParent(callerPrincipal, idempotencyKey);
+    UUID parentId = UuidV7Factory.create();
+    parent.setId(parentId);
     parent.setExecutionTarget(builder.executionTarget());
     checkCreateAuthorization(parent);
-    JobEntity savedParent;
-    try {
-      savedParent = createJob(parent);
-    } catch (DuplicateIdempotencyKeyException e) {
-      return resolveIdempotencyConflict(parent.getIdempotencyKey(), e);
-    }
-    UUID parentId = savedParent.getId();
 
     BatchEntity batch = new BatchEntity();
     batch.setId(parentId);
@@ -722,7 +720,7 @@ public class DefaultJobCreationService
       batch.setReducer(
           PayloadEncryptor.encryptJsonColumn(
               builder.reducer().json(PayloadSerializerHolder.get()),
-              EncryptionHolder.encryptionActiveFor(savedParent.isEncryptedPayload()),
+              EncryptionHolder.encryptionActiveFor(parent.isEncryptedPayload()),
               EncryptionTarget.rowBound(ProtectedSurface.BATCH_REDUCER, parentId)));
     }
     batch.setTotalItems(builder.children().size());
@@ -731,7 +729,6 @@ public class DefaultJobCreationService
     if (builder.progressHook() != null) {
       batch.setProgressHook(progressPayload);
     }
-    saveBatch(batch);
 
     List<JobEntity> childJobs = new ArrayList<>(builder.children().size());
     for (JobPayload childPayload : childPayloads) {
@@ -750,16 +747,31 @@ public class DefaultJobCreationService
       checkCreateAuthorization(childJob);
       childJobs.add(childJob);
     }
-    createWorkflowBranches(
-        parentId,
-        branches,
-        builder.callbackOptions(),
-        builder.executionTarget(),
-        savedParent.isEncryptedPayload(),
-        callerPrincipal);
+    List<PreparedWorkflowBranch> callbacks =
+        workflowBranches(
+                parentId,
+                branches,
+                builder.callbackOptions(),
+                builder.executionTarget(),
+                parent.isEncryptedPayload(),
+                callerPrincipal)
+            .toList();
 
-    if (!childJobs.isEmpty()) {
-      bulkInsertJobs(childJobs);
+    boolean stored;
+    try {
+      stored = createBatch(parent, batch, callbacks, childJobs);
+      if (!stored) {
+        createJob(parent);
+      }
+    } catch (DuplicateIdempotencyKeyException e) {
+      return resolveIdempotencyConflict(parent.getIdempotencyKey(), e);
+    }
+    if (!stored) {
+      saveBatch(batch);
+      callbacks.forEach(this::persistWorkflowBranch);
+      if (!childJobs.isEmpty()) {
+        bulkInsertJobs(childJobs);
+      }
     }
 
     if (childJobs.isEmpty()) {
@@ -925,18 +937,15 @@ public class DefaultJobCreationService
       children.add(child);
     }
     List<BranchPayloads> branchPayloads = prepareWorkflowBranches(builder.workflowBranches(), null);
-    List<PreparedWorkflowBranch> branches = new ArrayList<>();
-    for (int order = 0; order < branchPayloads.size(); order++) {
-      branches.add(
-          prepareWorkflowBranch(
-              parentId,
-              branchPayloads.get(order),
-              order,
-              builder.callbackOptions(),
-              builder.executionTarget(),
-              parent.isEncryptedPayload(),
-              caller));
-    }
+    List<PreparedWorkflowBranch> branches =
+        workflowBranches(
+                parentId,
+                branchPayloads,
+                builder.callbackOptions(),
+                builder.executionTarget(),
+                parent.isEncryptedPayload(),
+                caller)
+            .toList();
     try {
       if (!partitions.createOrAdvance(
           new PartitionGenerationWrite(set, expectedVersion, rows, parent, batch)))
@@ -992,8 +1001,9 @@ public class DefaultJobCreationService
    *     cause, so the transaction rolls back. An own duplicate key with suppressed stream-close
    *     failures is also rethrown as IllegalStateException, because the close handler may have
    *     written. Other failures roll back the transaction, including checked exceptions thrown by
-   *     the stream. On stores whose writes do not join the transaction, a failed submission cancels
-   *     its parent and children unless the batch is sealed and all children have finished.
+   *     the stream. On stores whose writes do not join the transaction, a failure after the parent
+   *     is stored cancels the parent and children unless the batch is sealed and all children have
+   *     finished.
    */
   @Override
   @Transactional(
@@ -1103,21 +1113,10 @@ public class DefaultJobCreationService
     }
     String callerPrincipal = resolveCallerPrincipal();
     JobEntity parent = newBatchParent(callerPrincipal, idempotencyKey);
+    UUID parentId = UuidV7Factory.create();
+    parent.setId(parentId);
     parent.setExecutionTarget(builder.executionTarget());
     checkCreateAuthorization(parent);
-    JobEntity savedParent;
-    try {
-      savedParent = createJob(parent);
-    } catch (DuplicateIdempotencyKeyException e) {
-      // Payloads are validated before the parent exists, so a lost race may already have read
-      // items. The caller's stream is still closed when submission returns.
-      return resolveIdempotencyConflict(parent.getIdempotencyKey(), e);
-    }
-    UUID parentId = savedParent.getId();
-    submission.parent = savedParent;
-    if (!submissionWritesRollBackTogether()) {
-      submission.lease = batchService.leaseSubmission(parentId);
-    }
 
     int totalItems = 0;
     int chunksInserted = 0;
@@ -1128,7 +1127,7 @@ public class DefaultJobCreationService
       batch.setReducer(
           PayloadEncryptor.encryptJsonColumn(
               builder.reducer().json(PayloadSerializerHolder.get()),
-              EncryptionHolder.encryptionActiveFor(savedParent.isEncryptedPayload()),
+              EncryptionHolder.encryptionActiveFor(parent.isEncryptedPayload()),
               EncryptionTarget.rowBound(ProtectedSurface.BATCH_REDUCER, parentId)));
     }
     batch.setTotalItems(BatchEntity.OPEN_TOTAL_ITEMS);
@@ -1137,15 +1136,33 @@ public class DefaultJobCreationService
     if (builder.batchProgressHook() != null) {
       batch.setProgressHook(progressPayload);
     }
-    saveBatch(batch);
+    List<PreparedWorkflowBranch> callbacks =
+        workflowBranches(
+                parentId,
+                branches,
+                builder.callbackOptions(),
+                builder.executionTarget(),
+                parent.isEncryptedPayload(),
+                callerPrincipal)
+            .toList();
 
-    createWorkflowBranches(
-        parentId,
-        branches,
-        builder.callbackOptions(),
-        builder.executionTarget(),
-        savedParent.isEncryptedPayload(),
-        callerPrincipal);
+    if (!submissionWritesRollBackTogether()) {
+      // Recovery cancels an open batch without a lease. The row can now appear with the parent.
+      submission.lease = batchService.leaseSubmission(parentId);
+    }
+    boolean stored;
+    try {
+      stored = createBatch(parent, batch, callbacks, List.of());
+      submission.parent = stored ? parent : createJob(parent);
+    } catch (DuplicateIdempotencyKeyException e) {
+      // Payloads are validated before the parent exists, so a lost race may already have read
+      // items. The caller's stream is still closed when submission returns.
+      return resolveIdempotencyConflict(parent.getIdempotencyKey(), e);
+    }
+    if (!stored) {
+      saveBatch(batch);
+      callbacks.forEach(this::persistWorkflowBranch);
+    }
 
     while (!chunk.isEmpty() || iterator.hasNext()) {
       while (chunk.size() < builder.chunkSize() && iterator.hasNext()) {
@@ -1196,7 +1213,7 @@ public class DefaultJobCreationService
     }
     if (parentCanceled(parentId)) {
       // Cancellation may have missed children inserted while it ran.
-      batchService.cancelBatch(savedParent);
+      batchService.cancelBatch(submission.parent);
       log.infof("Canceled late writes for streaming batch %s", parentId);
       return () -> parentId;
     }
@@ -1787,24 +1804,24 @@ public class DefaultJobCreationService
     return prepared;
   }
 
-  private void createWorkflowBranches(
+  private Stream<PreparedWorkflowBranch> workflowBranches(
       UUID parentId,
       List<BranchPayloads> branches,
       JobOptions options,
       String executionTarget,
       boolean parentEncrypted,
       String callerPrincipal) {
-    for (int definitionOrder = 0; definitionOrder < branches.size(); definitionOrder++) {
-      persistWorkflowBranch(
-          prepareWorkflowBranch(
-              parentId,
-              branches.get(definitionOrder),
-              definitionOrder,
-              options,
-              executionTarget,
-              parentEncrypted,
-              callerPrincipal));
-    }
+    return IntStream.range(0, branches.size())
+        .mapToObj(
+            order ->
+                prepareWorkflowBranch(
+                    parentId,
+                    branches.get(order),
+                    order,
+                    options,
+                    executionTarget,
+                    parentEncrypted,
+                    callerPrincipal));
   }
 
   private PreparedWorkflowBranch prepareWorkflowBranch(
@@ -2021,6 +2038,28 @@ public class DefaultJobCreationService
     } finally {
       jobs.forEach(DefaultJobCreationService::discardPreparedPayloads);
     }
+  }
+
+  private boolean createBatch(
+      JobEntity parent,
+      BatchEntity batch,
+      List<PreparedWorkflowBranch> callbacks,
+      List<JobEntity> children) {
+    BatchCreation creation =
+        new BatchCreation(
+            parent,
+            batch,
+            callbacks.stream().map(PreparedWorkflowBranch::job).toList(),
+            callbacks.stream().map(PreparedWorkflowBranch::condition).toList(),
+            children);
+    if (!batchStore.createBatch(creation)) {
+      return false;
+    }
+    discardPreparedPayloads(parent);
+    discardPreparedPayload(batch.getProgressHook());
+    creation.callbacks().forEach(DefaultJobCreationService::discardPreparedPayloads);
+    children.forEach(DefaultJobCreationService::discardPreparedPayloads);
+    return true;
   }
 
   private void saveBatch(BatchEntity batch) {
