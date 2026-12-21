@@ -17,9 +17,11 @@ package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.expr;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.or;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.PAUSED_FROM_STATUS;
 
 import com.mongodb.MongoException;
 import com.mongodb.ReadPreference;
@@ -29,12 +31,14 @@ import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import run.ratchet.api.JobStatus;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.store.ConstraintDetector;
 import run.ratchet.store.context.AbstractStoreContext;
@@ -59,10 +63,37 @@ final class MongoStoreContext extends AbstractStoreContext {
       List.of("SINGLE", "BATCH_CHILD", "CHAIN_STEP", "WORKFLOW_BRANCH");
   static final List<String> ACTIVE_STATUSES = List.of("PENDING", "RUNNING", "PAUSED", "WAITING");
   static final List<String> TERMINAL_STATUSES = List.of("SUCCEEDED", "FAILED", "CANCELED");
+  private static final List<String> JOB_STATUSES =
+      Arrays.stream(JobStatus.values()).map(Enum::name).toList();
 
   /** Job documents predating a counter read as zero in DocumentMapper. */
   static Bson matchesCounter(String field, int expected) {
     return expected == 0 ? or(eq(field, 0), exists(field, false)) : eq(field, expected);
+  }
+
+  /** The status that a resume restores: the paused-from status, or PENDING if there is none. */
+  static Document resumedStatus() {
+    return new Document("$ifNull", List.of("$" + PAUSED_FROM_STATUS, "PENDING"));
+  }
+
+  /**
+   * Matches a paused job whose resumed status this version knows. A newer version can pause a job
+   * from a status that this one does not have, and a resume must not write that status. The type
+   * check keeps out a BSON symbol, which {@code $in} compares like a string.
+   */
+  static Bson resumable() {
+    return expr(
+        new Document(
+            "$and",
+            List.of(
+                new Document("$eq", List.of(new Document("$type", resumedStatus()), "string")),
+                new Document("$in", List.of(resumedStatus(), JOB_STATUSES)))));
+  }
+
+  /** Whether a resume can restore this stored paused-from status. */
+  static boolean resumable(Object pausedFromStatus) {
+    return pausedFromStatus == null
+        || pausedFromStatus instanceof String status && JOB_STATUSES.contains(status);
   }
 
   final MongoClaimRecovery claimRecovery = new MongoClaimRecovery(this);

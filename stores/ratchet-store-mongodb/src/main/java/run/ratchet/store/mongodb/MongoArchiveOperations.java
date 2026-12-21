@@ -51,6 +51,7 @@ import com.mongodb.client.result.DeleteResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
@@ -133,7 +135,7 @@ final class MongoArchiveOperations implements ArchiveStore {
                             "on_success_payload",
                             "on_failure_payload",
                             "trace_context"))) {
-              currentJobs.add(DocumentMapper.toJobEntity(doc));
+              currentJobs.add(DocumentMapper.toJobEntity(withKnownBackoffPolicy(doc)));
             }
             currentJobs = ArchiveHelper.requireCurrentTerminalJobs(ids, currentJobs);
             ArchiveHelper.requireNoHeldJobs(reservations.heldOwners(session, ids));
@@ -167,6 +169,15 @@ final class MongoArchiveOperations implements ArchiveStore {
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("archive and delete jobs batch", e);
     }
+  }
+
+  // A finished job needs no backoff policy, so a name that this version does not know must not stop
+  // the whole batch.
+  private static Document withKnownBackoffPolicy(Document doc) {
+    Object stored = doc.get("backoff_policy");
+    boolean known =
+        Arrays.stream(BackoffPolicy.values()).anyMatch(policy -> policy.name().equals(stored));
+    return known ? doc : doc.append("backoff_policy", BackoffPolicy.NONE.name());
   }
 
   int insertArchiveDocuments(

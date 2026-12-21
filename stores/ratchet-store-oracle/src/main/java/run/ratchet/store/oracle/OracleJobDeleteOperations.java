@@ -21,10 +21,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
-import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.ExhaustedOrphan;
@@ -94,12 +92,6 @@ final class OracleJobDeleteOperations implements SqlJobCrudOperations.Deletes {
     for (UUID id : ids) {
       query.setParameter(parameter++, UuidRawConverter.toBytes(id));
     }
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return SqlOrphanMaintenance.findCompletionSnapshot(
-        ctx, SqlDialectCodec.ORACLE, jobId, OracleJobRowMapper::uuidOrNull);
   }
 
   @Override

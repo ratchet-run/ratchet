@@ -228,6 +228,11 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
+  public Optional<JobEntity> findMetadataById(UUID id) {
+    return crud.findMetadataById(id);
+  }
+
+  @Override
   public void delete(UUID id) {
     crud.delete(id);
   }
@@ -684,11 +689,6 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public int deleteDlqOlderThan(Instant cutoff) {
     return crud.deleteDlqOlderThan(cutoff);
-  }
-
-  @Override
-  public Optional<JobEntity> findOrphanCompletionSnapshot(UUID jobId) {
-    return crud.findOrphanCompletionSnapshot(jobId);
   }
 
   @Override

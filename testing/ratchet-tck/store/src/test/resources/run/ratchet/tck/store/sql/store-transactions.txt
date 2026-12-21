@@ -113,9 +113,9 @@ findJobIdsByTag(String,int,int) REQUIRED
 findJobIdsForArchiving(Instant,int) REQUIRED
 findJobsBySignalDeliveryId(String) REQUIRED
 findLatestExecution(UUID) REQUIRED
+findMetadataById(UUID) REQUIRED
 findNodeById(String) REQUIRED
 findOriginalJobIdByIdempotencyKey(String) REQUIRED
-findOrphanCompletionSnapshot(UUID) REQUIRED
 findPartitionByChild(UUID) REQUIRED
 findPartitionSet(String) REQUIRED
 findPartitionSetById(UUID) REQUIRED

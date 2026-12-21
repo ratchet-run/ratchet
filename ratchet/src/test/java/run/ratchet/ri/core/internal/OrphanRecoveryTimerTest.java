@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -67,6 +68,8 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -76,6 +79,7 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.ri.core.ResourcePermitService;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.spi.AfterCommitRegistrar;
@@ -1008,6 +1012,66 @@ class OrphanRecoveryTimerTest {
   }
 
   @Test
+  void exhaustedOrphanAlreadyReleasedIsNotFailed() {
+    UUID id = UUID.randomUUID();
+    when(jobBulkStore.resetOrphanJobsBefore(
+            any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE)))
+        .thenReturn(new OrphanRecovery(1, 0, 0, List.of(new ExhaustedOrphan(id, 7, 3, null))));
+    when(jobCrudStore.findById(id)).thenThrow(new IllegalArgumentException("bad payload"));
+    JobEntity released = new JobEntity();
+    released.setId(id);
+    released.setStatus(JobStatus.PENDING);
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(released));
+
+    timer.recoverNow();
+
+    verify(jobCrudStore).findMetadataById(id);
+    verifyNoMoreInteractions(lifecycleFacade, callbackInvoker);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unreadableSubmissionDoesNotBlockItsNeighbors(boolean upgradePending) {
+    JobQueryStore queries = mock(JobQueryStore.class);
+    List<UUID> canceled = new ArrayList<>();
+    timer.configureSubmitRecovery(queries, cancelChain, canceled::add);
+    JobEntity first = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    JobEntity last = submission(ChainScheduler.CHAIN_LOCK_TIME);
+    when(queries.searchJobs(any(), anyInt(), anyInt()))
+        .thenAnswer(
+            call -> {
+              assertTrue(canceled.isEmpty());
+              int limit = call.getArgument(1);
+              int offset = call.getArgument(2);
+              if (offset <= 1 && offset + limit > 1) {
+                if (upgradePending) throw new UnsupportedEnvelopeVersionException(2, 1);
+                throw new IllegalArgumentException("bad payload");
+              }
+              if (offset == 0) return List.of(first);
+              if (offset == 2) return List.of(last);
+              return List.of();
+            });
+    when(jobCrudStore.findByIdLatest(first.getId())).thenReturn(Optional.of(first));
+    when(jobCrudStore.findByIdLatest(last.getId())).thenReturn(Optional.of(last));
+
+    timer.recoverNow();
+
+    assertEquals(List.of(first.getId(), last.getId()), canceled);
+  }
+
+  @Test
+  void submissionStoreFailureEndsTheSearchWithoutSplitting() {
+    JobQueryStore queries = mock(JobQueryStore.class);
+    timer.configureSubmitRecovery(queries, cancelChain, id -> false);
+    when(queries.searchJobs(any(), anyInt(), anyInt()))
+        .thenThrow(new RatchetTransientStoreException("down"));
+
+    timer.recoverNow();
+
+    verify(queries).searchJobs(any(), anyInt(), anyInt());
+  }
+
+  @Test
   void hydrationFailureUsesMetadataAndSkipsCallback() {
     UUID id = UUID.randomUUID();
     JobEntity snapshot = new JobEntity();
@@ -1018,7 +1082,8 @@ class OrphanRecoveryTimerTest {
             any(Instant.class), eq(3), eq(OrphanRecoveryTimer.ORPHAN_PAGE_SIZE)))
         .thenReturn(new OrphanRecovery(1, 0, 0, List.of(new ExhaustedOrphan(id, 7, 3, null))));
     when(jobCrudStore.findById(id)).thenThrow(new IllegalStateException("decrypt failed"));
-    when(jobBulkStore.findOrphanCompletionSnapshot(id)).thenReturn(Optional.of(snapshot));
+    snapshot.setStatus(JobStatus.RUNNING);
+    when(jobCrudStore.findMetadataById(id)).thenReturn(Optional.of(snapshot));
     when(lifecycleFacade.completeFailure(snapshot, JobStatus.RUNNING, false, null))
         .thenReturn(true);
 

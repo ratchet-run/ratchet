@@ -98,6 +98,7 @@ import run.ratchet.api.event.JobSignalTimedOutEvent;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.SignalTimeoutException;
+import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.api.internal.ExecutorProviderClosedException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
 import run.ratchet.ri.core.SingletonLease;
@@ -1620,6 +1621,58 @@ class JobTimeoutHandlerTest {
   }
 
   @Test
+  void unreadableWaitFailsInNewTransactionWithoutCallback() throws Exception {
+    JobEntity job = waitingJob(JOB_ID, 0);
+    job.markMetadataOnly();
+    when(jobCrudStore.findById(JOB_ID)).thenThrow(new IllegalArgumentException("bad payload"));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(lifecycleFacade.completeTimeoutFailure(
+            any(), eq(JobStatus.WAITING), eq(true), any(), any()))
+        .thenReturn(true);
+
+    callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
+
+    verify(lifecycleFacade, times(2)).handleTimeoutTransition(any(), eq(true), any());
+    verify(jobCrudStore).findMetadataById(JOB_ID);
+    assertEquals(JobStatus.FAILED, job.getStatus());
+    verify(payloadInvoker, never()).invoke(any());
+  }
+
+  @Test
+  void unreadableWaitWithRetriesIsRescheduledImmediately() {
+    Instant now = Instant.now();
+    JobEntity job = waitingJob(JOB_ID, 1);
+    job.markMetadataOnly();
+    when(jobCrudStore.findById(JOB_ID)).thenThrow(new IllegalArgumentException("bad payload"));
+    when(jobCrudStore.findMetadataById(JOB_ID)).thenReturn(Optional.of(job));
+    when(jobRetryStore.retryWaitingAfterSignalTimeout(
+            eq(JOB_ID), anyString(), eq(now), eq(0), eq(4)))
+        .thenReturn(true);
+
+    handler.processSignalTimeout(expiredWait(job), now);
+
+    verify(jobCrudStore).findMetadataById(JOB_ID);
+    assertEquals(JobStatus.PENDING, job.getStatus());
+    assertEquals(now, job.getScheduledTime());
+  }
+
+  @Test
+  void newerEnvelopeAndKeyOutageLeaveTheWaitForAnotherScan() {
+    JobEntity job = waitingJob(JOB_ID, 0);
+    var newer = new UnsupportedEnvelopeVersionException(2, 1);
+    var outage = new KeyProviderUnavailableException("down");
+    when(jobCrudStore.findById(JOB_ID)).thenThrow(newer).thenThrow(outage);
+    for (RuntimeException expected : List.of(newer, outage)) {
+      assertSame(
+          expected,
+          assertThrows(
+              RuntimeException.class,
+              () -> handler.processSignalTimeout(expiredWait(job), Instant.now())));
+    }
+    verify(jobCrudStore, never()).findMetadataById(any());
+  }
+
+  @Test
   void terminalSignalTimeoutInvokesCallbackOnceInJobContextAfterTransition() throws Exception {
     JobEntity job = signalCallbackJob(0);
     when(lifecycleFacade.completeTimeoutFailure(
@@ -1641,6 +1694,7 @@ class JobTimeoutHandlerTest {
 
     callbackHandler().processSignalTimeout(expiredWait(job), Instant.now());
 
+    verify(jobCrudStore, never()).findMetadataById(any());
     verify(validationFacade).validateSecurity(job.getOnFailurePayload());
     verify(payloadInvoker, times(1)).invoke(job.getOnFailurePayload());
     assertNull(JobContext.currentOrNull());
@@ -2828,7 +2882,7 @@ class JobTimeoutHandlerTest {
     when(signalStore.findTimedOutSignalJobs(start, 2, second))
         .thenReturn(List.of(expiredWait(readable)));
     when(jobCrudStore.findById(first.jobId())).thenThrow(new IllegalStateException());
-    when(jobCrudStore.findById(second.jobId())).thenThrow(new IllegalArgumentException());
+    when(jobCrudStore.findById(second.jobId())).thenThrow(new IllegalStateException("store down"));
 
     scanner.scanSignalTimeouts();
     verify(jobCrudStore).findById(first.jobId());

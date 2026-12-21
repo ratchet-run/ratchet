@@ -16,13 +16,21 @@
 package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.set;
 import static com.mongodb.client.model.Updates.unset;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.store.mongodb.MongoFieldNames.*;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
@@ -32,6 +40,38 @@ import run.ratchet.tck.store.AbstractJobCrudStoreContract;
 class MongoJobCrudStoreContractTest extends AbstractJobCrudStoreContract {
 
   private static final MongoTestFixture fixture = new MongoTestFixture();
+
+  @Test
+  void metadataToleratesDamagedOptionalFieldsButChecksTheOwner() {
+    var id = persist(newPendingJob()).getId();
+    var jobs = fixture.database().getCollection("scheduler_job");
+    for (Object payload : List.of(List.of(1, 2), "{")) {
+      jobs.updateOne(eq(ID, id), set("payload", payload));
+      assertEquals(id, store().findMetadataById(id).orElseThrow().getId());
+    }
+    jobs.updateOne(eq(ID, id), set("backoff_policy", "FIBONACCI"));
+    jobs.updateOne(eq(ID, id), set("paused_from_status", "UNKNOWN"));
+    jobs.updateOne(eq(ID, id), set("target_missing_since", "yesterday"));
+    JobEntity job = store().findMetadataById(id).orElseThrow();
+    assertEquals(BackoffPolicy.NONE, job.getBackoffPolicy());
+    assertNull(job.getPausedFromStatus());
+    assertNull(job.getTargetMissingSince());
+    assertFalse(job.isEncryptedPayload());
+
+    assertTrue(store().tryPickUpJob(id, "worker"));
+    JobEntity claim = store().findMetadataById(id).orElseThrow();
+    Instant now = store().getDatabaseTime().truncatedTo(ChronoUnit.MILLIS);
+    assertTrue(
+        store()
+            .releaseClaimForMissingTarget(
+                id, "unreadable", now, claim.getAttempts(), claim.getClaimSeq(), now));
+    assertEquals(now, store().findMetadataById(id).orElseThrow().getTargetMissingSince());
+
+    jobs.updateOne(eq(ID, id), set("encrypted_payload", "true"));
+    assertTrue(store().findMetadataById(id).orElseThrow().isEncryptedPayload());
+    jobs.updateOne(eq(ID, id), set("caller_principal", 42));
+    assertThrows(ClassCastException.class, () -> store().findMetadataById(id));
+  }
 
   @Test
   void revivalViaStatusUpdateClearsCancelClaim() {

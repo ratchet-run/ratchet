@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -41,6 +42,7 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.spi.EncryptionContext;
@@ -334,6 +336,36 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
     private static SecretKey key(EncryptionContext ctx) {
       return ((LocalEncryptionKey) ctx.key()).material();
     }
+  }
+
+  static final class RemovedKey implements KeyProvider {
+    @Override
+    public EncryptionKey currentKey() {
+      return new SingleKeyProvider().currentKey();
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      throw new KeyNotFoundException(keyId);
+    }
+  }
+
+  static UUID persistUnreadable(JobStoreContractFixture fixture) {
+    EncryptionHolder.install(
+        List.of(new RecordingEngine()),
+        RecordingEngine.ALGORITHM_ID,
+        new SingleKeyProvider(),
+        false);
+    JobEntity job = fixture.newPendingJob();
+    job.setEncryptedPayload(true);
+    job.setPayload(
+        new JobPayload(
+            "com.example.Svc", "charge", "(Ljava/lang/String;)V", true, List.of("secret"), null));
+    UUID id = fixture.persist(job).getId();
+    EncryptionHolder.install(
+        List.of(new RecordingEngine()), RecordingEngine.ALGORITHM_ID, new RemovedKey(), false);
+    assertThrows(RuntimeException.class, () -> fixture.store().findById(id));
+    return id;
   }
 
   /** A single deterministic AES-256 key. */
