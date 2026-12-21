@@ -148,6 +148,8 @@ class PlannedTaskTest {
     "15000000000,0,false",
     "1800000,0,false",
     "43199999999999,0,false",
+    // A recurring job scan, which is planned further ahead than it repeats
+    "60000000000,5000000000,false",
     // Repeating tasks whose waits are not whole milliseconds
     "1500000,1500000,false",
     "11000000000,11000000000,false",
