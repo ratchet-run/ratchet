@@ -121,4 +121,17 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
     """
         .formatted(placeholders, predicate);
   }
+
+  // The delete must seek the primary key too. A scan of the expiry index locks each hold it
+  // reads, so it would wait on a hold that another transaction has locked. MySQL accepts an
+  // index hint only in the multiple-table form of DELETE.
+  @Override
+  protected String deleteHoldSql(String predicate) {
+    return """
+    DELETE r FROM scheduler_business_key_reservation r FORCE INDEX (PRIMARY)
+    WHERE r.business_key = ? AND r.owner_job_id = ? AND r.held_claim_seq = ?
+      AND %s
+    """
+        .formatted(predicate);
+  }
 }
