@@ -15,17 +15,14 @@
  */
 package run.ratchet.ri.cdi.internal;
 
-import jakarta.annotation.Resource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
-import jakarta.persistence.PersistenceContext;
-import jakarta.persistence.PersistenceUnit;
-import java.lang.reflect.AnnotatedElement;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
+import run.ratchet.store.internal.EntityManagerProviderProbe;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
 
 /** Checks component injection without putting a partially initialized provider in a CDI scope. */
@@ -64,7 +61,7 @@ public class StartupReadiness {
       log.debugf("Ready to start. %s produces a provider or is a synthetic bean.", type.getName());
       return true;
     }
-    if (!requiresComponent(type)) {
+    if (!EntityManagerProviderProbe.needsComponentEnvironment(type)) {
       log.debugf("Ready to start. %s has no component injection points.", type.getName());
       return true;
     }
@@ -83,13 +80,11 @@ public class StartupReadiness {
       return false;
     }
     try {
-      var em = ((RatchetEntityManagerProvider) instance).getEntityManager();
-      if (em == null) {
+      if (!EntityManagerProviderProbe.hasPersistenceContext(
+          (RatchetEntityManagerProvider) instance)) {
         log.debugf("Waiting for component injection. %s returned no EntityManager.", name);
         return false;
       }
-      // Some servers inject a wrapper before it can resolve the persistence unit.
-      em.getEntityManagerFactory();
       log.debugf("Ready to start. The persistence context from %s is available.", name);
       return true;
     } catch (RuntimeException failure) {
@@ -98,28 +93,5 @@ public class StartupReadiness {
     } finally {
       bean.destroy(instance, context);
     }
-  }
-
-  private static boolean requiresComponent(Class<?> type) {
-    for (Class<?> current = type; current != null; current = current.getSuperclass()) {
-      for (var field : current.getDeclaredFields()) {
-        if (requiresInjection(field)) return true;
-      }
-      for (var method : current.getDeclaredMethods()) {
-        if (requiresInjection(method)) return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean requiresInjection(AnnotatedElement member) {
-    if (member.isAnnotationPresent(PersistenceContext.class)
-        || member.isAnnotationPresent(PersistenceUnit.class)
-        || member.isAnnotationPresent(Resource.class)) return true;
-    // CDI deployments do not have to include the EJB API.
-    for (var annotation : member.getDeclaredAnnotations()) {
-      if (annotation.annotationType().getName().equals("jakarta.ejb.EJB")) return true;
-    }
-    return false;
   }
 }
