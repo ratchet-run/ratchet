@@ -27,6 +27,7 @@ import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.ManagedEntities;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -79,7 +80,9 @@ public final class SqlExecutionHistory {
             .setParameter(8, execution.getDurationMs())
             .setParameter(9, codec.uuid(id))
             .executeUpdate();
-        return execution;
+        JobExecutionEntity managed =
+            ManagedEntities.refreshManaged(ctx.em(), JobExecutionEntity.class, id);
+        return managed != null ? managed : execution;
       }
       boolean cancelAccepted = row[1] != null;
       if (!cancelAccepted) {

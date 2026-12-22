@@ -28,6 +28,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.BatchMetricsEntity;
+import run.ratchet.store.entity.JobExecutionEntity;
+import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 
 /** Checks that native saves keep loaded entities current within the caller's transaction. */
 public abstract class AbstractJpaManagedEntitySaveContract {
@@ -119,6 +121,48 @@ public abstract class AbstractJpaManagedEntitySaveContract {
             });
   }
 
+  @Test
+  void legacyExecutionSavedFromASeparateCopyUpdatesTheManagedInstance() {
+    var copy = seedExecutionAndMakeSucceededCopy();
+    var audit = fixture().auditStore();
+    var jobId = copy.getJobId();
+    fixture()
+        .runInTransaction(
+            () -> {
+              var em = fixture().currentEntityManager();
+              var managed = audit.findLatestExecution(jobId).orElseThrow();
+              assertEquals(ExecutionStatus.RUNNING, managed.getStatus());
+              var saved = audit.saveExecution(copy);
+              assertEquals(
+                  ExecutionStatus.SUCCEEDED,
+                  audit.findLatestExecution(jobId).orElseThrow().getStatus());
+              assertEquals(
+                  ExecutionStatus.SUCCEEDED,
+                  em.find(JobExecutionEntity.class, copy.getId()).getStatus());
+              assertSame(managed, saved);
+              managed.setNodeId("other-node");
+              em.flush();
+            });
+    var found = audit.findLatestExecution(jobId).orElseThrow();
+    assertEquals(ExecutionStatus.SUCCEEDED, found.getStatus());
+    assertEquals("other-node", found.getNodeId());
+  }
+
+  @Test
+  void legacyExecutionSavedWithNothingManagedReadsNothingBack() {
+    var copy = seedExecutionAndMakeSucceededCopy();
+    var audit = fixture().auditStore();
+    fixture()
+        .runInTransaction(
+            () -> {
+              var statements = capture(() -> audit.saveExecution(copy));
+              assertStatementCount(statements, "scheduler_job_execution", 2);
+            });
+    assertEquals(
+        ExecutionStatus.SUCCEEDED,
+        audit.findLatestExecution(copy.getJobId()).orElseThrow().getStatus());
+  }
+
   private UUID seedMetrics() {
     var id = fixture().store().create(fixture().newBatchParentJob()).getId();
     fixture().persistBatch(id, 3);
@@ -157,6 +201,16 @@ public abstract class AbstractJpaManagedEntitySaveContract {
   private static void assertCounts(BatchMetricsEntity metrics, int successes, int failures) {
     assertEquals(successes, metrics.getSuccessCount());
     assertEquals(failures, metrics.getFailureCount());
+  }
+
+  private JobExecutionEntity seedExecutionAndMakeSucceededCopy() {
+    var jobId = fixture().store().create(fixture().newPendingJob()).getId();
+    var original = fixture().auditStore().saveExecution(JobExecutionEntity.start(jobId, 1, "node"));
+    var copy = JobExecutionEntity.start(jobId, original.getAttempt(), original.getNodeId());
+    copy.setId(original.getId());
+    copy.setStartedAt(original.getStartedAt());
+    copy.markSucceeded(original.getStartedAt().plusMillis(100));
+    return copy;
   }
 
   private static List<String> capture(Runnable save) {
