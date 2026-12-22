@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 
@@ -200,9 +201,12 @@ class MysqlSnapshotIsolationErrorTest {
         var writer = emf.createEntityManager()) {
       em1 = reader;
       em2 = writer;
-      var value =
-          em1.createNativeQuery("SELECT @@global.innodb_snapshot_isolation").getSingleResult();
-      assumeTrue("1".equals(value.toString()) || Boolean.TRUE.equals(value));
+      List<?> rows =
+          em1.createNativeQuery("SHOW GLOBAL VARIABLES LIKE 'innodb_snapshot_isolation'")
+              .getResultList();
+      assumeFalse(rows.isEmpty(), "this MariaDB version has no innodb_snapshot_isolation");
+      var value = ((Object[]) rows.get(0))[1].toString();
+      assumeTrue("ON".equalsIgnoreCase(value) || "1".equals(value));
       try {
         var defaults = RatchetOptions.defaults();
         var options =

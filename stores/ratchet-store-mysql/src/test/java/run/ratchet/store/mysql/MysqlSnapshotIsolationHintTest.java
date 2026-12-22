@@ -39,6 +39,7 @@ class MysqlSnapshotIsolationHintTest {
     assumeTrue(MysqlTestFixture.MARIADB);
     try (var emf = factory();
         var em = emf.createEntityManager()) {
+      assumeTrue(hasSnapshotVariable(em), "this MariaDB version has no innodb_snapshot_isolation");
       try {
         Object serverValue = em.createNativeQuery(SNAPSHOT_SQL).getSingleResult();
         var defaults = RatchetOptions.defaults();
@@ -67,6 +68,20 @@ class MysqlSnapshotIsolationHintTest {
   @Test
   void mysqlLeavesSqlUnchangedForBothManagers() {
     assumeFalse(MysqlTestFixture.MARIADB);
+    assertSqlUnchanged();
+  }
+
+  @Test
+  void mariadbWithoutTheVariableLeavesSqlUnchanged() {
+    assumeTrue(MysqlTestFixture.MARIADB);
+    try (var emf = factory();
+        var em = emf.createEntityManager()) {
+      assumeFalse(hasSnapshotVariable(em), "this MariaDB version has innodb_snapshot_isolation");
+    }
+    assertSqlUnchanged();
+  }
+
+  private static void assertSqlUnchanged() {
     try (var emf = factory();
         var em = emf.createEntityManager();
         var other = emf.createEntityManager()) {
@@ -78,6 +93,12 @@ class MysqlSnapshotIsolationHintTest {
         NativeQueries.prefixStatements(em, "");
       }
     }
+  }
+
+  private static boolean hasSnapshotVariable(EntityManager em) {
+    return !em.createNativeQuery("SHOW SESSION VARIABLES LIKE 'innodb_snapshot_isolation'")
+        .getResultList()
+        .isEmpty();
   }
 
   private static void assertUnchanged(EntityManager em) {
