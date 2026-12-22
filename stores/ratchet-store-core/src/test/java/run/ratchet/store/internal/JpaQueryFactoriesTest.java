@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 class JpaQueryFactoriesTest {
 
   @Test
-  void adaptsBothNativeOverloadsAndUntypedJpqlOnTheActiveJpaApi() {
+  void adaptsBothNativeOverloadsOnTheActiveJpaApi() {
     List<String> calls = new ArrayList<>();
     List<Query> returned = new ArrayList<>();
     var em =
@@ -55,15 +55,13 @@ class JpaQueryFactoriesTest {
     assertSame(NativeQueries.create(em, "SELECT a"), returned.get(0));
     assertSame(NativeQueries.create(em, "SELECT b", String.class), returned.get(1));
     assertSame(JpaQueryFactories.createNative(em, "SELECT c"), returned.get(2));
-    assertSame(JpaQueryFactories.createJpqlMutation(em, "DELETE FROM Example"), returned.get(3));
     assertEquals(
         List.of(
             "createNativeQuery[SELECT a]",
             "setHint:org.hibernate.query.native.spaces",
             "createNativeQuery[SELECT b, class java.lang.String]",
             "setHint:org.hibernate.query.native.spaces",
-            "createNativeQuery[SELECT c]",
-            "createQuery[DELETE FROM Example]"),
+            "createNativeQuery[SELECT c]"),
         calls);
   }
 

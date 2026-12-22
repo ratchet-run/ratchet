@@ -344,12 +344,17 @@ jobs:
           name: mysql-read-committed-surefire
           path: stores/ratchet-store-mysql/target/surefire-reports/
 
-  # MariaDB users run the MySQL store. 10.11 is the version that the docs name.
+  # MariaDB users run the MySQL store. 10.11 has innodb_snapshot_isolation OFF by default;
+  # 12.3 has it ON, so Ratchet's statement hint is in use there. Both run the server defaults.
   mariadb-store:
-    name: MySQL store on MariaDB
+    name: MySQL store on MariaDB ${{ matrix.version }}
     needs: changes
     if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'mariadb-store') }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['10.11', '12.3.4']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -366,12 +371,12 @@ jobs:
       - name: MySQL store tests on MariaDB
         run: |
           mvn -B -ntp clean install -DskipTests -Dspotbugs.skip=true -Dspotless.skip=true -Dmaven.javadoc.skip=true -Djacoco.skip=true -Dcyclonedx.skip=true -pl stores/ratchet-store-mysql -am
-          mvn -B -ntp test -pl stores/ratchet-store-mysql -Dratchet.mysql.test.image=mariadb:10.11
+          mvn -B -ntp test -pl stores/ratchet-store-mysql -Dratchet.mysql.test.image=mariadb:${{ matrix.version }}
       - name: Upload MariaDB test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: mariadb-store-surefire
+          name: mariadb-${{ matrix.version }}-store-surefire
           path: stores/ratchet-store-mysql/target/surefire-reports/
 
   spotbugs:

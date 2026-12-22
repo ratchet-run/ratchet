@@ -1,15 +1,15 @@
 ---
 title: MySQL Deployment
-description: Run Ratchet on MySQL 8+. Covers schema setup, configuration, schema design, performance tuning, monitoring, maintenance and backup.
+description: Run Ratchet on MySQL 8+ or MariaDB. Covers schema setup, configuration, MariaDB snapshot isolation, schema design, performance tuning, monitoring, maintenance and backup.
 ---
 
 # MySQL Deployment
 
-Ratchet on MySQL 8+.
+Ratchet on MySQL 8+ and MariaDB.
 
 ## Prerequisites
 
-- MySQL 8.0 or later
+- MySQL 8.0 or later, or MariaDB 10.11 or later (see [MariaDB](#mariadb))
 - InnoDB storage engine (required for row-level locking)
 - `utf8mb4` character set with `utf8mb4_unicode_ci` collation
 - Default `REPEATABLE READ` or `READ COMMITTED` transaction isolation
@@ -185,6 +185,90 @@ Ratchet does not expose MySQL-only tuning flags. Use the shared scheduler settin
 - `RatchetOptions.polling().maxDelayMs()`
 - `RatchetOptions.execution().maxConcurrency("SINGLE", ...)`
 - `RatchetOptions.maintenance().jobRetentionDays()`
+
+## MariaDB
+
+MariaDB uses the MySQL store. Ratchet's tests run the whole MySQL store suite on MariaDB 10.11
+and 12.3, with the default server settings and MariaDB Connector/J. With Hibernate, set
+`hibernate.type.preferred_uuid_jdbc_type=BINARY` so that UUIDs match Ratchet's binary columns.
+
+MariaDB 11.6.2 and later, including 11.8 and 12.3, need Ratchet 0.7.0 or later. Earlier Ratchet
+versions do not turn off the snapshot isolation check described below, so their statements can
+fail with error 1020 under the server's default settings.
+
+### Snapshot isolation
+
+MariaDB 11.6.2 and later, including 11.8 and 12, turn the server setting
+`innodb_snapshot_isolation` on by default. A statement that locks or changes a row then fails
+with error 1020 ("Record has changed since last read") if another transaction changed that row
+after the statement's transaction first read data.
+
+Ratchet supports MariaDB's default snapshot isolation. You do not change any server setting. The
+server keeps it on for your own statements. Ratchet switches the check off only for its own
+statements on its own tables, as it does on MySQL 8 and older MariaDB, where the check does not
+exist. Ratchet's correctness there rests on row locks and compare-and-set updates, not on error
+1020. If your transaction reads data and then changes a row another transaction changed, MariaDB
+can still fail your statement with 1020. Ratchet reports that as a transient error, and you retry
+the transaction.
+
+When the store starts, it reads the session variables. If the server has
+`innodb_snapshot_isolation`, whatever its value, Ratchet starts each SQL statement that it writes
+itself with this comment. That covers every Ratchet statement that locks or changes rows.
+
+```sql
+/*M! SET STATEMENT innodb_snapshot_isolation=OFF FOR */
+```
+
+MariaDB runs the statement with the check off and then restores the session value. MySQL ignores
+the comment. When a store instance starts on a server that has the variable,
+`MysqlSqlDialectProvider` logs one INFO line that gives the server value and says whether the hint
+is on or off.
+
+| Property | Environment variable | Default |
+|----------|----------------------|---------|
+| `ratchet.mariadb.snapshot-isolation-hint` | `RATCHET_MARIADB_SNAPSHOT_ISOLATION_HINT` | `true` |
+
+In code, use `RatchetOptions.builder().store(s -> s.mariadbSnapshotIsolationHint(false))`. Turn
+the hint off only if something between Ratchet and the server cannot handle the comment. Ratchet
+still works without it: its statements then keep the server setting, and Ratchet reports each
+error 1020 as `RatchetTransientStoreException`. Background work, such as claiming and recovery,
+tries again later. Under load on MariaDB 11.6.2 and later, expect many more failed claims and
+retries.
+
+### Your own transaction
+
+A Ratchet call inside your transaction does not fail because of snapshot isolation, because
+Ratchet's statements run with the check off. Your own statements keep the server setting, so two
+cases can still end your transaction with error 1020:
+
+- Your transaction reads data, and later one of your statements locks or changes a row that
+  another transaction changed after that read. A Ratchet call that reads counts as a read here.
+  For example, looking up a job through Ratchet's API can start the snapshot of your
+  transaction.
+- Your persistence provider writes your pending entity changes just before a Ratchet statement
+  runs, and that write fails with 1020. The error comes from your change, but it reaches you from
+  the Ratchet call as `RatchetTransientStoreException`.
+
+In both cases MariaDB rolls back the whole transaction. Retry the transaction from the start.
+
+### Replicas and clusters
+
+With `binlog_format` set to `STATEMENT` or `MIXED` (MariaDB's default is `MIXED`), the binary log
+keeps the comment, and replicas run Ratchet's statements with it. A server that does not have
+`innodb_snapshot_isolation`, such as MariaDB 10.11.7 or earlier, rejects such a statement with
+error 1193 ("Unknown system variable"), and replication stops. Do not run a replica on an older
+MariaDB version than its primary. In a rolling upgrade, upgrade the replicas first.
+
+The same error appears if Ratchet's connections can reach servers of different versions, for
+example through a load balancer during a rolling upgrade of a Galera cluster. The store logs a
+warning the first time a statement fails with error 1193 because of the hint.
+
+### Proxies
+
+Ratchet has not been tested behind ProxySQL or MaxScale. Every Ratchet statement starts with the
+comment, so a proxy rule that matches the raw statement text by its first word, such as `^SELECT`
+to send reads to replicas, does not match them. A proxy that sends a Ratchet statement to a server without
+`innodb_snapshot_isolation` makes it fail with error 1193.
 
 ## Schema Design
 

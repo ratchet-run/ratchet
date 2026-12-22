@@ -303,7 +303,41 @@ final class OracleBatchOperations implements BatchStore {
 
   @Override
   public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    return statements.saveManagedBatchMetrics(metrics);
+    try {
+      String sql =
+          """
+          MERGE INTO scheduler_batch_metrics t
+          USING (
+            SELECT ? AS batch_id,
+                   CAST(? AS NUMBER(19)) AS total_duration_ms,
+                   CAST(? AS NUMBER(19)) AS child_execution_ms,
+                   CAST(? AS NUMBER(19)) AS overhead_ms,
+                   ? AS child_count, ? AS success_count, ? AS failure_count,
+                   CAST(? AS TIMESTAMP(6)) AS started_at,
+                   CAST(? AS TIMESTAMP(6)) AS completed_at
+            FROM dual
+          ) s ON (t.batch_id = s.batch_id)
+          WHEN MATCHED THEN UPDATE SET
+            t.total_duration_ms = s.total_duration_ms,
+            t.child_execution_ms = s.child_execution_ms,
+            t.overhead_ms = s.overhead_ms,
+            t.child_count = s.child_count,
+            t.success_count = s.success_count,
+            t.failure_count = s.failure_count,
+            t.started_at = s.started_at,
+            t.completed_at = s.completed_at,
+            t.version = t.version + 1
+          WHEN NOT MATCHED THEN INSERT
+            (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
+             success_count, failure_count, started_at, completed_at)
+          VALUES
+            (s.batch_id, s.total_duration_ms, s.child_execution_ms, s.overhead_ms,
+             s.child_count, s.success_count, s.failure_count, s.started_at, s.completed_at)
+          """;
+      return statements.saveNativeBatchMetrics(sql, metrics);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("save batch metrics", e);
+    }
   }
 
   @Override

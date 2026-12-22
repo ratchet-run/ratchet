@@ -27,7 +27,6 @@ public final class JpaQueryFactories {
   private static final MethodHandle NATIVE = factory("createNativeQuery", String.class);
   private static final MethodHandle MAPPED_NATIVE =
       factory("createNativeQuery", String.class, Class.class);
-  private static final MethodHandle JPQL = factory("createQuery", String.class);
 
   private JpaQueryFactories() {}
 
@@ -43,11 +42,6 @@ public final class JpaQueryFactories {
     } catch (Throwable failure) {
       throw new IllegalStateException("Could not create mapped JPA query", failure);
     }
-  }
-
-  /** Creates an untyped JPQL mutation query. */
-  public static Query createJpqlMutation(EntityManager em, String jpql) {
-    return invoke(JPQL, em, jpql);
   }
 
   private static Query invoke(MethodHandle factory, EntityManager em, String text) {

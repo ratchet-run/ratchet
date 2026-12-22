@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -336,6 +337,57 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
     auditStore().saveExecution(execution);
     assertEquals(
         error, auditStore().findLatestExecution(job.getId()).orElseThrow().getErrorMessage());
+  }
+
+  @Test
+  void saveExecution_updatesReturnedExecutionInPlace() {
+    var job = persist(newPendingJob());
+    var saved = auditStore().saveExecution(JobExecutionEntity.start(job.getId(), 1, "node-1"));
+    var id = saved.getId();
+    assertNotNull(id);
+
+    saved.markSucceeded();
+    var updated = auditStore().saveExecution(saved);
+
+    assertEquals(id, updated.getId());
+    assertEquals(1, auditStore().countExecutionAttempts(job.getId()));
+    var latest = auditStore().findLatestExecution(job.getId()).orElseThrow();
+    assertEquals(id, latest.getId());
+    assertEquals(ExecutionStatus.SUCCEEDED, latest.getStatus());
+  }
+
+  @Test
+  void saveExecution_updatesLargeMultibyteError() {
+    var job = persist(newPendingJob());
+    var execution = JobExecutionEntity.start(job.getId(), 1, "node-1");
+    auditStore().saveExecution(execution);
+
+    String error = largeAuditText();
+    execution.markFailed(IllegalStateException.class.getName(), error);
+    // markFailed truncates at 65535 characters. Exercise the full database value.
+    execution.setErrorMessage(error);
+    auditStore().saveExecution(execution);
+
+    var latest = auditStore().findLatestExecution(job.getId()).orElseThrow();
+    assertEquals(ExecutionStatus.FAILED, latest.getStatus());
+    assertEquals(error, latest.getErrorMessage());
+  }
+
+  @Test
+  void appendLog_largeMultibyteMessageWithMdc_isPurgedOnce() {
+    var job = persist(newPendingJob());
+    var cutoff = Instant.now();
+    var log =
+        new JobLogEntity(
+            job.getId(),
+            cutoff.minusSeconds(60),
+            JobLogEntity.LogLevel.INFO,
+            largeAuditText(),
+            Map.of("traceId", "abc-123"));
+    auditStore().appendLog(log);
+
+    assertEquals(1, auditStore().purgeLogsOlderThan(cutoff));
+    assertEquals(0, auditStore().purgeLogsOlderThan(cutoff));
   }
 
   @Test

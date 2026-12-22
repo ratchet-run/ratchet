@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.sql;
 
+import jakarta.persistence.FlushModeType;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
@@ -31,6 +32,7 @@ import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
 import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
+import run.ratchet.store.internal.ManagedEntities;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
@@ -335,22 +337,12 @@ public final class SqlBatchStatements {
         > 0;
   }
 
-  public BatchMetricsEntity saveManagedBatchMetrics(BatchMetricsEntity metrics) {
-    try {
-      if (ctx.em().find(BatchMetricsEntity.class, metrics.getBatchId()) == null) {
-        ctx.em().persist(metrics);
-        return metrics;
-      }
-      return ctx.em().merge(metrics);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("save batch metrics", e);
-    }
-  }
-
   // The dialect supplies a fixed upsert statement. All metrics values are bound.
   @SuppressWarnings("SqlSourceToSinkFlow")
   public BatchMetricsEntity saveNativeBatchMetrics(String sql, BatchMetricsEntity metrics) {
-    Query query = NativeQueries.create(ctx.em(), sql);
+    // The upsert writes the saved values. Do not let the provider flush a dirty managed copy
+    // first with its own UPDATE, which would not carry the MariaDB hint.
+    Query query = NativeQueries.create(ctx.em(), sql).setFlushMode(FlushModeType.COMMIT);
     query.setParameter(1, dialect.uuid(metrics.getBatchId()));
     query.setParameter(2, metrics.getTotalDurationMs());
     query.setParameter(3, metrics.getChildExecutionMs());
@@ -361,7 +353,10 @@ public final class SqlBatchStatements {
     query.setParameter(8, timestampOrNull(metrics.getStartedAt()));
     query.setParameter(9, timestampOrNull(metrics.getCompletedAt()));
     query.executeUpdate();
-    return metrics;
+    // Synchronize the managed counts and version even when the caller saved a separate copy.
+    BatchMetricsEntity managed =
+        ManagedEntities.refreshManaged(ctx.em(), BatchMetricsEntity.class, metrics.getBatchId());
+    return managed != null ? managed : metrics;
   }
 
   private static Timestamp timestampOrNull(Instant instant) {

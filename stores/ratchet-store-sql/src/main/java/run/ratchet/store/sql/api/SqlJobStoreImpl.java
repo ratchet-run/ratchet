@@ -900,7 +900,11 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   @Transactional(Transactional.TxType.REQUIRES_NEW)
   public void validateStoredKeys() {
-    SqlStoredKeyValidation.validate(em, dialect);
+    try {
+      SqlStoredKeyValidation.validate(em, dialect);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("validate stored keys", e);
+    }
   }
 
   @Override

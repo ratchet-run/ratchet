@@ -33,24 +33,44 @@ import run.ratchet.store.sql.SqlStoreBootstrap;
 
 /** Creates MySQL store operations and runs its database-specific startup checks. */
 public final class MysqlSqlDialectProvider implements SqlStoreBootstrap {
-  /** Returns a row for each name that the server knows. MariaDB 10.11 has only tx_isolation. */
-  static final String ISOLATION_SQL =
+  // Two startup queries leak a JTA transaction on OpenLiberty.
+  private static final String SESSION_VARIABLES_SQL =
       """
       SHOW SESSION VARIABLES
-      WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')
+      WHERE Variable_name IN ('transaction_isolation', 'tx_isolation', 'innodb_snapshot_isolation')
       """;
 
   private static final Logger log = Logger.getLogger(MysqlSqlDialectProvider.class);
+
+  // SqlJobStoreImpl calls checkIsolation then bind on the same fresh provider instance.
+  private boolean variablePresent;
+  private Object snapshotValue;
 
   @Override
   public void checkIsolation(EntityManager em, RatchetOptions options) {
     IsolationCheckMode mode = options.store().isolationCheckMode();
     Object level = null;
-    if (mode != IsolationCheckMode.DISABLE) {
+    // A store bound earlier to this entity manager must not hint the probe; bind decides again.
+    NativeQueries.prefixStatements(em, "");
+    if (mode != IsolationCheckMode.DISABLE || options.store().mariadbSnapshotIsolationHint()) {
       try {
         // Reading an unknown variable fails, and the failure rolls back a surrounding transaction.
-        List<?> rows = NativeQueries.create(em, ISOLATION_SQL).getResultList();
-        level = rows.isEmpty() ? null : ((Object[]) rows.get(0))[1];
+        List<?> rows = NativeQueries.create(em, SESSION_VARIABLES_SQL).getResultList();
+        Object transactionIsolation = null;
+        Object txIsolation = null;
+        for (Object row : rows) {
+          Object[] columns = (Object[]) row;
+          String name = (String) columns[0];
+          if ("transaction_isolation".equalsIgnoreCase(name)) {
+            transactionIsolation = columns[1];
+          } else if ("tx_isolation".equalsIgnoreCase(name)) {
+            txIsolation = columns[1];
+          } else if (MysqlSnapshotIsolation.VARIABLE.equalsIgnoreCase(name)) {
+            variablePresent = true;
+            snapshotValue = columns[1];
+          }
+        }
+        level = transactionIsolation != null ? transactionIsolation : txIsolation;
       } catch (PersistenceException | IllegalStateException e) {
         log.debug("Could not check the MySQL isolation level", e);
       }
@@ -80,8 +100,26 @@ public final class MysqlSqlDialectProvider implements SqlStoreBootstrap {
       RatchetOptions options,
       MetricsCollector metricsCollector,
       Consumer<List<JobEntity>> insertChildren) {
+    boolean hint = options.store().mariadbSnapshotIsolationHint() && variablePresent;
+    NativeQueries.prefixStatements(em, hint ? MysqlSnapshotIsolation.HINT : "");
+    if (variablePresent) {
+      log.infof(
+          hint
+              ? """
+              MariaDB innodb_snapshot_isolation is %s. Ratchet runs its own statements with \
+              this check off. Your own statements keep the server setting. Set \
+              ratchet.mariadb.snapshot-isolation-hint=false to turn this off.\
+              """
+              : """
+              MariaDB innodb_snapshot_isolation is %s and ratchet.mariadb.snapshot-isolation-hint \
+              is false. Ratchet's statements keep the server setting, and Ratchet reports error \
+              1020 as a transient store failure.\
+              """,
+          snapshotValue);
+    }
     MysqlStoreContext ctx =
-        new MysqlStoreContext(em, metricsCollector, options.store().priorityBoostIntervalMinutes());
+        new MysqlStoreContext(
+            em, metricsCollector, options.store().priorityBoostIntervalMinutes(), hint);
     MysqlJobRowMapper mapper = new MysqlJobRowMapper();
     MysqlBusinessKeyReservations reservations = new MysqlBusinessKeyReservations(ctx);
     var tags = new MysqlTagOperations(ctx);

@@ -26,7 +26,8 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
-import run.ratchet.store.internal.JpaQueryFactories;
+import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.internal.ManagedEntities;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
@@ -43,37 +44,99 @@ public final class SqlExecutionHistory {
   }
 
   public JobExecutionEntity saveExecution(JobExecutionEntity execution) {
-    if (execution.getId() == null) {
-      ctx.em().persist(execution);
-      return execution;
-    }
     try {
+      UUID id = execution.getId();
+      if (id == null) {
+        execution.setId(UuidV7Factory.create());
+        return insertExecution(execution);
+      }
       var rows =
           NativeQueries.create(
                   ctx.em(),
                   codec.lockSql("scheduler_job_execution", "id", "claim_seq, cancel_accepted_at"))
-              // The incoming execution may itself be managed. Inspect the fence before flushing it.
               .setFlushMode(FlushModeType.COMMIT)
-              .setParameter(1, codec.uuid(execution.getId()))
+              .setParameter(1, codec.uuid(id))
               .getResultList();
-      if (rows.isEmpty() || ((Object[]) rows.get(0))[0] == null) {
-        return ctx.em().merge(execution);
+      var row = rows.isEmpty() ? null : (Object[]) rows.get(0);
+      if (row != null && row[0] == null) {
+        NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_execution
+                SET attempt = ?, node_id = ?, started_at = ?, ended_at = ?, status = ?,
+                    error_message = ?, error_class = ?, duration_ms = ?
+                WHERE id = ?
+                """)
+            .setFlushMode(FlushModeType.COMMIT)
+            .setParameter(1, execution.getAttempt())
+            .setParameter(2, execution.getNodeId())
+            .setParameter(3, timestampOrNull(execution.getStartedAt()))
+            .setParameter(4, timestampOrNull(execution.getEndedAt()))
+            .setParameter(5, execution.getStatus().name())
+            .setParameter(6, execution.getErrorMessage())
+            .setParameter(7, execution.getErrorClass())
+            .setParameter(8, execution.getDurationMs())
+            .setParameter(9, codec.uuid(id))
+            .executeUpdate();
+        // A managed input stays managed, as with merge. The refresh also clears its dirty state.
+        JobExecutionEntity managed =
+            ManagedEntities.refreshManaged(ctx.em(), JobExecutionEntity.class, id);
+        return managed != null ? managed : execution;
       }
-      boolean cancelAccepted = ((Object[]) rows.get(0))[1] != null;
       if (ctx.em().contains(execution)) ctx.em().detach(execution);
-      var stored = ctx.em().find(JobExecutionEntity.class, execution.getId());
-      ctx.em().refresh(stored);
+      if (row == null) return insertExecution(execution);
+      boolean cancelAccepted = row[1] != null;
       if (!cancelAccepted) {
-        stored.setStatus(execution.getStatus());
-        stored.setEndedAt(execution.getEndedAt());
-        stored.setDurationMs(execution.getDurationMs());
-        stored.setErrorClass(execution.getErrorClass());
-        stored.setErrorMessage(execution.getErrorMessage());
+        NativeQueries.create(
+                ctx.em(),
+                """
+                UPDATE scheduler_job_execution
+                SET status = ?, ended_at = ?, duration_ms = ?, error_class = ?, error_message = ?
+                WHERE id = ?
+                """)
+            .setFlushMode(FlushModeType.COMMIT)
+            .setParameter(1, execution.getStatus().name())
+            .setParameter(2, timestampOrNull(execution.getEndedAt()))
+            .setParameter(3, execution.getDurationMs())
+            .setParameter(4, execution.getErrorClass())
+            .setParameter(5, execution.getErrorMessage())
+            .setParameter(6, codec.uuid(id))
+            .executeUpdate();
       }
+      var stored = ctx.em().find(JobExecutionEntity.class, id);
+      ctx.em().refresh(stored);
       return stored;
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("save execution", e);
     }
+  }
+
+  private JobExecutionEntity insertExecution(JobExecutionEntity execution) {
+    NativeQueries.create(
+            ctx.em(),
+            """
+            INSERT INTO scheduler_job_execution
+              (id, job_id, attempt, node_id, started_at, ended_at, status, error_message,
+               error_class, duration_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """)
+        .setFlushMode(FlushModeType.COMMIT)
+        .setParameter(1, codec.uuid(execution.getId()))
+        .setParameter(2, codec.uuid(execution.getJobId()))
+        .setParameter(3, execution.getAttempt())
+        .setParameter(4, execution.getNodeId())
+        .setParameter(5, timestampOrNull(execution.getStartedAt()))
+        .setParameter(6, timestampOrNull(execution.getEndedAt()))
+        .setParameter(7, execution.getStatus().name())
+        .setParameter(8, execution.getErrorMessage())
+        .setParameter(9, execution.getErrorClass())
+        .setParameter(10, execution.getDurationMs())
+        .executeUpdate();
+    return execution;
+  }
+
+  private static Timestamp timestampOrNull(Instant instant) {
+    return instant == null ? null : Timestamp.from(instant);
   }
 
   public boolean beginClaimExecution(
@@ -421,14 +484,27 @@ public final class SqlExecutionHistory {
   }
 
   public void appendLog(JobLogEntity logEntry) {
-    ctx.em().persist(logEntry);
+    if (logEntry.getId() == null) logEntry.setId(UuidV7Factory.create());
+    String level = codec == SqlDialectCodec.ORACLE ? "\"level\"" : "level";
+    String sql =
+        """
+        INSERT INTO scheduler_job_log (log_id, job_id, ts, %s, message, mdc)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """
+            .formatted(level);
+    NativeQueries.create(ctx.em(), sql)
+        .setParameter(1, codec.uuid(logEntry.getId()))
+        .setParameter(2, codec.uuid(logEntry.getJobId()))
+        .setParameter(3, timestampOrNull(logEntry.getTs()))
+        .setParameter(4, logEntry.getLevel().name())
+        .setParameter(5, logEntry.getMessage())
+        .setParameter(6, logEntry.getMdcJson())
+        .executeUpdate();
   }
 
   public int purgeLogsOlderThan(Instant cutoff) {
     var bound = new ExclusiveMicrosecondCutoff(cutoff);
-    String jpql = "DELETE FROM JobLogEntity l WHERE l.ts " + bound.operator() + " :cutoff";
-    return JpaQueryFactories.createJpqlMutation(ctx.em(), jpql)
-        .setParameter("cutoff", bound.floor())
-        .executeUpdate();
+    String sql = "DELETE FROM scheduler_job_log WHERE ts %s ?".formatted(bound.operator());
+    return NativeQueries.create(ctx.em(), sql).setParameter(1, bound.timestamp()).executeUpdate();
   }
 }

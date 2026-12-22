@@ -148,7 +148,9 @@ public final class RatchetOptionsFactory {
                 store
                     .isolationCheckMode(config.get(RatchetConfigKeys.ISOLATION_CHECK_MODE))
                     .priorityBoostIntervalMinutes(
-                        config.get(RatchetConfigKeys.PRIORITY_BOOST_INTERVAL_MINUTES)))
+                        config.get(RatchetConfigKeys.PRIORITY_BOOST_INTERVAL_MINUTES))
+                    .mariadbSnapshotIsolationHint(
+                        config.get(RatchetConfigKeys.MARIADB_SNAPSHOT_ISOLATION_HINT)))
         .circuitBreaker(
             circuitBreaker -> {
               circuitBreaker.enabled(config.get(RatchetConfigKeys.CIRCUIT_BREAKER_ENABLED));

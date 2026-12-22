@@ -335,6 +335,11 @@ public final class RatchetConfigKeys {
           "RATCHET_PRIORITY_BOOST_INTERVAL_MINUTES",
           15,
           0);
+  public static final RatchetConfigKey<Boolean> MARIADB_SNAPSHOT_ISOLATION_HINT =
+      boolKey(
+          "ratchet.mariadb.snapshot-isolation-hint",
+          "RATCHET_MARIADB_SNAPSHOT_ISOLATION_HINT",
+          true);
   public static final RatchetConfigKey<Boolean> CIRCUIT_BREAKER_ENABLED =
       boolKey("ratchet.circuit-breaker.enabled", "RATCHET_CIRCUIT_BREAKER_ENABLED", true);
 

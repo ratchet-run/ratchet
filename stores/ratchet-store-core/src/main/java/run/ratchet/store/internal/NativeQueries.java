@@ -20,6 +20,8 @@ import jakarta.persistence.FlushModeType;
 import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Query;
 import jakarta.persistence.metamodel.Metamodel;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -31,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -99,7 +102,65 @@ public final class NativeQueries {
   private static final Map<Metamodel, ReturningCache> RETURNING_CACHE =
       Collections.synchronizedMap(new WeakHashMap<>());
 
+  // Container proxies can forward equals and hashCode to a shared delegate.
+  private static final ConcurrentHashMap<Object, String> PREFIXES = new ConcurrentHashMap<>();
+  private static final ReferenceQueue<EntityManager> RELEASED = new ReferenceQueue<>();
+
+  private static final class ManagerKey extends WeakReference<EntityManager> {
+    private final int hash;
+
+    ManagerKey(EntityManager em) {
+      super(em, RELEASED);
+      hash = System.identityHashCode(em);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return this == other
+          || (other instanceof Lookup lookup && lookup.em() != null && refersTo(lookup.em()));
+    }
+  }
+
+  private record Lookup(EntityManager em) {
+    @Override
+    public int hashCode() {
+      return System.identityHashCode(em);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (other instanceof ManagerKey key) return em != null && key.refersTo(em);
+      return other instanceof Lookup lookup && em == lookup.em();
+    }
+  }
+
   private NativeQueries() {}
+
+  /**
+   * Dialect hook used by the MySQL store for MariaDB's snapshot isolation hint.
+   *
+   * @param em the exact entity manager to register
+   * @param prefix the statement prefix, or an empty string to remove it
+   */
+  public static synchronized void prefixStatements(EntityManager em, String prefix) {
+    // Drain released managers on binds to keep cleanup off the statement path.
+    for (var key = RELEASED.poll(); key != null; key = RELEASED.poll()) {
+      PREFIXES.remove(key);
+    }
+    PREFIXES.remove(new Lookup(em));
+    if (!prefix.isEmpty()) PREFIXES.put(new ManagerKey(em), prefix);
+  }
+
+  private static String statement(EntityManager em, String sql) {
+    if (PREFIXES.isEmpty()) return sql;
+    String prefix = PREFIXES.get(new Lookup(em));
+    return prefix == null ? sql : prefix + sql;
+  }
 
   /**
    * Creates a native query with Ratchet's synchronized query spaces.
@@ -109,7 +170,7 @@ public final class NativeQueries {
    * @return the native query
    */
   public static Query create(EntityManager em, String sql) {
-    return synchronize(em, JpaQueryFactories.createNative(em, sql));
+    return synchronize(em, JpaQueryFactories.createNative(em, statement(em, sql)));
   }
 
   /**
@@ -121,7 +182,7 @@ public final class NativeQueries {
    * @return the native query
    */
   public static Query create(EntityManager em, String sql, Class<?> resultClass) {
-    return synchronize(em, JpaQueryFactories.createNative(em, sql, resultClass));
+    return synchronize(em, JpaQueryFactories.createNative(em, statement(em, sql), resultClass));
   }
 
   private static Query synchronize(EntityManager em, Query query) {

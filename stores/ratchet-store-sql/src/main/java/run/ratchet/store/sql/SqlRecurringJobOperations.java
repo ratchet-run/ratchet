@@ -165,9 +165,9 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
                   .formatted(String.join(",", Collections.nCopies(keys.size(), "?")));
       return JobClaimSqlSupport.buildTagFilterSql(tagFilter, "r", "id")
           + """
-            \sAND (NOT EXISTS (SELECT 1 FROM scheduler_job_tag a
-                              WHERE a.job_id = r.id AND a.tag = ?)%s)\
-            """
+          \sAND (NOT EXISTS (SELECT 1 FROM scheduler_job_tag a
+                            WHERE a.job_id = r.id AND a.tag = ?)%s)\
+          """
               .formatted(named);
     }
 
@@ -460,12 +460,20 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final boolean pauseRecurring(UUID id) {
-    return updatePauseState(pauseSql, id);
+    try {
+      return updatePauseState(pauseSql, id);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("pause recurring", e);
+    }
   }
 
   @Override
   public final boolean resumeRecurring(UUID id) {
-    return updatePauseState(resumeSql, id);
+    try {
+      return updatePauseState(resumeSql, id);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("resume recurring", e);
+    }
   }
 
   private boolean updatePauseState(String sql, UUID id) {
@@ -475,79 +483,92 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final UUID createRecurring(RecurringJobDefinition definition, List<String> tags) {
-    Instant created = definition.createdAt() != null ? definition.createdAt() : Instant.now();
-    boolean active = JobEncryption.activeFor(definition.encryptedPayload());
-    Query query = NativeQueries.create(context.em(), insertSql);
-    int parameter = 1;
-    query.setParameter(parameter++, codec.uuid(definition.id()));
-    query.setParameter(parameter++, definition.priority());
-    query.setParameter(parameter++, definition.maxRetries());
-    query.setParameter(
-        parameter++,
-        definition.backoffPolicy() != null ? definition.backoffPolicy().name() : "NONE");
-    query.setParameter(parameter++, definition.backoffParamMs());
-    query.setParameter(parameter++, definition.timeoutSec());
-    query.setParameter(parameter++, definition.cronExpr());
-    query.setParameter(parameter++, definition.zoneId() != null ? definition.zoneId() : "UTC");
-    query.setParameter(parameter++, Timestamp.from(definition.nextFire()));
-    query.setParameter(parameter++, definition.paused());
-    query.setParameter(
-        parameter++, definition.pausedAt() != null ? Timestamp.from(definition.pausedAt()) : null);
-    query.setParameter(
-        parameter++,
-        RecurringJobRows.encryptPayloadColumn(
-            definition.payload(), active, ProtectedSurface.PAYLOAD_ARGS, definition.id()));
-    query.setParameter(
-        parameter++,
-        RecurringJobRows.encryptPayloadColumn(
-            definition.onSuccessPayload(),
-            active,
-            ProtectedSurface.ON_SUCCESS_PAYLOAD,
-            definition.id()));
-    query.setParameter(
-        parameter++,
-        RecurringJobRows.encryptPayloadColumn(
-            definition.onFailurePayload(),
-            active,
-            ProtectedSurface.ON_FAILURE_PAYLOAD,
-            definition.id()));
-    query.setParameter(parameter++, definition.businessKey());
-    query.setParameter(parameter++, definition.resourceName());
-    query.setParameter(
-        parameter++,
-        KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
-    query.setParameter(parameter++, Timestamp.from(created));
-    query.setParameter(parameter++, definition.callerPrincipal());
-    query.setParameter(parameter++, active);
-    query.setParameter(parameter++, definition.misfirePolicy().action().name());
-    query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
-    query.setParameter(parameter, definition.overlapPolicy().name());
-    query.executeUpdate();
-    if (definition.businessKey() != null) {
-      try {
-        reserveBusinessKey.accept(definition.businessKey(), definition.id());
-      } catch (RuntimeException e) {
-        if (context.constraintDetector().isDuplicateKey(e)) {
-          throw new RatchetTransientStoreException(
-              "Active business key in use for recurring master " + definition.id(), e);
+    try {
+      Instant created = definition.createdAt() != null ? definition.createdAt() : Instant.now();
+      boolean active = JobEncryption.activeFor(definition.encryptedPayload());
+      Query query = NativeQueries.create(context.em(), insertSql);
+      int parameter = 1;
+      query.setParameter(parameter++, codec.uuid(definition.id()));
+      query.setParameter(parameter++, definition.priority());
+      query.setParameter(parameter++, definition.maxRetries());
+      query.setParameter(
+          parameter++,
+          definition.backoffPolicy() != null ? definition.backoffPolicy().name() : "NONE");
+      query.setParameter(parameter++, definition.backoffParamMs());
+      query.setParameter(parameter++, definition.timeoutSec());
+      query.setParameter(parameter++, definition.cronExpr());
+      query.setParameter(parameter++, definition.zoneId() != null ? definition.zoneId() : "UTC");
+      query.setParameter(parameter++, Timestamp.from(definition.nextFire()));
+      query.setParameter(parameter++, definition.paused());
+      query.setParameter(
+          parameter++,
+          definition.pausedAt() != null ? Timestamp.from(definition.pausedAt()) : null);
+      query.setParameter(
+          parameter++,
+          RecurringJobRows.encryptPayloadColumn(
+              definition.payload(), active, ProtectedSurface.PAYLOAD_ARGS, definition.id()));
+      query.setParameter(
+          parameter++,
+          RecurringJobRows.encryptPayloadColumn(
+              definition.onSuccessPayload(),
+              active,
+              ProtectedSurface.ON_SUCCESS_PAYLOAD,
+              definition.id()));
+      query.setParameter(
+          parameter++,
+          RecurringJobRows.encryptPayloadColumn(
+              definition.onFailurePayload(),
+              active,
+              ProtectedSurface.ON_FAILURE_PAYLOAD,
+              definition.id()));
+      query.setParameter(parameter++, definition.businessKey());
+      query.setParameter(parameter++, definition.resourceName());
+      query.setParameter(
+          parameter++,
+          KeyRule.EXECUTION_TARGET.normalizeOptionalForLookup(definition.executionTarget()));
+      query.setParameter(parameter++, Timestamp.from(created));
+      query.setParameter(parameter++, definition.callerPrincipal());
+      query.setParameter(parameter++, active);
+      query.setParameter(parameter++, definition.misfirePolicy().action().name());
+      query.setParameter(parameter++, definition.misfirePolicy().maxCatchUpExecutions());
+      query.setParameter(parameter, definition.overlapPolicy().name());
+      query.executeUpdate();
+      if (definition.businessKey() != null) {
+        try {
+          reserveBusinessKey.accept(definition.businessKey(), definition.id());
+        } catch (RuntimeException e) {
+          if (context.constraintDetector().isDuplicateKey(e)) {
+            throw new RatchetTransientStoreException(
+                "Active business key in use for recurring master " + definition.id(), e);
+          }
+          throw e;
         }
-        throw e;
       }
+      occurrenceTags.insertTags(definition.id(), tags);
+      return definition.id();
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("create recurring", e);
     }
-    occurrenceTags.insertTags(definition.id(), tags);
-    return definition.id();
   }
 
   @Override
   public final boolean updateRecurring(
       UUID id, RecurringJobDefinition definition, List<String> tags) {
-    return updateRecurring(id, definition, tags, false);
+    try {
+      return updateRecurring(id, definition, tags, false);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("update recurring", e);
+    }
   }
 
   @Override
   public final boolean updateRecurringPreservingExecutionTarget(
       UUID id, RecurringJobDefinition definition, List<String> tags) {
-    return updateRecurring(id, definition, tags, true);
+    try {
+      return updateRecurring(id, definition, tags, true);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("update recurring", e);
+    }
   }
 
   private boolean updateRecurring(
@@ -605,19 +626,23 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
   @Override
   public final Optional<RecurringJobDefinition> replaceRecurringTags(
       RecurringJobDefinition expected, List<String> tags) {
-    UUID id = expected.id();
-    Optional<RecurringJobDefinition> stored = getRecurring(id);
-    // Only a match may skip the lock. On MySQL at REPEATABLE READ this read can show a definition
-    // that is already replaced, and the caller would retry with the two definitions in turn.
-    if (stored.isEmpty()
-        || (stored.get().sameTemplate(expected) && storedTags(id).equals(Set.copyOf(tags)))) {
-      return stored;
+    try {
+      UUID id = expected.id();
+      Optional<RecurringJobDefinition> stored = getRecurring(id);
+      // Only a match may skip the lock. On MySQL at REPEATABLE READ this read can show a definition
+      // that is already replaced, and the caller would retry with the two definitions in turn.
+      if (stored.isEmpty()
+          || (stored.get().sameTemplate(expected) && storedTags(id).equals(Set.copyOf(tags)))) {
+        return stored;
+      }
+      Optional<RecurringJobDefinition> locked = lockRecurring(id);
+      if (locked.filter(expected::sameTemplate).isPresent()) {
+        replaceTags(id, tags);
+      }
+      return locked;
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("replace recurring tags", e);
     }
-    Optional<RecurringJobDefinition> locked = lockRecurring(id);
-    if (locked.filter(expected::sameTemplate).isPresent()) {
-      replaceTags(id, tags);
-    }
-    return locked;
   }
 
   private Optional<RecurringJobDefinition> lockRecurring(UUID id) {
@@ -666,47 +691,51 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final Set<UUID> commitRecurringExecutions(List<RecurringExecutionPlan> plans) {
-    for (RecurringExecutionPlan plan : plans) {
-      assertClaimCurrent(plan.claim());
-    }
-    Set<UUID> skipped = new HashSet<>();
-    List<JobEntity> children = new ArrayList<>();
-    for (RecurringExecutionPlan plan : plans) {
-      UUID id = plan.claim().definition().id();
-      if (plan.skipsWhileRunActive()
-          && !NativeQueries.create(
-                  context.em(),
-                  """
-                  SELECT job_id FROM scheduler_job
-                  WHERE recurring_master_id = ? AND terminal_status IS NULL
-                  """)
-              .setParameter(1, codec.uuid(id))
-              .setMaxResults(1)
-              .getResultList()
-              .isEmpty()) {
-        skipped.add(id);
-      } else {
-        children.addAll(plan.children());
+    try {
+      for (RecurringExecutionPlan plan : plans) {
+        assertClaimCurrent(plan.claim());
       }
-    }
-    if (!children.isEmpty()) {
-      insertChildren.accept(children);
-    }
-    lockOccurrenceTagWrites(children, plans);
-    if (!children.isEmpty()) {
-      SqlRecurringTags.insertForChildren(context.em(), children, occurrenceTags, codec::uuid);
-    }
-    for (RecurringExecutionPlan plan : plans) {
-      UUID id = plan.claim().definition().id();
-      if (plan.nextFire() == null) {
-        if (!archiveExhausted(id)) {
-          throw new IllegalStateException("Claimed recurring master disappeared: " + id);
+      Set<UUID> skipped = new HashSet<>();
+      List<JobEntity> children = new ArrayList<>();
+      for (RecurringExecutionPlan plan : plans) {
+        UUID id = plan.claim().definition().id();
+        if (plan.skipsWhileRunActive()
+            && !NativeQueries.create(
+                    context.em(),
+                    """
+                    SELECT job_id FROM scheduler_job
+                    WHERE recurring_master_id = ? AND terminal_status IS NULL
+                    """)
+                .setParameter(1, codec.uuid(id))
+                .setMaxResults(1)
+                .getResultList()
+                .isEmpty()) {
+          skipped.add(id);
+        } else {
+          children.addAll(plan.children());
         }
-      } else {
-        advanceNextFire(id, plan.nextFire());
       }
+      if (!children.isEmpty()) {
+        insertChildren.accept(children);
+      }
+      lockOccurrenceTagWrites(children, plans);
+      if (!children.isEmpty()) {
+        SqlRecurringTags.insertForChildren(context.em(), children, occurrenceTags, codec::uuid);
+      }
+      for (RecurringExecutionPlan plan : plans) {
+        UUID id = plan.claim().definition().id();
+        if (plan.nextFire() == null) {
+          if (!archiveExhausted(id)) {
+            throw new IllegalStateException("Claimed recurring master disappeared: " + id);
+          }
+        } else {
+          advanceNextFire(id, plan.nextFire());
+        }
+      }
+      return skipped;
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("commit recurring executions", e);
     }
-    return skipped;
   }
 
   /** MySQL acquires its tag guard buckets before copying tags or archiving exhausted masters. */
@@ -715,55 +744,69 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final boolean cancelRecurringAndArchive(UUID id, ArchiveReason reason) {
-    return archiveAndDelete(List.of(id), reason) > 0;
+    try {
+      return archiveAndDelete(List.of(id), reason) > 0;
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("cancel recurring and archive", e);
+    }
   }
 
   @Override
   public final boolean cancelRecurringJobByBusinessKey(String businessKey) {
-    return cancelRecurringJobsByBusinessKeys(Set.of(businessKey)) > 0;
+    try {
+      return cancelRecurringJobsByBusinessKeys(Set.of(businessKey)) > 0;
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("cancel recurring job by business key", e);
+    }
   }
 
   @Override
   public final int cancelOrphanedRecurringAnnotationJobs(
       Set<String> knownBusinessKeys, Instant nodeStartTime) {
-    String baseSql =
-        """
-        SELECT r.id FROM scheduler_recurring_job r
-        WHERE r.business_key IS NOT NULL AND r.created_at < ?
-          AND EXISTS (SELECT 1 FROM scheduler_job_tag t WHERE t.job_id = r.id AND t.tag = ?)
-        """;
-    String suffix =
-        knownBusinessKeys.isEmpty()
-            ? ""
-            : " AND r.business_key NOT IN ("
-                + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
-                + ")";
-    Query q = NativeQueries.create(context.em(), baseSql + suffix);
-    int p = 1;
-    q.setParameter(p++, orphanCutoff(nodeStartTime));
-    q.setParameter(p++, ANNOTATION_TAG);
-    for (String key : knownBusinessKeys) {
-      q.setParameter(p++, key);
-    }
-    List<UUID> candidates = archiveCandidateIds(q.getResultList());
-    if (candidates.isEmpty()) {
-      return 0;
-    }
-    lockArchiveCandidates(candidates);
-    int total = 0;
-    for (int start = 0; start < candidates.size(); start += ARCHIVE_CHUNK_SIZE) {
-      List<UUID> chunk =
-          candidates.subList(start, Math.min(start + ARCHIVE_CHUNK_SIZE, candidates.size()));
-      List<UUID> locked = lockOrphanRows("scheduler_recurring_job", "id", chunk, false);
-      if (!locked.isEmpty()) {
-        // PostgreSQL needs a new statement snapshot. MySQL needs a locking read at REPEATABLE READ.
-        List<UUID> tagged = lockOrphanRows("scheduler_job_tag", "job_id", locked, true);
-        if (!tagged.isEmpty()) {
-          total += archiveAndDeleteChunk(tagged, ArchiveReason.CANCELED);
+    try {
+      String baseSql =
+          """
+          SELECT r.id FROM scheduler_recurring_job r
+          WHERE r.business_key IS NOT NULL AND r.created_at < ?
+            AND EXISTS (SELECT 1 FROM scheduler_job_tag t WHERE t.job_id = r.id AND t.tag = ?)
+          """;
+      String suffix =
+          knownBusinessKeys.isEmpty()
+              ? ""
+              : " AND r.business_key NOT IN ("
+                  + String.join(",", Collections.nCopies(knownBusinessKeys.size(), "?"))
+                  + ")";
+      Query q = NativeQueries.create(context.em(), baseSql + suffix);
+      int p = 1;
+      q.setParameter(p++, orphanCutoff(nodeStartTime));
+      q.setParameter(p++, ANNOTATION_TAG);
+      for (String key : knownBusinessKeys) {
+        q.setParameter(p++, key);
+      }
+      List<UUID> candidates = archiveCandidateIds(q.getResultList());
+      if (candidates.isEmpty()) {
+        return 0;
+      }
+      lockArchiveCandidates(candidates);
+      int total = 0;
+      for (int start = 0; start < candidates.size(); start += ARCHIVE_CHUNK_SIZE) {
+        List<UUID> chunk =
+            candidates.subList(start, Math.min(start + ARCHIVE_CHUNK_SIZE, candidates.size()));
+        List<UUID> locked = lockOrphanRows("scheduler_recurring_job", "id", chunk, false);
+        if (!locked.isEmpty()) {
+          // PostgreSQL needs a new statement snapshot. MySQL needs a locking read at
+          // REPEATABLE READ.
+          List<UUID> tagged = lockOrphanRows("scheduler_job_tag", "job_id", locked, true);
+          if (!tagged.isEmpty()) {
+            total += archiveAndDeleteChunk(tagged, ArchiveReason.CANCELED);
+          }
         }
       }
+      return total;
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException(
+          "cancel orphaned recurring annotation jobs", e);
     }
-    return total;
   }
 
   private List<UUID> lockOrphanRows(String table, String column, List<UUID> ids, boolean checkTag) {
@@ -782,28 +825,36 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final int cancelRecurringJobsByTag(String tag) {
-    String sql =
-        "SELECT r.id FROM scheduler_recurring_job r"
-            + " JOIN scheduler_job_tag t ON t.job_id = r.id"
-            + " WHERE t.tag = ?";
-    Query q = NativeQueries.create(context.em(), sql).setParameter(1, tag);
-    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+    try {
+      String sql =
+          "SELECT r.id FROM scheduler_recurring_job r"
+              + " JOIN scheduler_job_tag t ON t.job_id = r.id"
+              + " WHERE t.tag = ?";
+      Query q = NativeQueries.create(context.em(), sql).setParameter(1, tag);
+      return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("cancel recurring jobs by tag", e);
+    }
   }
 
   @Override
   public final int cancelRecurringJobsByBusinessKeys(Set<String> businessKeys) {
-    if (businessKeys.isEmpty()) {
-      return 0;
+    try {
+      if (businessKeys.isEmpty()) {
+        return 0;
+      }
+      String placeholders = String.join(",", Collections.nCopies(businessKeys.size(), "?"));
+      String sql =
+          "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
+      Query q = NativeQueries.create(context.em(), sql);
+      int p = 1;
+      for (String key : businessKeys) {
+        q.setParameter(p++, key);
+      }
+      return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("cancel recurring jobs by business keys", e);
     }
-    String placeholders = String.join(",", Collections.nCopies(businessKeys.size(), "?"));
-    String sql =
-        "SELECT id FROM scheduler_recurring_job WHERE business_key IN (" + placeholders + ")";
-    Query q = NativeQueries.create(context.em(), sql);
-    int p = 1;
-    for (String key : businessKeys) {
-      q.setParameter(p++, key);
-    }
-    return archiveAndDelete(archiveCandidateIds(q.getResultList()), ArchiveReason.CANCELED);
   }
 
   protected Timestamp orphanCutoff(Instant nodeStartTime) {
@@ -854,10 +905,14 @@ public abstract class SqlRecurringJobOperations implements RecurringJobStore {
 
   @Override
   public final void advanceNextFire(UUID id, Instant nextFire) {
-    String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
-    NativeQueries.create(context.em(), sql)
-        .setParameter(1, Timestamp.from(nextFire))
-        .setParameter(2, codec.uuid(id))
-        .executeUpdate();
+    try {
+      String sql = "UPDATE scheduler_recurring_job SET next_fire = ? WHERE id = ?";
+      NativeQueries.create(context.em(), sql)
+          .setParameter(1, Timestamp.from(nextFire))
+          .setParameter(2, codec.uuid(id))
+          .executeUpdate();
+    } catch (RuntimeException e) {
+      throw context.translateTransientStoreException("advance next fire", e);
+    }
   }
 }

@@ -350,6 +350,7 @@ class RatchetOptionsTest {
     assertEquals(500, options.timeout().signalTimeoutBatchSize());
     assertEquals(0L, options.timeout().cancellationGraceSeconds());
     assertEquals(RatchetOptions.IsolationCheckMode.FAIL, options.store().isolationCheckMode());
+    assertTrue(options.store().mariadbSnapshotIsolationHint());
     assertTrue(options.security().redactEmails());
   }
 
@@ -373,7 +374,8 @@ class RatchetOptionsTest {
                 store ->
                     store
                         .isolationCheckMode(RatchetOptions.IsolationCheckMode.WARN)
-                        .priorityBoostIntervalMinutes(0))
+                        .priorityBoostIntervalMinutes(0)
+                        .mariadbSnapshotIsolationHint(false))
             .build();
 
     assertEquals(100, options.polling().batchSize());
@@ -392,6 +394,7 @@ class RatchetOptionsTest {
     assertFalse(options.security().redactEmails());
     assertEquals(RatchetOptions.IsolationCheckMode.WARN, options.store().isolationCheckMode());
     assertEquals(0, options.store().priorityBoostIntervalMinutes());
+    assertFalse(options.store().mariadbSnapshotIsolationHint());
   }
 
   @Test
@@ -574,7 +577,8 @@ class RatchetOptionsTest {
                 store ->
                     store
                         .isolationCheckMode(RatchetOptions.IsolationCheckMode.WARN)
-                        .priorityBoostIntervalMinutes(16))
+                        .priorityBoostIntervalMinutes(16)
+                        .mariadbSnapshotIsolationHint(false))
             .circuitBreaker(
                 circuitBreaker ->
                     circuitBreaker

@@ -264,6 +264,7 @@ Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT`
 | `dynamicHeartbeatEnabled(boolean)` | `true` | Adjust heartbeat cadence by load |
 | `store.isolationCheckMode(FAIL)` | `FAIL` | SQL isolation validation behavior, including SQL Server's required `READ_COMMITTED_SNAPSHOT ON` setting |
 | `store.priorityBoostIntervalMinutes(15)` | `15` | Age-based priority boost interval; `0` disables boosting |
+| `store.mariadbSnapshotIsolationHint(true)` | `true` | On MariaDB, run Ratchet's own statements with `innodb_snapshot_isolation` off. See [MariaDB](/deployment/mysql#mariadb) |
 
 ### Retention and payloads
 

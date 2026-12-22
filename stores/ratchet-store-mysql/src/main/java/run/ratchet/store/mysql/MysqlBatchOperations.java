@@ -350,7 +350,28 @@ final class MysqlBatchOperations implements BatchStore {
 
   @Override
   public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    return statements.saveManagedBatchMetrics(metrics);
+    try {
+      String sql =
+          """
+          INSERT INTO scheduler_batch_metrics
+            (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
+             success_count, failure_count, started_at, completed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            total_duration_ms = VALUES(total_duration_ms),
+            child_execution_ms = VALUES(child_execution_ms),
+            overhead_ms = VALUES(overhead_ms),
+            child_count = VALUES(child_count),
+            success_count = VALUES(success_count),
+            failure_count = VALUES(failure_count),
+            started_at = VALUES(started_at),
+            completed_at = VALUES(completed_at),
+            version = version + 1
+          """;
+      return statements.saveNativeBatchMetrics(sql, metrics);
+    } catch (RuntimeException e) {
+      throw ctx.translateTransientStoreException("save batch metrics", e);
+    }
   }
 
   @Override

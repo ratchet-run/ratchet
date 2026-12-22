@@ -834,6 +834,7 @@ class RatchetOptionsFactoryTest {
                     Map.entry("ratchet.jobs.max-result-bytes", "27"),
                     Map.entry("ratchet.security.redact-emails", "false"),
                     Map.entry("ratchet.priority-boost-interval-minutes", "28"),
+                    Map.entry("ratchet.mariadb.snapshot-isolation-hint", "false"),
                     Map.entry("ratchet.circuit-breaker.enabled", "false"),
                     Map.entry("ratchet.circuit-breaker.default.window-size", "29"),
                     Map.entry("ratchet.circuit-breaker.default.half-open-calls", "30"),
@@ -881,6 +882,7 @@ class RatchetOptionsFactoryTest {
     assertEquals(27L, options.payload().maxResultBytes());
     assertFalse(options.security().redactEmails());
     assertEquals(28, options.store().priorityBoostIntervalMinutes());
+    assertFalse(options.store().mariadbSnapshotIsolationHint());
     assertFalse(options.circuitBreaker().enabled());
     assertEquals(
         29, options.circuitBreaker().profile(CircuitBreakerProfile.DEFAULT).slidingWindowSize());
@@ -889,6 +891,15 @@ class RatchetOptionsFactoryTest {
         options.circuitBreaker().profile(CircuitBreakerProfile.DEFAULT).permittedCallsInHalfOpen());
     assertEquals(
         31, options.circuitBreaker().profile(CircuitBreakerProfile.DEFAULT).minimumCalls());
+  }
+
+  @Test
+  void mapsSnapshotHintFromEnvironmentVariable() {
+    RatchetOptions options =
+        optionsFrom(
+            new MapRatchetConfigSource(
+                Map.of(), Map.of("RATCHET_MARIADB_SNAPSHOT_ISOLATION_HINT", "false")));
+    assertFalse(options.store().mariadbSnapshotIsolationHint());
   }
 
   @Test

@@ -243,9 +243,19 @@ final class MysqlAuxiliaryOperations implements SqlOperations.Auxiliary {
         return parkWaiter(resource, jobId, claimSeq, claim, retryDelayMs);
       }
 
-      ResourcePermitEntity permit = ResourcePermitEntity.create(resource, jobId, claimSeq, nodeId);
-      ctx.em().persist(permit);
-      ctx.em().flush();
+      NativeQueries.create(
+              ctx.em(),
+              """
+              INSERT INTO scheduler_resource_permit
+                (id, resource_name, job_id, node_id, acquired_at)
+              VALUES (?, ?, ?, ?, ?)
+              """)
+          .setParameter(1, UuidByteArrayConverter.toBytes(permitId))
+          .setParameter(2, resource)
+          .setParameter(3, UuidByteArrayConverter.toBytes(jobId))
+          .setParameter(4, nodeId)
+          .setParameter(5, Timestamp.from(Instant.now()))
+          .executeUpdate();
       if (claim[4] != null) {
         // The claim may have moved to another resource and parked there since the claim read.
         deleteWaiter(resource, jobId);

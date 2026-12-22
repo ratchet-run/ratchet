@@ -91,6 +91,7 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 | `payload.maxPayloadKb(100)` | `100` | UTF-8 serialized job payload cap in 1024-byte units, before encryption/store overhead |
 | `payload.maxResultBytes(65536)` | `65536` | Persisted result JSON cap; `0` disables truncation |
 | `store.priorityBoostIntervalMinutes(15)` | `15` | Starvation-prevention priority boost interval |
+| `store.mariadbSnapshotIsolationHint(true)` | `true` | On MariaDB, run Ratchet's own statements with `innodb_snapshot_isolation` off. See [MariaDB](/deployment/mysql#mariadb) |
 
 ## Per-job execution target
 

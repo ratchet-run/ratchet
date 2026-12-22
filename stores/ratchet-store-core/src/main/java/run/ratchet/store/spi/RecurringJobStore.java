@@ -297,7 +297,9 @@ public interface RecurringJobStore {
    * <p>Keep the stored {@code next_fire} if the stored cron expression and time zone equal the new
    * ones. Otherwise write the {@code nextFire} of {@code definition}. Decide this from the current
    * row, atomically with the write: a run may have started since the caller read the master, and an
-   * older fire time would start it again. Leave the paused state of the master unchanged.
+   * older fire time would start it again. Leave the paused state of the master unchanged. The
+   * caller computes {@code nextFire} of {@code definition} from the new cron expression and time
+   * zone so it is valid whenever the store writes it.
    *
    * @param id recurring master id to update; never {@code null}
    * @param definition new field values to persist (id field must equal {@code id}); never {@code

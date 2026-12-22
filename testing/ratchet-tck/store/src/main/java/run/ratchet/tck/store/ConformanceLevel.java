@@ -102,6 +102,7 @@ public enum ConformanceLevel {
           "AbstractSchemaConformanceContract",
           "AbstractBundledSqlSchemaContract",
           "AbstractSchemaMigratorContract",
+          "AbstractJpaManagedEntitySaveContract",
           "AbstractJpaNativeClearContract",
           "AbstractJpaRecurringClaimConcurrencyContract",
           "AbstractJobStoreTransactionBoundaryContract",

@@ -1442,11 +1442,15 @@ public class DefaultJobCreationService
             candidate.executionTarget());
     RecurringJobDefinition replacement;
     while (true) {
+      boolean scheduleChanged =
+          !Objects.equals(existing.cronExpr(), candidate.cronExpr())
+              || !Objects.equals(existing.zoneId(), candidate.zoneId());
       replacement =
           reconciledDefinition(
               existing,
               candidate,
-              preserveTarget ? existing.executionTarget() : candidate.executionTarget());
+              preserveTarget ? existing.executionTarget() : candidate.executionTarget(),
+              scheduleChanged ? candidate.nextFire() : existing.nextFire());
       if (!recurringDefinitionsMatch(existing, replacement)) {
         break;
       }
@@ -1460,11 +1464,16 @@ public class DefaultJobCreationService
       }
       existing = stored;
     }
+    // The store writes nextFire only when the stored schedule differs at update time. Another
+    // registration may have changed it since the read, so pass the next fire of the new schedule.
+    // A fire time read with the old schedule may already have run.
+    RecurringJobDefinition write =
+        reconciledDefinition(
+            existing, candidate, replacement.executionTarget(), candidate.nextFire());
     boolean updated =
         preserveTarget
-            ? recurringJobStore.updateRecurringPreservingExecutionTarget(
-                existing.id(), replacement, tags)
-            : recurringJobStore.updateRecurring(existing.id(), replacement, tags);
+            ? recurringJobStore.updateRecurringPreservingExecutionTarget(existing.id(), write, tags)
+            : recurringJobStore.updateRecurring(existing.id(), write, tags);
     if (!updated) {
       throw recurringMasterDisappeared(existing.id());
     }
@@ -1477,11 +1486,10 @@ public class DefaultJobCreationService
   }
 
   private static RecurringJobDefinition reconciledDefinition(
-      RecurringJobDefinition existing, RecurringJobDefinition candidate, String executionTarget) {
-    boolean scheduleChanged =
-        !Objects.equals(existing.cronExpr(), candidate.cronExpr())
-            || !Objects.equals(existing.zoneId(), candidate.zoneId());
-    Instant nextFire = scheduleChanged ? candidate.nextFire() : existing.nextFire();
+      RecurringJobDefinition existing,
+      RecurringJobDefinition candidate,
+      String executionTarget,
+      Instant nextFire) {
     return new RecurringJobDefinition(
         existing.id(),
         candidate.cronExpr(),
