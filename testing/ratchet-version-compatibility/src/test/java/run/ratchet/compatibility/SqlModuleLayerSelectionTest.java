@@ -97,7 +97,8 @@ class SqlModuleLayerSelectionTest {
                 new Class<?>[]{EntityManager.class},
                 (proxy, method, args) -> { throw new AssertionError("Unexpected DB call: " + method); });
             var options = RatchetOptions.builder()
-                .store(s -> s.isolationCheckMode(RatchetOptions.IsolationCheckMode.DISABLE)).build();
+                .store(s -> s.isolationCheckMode(RatchetOptions.IsolationCheckMode.DISABLE)
+                    .mariadbSnapshotIsolationHint(false)).build();
             SqlJobStore composite = MysqlJobStoreFactory.create(em, options, new NoOpMetricsCollector());
             JobStore store = composite;
             return store.getClass();
