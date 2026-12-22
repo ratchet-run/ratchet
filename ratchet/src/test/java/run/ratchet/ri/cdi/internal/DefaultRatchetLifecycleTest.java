@@ -25,7 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -71,15 +75,21 @@ import run.ratchet.ri.cdi.SpiBindingLogger;
 import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.State;
 import run.ratchet.ri.core.DefaultInvocationSubmissionService;
 import run.ratchet.ri.core.DefaultJobCreationService;
+import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.JobExecutorService;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.security.JobPayloadInputValidator;
+import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.JobInvocation;
+import run.ratchet.spi.PayloadSerializer;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.SignalStore;
+import run.ratchet.store.util.EncryptionEnvelope;
 
 class DefaultRatchetLifecycleTest {
   private final RatchetLifecycle runtime = mock(RatchetLifecycle.class);
@@ -489,13 +499,7 @@ class DefaultRatchetLifecycleTest {
             DefaultRatchetLifecycleTest.class.getName(), "run", "()V", true, List.of(), null);
     var job = submissions.enqueueInvocation(invocation);
     when(readiness.isReadyForSubmission()).thenReturn(false, true);
-    doAnswer(
-            call -> {
-              lifecycle.start();
-              return null;
-            })
-        .when(proxy)
-        .start();
+    forwardStartThroughProxy();
     when(store.create(any()))
         .thenAnswer(
             call -> {
@@ -516,6 +520,87 @@ class DefaultRatchetLifecycleTest {
     order.verify(store).findOriginalJobIdByIdempotencyKey(any());
     order.verify(store).create(any());
     assertEquals(State.STARTED, lifecycle.state());
+  }
+
+  @Test
+  void earlySignalDeliveryStartsThroughTheProxyBeforeTheFirstStoreCall() {
+    var signals = mock(SignalStore.class);
+    var serializer = mock(PayloadSerializer.class);
+    var scheduler =
+        new DefaultJobSchedulerService(
+            null,
+            store,
+            store,
+            store,
+            store,
+            store,
+            null,
+            null,
+            store,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            signals,
+            serializer,
+            null,
+            Clock.systemUTC(),
+            null,
+            null,
+            null,
+            null,
+            null);
+    scheduler.configureStartGate(lifecycle.startGate(proxy));
+    when(readiness.isReadyForSubmission()).thenReturn(true);
+    forwardStartThroughProxy();
+    doAnswer(
+            call -> {
+              EncryptionTestKit.install(false);
+              return null;
+            })
+        .when(encryption)
+        .install();
+    when(serializer.serialize(eq("payload"), anyLong())).thenReturn("serialized");
+
+    try {
+      scheduler.deliverSignal("approval", "payload");
+
+      var order = inOrder(readiness, proxy, encryption, runtime, serializer, signals);
+      order.verify(readiness).isReadyForSubmission();
+      order.verify(proxy).start();
+      order.verify(encryption).install();
+      order.verify(runtime).start();
+      order.verify(serializer).serialize(eq("payload"), anyLong());
+      order
+          .verify(signals)
+          .deliverSignalByKey(
+              eq("approval"),
+              argThat(EncryptionEnvelope::isFramed),
+              eq("RAW"),
+              eq("APPROVED"),
+              isNull(),
+              anyString(),
+              any(),
+              anyString());
+      verifyNoMoreInteractions(store, signals);
+      assertEquals(State.STARTED, lifecycle.state());
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  private void forwardStartThroughProxy() {
+    doAnswer(
+            call -> {
+              lifecycle.start();
+              return null;
+            })
+        .when(proxy)
+        .start();
   }
 
   public static void run() {}

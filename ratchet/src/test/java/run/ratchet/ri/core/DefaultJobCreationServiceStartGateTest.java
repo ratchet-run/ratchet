@@ -22,8 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -43,6 +45,8 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.SignalDecision;
+import run.ratchet.ri.core.DefaultJobCreationService.StartGate;
 import run.ratchet.ri.core.internal.ChainScheduler;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.ri.core.internal.JobTimeoutHandler;
@@ -54,6 +58,7 @@ import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.security.JobPayloadInputValidator;
 import run.ratchet.spi.AfterCommitRegistrar;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobMetadata;
@@ -64,6 +69,8 @@ import run.ratchet.store.spi.WorkflowConditionStore;
 
 class DefaultJobCreationServiceStartGateTest {
   private final JobStore store = mock(JobStore.class);
+  private final SignalStore signals = mock(SignalStore.class);
+  private final PayloadSerializer serializer = mock(PayloadSerializer.class);
   private final Clock clock = Clock.fixed(Instant.parse("2026-12-22T00:00:00Z"), ZoneOffset.UTC);
   private final RatchetOptions options = RatchetOptions.defaults();
   private final JobWakeupService wakeup = mock(JobWakeupService.class);
@@ -119,8 +126,8 @@ class DefaultJobCreationServiceStartGateTest {
           creation,
           null,
           null,
-          null,
-          null,
+          signals,
+          serializer,
           mock(MetricsCollector.class),
           clock,
           options,
@@ -132,10 +139,12 @@ class DefaultJobCreationServiceStartGateTest {
 
   private void closeGate() {
     creation.configureCancellation(workflows, scheduler::cancelJobAsSystem);
-    creation.configureStartGate(
+    StartGate gate =
         () -> {
           throw closed;
-        });
+        };
+    creation.configureStartGate(gate);
+    scheduler.configureStartGate(gate);
   }
 
   @Test
@@ -143,6 +152,59 @@ class DefaultJobCreationServiceStartGateTest {
     UUID id = UUID.randomUUID();
     when(store.findOriginalJobIdByIdempotencyKey("existing")).thenReturn(Optional.of(id));
     assertEquals(id, scheduler.enqueue(() -> {}).withIdempotencyKey("existing").submit().id());
+  }
+
+  @Test
+  void directConstructionAllowsSignalDelivery() {
+    var waiting = job(JobStatus.WAITING);
+    waiting.setSignalKey("approval");
+    UUID id = waiting.getId();
+    when(store.findMetadataById(id)).thenReturn(Optional.of(JobMetadata.copyOf(waiting)));
+    when(serializer.serialize(eq("payload"), anyLong())).thenReturn("serialized");
+    when(signals.deliverSignalById(
+            eq(id),
+            eq("serialized"),
+            eq("RAW"),
+            eq("APPROVED"),
+            isNull(),
+            anyString(),
+            eq(clock.instant()),
+            anyString()))
+        .thenReturn(1);
+    assertEquals(1, scheduler.deliverSignal(id, "payload"));
+  }
+
+  @Test
+  void everySignalDeliveryChecksTheGateBeforeAccessingTheStore() {
+    closeGate();
+    UUID id = UUID.randomUUID();
+    var decision = SignalDecision.approved("payload");
+    assertSame(
+        closed,
+        assertThrows(IllegalStateException.class, () -> scheduler.deliverSignal(id, "payload")));
+    assertSame(
+        closed,
+        assertThrows(IllegalStateException.class, () -> scheduler.deliverSignal(id, decision)));
+    assertSame(
+        closed,
+        assertThrows(
+            IllegalStateException.class, () -> scheduler.deliverSignal("approval", "payload")));
+    assertSame(
+        closed,
+        assertThrows(
+            IllegalStateException.class, () -> scheduler.deliverSignal("approval", decision)));
+    verifyNoInteractions(store, signals, serializer);
+  }
+
+  @Test
+  void nullDecisionsAreRejectedBeforeAccessingTheStore() {
+    UUID id = UUID.randomUUID();
+    assertThrows(
+        IllegalArgumentException.class, () -> scheduler.deliverSignal(id, (SignalDecision) null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> scheduler.deliverSignal("approval", (SignalDecision) null));
+    verifyNoInteractions(store, signals, serializer);
   }
 
   @Test
@@ -188,7 +250,6 @@ class DefaultJobCreationServiceStartGateTest {
   @Test
   void aSignalTimeoutRetriesTheExistingJobWhileTheGateIsClosed() {
     closeGate();
-    var signals = mock(SignalStore.class);
     var completion = mock(PostExecutionHandler.class);
     when(completion.handleTimeoutTransition(any(), anyBoolean(), any()))
         .thenAnswer(call -> ((Optional<?>) call.getArgument(2, Supplier.class).get()).isPresent());

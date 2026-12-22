@@ -383,7 +383,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
 
   @Produces
   StartGate startGate(RatchetLifecycle lifecycle) {
-    // The injected proxy applies NOT_SUPPORTED when a submit runs in a caller transaction.
+    // The proxy suspends the caller's transaction if submission or signal delivery starts Ratchet.
     return () -> {
       if (!runtimeStarted) startForSubmission(lifecycle);
     };
