@@ -110,9 +110,7 @@ You should see these scheduler tables plus `ratchet_schema_version`:
 <dataSource id="RatchetDS" jndiName="java:/RatchetDS">
   <jdbcDriver libraryRef="postgresLib"/>
   <properties.postgresql
-      serverName="localhost"
-      portNumber="5432"
-      databaseName="ratchet"
+      URL="jdbc:postgresql://localhost:5432/ratchet?stringtype=unspecified"
       user="ratchet"
       password="your-secure-password"/>
   <connectionManager minPoolSize="5" maxPoolSize="20"/>
@@ -130,11 +128,14 @@ You should see these scheduler tables plus `ratchet_schema_version`:
 create-jdbc-connection-pool \
     --datasourceclassname=org.postgresql.ds.PGSimpleDataSource \
     --restype=javax.sql.DataSource \
-    --property=serverName=localhost:portNumber=5432:databaseName=ratchet:user=ratchet:password=your-secure-password \
+    --property=serverName=localhost:portNumber=5432:databaseName=ratchet:user=ratchet:password=your-secure-password:stringType=unspecified \
     RatchetPool
 
 create-jdbc-resource --connectionpoolid=RatchetPool java:/RatchetDS
 ```
+
+Open Liberty, Payara and GlassFish use EclipseLink, which needs `stringtype=unspecified` on
+PostgreSQL. See the [PostgreSQL guide](/deployment/postgresql#connection-string).
 
 ### PostgreSQL-Specific Notes
 
