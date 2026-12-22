@@ -295,6 +295,19 @@ class MysqlStatementHintCoverageTest {
     metrics.setSuccessCount(0);
     metrics.setFailureCount(0);
     batches.saveBatchMetrics(metrics);
+    fixture.runInTransaction(
+        () -> {
+          var loaded = batches.findBatchMetrics(id).orElseThrow();
+          loaded.setSuccessCount(1);
+          batches.saveBatchMetrics(loaded);
+          assertEquals(1, batches.findBatchMetrics(id).orElseThrow().getSuccessCount());
+        });
+    fixture.runInTransaction(
+        () -> {
+          var loaded = batches.findBatchMetrics(id).orElseThrow();
+          batches.saveBatchMetrics(metrics);
+          assertEquals(0, loaded.getSuccessCount());
+        });
     for (int i = 0; i < 2; i++) {
       var child = fixture.newPendingJob();
       child.setJobType(JobExecutionType.BATCH_CHILD);
