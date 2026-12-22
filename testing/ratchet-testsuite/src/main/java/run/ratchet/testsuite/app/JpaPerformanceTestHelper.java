@@ -95,19 +95,16 @@ public class JpaPerformanceTestHelper implements PerformanceTestHelper {
       String sql =
           """
           SELECT queue_wait_ms FROM scheduler_job
-          WHERE target_class = :cls AND terminal_status = 'SUCCEEDED'
+          WHERE target_class = ?1 AND terminal_status = 'SUCCEEDED'
             AND queue_wait_ms IS NOT NULL
           ORDER BY queue_wait_ms
           """;
       List<Number> results =
-          em().createNativeQuery(sql).setParameter("cls", targetClass).getResultList();
-      utx.commit();
-
-      if (results.isEmpty()) {
-        return 0;
-      }
+          em().createNativeQuery(sql).setParameter(1, targetClass).getResultList();
       int index = (int) Math.ceil(percentile * results.size()) - 1;
-      return results.get(Math.max(0, index)).longValue();
+      long value = results.isEmpty() ? 0 : results.get(Math.max(0, index)).longValue();
+      utx.commit();
+      return value;
     } catch (Exception e) {
       rollbackQuietly();
       log.warning("queue_wait_ms query error: " + e.getMessage());

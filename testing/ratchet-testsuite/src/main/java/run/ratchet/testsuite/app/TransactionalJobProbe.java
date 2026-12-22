@@ -104,6 +104,7 @@ public class TransactionalJobProbe {
   }
 
   // Deliberately no new transaction: this write must join the job's existing transaction.
+  @Transactional(TxType.MANDATORY)
   public void insert(String key) {
     entityManagers
         .getEntityManager()

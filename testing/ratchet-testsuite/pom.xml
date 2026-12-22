@@ -300,6 +300,7 @@
             <ratchet.test.db.type>${ratchet.test.db.type}</ratchet.test.db.type>
             <arquillian.launch>${arquillian.launch}</arquillian.launch>
             <testsuite.profile>${testsuite.profile}</testsuite.profile>
+            <testsuite.http.port>${testsuite.http.port}</testsuite.http.port>
             <openliberty.server.config.dir>${openliberty.server.config.dir}</openliberty.server.config.dir>
             <ratchet.tck.runtime.name>${testsuite.profile}/${ratchet.test.db.type}</ratchet.tck.runtime.name>
           </systemPropertyVariables>
@@ -322,6 +323,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>wildfly-managed</testsuite.profile>
+        <testsuite.http.port>28080</testsuite.http.port>
         <arquillian.launch>wildfly-managed</arquillian.launch>
         <wildfly.home>${project.build.directory}/wildfly-${wildfly.version}</wildfly.home>
       </properties>
@@ -524,6 +526,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>wildfly-ee11-managed</testsuite.profile>
+        <testsuite.http.port>29080</testsuite.http.port>
         <arquillian.launch>wildfly-ee11-managed</arquillian.launch>
         <wildfly.version>41.0.1.Final</wildfly.version>
         <wildfly.home>${project.build.directory}/wildfly-${wildfly.version}</wildfly.home>
@@ -727,6 +730,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>payara-managed</testsuite.profile>
+        <testsuite.http.port>${payara.http.port}</testsuite.http.port>
         <arquillian.launch>payara-managed</arquillian.launch>
         <payara.home>${project.build.directory}/payara6</payara.home>
         <payara.http.port>18080</payara.http.port>
@@ -907,6 +911,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>payara-ee11-managed</testsuite.profile>
+        <testsuite.http.port>${payara.http.port}</testsuite.http.port>
         <arquillian.launch>payara-ee11-managed</arquillian.launch>
         <payara.home>${project.build.directory}/payara7</payara.home>
         <payara.http.port>18080</payara.http.port>
@@ -1125,6 +1130,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>glassfish-managed</testsuite.profile>
+        <testsuite.http.port>${glassfish.http.port}</testsuite.http.port>
         <arquillian.launch>glassfish-managed</arquillian.launch>
         <!--
           omnifish's connector expects glassFishHome to be the top-level
@@ -1381,6 +1387,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>openliberty-managed</testsuite.profile>
+        <testsuite.http.port>${openliberty.http.port}</testsuite.http.port>
         <arquillian.launch>openliberty-managed</arquillian.launch>
         <openliberty.home>${project.build.directory}/openliberty/wlp</openliberty.home>
         <openliberty.server.name>defaultServer</openliberty.server.name>
@@ -1474,6 +1481,7 @@
       <properties>
         <skipITs>false</skipITs>
         <testsuite.profile>openliberty-ee11-managed</testsuite.profile>
+        <testsuite.http.port>${openliberty.http.port}</testsuite.http.port>
         <arquillian.launch>openliberty-ee11-managed</arquillian.launch>
         <openliberty.home>${project.build.directory}/openliberty/wlp</openliberty.home>
         <openliberty.server.name>defaultServer</openliberty.server.name>
