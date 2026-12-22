@@ -192,6 +192,10 @@ MariaDB uses the MySQL store. Ratchet's tests run the whole MySQL store suite on
 and 12.3, with the default server settings and MariaDB Connector/J. With Hibernate, set
 `hibernate.type.preferred_uuid_jdbc_type=BINARY` so that UUIDs match Ratchet's binary columns.
 
+MariaDB 11.6.2 and later, including 11.8 and 12.3, need Ratchet 0.7.0 or later. Earlier Ratchet
+versions do not turn off the snapshot isolation check described below, so their statements can
+fail with error 1020 under the server's default settings.
+
 ### Snapshot isolation
 
 MariaDB 11.6.2 and later, including 11.8 and 12, turn the server setting

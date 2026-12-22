@@ -96,7 +96,7 @@ Java version, including applications that enable virtual threads.
 | --- | --- | --- |
 | PostgreSQL | `ratchet-store-postgresql` | `org.postgresql:postgresql` |
 | MySQL | `ratchet-store-mysql` | `com.mysql:mysql-connector-j` |
-| MariaDB 10.11 and 12.3 | `ratchet-store-mysql` | `org.mariadb.jdbc:mariadb-java-client` |
+| MariaDB 10.11, or 12.3 with Ratchet 0.7.0 or later | `ratchet-store-mysql` | `org.mariadb.jdbc:mariadb-java-client` |
 | Oracle | `ratchet-store-oracle` | `com.oracle.database.jdbc:ojdbc11` |
 | SQL Server | `ratchet-store-sqlserver` | `com.microsoft.sqlserver:mssql-jdbc` |
 
