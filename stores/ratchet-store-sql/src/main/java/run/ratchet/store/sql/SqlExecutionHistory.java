@@ -50,7 +50,6 @@ public final class SqlExecutionHistory {
         execution.setId(UuidV7Factory.create());
         return insertExecution(execution);
       }
-      if (ctx.em().contains(execution)) ctx.em().detach(execution);
       var rows =
           NativeQueries.create(
                   ctx.em(),
@@ -58,9 +57,8 @@ public final class SqlExecutionHistory {
               .setFlushMode(FlushModeType.COMMIT)
               .setParameter(1, codec.uuid(id))
               .getResultList();
-      if (rows.isEmpty()) return insertExecution(execution);
-      var row = (Object[]) rows.get(0);
-      if (row[0] == null) {
+      var row = rows.isEmpty() ? null : (Object[]) rows.get(0);
+      if (row != null && row[0] == null) {
         NativeQueries.create(
                 ctx.em(),
                 """
@@ -80,10 +78,13 @@ public final class SqlExecutionHistory {
             .setParameter(8, execution.getDurationMs())
             .setParameter(9, codec.uuid(id))
             .executeUpdate();
+        // A managed input stays managed, as with merge. The refresh also clears its dirty state.
         JobExecutionEntity managed =
             ManagedEntities.refreshManaged(ctx.em(), JobExecutionEntity.class, id);
         return managed != null ? managed : execution;
       }
+      if (ctx.em().contains(execution)) ctx.em().detach(execution);
+      if (row == null) return insertExecution(execution);
       boolean cancelAccepted = row[1] != null;
       if (!cancelAccepted) {
         NativeQueries.create(

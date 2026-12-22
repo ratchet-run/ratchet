@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -143,9 +144,30 @@ public abstract class AbstractJpaManagedEntitySaveContract {
               managed.setNodeId("other-node");
               em.flush();
             });
-    var found = audit.findLatestExecution(jobId).orElseThrow();
-    assertEquals(ExecutionStatus.SUCCEEDED, found.getStatus());
-    assertEquals("other-node", found.getNodeId());
+    assertSavedExecution(copy, audit.findLatestExecution(jobId).orElseThrow());
+  }
+
+  @Test
+  void legacyExecutionSavedFromTheLoadedInstanceStaysManaged() {
+    var copy = seedExecutionAndMakeSucceededCopy();
+    var audit = fixture().auditStore();
+    var jobId = copy.getJobId();
+    fixture()
+        .runInTransaction(
+            () -> {
+              var em = fixture().currentEntityManager();
+              var managed = audit.findLatestExecution(jobId).orElseThrow();
+              managed.markSucceeded(copy.getEndedAt());
+              var saved = audit.saveExecution(managed);
+              assertTrue(em.contains(managed));
+              assertSame(managed, saved);
+              assertEquals(
+                  ExecutionStatus.SUCCEEDED,
+                  audit.findLatestExecution(jobId).orElseThrow().getStatus());
+              managed.setNodeId("other-node");
+              em.flush();
+            });
+    assertSavedExecution(copy, audit.findLatestExecution(jobId).orElseThrow());
   }
 
   @Test
@@ -205,12 +227,22 @@ public abstract class AbstractJpaManagedEntitySaveContract {
 
   private JobExecutionEntity seedExecutionAndMakeSucceededCopy() {
     var jobId = fixture().store().create(fixture().newPendingJob()).getId();
-    var original = fixture().auditStore().saveExecution(JobExecutionEntity.start(jobId, 1, "node"));
+    var start = JobExecutionEntity.start(jobId, 1, "node");
+    // Whole milliseconds survive every column type, so the duration checks stay exact.
+    start.setStartedAt(start.getStartedAt().truncatedTo(ChronoUnit.MILLIS));
+    var original = fixture().auditStore().saveExecution(start);
     var copy = JobExecutionEntity.start(jobId, original.getAttempt(), original.getNodeId());
     copy.setId(original.getId());
     copy.setStartedAt(original.getStartedAt());
     copy.markSucceeded(original.getStartedAt().plusMillis(100));
     return copy;
+  }
+
+  private static void assertSavedExecution(JobExecutionEntity expected, JobExecutionEntity found) {
+    assertEquals(ExecutionStatus.SUCCEEDED, found.getStatus());
+    assertEquals("other-node", found.getNodeId());
+    assertEquals(expected.getEndedAt().toEpochMilli(), found.getEndedAt().toEpochMilli());
+    assertEquals(expected.getDurationMs(), found.getDurationMs());
   }
 
   private static List<String> capture(Runnable save) {

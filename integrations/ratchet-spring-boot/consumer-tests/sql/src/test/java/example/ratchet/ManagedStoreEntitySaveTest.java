@@ -17,6 +17,7 @@ package example.ratchet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -155,6 +156,32 @@ class ManagedStoreEntitySaveTest {
     assertThat(saved.getNodeId()).isEqualTo("other-node");
   }
 
+  @Test
+  void legacyExecutionSavedFromTheLoadedInstanceStaysManaged() {
+    var audit = store.capability(JobAuditStore.class).orElseThrow();
+    var start = JobExecutionEntity.start(jobId, 1, "node");
+    start.setStartedAt(start.getStartedAt().truncatedTo(ChronoUnit.MILLIS));
+    var original = audit.saveExecution(start);
+    var endedAt = original.getStartedAt().plusMillis(100);
+    transactions.executeWithoutResult(
+        status -> {
+          var managed = audit.findLatestExecution(jobId).orElseThrow();
+          managed.markSucceeded(endedAt);
+          audit.saveExecution(managed);
+
+          assertThat(entityManager().contains(managed)).isTrue();
+          assertThat(audit.findLatestExecution(jobId).orElseThrow().getStatus())
+              .isEqualTo(ExecutionStatus.SUCCEEDED);
+          managed.setNodeId("other-node");
+          flush();
+        });
+    var saved = audit.findLatestExecution(jobId).orElseThrow();
+    assertThat(saved.getStatus()).isEqualTo(ExecutionStatus.SUCCEEDED);
+    assertThat(saved.getNodeId()).isEqualTo("other-node");
+    assertThat(saved.getEndedAt().toEpochMilli()).isEqualTo(endedAt.toEpochMilli());
+    assertThat(saved.getDurationMs()).isEqualTo(100L);
+  }
+
   private BatchStore seedMetrics() {
     var batches = store.capability(BatchStore.class).orElseThrow();
     var metrics = new BatchMetricsEntity();
@@ -166,10 +193,14 @@ class ManagedStoreEntitySaveTest {
   }
 
   private void flush() {
+    entityManager().flush();
+  }
+
+  private EntityManager entityManager() {
     var factory = context.getBean(EntityManagerFactory.class);
     var em = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
     assertThat(em).isNotNull();
-    em.flush();
+    return em;
   }
 
   private static void assertCounts(BatchMetricsEntity metrics, int successes, int failures) {
