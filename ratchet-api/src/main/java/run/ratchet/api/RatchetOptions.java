@@ -1847,6 +1847,19 @@ public class RatchetOptions {
       return this;
     }
 
+    /**
+     * Sets whether Ratchet runs its own statements with MariaDB's {@code innodb_snapshot_isolation}
+     * check off. Defaults to {@code true}. The store adds the hint only when the server has the
+     * variable, and MySQL ignores this setting.
+     *
+     * <p>With {@code false}, Ratchet's statements keep the server setting. MariaDB 11.6.2 and later
+     * turn the check on by default, so a Ratchet statement that meets a row another transaction
+     * changed after this transaction's first read then fails with error 1020. Ratchet reports that
+     * error as {@code RatchetTransientStoreException}, and the transaction can only roll back.
+     *
+     * @param enabled {@code false} to keep the server setting for Ratchet's statements
+     * @return this builder
+     */
     public StoreBuilder mariadbSnapshotIsolationHint(boolean enabled) {
       mariadbSnapshotIsolationHint = enabled;
       return this;
