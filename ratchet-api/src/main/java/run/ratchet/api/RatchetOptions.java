@@ -1853,9 +1853,10 @@ public class RatchetOptions {
      * variable, and MySQL ignores this setting.
      *
      * <p>With {@code false}, Ratchet's statements keep the server setting. MariaDB 11.6.2 and later
-     * turn the check on by default, so a Ratchet statement that meets a row another transaction
-     * changed after this transaction's first read then fails with error 1020. Ratchet reports that
-     * error as {@code RatchetTransientStoreException}, and the transaction can only roll back.
+     * turn the check on by default, so a Ratchet statement that locks or changes a row that another
+     * transaction changed after this transaction's first read then fails with error 1020. Ratchet
+     * reports that error as {@code RatchetTransientStoreException}, and the transaction can only
+     * roll back.
      *
      * @param enabled {@code false} to keep the server setting for Ratchet's statements
      * @return this builder
