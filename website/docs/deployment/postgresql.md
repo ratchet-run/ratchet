@@ -94,7 +94,7 @@ deployment's unnamed `@PersistenceContext`. If your application has multiple per
 provide a CDI alternative for `RatchetEntityManagerProvider`:
 
 ```java
-@ApplicationScoped
+@Dependent
 @Alternative
 @Priority(Interceptor.Priority.APPLICATION)
 public class RatchetPuProvider implements RatchetEntityManagerProvider {
@@ -107,6 +107,8 @@ public class RatchetPuProvider implements RatchetEntityManagerProvider {
   }
 }
 ```
+
+Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context.
 
 ### WildFly CLI
 

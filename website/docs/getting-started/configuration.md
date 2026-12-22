@@ -25,7 +25,47 @@ Two CDI beans drive startup:
 | `RatchetProducer` | Produces the internal scheduler components that combine options with injectable dependencies |
 | `RatchetLifecycle` | Starts pollers, recurring scheduling, recovery timers, retention tasks, and cluster wakeup listeners |
 
+Ratchet starts in two steps:
+
+1. During CDI startup, it checks the `@Recurring` declarations and installs the payload serializer, the masking policy and payload encryption. This step does not use the database.
+2. It then starts the engine: lifecycle hooks such as schema migration, node registration, pollers, recurring scheduling and recovery timers. With a SQL store, this step needs a working `EntityManager`.
+
+Ratchet runs the second step as soon as the server can inject the persistence context into the store's entity-manager provider. WildFly, and Open Liberty for a WAR, can do this during CDI startup, so the engine starts there. GlassFish and Payara send the CDI startup event to library JARs before the web module's environment exists, so the engine starts a moment later, from a servlet listener that the `ratchet` JAR adds to the web module. In both cases an error while starting the engine fails the deployment.
+
+If your application submits a job or delivers a signal before the engine has started, for example from its own `@Initialized(ApplicationScoped.class)` observer, that call starts the engine first. If the server cannot inject the persistence context at that point, the call fails with `Ratchet has not started yet`.
+
 On shutdown, components stop in reverse order and static caches are cleared to release classloader references.
+
+### Starting Ratchet in an EAR
+
+When Ratchet is in the EAR's `lib/` folder, how it starts depends on the server:
+
+| Server | What starts Ratchet |
+|---|---|
+| WildFly | Ratchet starts on its own |
+| GlassFish 8 or Payara 6/7, EAR with a web module | The web module, when it starts |
+| Payara 6/7, EAR without a web module | Your code calls `RatchetLifecycle.start()` |
+| Open Liberty | Your code calls `RatchetLifecycle.start()`. Open Liberty does not run servlet initializers from the EAR's `lib/` folder |
+| GlassFish 8, EAR without a web module | Not supported. Add a web module to the EAR |
+
+Call `start()` from a `@Startup @Singleton` EJB or from an `@Initialized(ApplicationScoped.class)` observer in a web module:
+
+```java
+@Startup
+@Singleton
+public class RatchetStarter {
+
+    @Inject
+    RatchetLifecycle ratchet;
+
+    @PostConstruct
+    void start() {
+        ratchet.start();
+    }
+}
+```
+
+`start()` runs outside the caller's transaction, and you can call it more than once. If the engine cannot start, `start()` throws and the deployment fails. If nothing has started Ratchet 30 seconds after CDI startup, it logs an error that names `RatchetLifecycle.start()`.
 
 ## beans.xml
 
@@ -166,7 +206,9 @@ MongoDatabase ratchetMongoDatabase(MongoClient client) {
 For SQL stores using a named persistence unit:
 
 ```java
-@ApplicationScoped
+@Dependent
+@Alternative
+@Priority(Interceptor.Priority.APPLICATION)
 public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerProvider {
 
     @PersistenceContext(unitName = "orders-pu")
@@ -178,6 +220,8 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
     }
 }
 ```
+
+`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context.
 
 When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
 query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and

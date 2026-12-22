@@ -59,7 +59,9 @@ MongoDatabase ratchetMongoDatabase(MongoClient client) {
 SQL stores still use `RatchetEntityManagerProvider` when you need to bind Ratchet to a specific persistence unit.
 
 ```java
-@ApplicationScoped
+@Dependent
+@Alternative
+@Priority(Interceptor.Priority.APPLICATION)
 public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerProvider {
 
     @PersistenceContext(unitName = "orders-pu")
@@ -71,6 +73,8 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
     }
 }
 ```
+
+`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context.
 
 ## Common Options
 

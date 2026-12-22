@@ -394,8 +394,8 @@ carries `@Recurring` for one of your beans. `@RegisterJobSubmitter` is a no-op i
 
 ## What the extension handles
 
-- Starts the engine on Quarkus's `StartupEvent`, after persistence is ready. Ratchet's Jakarta EE
-  auto-start fires at static-init, which is too early on Quarkus.
+- Starts the engine on Quarkus's `StartupEvent`, after persistence is ready. The extension removes
+  Ratchet's Jakarta EE auto-start, which would fire at static-init, too early on Quarkus.
 - Supplies the JNDI-free `StandaloneExecutorProvider`, since Quarkus has no Jakarta Concurrency
   managed executor.
 - Supplies the `ratchet` persistence unit's build-time settings and binds the stores to it.
