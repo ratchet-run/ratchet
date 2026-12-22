@@ -216,8 +216,9 @@ itself with this comment. That covers every Ratchet statement that locks or chan
 ```
 
 MariaDB runs the statement with the check off and then restores the session value. MySQL ignores
-the comment. At startup, `MysqlSqlDialectProvider` logs one INFO line that gives the server value
-and says that the hint is on.
+the comment. When a store instance starts on a server that has the variable,
+`MysqlSqlDialectProvider` logs one INFO line that gives the server value and says whether the hint
+is on or off.
 
 | Property | Environment variable | Default |
 |----------|----------------------|---------|
