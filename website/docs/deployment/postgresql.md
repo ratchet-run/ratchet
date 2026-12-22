@@ -74,12 +74,20 @@ Configure your data source for PostgreSQL:
   <class>run.ratchet.store.entity.JobLogEntity</class>
   <class>run.ratchet.store.entity.ResourcePermitEntity</class>
   <class>run.ratchet.store.entity.BatchEntity</class>
+  <class>run.ratchet.store.converter.InstantAttributeConverter</class>
+  <class>run.ratchet.store.converter.JobPayloadConverter</class>
+  <class>run.ratchet.store.converter.JobPriorityConverter</class>
+  <class>run.ratchet.store.converter.JsonListConverter</class>
+  <class>run.ratchet.store.converter.JsonMapConverter</class>
+  <class>run.ratchet.store.converter.JsonObjectMapConverter</class>
   <exclude-unlisted-classes>true</exclude-unlisted-classes>
   <properties>
     <property name="hibernate.dialect" value="org.hibernate.dialect.PostgreSQL14Dialect" />
   </properties>
 </persistence-unit>
 ```
+
+List Ratchet's six converter classes with the entities. The unit sets `exclude-unlisted-classes`, so EclipseLink (GlassFish, Payara and Open Liberty) refuses to deploy it if an entity uses a converter that is not listed. EclipseLink also needs `InstantAttributeConverter` to store `Instant` fields as timestamps. Hibernate accepts the same list.
 
 The PostgreSQL store does not require a fixed persistence-unit name. By default it uses the
 deployment's unnamed `@PersistenceContext`. If your application has multiple persistence units,
@@ -119,6 +127,17 @@ public class RatchetPuProvider implements RatchetEntityManagerProvider {
 ```
 jdbc:postgresql://localhost:5432/ratchet
 ```
+
+On GlassFish, Payara and Open Liberty, add `stringtype=unspecified`:
+
+```
+jdbc:postgresql://localhost:5432/ratchet?stringtype=unspecified
+```
+
+These servers use EclipseLink. Without the setting, EclipseLink writes fail on `uuid` and
+`timestamp` columns with errors such as `column "depends_on" is of type uuid but expression is
+of type character varying`. A pool built from `PGSimpleDataSource` takes it as the
+`stringType=unspecified` property. Hibernate works with or without it.
 
 ## Advanced features
 

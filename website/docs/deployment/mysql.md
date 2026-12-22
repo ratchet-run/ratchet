@@ -114,12 +114,20 @@ Configure your data source for MySQL:
   <class>run.ratchet.store.entity.JobLogEntity</class>
   <class>run.ratchet.store.entity.ResourcePermitEntity</class>
   <class>run.ratchet.store.entity.BatchEntity</class>
+  <class>run.ratchet.store.converter.InstantAttributeConverter</class>
+  <class>run.ratchet.store.converter.JobPayloadConverter</class>
+  <class>run.ratchet.store.converter.JobPriorityConverter</class>
+  <class>run.ratchet.store.converter.JsonListConverter</class>
+  <class>run.ratchet.store.converter.JsonMapConverter</class>
+  <class>run.ratchet.store.converter.JsonObjectMapConverter</class>
   <exclude-unlisted-classes>true</exclude-unlisted-classes>
   <properties>
     <property name="hibernate.dialect" value="org.hibernate.dialect.MySQLDialect" />
   </properties>
 </persistence-unit>
 ```
+
+List Ratchet's six converter classes with the entities. The unit sets `exclude-unlisted-classes`, so EclipseLink (GlassFish, Payara and Open Liberty) refuses to deploy it if an entity uses a converter that is not listed. EclipseLink also needs `InstantAttributeConverter` to store `Instant` fields as timestamps. Hibernate accepts the same list.
 
 The `mapping-file` line is required for non-Hibernate providers (EclipseLink,
 OpenJPA, etc.). MySQL stores UUIDv7 IDs as `BINARY(16)`, and the mapping file

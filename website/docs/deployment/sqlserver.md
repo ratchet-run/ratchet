@@ -83,6 +83,12 @@ Point a JTA data source at your SQL Server instance and list the Ratchet entitie
   <class>run.ratchet.store.entity.JobLogEntity</class>
   <class>run.ratchet.store.entity.ResourcePermitEntity</class>
   <class>run.ratchet.store.entity.BatchEntity</class>
+  <class>run.ratchet.store.converter.InstantAttributeConverter</class>
+  <class>run.ratchet.store.converter.JobPayloadConverter</class>
+  <class>run.ratchet.store.converter.JobPriorityConverter</class>
+  <class>run.ratchet.store.converter.JsonListConverter</class>
+  <class>run.ratchet.store.converter.JsonMapConverter</class>
+  <class>run.ratchet.store.converter.JsonObjectMapConverter</class>
   <exclude-unlisted-classes>true</exclude-unlisted-classes>
   <properties>
     <!-- Hibernate only (no-op elsewhere): the timestamp columns hold UTC wall-clock, so keep the
@@ -95,6 +101,8 @@ Point a JTA data source at your SQL Server instance and list the Ratchet entitie
   </properties>
 </persistence-unit>
 ```
+
+List Ratchet's six converter classes with the entities. The unit sets `exclude-unlisted-classes`, so EclipseLink (GlassFish, Payara and Open Liberty) refuses to deploy it if an entity uses a converter that is not listed. EclipseLink also needs `InstantAttributeConverter` to store `Instant` fields as timestamps. Hibernate accepts the same list.
 
 The SQL Server store does not require a fixed persistence-unit name. If your application has multiple persistence units, provide a CDI alternative for `RatchetEntityManagerProvider` the same way the [PostgreSQL guide](/deployment/postgresql#datasource) shows.
 
