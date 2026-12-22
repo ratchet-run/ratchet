@@ -18,7 +18,6 @@ package run.ratchet.ri.cdi;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -30,6 +29,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static run.ratchet.ri.cdi.RecurringJobProcessorLeaderGateTest.beanFor;
 import static run.ratchet.ri.cdi.RecurringJobProcessorLeaderGateTest.mockRecurringJobBuilder;
@@ -75,33 +75,9 @@ import run.ratchet.spi.StartupCoordinator;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.RecurringJobStore;
 
-/**
- * Verifies the onStartup()/onRuntimeStart() split added to defer registration on build-time-CDI
- * runtimes (e.g. Quarkus) until {@link RatchetRuntimeStart} fires. This is the highest-risk code in
- * the ratchet-quarkus branch: a regression here would silently stop @Recurring registration on
- * every runtime, or double-register it, with no automated signal before this test existed.
- */
-class RecurringJobProcessorDeferredStartTest {
-
-  @AfterEach
-  void clearDeferFlag() {
-    System.clearProperty(RatchetRuntimeStart.DEFER_PROPERTY);
-  }
-
+class RecurringJobProcessorRegistrationTest {
   @Test
-  void onStartup_whenAutoStartDeferred_doesNotRegisterJobs() {
-    System.setProperty(RatchetRuntimeStart.DEFER_PROPERTY, "true");
-    var invocationSubmissionService = mock(InvocationSubmissionService.class);
-    var processor = newProcessor(invocationSubmissionService);
-
-    processor.onStartup(new Object());
-
-    verifyNoInteractions(invocationSubmissionService);
-  }
-
-  @Test
-  void onStartup_whenNotDeferred_andNoManagedExecutor_registersInline() throws Exception {
-    System.clearProperty(RatchetRuntimeStart.DEFER_PROPERTY);
+  void registersInlineWithoutAManagedExecutor() throws Exception {
     var invocationSubmissionService = mock(InvocationSubmissionService.class);
     var recurringJobBuilder = mockRecurringJobBuilder();
     when(invocationSubmissionService.scheduleRecurringInvocation(
@@ -109,7 +85,7 @@ class RecurringJobProcessorDeferredStartTest {
         .thenReturn(recurringJobBuilder);
     var processor = newProcessor(invocationSubmissionService);
 
-    processor.onStartup(new Object());
+    processor.startRegistration();
 
     // No ExecutorProvider is injected via this constructor, matching the documented plain-CDI/SE/
     // unit-test path: registration happens inline on the calling thread, not deferred.
@@ -121,27 +97,7 @@ class RecurringJobProcessorDeferredStartTest {
   }
 
   @Test
-  void onRuntimeStart_registersJobs_evenWhileAutoStartIsDeferred() throws Exception {
-    // The realistic Quarkus scenario: the defer flag stays true for the whole process lifetime,
-    // and RatchetRuntimeStart is the only thing that ever triggers registration.
-    System.setProperty(RatchetRuntimeStart.DEFER_PROPERTY, "true");
-    var invocationSubmissionService = mock(InvocationSubmissionService.class);
-    var recurringJobBuilder = mockRecurringJobBuilder();
-    when(invocationSubmissionService.scheduleRecurringInvocation(
-            eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any()))
-        .thenReturn(recurringJobBuilder);
-    var processor = newProcessor(invocationSubmissionService);
-
-    processor.onRuntimeStart(new RatchetRuntimeStart());
-
-    verify(invocationSubmissionService)
-        .scheduleRecurringInvocation(eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any());
-    verify(recurringJobBuilder).submit();
-  }
-
-  @Test
-  void onRuntimeStart_whenRegistrationIsNotCommitted_retriesOnManagedScheduler() throws Exception {
-    System.setProperty(RatchetRuntimeStart.DEFER_PROPERTY, "true");
+  void registrationStartsAsynchronouslyWithoutDelayAndRetriesUncommittedJobs() throws Exception {
     var invocationSubmissionService = mock(InvocationSubmissionService.class);
     var recurringJobBuilder = mockRecurringJobBuilder();
     when(invocationSubmissionService.scheduleRecurringInvocation(
@@ -161,8 +117,12 @@ class RecurringJobProcessorDeferredStartTest {
             Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
     injectResolvableRecurringStore(processor, recurringJobStore);
 
-    processor.onRuntimeStart(new RatchetRuntimeStart());
+    processor.startRegistration();
 
+    verifyNoInteractions(invocationSubmissionService);
+    ArgumentCaptor<Runnable> first = ArgumentCaptor.forClass(Runnable.class);
+    verify(managedScheduler).schedule(first.capture(), eq(0L), eq(TimeUnit.MILLISECONDS));
+    first.getValue().run();
     ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
     verify(managedScheduler).schedule(retry.capture(), eq(500L), eq(TimeUnit.MILLISECONDS));
 
@@ -348,6 +308,12 @@ class RecurringJobProcessorDeferredStartTest {
         var provider = mock(ExecutorProvider.class);
         when(provider.getScheduledExecutor()).thenReturn(scheduler);
         inject(processor, "executorProvider", provider);
+        when(scheduler.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS)))
+            .thenAnswer(
+                i -> {
+                  i.<Runnable>getArgument(0).run();
+                  return null;
+                });
         when(scheduler.schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS)))
             .thenAnswer(
                 i -> {
@@ -358,7 +324,7 @@ class RecurringJobProcessorDeferredStartTest {
     }
 
     void start() {
-      processor.onRuntimeStart(new RatchetRuntimeStart());
+      processor.startRegistration();
     }
 
     void runSlowRetry(int expectedCount) {
@@ -475,7 +441,9 @@ class RecurringJobProcessorDeferredStartTest {
     f.start();
     verify(f.coordinator).tryAcquire(any(), any());
     verify(f.coordinator, never()).release(any());
-    verifyNoInteractions(f.maintenance, f.scheduler);
+    verifyNoInteractions(f.maintenance);
+    verify(f.scheduler, times(2)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+    verifyNoMoreInteractions(f.scheduler);
   }
 
   @Test
@@ -485,7 +453,8 @@ class RecurringJobProcessorDeferredStartTest {
     f.start();
     f.start();
     verify(f.maintenance).cancelOrphanedRecurringAnnotationJobs(any(), any());
-    verifyNoInteractions(f.scheduler);
+    verify(f.scheduler, times(2)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+    verifyNoMoreInteractions(f.scheduler);
   }
 
   @Test
@@ -503,7 +472,7 @@ class RecurringJobProcessorDeferredStartTest {
     var f = new CleanupFixture(false);
     when(f.maintenance.cancelOrphanedRecurringAnnotationJobs(any(), any()))
         .thenThrow(new IllegalStateException("cancel failed"));
-    assertDoesNotThrow(() -> f.processor.onStartup(new Object()));
+    assertDoesNotThrow(() -> f.processor.startRegistration());
     assertWarning("Orphan cleanup abandoned");
     verify(f.coordinator).release(any());
   }
@@ -523,9 +492,10 @@ class RecurringJobProcessorDeferredStartTest {
   @Test
   void rejectedInitialSchedulingWarnsAboutUnfinishedRegistration() throws Exception {
     var f = new CleanupFixture(true);
-    when(f.scheduler.schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS)))
-        .thenThrow(new RejectedExecutionException("shutdown"));
-    assertDoesNotThrow(() -> f.processor.onStartup(new Object()));
+    doThrow(new RejectedExecutionException("shutdown"))
+        .when(f.scheduler)
+        .schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+    assertDoesNotThrow(() -> f.processor.startRegistration());
     assertLogged(Level.SEVERE, "does not fire");
   }
 
@@ -565,7 +535,7 @@ class RecurringJobProcessorDeferredStartTest {
   }
 
   @Test
-  void failedInlineRegistrationStopsTheStartEvenWhenAnOldMasterExists() throws Exception {
+  void failedInlineRegistrationIsReportedAndLeavesAnOldMasterInactive() throws Exception {
     var f = new CleanupFixture(false);
     Set<Bean<?>> recurringBeans = Set.of(beanFor(RecurringBean.class));
     when(f.beans.getBeans(any(), any())).thenReturn(recurringBeans);
@@ -576,9 +546,12 @@ class RecurringJobProcessorDeferredStartTest {
         .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
     injectResolvableRecurringStore(f.processor, store);
 
-    var thrown = assertThrows(IllegalStateException.class, f::start);
+    assertDoesNotThrow(f::start);
 
-    assertEquals(failure, thrown.getCause());
+    assertLogged(Level.SEVERE, "leader-gate-job");
+    assertTrue(
+        records.stream()
+            .anyMatch(r -> r.getThrown() != null && r.getThrown().getCause() == failure));
     assertEquals(Set.of(), f.state.firableKeys());
     verifyNoInteractions(f.maintenance);
   }

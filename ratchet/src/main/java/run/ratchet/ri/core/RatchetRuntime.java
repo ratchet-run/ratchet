@@ -138,6 +138,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     shutdownTimeout = timeout;
   }
 
+  @Override
   public synchronized void start() {
     if (shutdownComplete) {
       throw new IllegalStateException(

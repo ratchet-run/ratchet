@@ -1,0 +1,522 @@
+/*
+ * Copyright 2026 Ratchet Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package run.ratchet.ri.cdi.internal;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+import jakarta.annotation.Priority;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.Initialized;
+import jakarta.enterprise.event.Observes;
+import jakarta.interceptor.Interceptor;
+import jakarta.transaction.Transactional;
+import jakarta.transaction.Transactional.TxType;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.ri.cdi.CdiRuntimeContextInstallation;
+import run.ratchet.ri.cdi.EncryptionInstaller;
+import run.ratchet.ri.cdi.PayloadMaskingPolicyInstaller;
+import run.ratchet.ri.cdi.RatchetLifecycle;
+import run.ratchet.ri.cdi.RatchetProducer;
+import run.ratchet.ri.cdi.RecurringJobProcessor;
+import run.ratchet.ri.cdi.SpiBindingLogger;
+import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.State;
+import run.ratchet.ri.core.DefaultInvocationSubmissionService;
+import run.ratchet.ri.core.DefaultJobCreationService;
+import run.ratchet.ri.core.JobExecutorService;
+import run.ratchet.ri.core.internal.JobWakeupService;
+import run.ratchet.ri.payload.DefaultJobInvocationResolver;
+import run.ratchet.ri.security.DefaultErrorSanitizer;
+import run.ratchet.ri.security.JobPayloadInputValidator;
+import run.ratchet.spi.AfterCommitRegistrar;
+import run.ratchet.spi.JobInvocation;
+import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.spi.JobStore;
+
+class DefaultRatchetLifecycleTest {
+  private final RatchetLifecycle runtime = mock(RatchetLifecycle.class);
+  private final Runnable configureTimeout = mock(Runnable.class);
+  private final RecurringJobProcessor recurring = mock(RecurringJobProcessor.class);
+  private final EncryptionInstaller encryption = mock(EncryptionInstaller.class);
+  private final RatchetProducer producer = mock(RatchetProducer.class);
+  private final PayloadMaskingPolicyInstaller masking = mock(PayloadMaskingPolicyInstaller.class);
+  private final SpiBindingLogger bindings = mock(SpiBindingLogger.class);
+  private final StartupReadiness readiness = mock(StartupReadiness.class);
+  private final CdiRuntimeContextInstallation installation =
+      mock(CdiRuntimeContextInstallation.class);
+  private final JobExecutorService executor = mock(JobExecutorService.class);
+  private final RatchetLifecycle proxy = mock(RatchetLifecycle.class);
+  private final JobStore store = mock(JobStore.class);
+  private final Logger logger = Logger.getLogger(DefaultRatchetLifecycle.class.getName());
+  private final List<LogRecord> errors = new CopyOnWriteArrayList<>();
+  private final Handler handler =
+      new Handler() {
+        @Override
+        public void publish(LogRecord record) {
+          if (record.getLevel().equals(Level.SEVERE)) errors.add(record);
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {}
+      };
+  private DefaultRatchetLifecycle lifecycle;
+
+  @BeforeEach
+  void setUp() {
+    logger.addHandler(handler);
+    configure(Duration.ofSeconds(5), Duration.ofSeconds(30));
+  }
+
+  private void configure(Duration timeout, Duration watchdog) {
+    lifecycle = new DefaultRatchetLifecycle(runtime, configureTimeout, timeout, watchdog);
+    lifecycle.recurring = recurring;
+    lifecycle.encryption = encryption;
+    lifecycle.producer = producer;
+    lifecycle.masking = masking;
+    lifecycle.bindings = bindings;
+    lifecycle.readiness = readiness;
+    lifecycle.runtimeInstallation = installation;
+    lifecycle.jobExecutor = executor;
+  }
+
+  @AfterEach
+  void stop() {
+    logger.removeHandler(handler);
+    lifecycle.onShutdown();
+  }
+
+  @Test
+  void onlyExplicitStartSuspendsTransactions() throws Exception {
+    assertEquals(
+        TxType.NOT_SUPPORTED,
+        DefaultRatchetLifecycle.class
+            .getMethod("start")
+            .getAnnotation(Transactional.class)
+            .value());
+    assertNull(
+        DefaultRatchetLifecycle.class
+            .getDeclaredMethod("autoStart")
+            .getAnnotation(Transactional.class));
+    var event =
+        RatchetAutoStart.class.getDeclaredMethod("onStartup", Object.class).getParameters()[0];
+    assertTrue(event.isAnnotationPresent(Observes.class));
+    assertEquals(
+        Interceptor.Priority.APPLICATION + 498, event.getAnnotation(Priority.class).value());
+    assertEquals(ApplicationScoped.class, event.getAnnotation(Initialized.class).value());
+  }
+
+  @Test
+  void readyEventPreparesThenStartsInOrder() {
+    when(readiness.isReady()).thenReturn(true);
+    var trigger = new RatchetAutoStart(lifecycle);
+    trigger.onStartup(new Object());
+    trigger.start();
+    assertEquals(State.STARTED, lifecycle.state());
+    var order =
+        inOrder(
+            recurring,
+            encryption,
+            producer,
+            masking,
+            bindings,
+            readiness,
+            configureTimeout,
+            runtime,
+            installation);
+    order.verify(recurring).validateDeclarations();
+    order.verify(encryption).install();
+    order.verify(producer).registerPayloadSerializer();
+    order.verify(masking).install();
+    order.verify(bindings).logBindings();
+    order.verify(readiness).isReady();
+    order.verify(configureTimeout).run();
+    order.verify(installation).bindRuntime(any(), eq(executor));
+    order.verify(runtime).start();
+    order.verify(recurring).startRegistration();
+    verifyNoMoreInteractions(
+        recurring,
+        encryption,
+        producer,
+        masking,
+        bindings,
+        readiness,
+        configureTimeout,
+        runtime,
+        installation);
+    assertFalse(lifecycle.watchdogArmed());
+  }
+
+  @Test
+  void explicitStartBeforeTheEventNeedsNoReadinessCheck() {
+    lifecycle.start();
+    lifecycle.autoStart();
+    verifyNoInteractions(readiness);
+    verify(recurring).validateDeclarations();
+    verify(runtime).start();
+    verify(recurring).startRegistration();
+  }
+
+  @Test
+  void unavailableEventOnlyPreparesAndExplicitStartCancelsWatchdog() {
+    lifecycle.autoStart();
+    lifecycle.autoStart();
+    assertEquals(State.WAITING, lifecycle.state());
+    assertTrue(lifecycle.watchdogArmed());
+    verifyNoInteractions(runtime, executor, installation, store);
+    lifecycle.start();
+    assertFalse(lifecycle.watchdogArmed());
+    assertEquals(State.STARTED, lifecycle.state());
+    verify(readiness).isReady();
+    verifyNoMoreInteractions(readiness);
+    verify(recurring).validateDeclarations();
+    verify(encryption).install();
+    verify(producer).registerPayloadSerializer();
+    verify(masking).install();
+    verify(bindings).logBindings();
+    verify(runtime).start();
+    verify(recurring).startRegistration();
+  }
+
+  @Test
+  void watchdogOnlyReportsOnceAndNeverStartsTheRuntime() {
+    configure(Duration.ofSeconds(5), Duration.ofMillis(100));
+    lifecycle.autoStart();
+    assertTrue(errors.isEmpty());
+    await().atMost(5, SECONDS).until(() -> !errors.isEmpty());
+    assertFalse(lifecycle.watchdogArmed());
+    assertTrue(errors.get(0).getMessage().contains("RatchetLifecycle.start()"));
+    assertTrue(errors.get(0).getMessage().contains("GlassFish 8"));
+    lifecycle.autoStart();
+    await().during(250, MILLISECONDS).atMost(3, SECONDS).until(() -> errors.size() == 1);
+    assertEquals(State.WAITING, lifecycle.state());
+    verifyNoInteractions(runtime, installation);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void leavingWaitingPreventsTheAlarm(boolean shutdown) {
+    configure(Duration.ofSeconds(5), Duration.ofMillis(150));
+    lifecycle.autoStart();
+    if (shutdown) lifecycle.onShutdown();
+    else lifecycle.start();
+    assertFalse(lifecycle.watchdogArmed());
+    await().during(300, MILLISECONDS).atMost(3, SECONDS).until(errors::isEmpty);
+    if (shutdown) verifyNoInteractions(runtime, installation);
+  }
+
+  @Test
+  void shutdownBeforeEitherPhaseNeverTouchesRuntime() {
+    lifecycle.onShutdown();
+    assertEquals(State.STOPPED, lifecycle.state());
+    assertThrows(IllegalStateException.class, lifecycle::start);
+    assertThrows(IllegalStateException.class, lifecycle.startGate(proxy)::requireStarted);
+    verifyNoInteractions(runtime, recurring, installation, readiness);
+  }
+
+  @Test
+  void shutdownWhilePreparedCannotStartOrArmTheWatchdog() {
+    when(readiness.isReady())
+        .thenAnswer(
+            call -> {
+              assertEquals(State.PREPARED, lifecycle.state());
+              lifecycle.onShutdown();
+              return true;
+            });
+    lifecycle.autoStart();
+    assertFalse(lifecycle.watchdogArmed());
+    assertEquals(State.STOPPED, lifecycle.state());
+    verifyNoInteractions(runtime, installation);
+  }
+
+  @Test
+  void failedPreparationIsTerminalAndSkipsRuntimeTeardown() {
+    var failure = new IllegalArgumentException("bad declarations");
+    doThrow(failure).when(recurring).validateDeclarations();
+    assertSame(failure, assertThrows(IllegalArgumentException.class, lifecycle::autoStart));
+    assertSame(failure, assertThrows(IllegalArgumentException.class, lifecycle::start));
+    lifecycle.onShutdown();
+    verifyNoInteractions(encryption, readiness, runtime, installation);
+    assertEquals(1, errors.size());
+  }
+
+  @Test
+  void failedStartIsLoggedOnceAndRethrownToEveryCallerAndSubmit() {
+    var failure = new IllegalArgumentException("schema");
+    when(readiness.isReady()).thenReturn(true);
+    doThrow(failure).when(runtime).start();
+    assertSame(failure, assertThrows(IllegalArgumentException.class, lifecycle::autoStart));
+    assertEquals(State.FAILED, lifecycle.state());
+    assertSame(failure, assertThrows(IllegalArgumentException.class, lifecycle::start));
+    assertSame(
+        failure,
+        assertThrows(IllegalArgumentException.class, lifecycle.startGate(proxy)::requireStarted));
+    verifyNoInteractions(proxy);
+    verify(runtime).start();
+    verify(recurring).validateDeclarations();
+    verifyNoMoreInteractions(recurring);
+    assertEquals(1, errors.size());
+    assertSame(failure, errors.get(0).getThrown());
+    lifecycle.onShutdown();
+    verify(runtime).onShutdown();
+  }
+
+  @Test
+  void registrationFailureDoesNotUndoAStartedRuntime() {
+    doThrow(new IllegalStateException("executor unavailable")).when(recurring).startRegistration();
+    lifecycle.start();
+    lifecycle.startGate(proxy).requireStarted();
+    assertEquals(State.STARTED, lifecycle.state());
+    verifyNoInteractions(readiness, proxy);
+    assertEquals(1, errors.size());
+    assertTrue(errors.get(0).getMessage().contains("registration"));
+  }
+
+  @Test
+  void nonRuntimeFailureIsWrappedWithItsCause() {
+    var failure = new AssertionError("hook");
+    doThrow(failure).when(runtime).start();
+    assertSame(failure, assertThrows(IllegalStateException.class, lifecycle::start).getCause());
+    assertSame(failure, assertThrows(IllegalStateException.class, lifecycle::start).getCause());
+    verify(runtime).start();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void concurrentCallerWaitsForTheSameOutcome(boolean fail) throws Exception {
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var failure = new IllegalArgumentException("start failed");
+    when(readiness.isReady()).thenReturn(true);
+    doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(release.await(5, SECONDS));
+              if (fail) throw failure;
+              return null;
+            })
+        .when(runtime)
+        .start();
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var first = pool.submit(lifecycle::autoStart);
+      assertTrue(entered.await(5, SECONDS));
+      var secondEntered = new CountDownLatch(1);
+      var second =
+          pool.submit(
+              () -> {
+                secondEntered.countDown();
+                lifecycle.start();
+              });
+      assertTrue(secondEntered.await(5, SECONDS));
+      assertThrows(TimeoutException.class, () -> second.get(100, MILLISECONDS));
+      release.countDown();
+      for (var result : List.of(first, second)) {
+        if (fail)
+          assertSame(
+              failure,
+              assertThrows(ExecutionException.class, () -> result.get(5, SECONDS)).getCause());
+        else result.get(5, SECONDS);
+      }
+      verify(recurring).validateDeclarations();
+      verify(runtime).start();
+      assertEquals(fail ? 1 : 0, errors.size());
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void timeoutNamesTheThreadRunningEitherPhaseAndDoesNotPoisonItsStart(boolean preparing)
+      throws Exception {
+    configure(Duration.ofMillis(100), Duration.ofSeconds(30));
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var block =
+        doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(release.await(5, SECONDS));
+              return null;
+            });
+    if (preparing) block.when(recurring).validateDeclarations();
+    else block.when(runtime).start();
+    var pool = Executors.newSingleThreadExecutor(task -> new Thread(task, "deployment-1"));
+    try {
+      var first = pool.submit(lifecycle::start);
+      assertTrue(entered.await(5, SECONDS));
+      assertTrue(
+          assertThrows(IllegalStateException.class, lifecycle::start)
+              .getMessage()
+              .contains("deployment-1"));
+      release.countDown();
+      first.get(5, SECONDS);
+      assertEquals(State.STARTED, lifecycle.state());
+      assertTrue(errors.isEmpty());
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void beforeStartCannotReenterOrSubmit() {
+    var gate = lifecycle.startGate(proxy);
+    doAnswer(
+            call -> {
+              assertTrue(
+                  assertThrows(IllegalStateException.class, lifecycle::start)
+                      .getMessage()
+                      .contains("recursively"));
+              assertTrue(
+                  assertThrows(IllegalStateException.class, gate::requireStarted)
+                      .getMessage()
+                      .contains("submit"));
+              return null;
+            })
+        .when(runtime)
+        .start();
+    lifecycle.start();
+    verifyNoInteractions(readiness, proxy);
+  }
+
+  @Test
+  void registrationAndOtherThreadsCanSubmitWhileTheCoordinatorIsStillStarting() {
+    var gate = lifecycle.startGate(proxy);
+    doAnswer(
+            call -> {
+              assertEquals(State.STARTING, lifecycle.state());
+              gate.requireStarted();
+              var pool = Executors.newSingleThreadExecutor();
+              try {
+                pool.submit(gate::requireStarted).get(5, SECONDS);
+              } finally {
+                pool.shutdownNow();
+              }
+              return null;
+            })
+        .when(recurring)
+        .startRegistration();
+    lifecycle.start();
+    gate.requireStarted();
+    verifyNoInteractions(readiness, proxy);
+  }
+
+  @Test
+  void earlySubmissionStartsThroughTheProxyBeforeTheFirstStoreCall() {
+    var resolver = new DefaultJobInvocationResolver();
+    var service =
+        new DefaultJobCreationService(
+            null,
+            store,
+            store,
+            null,
+            store,
+            null,
+            null,
+            mock(JobWakeupService.class),
+            null,
+            resolver,
+            new JobPayloadInputValidator(),
+            null,
+            null,
+            null,
+            name -> true,
+            null,
+            null,
+            Clock.systemUTC(),
+            false,
+            null,
+            null,
+            mock(AfterCommitRegistrar.class),
+            new DefaultErrorSanitizer());
+    service.configureStartGate(lifecycle.startGate(proxy));
+    var submissions = new DefaultInvocationSubmissionService(service, resolver);
+    var invocation =
+        new JobInvocation(
+            DefaultRatchetLifecycleTest.class.getName(), "run", "()V", true, List.of(), null);
+    var job = submissions.enqueueInvocation(invocation);
+    when(readiness.isReadyForSubmission()).thenReturn(false, true);
+    doAnswer(
+            call -> {
+              lifecycle.start();
+              return null;
+            })
+        .when(proxy)
+        .start();
+    when(store.create(any()))
+        .thenAnswer(
+            call -> {
+              JobEntity entity = call.getArgument(0);
+              entity.setId(UUID.randomUUID());
+              return entity;
+            });
+    lifecycle.autoStart();
+    var error = assertThrows(IllegalStateException.class, job::submit);
+    assertTrue(error.getMessage().contains("RatchetLifecycle.start()"));
+    assertEquals(State.WAITING, lifecycle.state());
+    verifyNoInteractions(store, runtime, proxy);
+    job.submit();
+    var order = inOrder(readiness, proxy, runtime, store);
+    order.verify(readiness, times(2)).isReadyForSubmission();
+    order.verify(proxy).start();
+    order.verify(runtime).start();
+    order.verify(store).findOriginalJobIdByIdempotencyKey(any());
+    order.verify(store).create(any());
+    assertEquals(State.STARTED, lifecycle.state());
+  }
+
+  public static void run() {}
+}

@@ -18,10 +18,7 @@ package run.ratchet.ri.cdi;
 import com.cronutils.model.CronType;
 import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.parser.CronParser;
-import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.context.Initialized;
-import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.Bean;
@@ -42,7 +39,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -102,10 +98,8 @@ public class RecurringJobProcessor {
   private final RecurringJobStore explicitRecurringJobStore;
   private final Function<Class<?>, Class<?>> effectiveBeanClass;
 
-  // Field-injected (not constructor) so direct-construction test/SE paths leave them null and
-  // register inline; the CDI-managed bean uses the managed scheduled executor (a post-deployment
-  // thread that carries a Jakarta EE component invocation, which @Transactional registration needs)
-  // and the store to verify each master committed before declaring registration complete.
+  // CDI provides a managed executor for registration and a store to check committed schedules.
+  // Direct callers can register inline without either injection.
   @Inject private ExecutorProvider executorProvider;
   @Inject private Instance<RecurringJobStore> recurringJobStoreInstance;
 
@@ -309,20 +303,6 @@ public class RecurringJobProcessor {
         effectiveBeanClass);
   }
 
-  void validateOnStartup(
-      @Observes
-          @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_VALIDATION)
-          @Initialized(ApplicationScoped.class) Object init) {
-    if (RatchetRuntimeStart.autoStartDeferred()) return;
-    validateDeclarations();
-  }
-
-  void validateOnRuntimeStart(
-      @Observes @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_VALIDATION)
-          RatchetRuntimeStart event) {
-    validateDeclarations();
-  }
-
   /**
    * Fails when two enabled methods share an id. Reads bean metadata only: it creates no bean and
    * does not use the store.
@@ -331,46 +311,18 @@ public class RecurringJobProcessor {
     declarationSnapshot();
   }
 
-  void onStartup(
-      @Observes
-          @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_REGISTRATION)
-          @Initialized(ApplicationScoped.class) Object init) {
-    // Deferred on build-time-CDI runtimes (e.g. Quarkus), which run this observer during
-    // STATIC_INIT before the EntityManager exists; they drive startup via RatchetRuntimeStart
-    // instead.
-    if (RatchetRuntimeStart.logIfDeferred(
-        log,
-        "@Recurring registration deferred pending RatchetRuntimeStart event; if this runtime"
-            + " never fires that event, recurring jobs will never register")) {
-      return;
-    }
-    ScheduledExecutorService scheduler = resolveScheduledExecutor();
-    if (scheduler == null) {
-      // Plain-CDI / SE / unit tests: no managed executor, and the calling thread already carries a
-      // usable transaction context, so register inline.
-      registerInline();
-      return;
-    }
-    // On a Jakarta EE container the @Initialized(ApplicationScoped) observer can fire before the
-    // application's component invocation context is established (notably GlassFish 8, which fires
-    // it
-    // mid-deployment). Without that context the @Transactional submit path neither starts nor
-    // commits a transaction, so on EclipseLink 5 + SQL Server (whose JTA pool pins autocommit off)
-    // the recurring-master INSERT is rolled back on connection return and silently lost. Defer
-    // registration to the managed scheduled executor, whose tasks run post-deployment with a proper
-    // component context, and retry until every master is confirmed committed.
-    scheduleDeferredRegistration(scheduler, 0);
-  }
-
-  void onRuntimeStart(
-      @Observes @Priority(RatchetRuntimeStart.PRIORITY_RECURRING_REGISTRATION)
-          RatchetRuntimeStart event) {
+  /**
+   * Starts registration as soon as the engine can accept submissions. A managed task verifies that
+   * each master committed and retries any missing schedules. Without a managed executor the caller
+   * makes one attempt.
+   */
+  public void startRegistration() {
     ScheduledExecutorService scheduler = resolveScheduledExecutor();
     if (scheduler == null) {
       registerInline();
-      return;
+    } else {
+      scheduleDeferredRegistration(scheduler, 0);
     }
-    attemptDeferredRegistration(scheduler, 1);
   }
 
   private ScheduledExecutorService resolveScheduledExecutor() {
@@ -399,10 +351,12 @@ public class RecurringJobProcessor {
       }
     } catch (RuntimeException e) {
       if (!registrationComplete) {
-        throw e;
+        reportRegistrationFailure(false, e);
+      } else {
+        log.warn(
+            "Orphan cleanup abandoned after one inline attempt; no managed executor for retries",
+            e);
       }
-      log.warn(
-          "Orphan cleanup abandoned after one inline attempt; no managed executor for retries", e);
     }
   }
 
@@ -413,9 +367,11 @@ public class RecurringJobProcessor {
     try {
       scheduler.schedule(
           () -> attemptDeferredRegistration(scheduler, attempt),
-          attempt <= FAST_ATTEMPTS ? REGISTRATION_RETRY_DELAY_MS : SLOW_RETRY_DELAY_MS,
+          attempt == 1
+              ? 0
+              : attempt <= FAST_ATTEMPTS ? REGISTRATION_RETRY_DELAY_MS : SLOW_RETRY_DELAY_MS,
           TimeUnit.MILLISECONDS);
-    } catch (RejectedExecutionException e) {
+    } catch (RuntimeException e) {
       if (registrationComplete) {
         log.warnf(
             e,
