@@ -12903,8 +12903,9 @@ class JobTaskTest {
       List<ExecutionStatus> saved) {
     void cancel() {
       exactCancel.set(status.get() == JobStatus.RUNNING);
-      status.set(JobStatus.CANCELED);
+      // Take the hold before a worker can see the cancel and release it.
       held.set(exactCancel.get());
+      status.set(JobStatus.CANCELED);
     }
   }
 
