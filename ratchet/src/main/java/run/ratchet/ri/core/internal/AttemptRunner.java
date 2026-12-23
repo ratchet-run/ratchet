@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.Future;
+import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.JobTransaction;
@@ -48,6 +49,7 @@ import run.ratchet.store.spi.JobStore;
  */
 @Dependent
 public final class AttemptRunner {
+  private static final Logger log = Logger.getLogger(AttemptRunner.class);
   private final ConnectionPoolSize connectionPoolSize;
   private final PoolRegistry poolRegistry;
   private final JobTimeoutHandler timeoutHandler;
@@ -289,6 +291,50 @@ public final class AttemptRunner {
       Attempt attempt, Future<?> future, Instant start) {
     return timeoutHandler.scheduleTimeoutMonitoring(
         attempt, future, executorProvider.getScheduledExecutor(), start, attemptWrites());
+  }
+
+  void giveBackUnstarted(Attempt attempt, Runnable wakePoller) {
+    var writes = attemptWrites();
+    String what = "return of the unstarted claim for job " + attempt.jobId();
+    if (!writes.executeTimeout(what, () -> releaseUnstarted(attempt, writes, wakePoller))) {
+      log.infof(
+          "This node is stopping. Shutdown reset will return the claim for job %s.",
+          attempt.jobId());
+    }
+  }
+
+  private void releaseUnstarted(Attempt attempt, AttemptWrites writes, Runnable wakePoller) {
+    try (var permit = attempt.enterFreshFinalization()) {
+      if (permit == null) return;
+      String reason = "The executor did not start the job in time";
+      var id = attempt.jobId();
+      long seq = attempt.claimSeq();
+      int baseline = attempt.baselineAttempts();
+      Instant now = timing.clock().instant();
+      boolean accepted;
+      try {
+        accepted =
+            AttemptWrites.errorsAsExceptions(
+                () -> jobStore.releaseClaim(id, reason, now, baseline, seq));
+      } catch (RuntimeException failure) {
+        // The start check itself revoked this attempt. Only shutdown can stop its retries.
+        log.debugf(failure, "Could not return the claim for job %s", id);
+        writes.handOffClaim(
+            id,
+            seq,
+            reason,
+            now,
+            baseline,
+            () -> false,
+            wakePoller,
+            attempt::releaseHeldKey,
+            () -> {},
+            attempt);
+        return;
+      }
+      if (accepted) wakePoller.run();
+      else attempt.releaseHeldKey();
+    }
   }
 
   record Prepared(@Nullable Attempt attempt, JobTask worker) {}
