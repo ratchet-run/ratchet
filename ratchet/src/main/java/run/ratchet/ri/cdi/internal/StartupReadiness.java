@@ -16,6 +16,7 @@
 package run.ratchet.ri.cdi.internal;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
@@ -61,7 +62,9 @@ public class StartupReadiness {
       log.debugf("Ready to start. %s produces a provider or is a synthetic bean.", type.getName());
       return true;
     }
-    if (!EntityManagerProviderProbe.needsComponentEnvironment(type)) {
+    // A dependent provider can get its persistence context through a dependent helper.
+    if (bean.getScope() != Dependent.class
+        && !EntityManagerProviderProbe.needsComponentEnvironment(type)) {
       log.debugf("Ready to start. %s has no component injection points.", type.getName());
       return true;
     }

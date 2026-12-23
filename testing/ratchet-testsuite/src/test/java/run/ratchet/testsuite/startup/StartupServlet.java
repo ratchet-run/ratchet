@@ -15,36 +15,22 @@
  */
 package run.ratchet.testsuite.startup;
 
-import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
 import jakarta.servlet.annotation.WebServlet;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import run.ratchet.api.JobSchedulerService;
-import run.ratchet.spi.NodeIdentityProvider;
-import run.ratchet.store.spi.RatchetEntityManagerProvider;
 
-/** The client checks the first heartbeat before it sends a request that could trigger startup. */
 @WebServlet("/startup")
 public class StartupServlet extends HttpServlet {
-  @Inject private BeanManager beans;
-  @Inject private JobSchedulerService jobs;
-  @Inject private NodeIdentityProvider node;
-
-  @Override
-  protected void doGet(HttpServletRequest request, HttpServletResponse response)
-      throws IOException {
-    var provider = beans.resolve(beans.getBeans(RatchetEntityManagerProvider.class));
-    response.setContentType("text/plain");
-    response.getWriter().print(provider.getBeanClass().getName() + " " + StartupJobs.starts());
-  }
+  @Inject private StartupJobs jobs;
 
   @Override
   protected void doPost(HttpServletRequest request, HttpServletResponse response)
       throws IOException {
-    jobs.enqueue(StartupJobs::submitted).withBusinessKey(node.getNodeId()).submit();
-    doGet(request, response);
+    response.setContentType("text/plain");
+    response.setHeader("X-Startup-Instance", jobs.instanceId());
+    response.getWriter().print(jobs.submit(0));
   }
 }

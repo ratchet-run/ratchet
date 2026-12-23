@@ -16,9 +16,15 @@
 package run.ratchet.testsuite.startup;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.spi.BeanManager;
+import jakarta.inject.Inject;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.Recurring;
+import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.SchedulerLifecycleHook;
+import run.ratchet.store.spi.RatchetEntityManagerProvider;
 
 @ApplicationScoped
 public class StartupJobs implements SchedulerLifecycleHook {
@@ -26,13 +32,31 @@ public class StartupJobs implements SchedulerLifecycleHook {
   // Both WARs see the same class in EAR/lib, even if each starts its own CDI context.
   private static final AtomicInteger starts = new AtomicInteger();
 
+  private final String instanceId = UUID.randomUUID().toString();
+
+  @Inject private BeanManager beans;
+  @Inject private JobSchedulerService jobs;
+  @Inject private NodeIdentityProvider node;
+
   @Override
   public void afterStart() {
     starts.incrementAndGet();
   }
 
-  public static int starts() {
-    return starts.get();
+  public String instanceId() {
+    return instanceId;
+  }
+
+  public static String businessKey(String nodeId, int module) {
+    return module == 0 ? nodeId : nodeId + "-" + module;
+  }
+
+  public String submit(int module) {
+    jobs.enqueue(StartupJobs::submitted)
+        .withBusinessKey(businessKey(node.getNodeId(), module))
+        .submit();
+    var provider = beans.resolve(beans.getBeans(RatchetEntityManagerProvider.class));
+    return provider.getBeanClass().getName() + " " + starts.get();
   }
 
   public static void submitted() {

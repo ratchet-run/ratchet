@@ -98,7 +98,7 @@ public class RecurringJobProcessor {
   private final RecurringJobStore explicitRecurringJobStore;
   private final Function<Class<?>, Class<?>> effectiveBeanClass;
 
-  // CDI provides a managed executor for registration and a store to check committed schedules.
+  // CDI provides a managed executor for retries and a store to check committed schedules.
   // Direct callers can register inline without either injection.
   @Inject private ExecutorProvider executorProvider;
   @Inject private Instance<RecurringJobStore> recurringJobStoreInstance;
@@ -312,16 +312,15 @@ public class RecurringJobProcessor {
   }
 
   /**
-   * Starts registration as soon as the engine can accept submissions. A managed task verifies that
-   * each master committed and retries any missing schedules. Without a managed executor the caller
-   * makes one attempt.
+   * The caller registers schedules and checks which masters committed before startup returns. A
+   * managed executor retries missing schedules and unfinished cleanup when available.
    */
   public void startRegistration() {
     ScheduledExecutorService scheduler = resolveScheduledExecutor();
     if (scheduler == null) {
       registerInline();
     } else {
-      scheduleDeferredRegistration(scheduler, 0);
+      attemptDeferredRegistration(scheduler, 1);
     }
   }
 
@@ -367,9 +366,7 @@ public class RecurringJobProcessor {
     try {
       scheduler.schedule(
           () -> attemptDeferredRegistration(scheduler, attempt),
-          attempt == 1
-              ? 0
-              : attempt <= FAST_ATTEMPTS ? REGISTRATION_RETRY_DELAY_MS : SLOW_RETRY_DELAY_MS,
+          attempt <= FAST_ATTEMPTS ? REGISTRATION_RETRY_DELAY_MS : SLOW_RETRY_DELAY_MS,
           TimeUnit.MILLISECONDS);
     } catch (RuntimeException e) {
       if (registrationComplete) {
@@ -383,7 +380,7 @@ public class RecurringJobProcessor {
       }
       return;
     }
-    if (completedAttempts > 0 && completedAttempts % FAST_ATTEMPTS == 0) {
+    if (completedAttempts % FAST_ATTEMPTS == 0) {
       reportRegistrationFailure(true, null);
     }
   }

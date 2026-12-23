@@ -330,7 +330,11 @@ class DefaultRatchetLifecycleHookTest {
         jobExecutionCoordinator);
   }
 
-  private DefaultRatchetLifecycle newLifecycle(Instance<SchedulerLifecycleHook> hooks) {
+  static DefaultRatchetLifecycle withHooks(SchedulerLifecycleHook... hooks) {
+    return newLifecycle(new RecordingInstance<>(List.of(hooks)));
+  }
+
+  private static DefaultRatchetLifecycle newLifecycle(Instance<SchedulerLifecycleHook> hooks) {
     return new DefaultRatchetLifecycle(
         mock(Poller.class),
         mock(RecurringScheduler.class),
@@ -373,13 +377,13 @@ class DefaultRatchetLifecycleHookTest {
         mock(ClusterCoordinator.class));
   }
 
-  private ExecutorProvider executorProviderWithScheduler() {
+  private static ExecutorProvider executorProviderWithScheduler() {
     ExecutorProvider provider = mock(ExecutorProvider.class);
     when(provider.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
     return provider;
   }
 
-  private RatchetOptions quietOptions() {
+  private static RatchetOptions quietOptions() {
     return RatchetOptions.builder()
         .node(node -> node.orphanScanIntervalSeconds(1L))
         .maintenance(

@@ -72,6 +72,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
   private final Supplier<List<SchedulerLifecycleHook>> lifecycleHooks;
   private final Consumer<SchedulerLifecycleHook> releaseHook;
   private final Runnable beforeWorkers;
+  private Runnable engineReady = () -> {};
   private volatile List<SchedulerLifecycleHook> resolvedHooks;
   private volatile List<SchedulerLifecycleHook> startedHooks = List.of();
   private volatile boolean shutdownComplete;
@@ -127,6 +128,13 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     this.lifecycleHooks = lifecycleHooks;
     this.releaseHook = releaseHook;
     this.beforeWorkers = beforeWorkers;
+  }
+
+  /** Lets the startup thread submit work as soon as the engine can serve afterStart hooks. */
+  public synchronized void setEngineReady(Runnable engineReady) {
+    if (started || shutdownComplete)
+      throw new IllegalStateException("Runtime already started or stopped");
+    this.engineReady = engineReady;
   }
 
   /** Sets the drain deadline before the first start. */
@@ -231,6 +239,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
       }
 
       pollerWakeupListener.init();
+      engineReady.run();
 
       notifyHooks(
           "afterStart",

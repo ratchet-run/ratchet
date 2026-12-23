@@ -31,10 +31,13 @@ import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Resource;
 import jakarta.ejb.EJB;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.context.spi.CreationalContext;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
+import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceContext;
@@ -70,6 +73,9 @@ class StartupReadinessTest {
     when(manager.getBeans(RatchetEntityManagerProvider.class)).thenReturn(candidates);
     doReturn(bean).when(manager).resolve(candidates);
     doReturn(type).when(bean).getBeanClass();
+    doReturn(type.isAnnotationPresent(Dependent.class) ? Dependent.class : ApplicationScoped.class)
+        .when(bean)
+        .getScope();
     when(manager.createCreationalContext(bean)).thenReturn(context);
     when(bean.create(context)).thenReturn(provider);
   }
@@ -97,6 +103,22 @@ class StartupReadinessTest {
     verify(manager, never()).createCreationalContext(any());
     verify(bean, never()).create(any());
     verifyNoInteractions(provider);
+  }
+
+  @Test
+  void dependentProviderWaitsForItsHelpersPersistenceContext() {
+    resolve(DelegatingProvider.class);
+    var helper = new Helper();
+    var instance = new DelegatingProvider(helper);
+    when(bean.create(context)).thenReturn(instance);
+
+    assertFalse(readiness.isReady());
+    verify(bean).destroy(instance, context);
+
+    helper.em = em;
+    assertTrue(readiness.isReady());
+    verify(em).getEntityManagerFactory();
+    verify(bean, times(2)).destroy(instance, context);
   }
 
   @ParameterizedTest
@@ -201,12 +223,35 @@ class StartupReadinessTest {
     }
   }
 
+  @Dependent
+  static class Helper {
+    @PersistenceContext EntityManager em;
+  }
+
+  @Dependent
+  static class DelegatingProvider implements RatchetEntityManagerProvider {
+    private final Helper helper;
+
+    @Inject
+    DelegatingProvider(Helper helper) {
+      this.helper = helper;
+    }
+
+    @Override
+    public EntityManager getEntityManager() {
+      return helper.em;
+    }
+  }
+
+  @Dependent
   static class Producer {
     @PersistenceContext EntityManager em;
   }
 
+  @ApplicationScoped
   abstract static class SelfBuilding implements RatchetEntityManagerProvider {}
 
+  @ApplicationScoped
   abstract static class Managed implements RatchetEntityManagerProvider {
     @PersistenceContext EntityManager em;
   }

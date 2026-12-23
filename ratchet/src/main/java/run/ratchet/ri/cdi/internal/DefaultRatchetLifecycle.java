@@ -23,10 +23,10 @@ import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.transaction.Transactional.TxType;
 import java.time.Duration;
-import java.util.Timer;
-import java.util.TimerTask;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import javax.naming.InitialContext;
+import javax.naming.NamingException;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.cdi.CdiRuntimeContextInstallation;
@@ -36,6 +36,7 @@ import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
 import run.ratchet.ri.cdi.SpiBindingLogger;
+import run.ratchet.ri.cdi.internal.EngineRegistry.Claim;
 import run.ratchet.ri.core.DefaultJobCreationService.StartGate;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.JobArchivingService;
@@ -65,7 +66,13 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private final RatchetLifecycle runtime;
   private final Runnable configureShutdownTimeout;
   private final Duration waitTimeout;
-  private final Duration watchdogDelay;
+  private final WatchdogScheduler watchdogScheduler;
+  private final StartupProgress progress;
+
+  // Only the thread running startup reads or writes this flag.
+  private static final class StartupProgress {
+    boolean coreReady;
+  }
 
   @Inject CdiRuntimeContextInstallation runtimeInstallation;
   @Inject JobExecutorService jobExecutor;
@@ -91,25 +98,36 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition completed = lock.newCondition();
   private Thread owner;
-  private State state = State.NEW;
+  private volatile State state = State.NEW;
   private RuntimeException failure;
   private boolean phaseTwoBegan;
   private volatile boolean runtimeStarted;
-  private Timer watchdog;
+  private Claim claim;
+  private Runnable watchdog;
 
   protected DefaultRatchetLifecycle() {
-    this(null, null, Duration.ZERO, Duration.ZERO);
+    this(null, null, Duration.ZERO, WatchdogScheduler::scheduleTimer);
   }
 
   DefaultRatchetLifecycle(
       RatchetLifecycle runtime,
       Runnable configureShutdownTimeout,
       Duration waitTimeout,
-      Duration watchdogDelay) {
+      WatchdogScheduler watchdogScheduler) {
+    this(runtime, configureShutdownTimeout, waitTimeout, watchdogScheduler, new StartupProgress());
+  }
+
+  private DefaultRatchetLifecycle(
+      RatchetLifecycle runtime,
+      Runnable configureShutdownTimeout,
+      Duration waitTimeout,
+      WatchdogScheduler watchdogScheduler,
+      StartupProgress progress) {
     this.runtime = runtime;
     this.configureShutdownTimeout = configureShutdownTimeout;
     this.waitTimeout = waitTimeout;
-    this.watchdogDelay = watchdogDelay;
+    this.watchdogScheduler = watchdogScheduler;
+    this.progress = progress;
   }
 
   public DefaultRatchetLifecycle(
@@ -238,17 +256,22 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
               if (lifecycleHooks != null) lifecycleHooks.destroy(hook);
             },
             () -> {}),
-        options);
+        options,
+        new StartupProgress());
   }
 
-  private DefaultRatchetLifecycle(RatchetRuntime runtime, RatchetOptions options) {
+  private DefaultRatchetLifecycle(
+      RatchetRuntime runtime, RatchetOptions options, StartupProgress progress) {
     this(
         runtime,
         () -> runtime.setShutdownTimeout(options.shutdownTimeout()),
         Duration.ofSeconds(300),
-        Duration.ofSeconds(30));
+        WatchdogScheduler::scheduleTimer,
+        progress);
+    runtime.setEngineReady(() -> progress.coreReady = true);
   }
 
+  @Transactional(TxType.NOT_SUPPORTED)
   void autoStart() {
     startEngine(true);
   }
@@ -260,11 +283,13 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   }
 
   private void startEngine(boolean automatic) {
+    boolean needsPreparation;
     lock.lock();
     try {
       awaitStartup();
       checkTerminalState();
       if (state == State.STARTED || (automatic && state == State.WAITING)) return;
+      needsPreparation = state == State.NEW;
       owner = Thread.currentThread();
       cancelWatchdog();
     } finally {
@@ -272,21 +297,10 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     }
 
     try {
-      if (state() == State.NEW && !prepare()) return;
-      if (!beginRuntime(!automatic || readiness.isReady())) return;
-      configureShutdownTimeout.run();
-      if (runtimeInstallation != null)
-        runtimeInstallation.bindRuntime(this::onShutdown, jobExecutor);
-      runtime.start();
-      runtimeStarted = true;
-      if (recurring != null) {
-        try {
-          recurring.startRegistration();
-        } catch (RuntimeException registrationFailure) {
-          log.error(
-              "Ratchet started but could not schedule recurring job registration",
-              registrationFailure);
-        }
+      if (needsPreparation && !prepare()) return;
+      if (claim.owner()) {
+        if (beginRuntime(!automatic || readiness.isReady())) startRuntime();
+        return;
       }
     } catch (Throwable cause) {
       RuntimeException recorded =
@@ -298,27 +312,78 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
         failure = recorded;
         if (state != State.STOPPED) state = State.FAILED;
         runtimeStarted = false;
+        progress.coreReady = false;
       } finally {
         lock.unlock();
       }
+      releaseSlot(recorded);
       log.error("Ratchet startup failed", cause);
       throw recorded;
     } finally {
+      boolean stoppedDuringPreparation;
       lock.lock();
       try {
         if (state == State.STARTING) state = State.STARTED;
+        stoppedDuringPreparation = state == State.STOPPED && !phaseTwoBegan;
         owner = null;
         completed.signalAll();
       } finally {
         lock.unlock();
       }
+      if (stoppedDuringPreparation) releaseSlot(null);
+    }
+
+    // Payara can run both CDI observers on the same thread before either web listener runs.
+    // Only an explicit start waits, and a timeout leaves the follower free to try again.
+    if (!automatic) claim.slot().awaitStarted(waitTimeout);
+  }
+
+  private void startRuntime() {
+    configureShutdownTimeout.run();
+    if (runtimeInstallation != null) runtimeInstallation.bindRuntime(this::onShutdown, jobExecutor);
+    runtime.start();
+    runtimeStarted = true;
+    claim.slot().publishStarted();
+    if (recurring != null) {
+      try {
+        recurring.startRegistration();
+      } catch (RuntimeException registrationFailure) {
+        log.error(
+            "Ratchet started but could not complete recurring job registration",
+            registrationFailure);
+      }
+    }
+  }
+
+  String applicationName() {
+    try {
+      return InitialContext.doLookup("java:app/AppName");
+    } catch (NamingException | RuntimeException unavailable) {
+      return null;
     }
   }
 
   private boolean prepare() {
-    // Only CDI construction supplies the installers.
-    if (recurring != null) {
-      recurring.validateDeclarations();
+    Claim acquired = EngineRegistry.claim(applicationName());
+    lock.lock();
+    try {
+      claim = acquired;
+      if (state == State.STOPPED) return false;
+    } finally {
+      lock.unlock();
+    }
+
+    if (recurring != null) recurring.validateDeclarations();
+    if (!claim.owner()) {
+      log.warn(
+          """
+          This web module has its own CDI container, so it uses the Ratchet engine of the module \
+          that started first. Jobs and @Recurring methods whose classes exist only in this module \
+          cannot run, and job events reach only the other module's observers. On Payara, deploy \
+          the EAR with the property fish.payara.ear-combined-cdi-deployment=true or add an EJB \
+          module to give the application one CDI container.\
+          """);
+    } else if (recurring != null) {
       encryption.install();
       producer.registerPayloadSerializer();
       masking.install();
@@ -331,6 +396,13 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
       return true;
     } finally {
       lock.unlock();
+    }
+  }
+
+  private void releaseSlot(RuntimeException startupFailure) {
+    if (claim != null && claim.owner()) {
+      claim.slot().release(startupFailure);
+      EngineRegistry.release(claim.slot());
     }
   }
 
@@ -385,7 +457,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   StartGate startGate(RatchetLifecycle lifecycle) {
     // The proxy suspends the caller's transaction if submission or signal delivery starts Ratchet.
     return () -> {
-      if (!runtimeStarted) startForSubmission(lifecycle);
+      if (state != State.STARTED) startForSubmission(lifecycle);
     };
   }
 
@@ -393,11 +465,13 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     lock.lock();
     try {
       checkTerminalState();
-      if (runtimeStarted) return;
       if (owner == Thread.currentThread()) {
+        if (progress.coreReady || runtimeStarted) return;
         throw new IllegalStateException(
             "Cannot submit a job during Ratchet startup before the engine is ready");
       }
+      awaitStartup();
+      if (submissionReady()) return;
     } finally {
       lock.unlock();
     }
@@ -410,47 +484,52 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     // Startup on another thread may have finished while the caller checked its own context.
     lock.lock();
     try {
-      checkTerminalState();
-      if (runtimeStarted) return;
-      throw new IllegalStateException(
+      awaitStartup();
+      if (!submissionReady()) throw notStarted();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private boolean submissionReady() {
+    checkTerminalState();
+    if (claim == null || claim.owner()) return runtimeStarted;
+    if (!claim.slot().isStarted()) throw notStarted();
+    return true;
+  }
+
+  private static IllegalStateException notStarted() {
+    return new IllegalStateException(
+        """
+        Ratchet has not started yet. Call RatchetLifecycle.start() from a @Startup @Singleton \
+        or a web module's @Initialized(ApplicationScoped.class) observer.\
+        """);
+  }
+
+  private void armWatchdog() {
+    watchdog = watchdogScheduler.schedule(this::reportMissingStart, Duration.ofSeconds(30));
+  }
+
+  private void reportMissingStart() {
+    lock.lock();
+    try {
+      if (state != State.WAITING || watchdog == null) return;
+      cancelWatchdog();
+      log.error(
           """
-          Ratchet has not started yet. Call RatchetLifecycle.start() from a @Startup @Singleton \
-          or a web module's @Initialized(ApplicationScoped.class) observer.\
+          Ratchet has not started because the persistence context was not available during CDI \
+          startup and no web module started it. Call RatchetLifecycle.start() from a \
+          @Startup @Singleton or from an @Initialized(ApplicationScoped.class) observer in a \
+          web module. On GlassFish 8 an EAR also needs a web module.\
           """);
     } finally {
       lock.unlock();
     }
   }
 
-  private void armWatchdog() {
-    watchdog = new Timer("Ratchet startup watchdog", true);
-    watchdog.schedule(
-        new TimerTask() {
-          @Override
-          public void run() {
-            lock.lock();
-            try {
-              if (state == State.WAITING && watchdog != null) {
-                cancelWatchdog();
-                log.error(
-                    """
-                    Ratchet has not started because the persistence context was not available during CDI \
-                    startup and no web module started it. Call RatchetLifecycle.start() from a \
-                    @Startup @Singleton or from an @Initialized(ApplicationScoped.class) observer in a \
-                    web module. On GlassFish 8 an EAR also needs a web module.\
-                    """);
-              }
-            } finally {
-              lock.unlock();
-            }
-          }
-        },
-        watchdogDelay.toMillis());
-  }
-
   private void cancelWatchdog() {
     if (watchdog != null) {
-      watchdog.cancel();
+      watchdog.run();
       watchdog = null;
     }
   }
@@ -478,15 +557,25 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   public void onShutdown() {
     lock.lock();
     try {
+      if (state == State.STOPPED) return;
+      if (state == State.STARTING && owner == Thread.currentThread()) {
+        throw new IllegalStateException("Ratchet startup cannot shut down the engine recursively");
+      }
       cancelWatchdog();
+      if (claim != null && claim.owner()) claim.slot().stopping();
       if (state == State.STARTING) awaitStartup();
       if (state == State.STOPPED) return;
       state = State.STOPPED;
       runtimeStarted = false;
-      if (!phaseTwoBegan) return;
+      // If preparation is still in progress, its finally block releases the slot.
+      if (owner != null || claim == null || !claim.owner()) return;
     } finally {
       lock.unlock();
     }
-    runtime.onShutdown();
+    try {
+      if (phaseTwoBegan) runtime.onShutdown();
+    } finally {
+      releaseSlot(null);
+    }
   }
 }

@@ -18,6 +18,7 @@ package run.ratchet.ri.cdi;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -29,7 +30,6 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static run.ratchet.ri.cdi.RecurringJobProcessorLeaderGateTest.beanFor;
 import static run.ratchet.ri.cdi.RecurringJobProcessorLeaderGateTest.mockRecurringJobBuilder;
@@ -97,7 +97,7 @@ class RecurringJobProcessorRegistrationTest {
   }
 
   @Test
-  void registrationStartsAsynchronouslyWithoutDelayAndRetriesUncommittedJobs() throws Exception {
+  void firstAttemptRunsOnTheCallerAndRetriesUncommittedJobs() throws Exception {
     var invocationSubmissionService = mock(InvocationSubmissionService.class);
     var recurringJobBuilder = mockRecurringJobBuilder();
     when(invocationSubmissionService.scheduleRecurringInvocation(
@@ -117,12 +117,18 @@ class RecurringJobProcessorRegistrationTest {
             Optional.of(recurringDefinition(UUID.randomUUID(), "leader-gate-job")));
     injectResolvableRecurringStore(processor, recurringJobStore);
 
+    var caller = Thread.currentThread();
+    when(recurringJobBuilder.submit())
+        .thenAnswer(
+            call -> {
+              assertSame(caller, Thread.currentThread());
+              return null;
+            });
+
     processor.startRegistration();
 
-    verifyNoInteractions(invocationSubmissionService);
-    ArgumentCaptor<Runnable> first = ArgumentCaptor.forClass(Runnable.class);
-    verify(managedScheduler).schedule(first.capture(), eq(0L), eq(TimeUnit.MILLISECONDS));
-    first.getValue().run();
+    verify(recurringJobBuilder).submit();
+    verify(recurringJobStore).findRecurringByBusinessKey("leader-gate-job");
     ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
     verify(managedScheduler).schedule(retry.capture(), eq(500L), eq(TimeUnit.MILLISECONDS));
 
@@ -132,6 +138,28 @@ class RecurringJobProcessorRegistrationTest {
         .scheduleRecurringInvocation(eq("0 0/5 * * * ?"), eq(ZoneId.of("UTC")), any());
     verify(recurringJobBuilder, times(2)).submit();
     verify(recurringJobStore, times(2)).findRecurringByBusinessKey("leader-gate-job");
+  }
+
+  @Test
+  void managedRegistrationConfirmsEveryCommittedMasterBeforeReturning() throws Exception {
+    var f = new CleanupFixture(true);
+    Set<Bean<?>> beans = Set.of(beanFor(RecurringBean.class), beanFor(OtherBean.class));
+    when(f.beans.getBeans(any(), any())).thenReturn(beans);
+    var builder = mockRecurringJobBuilder();
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any())).thenReturn(builder);
+    var store = mock(RecurringJobStore.class);
+    var keys = Set.of("leader-gate-job", "other-job");
+    for (String key : keys) {
+      when(store.findRecurringByBusinessKey(key))
+          .thenReturn(Optional.of(recurringDefinition(UUID.randomUUID(), key)));
+    }
+    injectResolvableRecurringStore(f.processor, store);
+
+    f.start();
+
+    verify(builder, times(2)).submit();
+    assertEquals(keys, f.state.firableKeys());
+    verifyNoInteractions(f.scheduler);
   }
 
   @Test
@@ -308,12 +336,6 @@ class RecurringJobProcessorRegistrationTest {
         var provider = mock(ExecutorProvider.class);
         when(provider.getScheduledExecutor()).thenReturn(scheduler);
         inject(processor, "executorProvider", provider);
-        when(scheduler.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS)))
-            .thenAnswer(
-                i -> {
-                  i.<Runnable>getArgument(0).run();
-                  return null;
-                });
         when(scheduler.schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS)))
             .thenAnswer(
                 i -> {
@@ -442,8 +464,7 @@ class RecurringJobProcessorRegistrationTest {
     verify(f.coordinator).tryAcquire(any(), any());
     verify(f.coordinator, never()).release(any());
     verifyNoInteractions(f.maintenance);
-    verify(f.scheduler, times(2)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
-    verifyNoMoreInteractions(f.scheduler);
+    verifyNoInteractions(f.scheduler);
   }
 
   @Test
@@ -453,8 +474,7 @@ class RecurringJobProcessorRegistrationTest {
     f.start();
     f.start();
     verify(f.maintenance).cancelOrphanedRecurringAnnotationJobs(any(), any());
-    verify(f.scheduler, times(2)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
-    verifyNoMoreInteractions(f.scheduler);
+    verifyNoInteractions(f.scheduler);
   }
 
   @Test
@@ -490,11 +510,15 @@ class RecurringJobProcessorRegistrationTest {
   }
 
   @Test
-  void rejectedInitialSchedulingWarnsAboutUnfinishedRegistration() throws Exception {
+  void rejectedRegistrationRetryReportsUnfinishedRegistration() throws Exception {
     var f = new CleanupFixture(true);
+    Set<Bean<?>> beans = Set.of(beanFor(RecurringBean.class));
+    when(f.beans.getBeans(any(), any())).thenReturn(beans);
+    when(f.submission.scheduleRecurringInvocation(any(), any(), any()))
+        .thenThrow(new IllegalStateException("store unavailable"));
     doThrow(new RejectedExecutionException("shutdown"))
         .when(f.scheduler)
-        .schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+        .schedule(any(Runnable.class), eq(500L), eq(TimeUnit.MILLISECONDS));
     assertDoesNotThrow(() -> f.processor.startRegistration());
     assertLogged(Level.SEVERE, "does not fire");
   }
@@ -580,7 +604,9 @@ class RecurringJobProcessorRegistrationTest {
     when(f.submission.scheduleRecurringInvocation(any(), any(), any()))
         .thenThrow(new IllegalArgumentException("invalid invocation descriptor"));
 
-    f.start();
+    assertDoesNotThrow(f::start);
+    verify(f.submission).scheduleRecurringInvocation(any(), any(), any());
+    assertEquals(1, f.retries.size());
     f.drain();
 
     verify(f.submission, times(10)).scheduleRecurringInvocation(any(), any(), any());

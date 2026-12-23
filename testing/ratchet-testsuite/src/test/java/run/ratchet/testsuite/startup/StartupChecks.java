@@ -31,6 +31,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashSet;
 import org.jboss.arquillian.container.test.api.Deployer;
 import run.ratchet.testsuite.infra.JdbcContainerExtension;
 
@@ -83,16 +84,31 @@ final class StartupChecks {
 
   static void assertJobs(Deployer deployer, StartupDeployment app, int webModules, String provider)
       throws Exception {
+    int containers = StartupDeployment.PROFILE.startsWith("payara") ? webModules : 1;
+    assertJobs(deployer, app, webModules, provider, containers);
+  }
+
+  static void assertJobs(
+      Deployer deployer,
+      StartupDeployment app,
+      int webModules,
+      String provider,
+      int expectedContainers)
+      throws Exception {
     withStartedDeployment(
         deployer,
         app,
         db -> {
           if (webModules > 0) {
             var client = HttpClient.newHttpClient();
+            var instances = new HashSet<String>();
             for (int i = 0; i < webModules; i++) {
-              assertWebModule(client, app.context(i), i == 0, provider);
+              instances.add(assertWebModule(client, app.context(i), provider));
             }
-            awaitSubmitted(db, app);
+            assertEquals(expectedContainers, instances.size(), "CDI instances of StartupJobs");
+            for (int i = 0; i < webModules; i++) {
+              awaitSubmitted(db, StartupJobs.businessKey(app.nodeId(), i));
+            }
           }
           String master = "SELECT COUNT(*) FROM scheduler_recurring_job WHERE business_key = ?";
           await()
@@ -128,6 +144,10 @@ final class StartupChecks {
   }
 
   static void awaitSubmitted(Connection db, StartupDeployment app) {
+    awaitSubmitted(db, app.nodeId());
+  }
+
+  private static void awaitSubmitted(Connection db, String businessKey) {
     String sql =
         """
         SELECT COUNT(*) FROM scheduler_job
@@ -139,22 +159,20 @@ final class StartupChecks {
         .untilAsserted(
             () ->
                 assertEquals(
-                    1,
-                    count(db, sql, app.nodeId()),
-                    "No successful submission for " + app.nodeId()));
+                    1, count(db, sql, businessKey), "No successful submission for " + businessKey));
   }
 
-  private static void assertWebModule(
-      HttpClient client, String context, boolean submit, String provider)
+  private static String assertWebModule(HttpClient client, String context, String provider)
       throws IOException, InterruptedException {
     // Unmanaged deployments have no URL to inject when Arquillian enriches the test instance.
     String port = System.getProperty("testsuite.http.port");
     URI endpoint = URI.create("http://127.0.0.1:" + port + "/" + context + "/startup");
     var request = HttpRequest.newBuilder(endpoint).timeout(TIMEOUT);
-    if (submit) request.POST(HttpRequest.BodyPublishers.noBody());
+    request.POST(HttpRequest.BodyPublishers.noBody());
     var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     assertEquals(200, response.statusCode(), context);
     assertEquals(provider + " 1", response.body(), "Expected one completed start for " + context);
+    return response.headers().firstValue("X-Startup-Instance").orElseThrow();
   }
 
   private static int count(Connection db, String sql, String... parameters) throws SQLException {
@@ -172,18 +190,20 @@ final class StartupChecks {
   private static void clean(Connection db, StartupDeployment app) throws SQLException {
     String jobs =
         """
-        WHERE business_key = ? OR recurring_master_id IN
+        WHERE business_key IN (?, ?) OR recurring_master_id IN
           (SELECT id FROM scheduler_recurring_job WHERE business_key = ?)
         """;
     String schedule = StartupJobs.SCHEDULE;
+    String second = StartupJobs.businessKey(app.nodeId(), 1);
     delete(
         db,
         "DELETE FROM scheduler_idempotency_key WHERE original_job_id IN (SELECT job_id FROM scheduler_job "
             + jobs
             + ")",
         app.nodeId(),
+        second,
         schedule);
-    delete(db, "DELETE FROM scheduler_job " + jobs, app.nodeId(), schedule);
+    delete(db, "DELETE FROM scheduler_job " + jobs, app.nodeId(), second, schedule);
     delete(
         db,
         """
@@ -193,8 +213,9 @@ final class StartupChecks {
         schedule);
     delete(
         db,
-        "DELETE FROM scheduler_business_key_reservation WHERE business_key IN (?, ?)",
+        "DELETE FROM scheduler_business_key_reservation WHERE business_key IN (?, ?, ?)",
         app.nodeId(),
+        second,
         schedule);
     delete(db, "DELETE FROM scheduler_recurring_job WHERE business_key = ?", schedule);
     delete(db, "DELETE FROM scheduler_lock WHERE owner_node = ?", app.nodeId());
