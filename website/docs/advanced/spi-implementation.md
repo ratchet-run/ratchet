@@ -784,7 +784,7 @@ A store advertises each of these by implementing the interface; the engine probe
 - Throw `RatchetTransientStoreException` only for an error that a later try can get past. The engine stops the pass on it. After any other error it moves the jobs of the batch one at a time and leaves the rejected ones in place.
 - `jobArchiveBatchSize` has no upper limit. If the database limits the parameters in a statement, split the statement and keep the parts in the one transaction.
 
-`AbstractArchiveStoreContract` checks these rules.
+`AbstractArchiveStoreContract` checks these rules. Its unknown backoff policy case skips unless your subclass overrides `overwriteBackoffPolicy` to write a raw policy name on a job. If your schema accepts only the known names, also override `allowAnyBackoffPolicyName` to lift and restore that rule.
 
 ### Queue wait percentile
 
