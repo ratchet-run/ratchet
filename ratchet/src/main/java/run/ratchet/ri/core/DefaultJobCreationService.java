@@ -48,6 +48,7 @@ import run.ratchet.api.JobSubmitter;
 import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRange;
 import run.ratchet.api.KeyRule;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.SerializableFunction;
@@ -123,6 +124,23 @@ import run.ratchet.store.util.PayloadEncryptor;
 public class DefaultJobCreationService
     implements JobSubmitter, BatchSubmitter, StreamingBatchSubmitter, RecurringJobSubmitter {
 
+  @FunctionalInterface
+  public interface StartGate {
+    void requireStarted();
+  }
+
+  private StartGate startGate = () -> {};
+
+  /** CDI supplies the gate when it creates this service, even before the startup event. */
+  @Inject
+  public void configureStartGate(@Nullable StartGate gate) {
+    if (gate != null) startGate = gate;
+  }
+
+  private void requireStarted() {
+    startGate.requireStarted();
+  }
+
   private BooleanSupplier argumentResolverAvailable = () -> false;
   private PartitionService partitionService;
   private WorkflowScheduler workflowScheduler;
@@ -169,7 +187,7 @@ public class DefaultJobCreationService
   private final JobAuthorizationPolicy authorizationPolicy;
   private final ClassPolicy classPolicy;
   private final JobPayloadInvoker payloadInvoker;
-  private boolean transactionalCompletionAvailable;
+  private volatile Boolean transactionalCompletionAvailable;
   private final InternalEventPublisher eventPublisher;
   private final ErrorSanitizer errorSanitizer;
   private final MetricsCollector metricsCollector;
@@ -362,9 +380,6 @@ public class DefaultJobCreationService
     this.authorizationPolicy = authorizationPolicy;
     this.classPolicy = classPolicy;
     this.payloadInvoker = new JobPayloadInvoker(null, classPolicy);
-    this.transactionalCompletionAvailable =
-        jobCrudStore instanceof JobStore store
-            && store.capability(TransactionalCompletionStore.class).isPresent();
     this.eventPublisher = eventPublisher;
     this.errorSanitizer = errorSanitizer;
     this.metricsCollector = metricsCollector;
@@ -397,6 +412,7 @@ public class DefaultJobCreationService
         ResourceNotConfiguredException.class
       })
   public JobHandle submit(JobBuilder builder) {
+    requireStarted();
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
     try {
       return submitPrepared(builder);
@@ -664,6 +680,7 @@ public class DefaultJobCreationService
         ResourceNotConfiguredException.class
       })
   public JobHandle submit(DefaultBatchBuilder builder) {
+    requireStarted();
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
     try {
       return submitPrepared(builder);
@@ -1016,6 +1033,14 @@ public class DefaultJobCreationService
   // The internal builder crosses a public interface method that must retain transaction advice.
   @SuppressWarnings("ClassEscapesDefinedScope")
   public <T extends Serializable> JobHandle submit(DefaultStreamingBatchBuilder<T> builder) {
+    try {
+      requireStarted();
+    } catch (RuntimeException | Error failure) {
+      // The builder transfers ownership of its stream even when startup fails.
+      try (Stream<T> stream = builder.stream()) {
+        throw failure;
+      }
+    }
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
     // Closed after the clean-up of a failed submission, so recovery does not run beside it.
     try (StreamingSubmission submission = new StreamingSubmission()) {
@@ -1252,8 +1277,16 @@ public class DefaultJobCreationService
   }
 
   private boolean submissionWritesRollBackTogether() {
-    // Stores with transactional completion also enlist submission writes in the transaction.
-    return transactionalCompletionAvailable;
+    // CDI supplies the answer from bean metadata. Calling capability() in the shared constructor
+    // would create the store before the first submission can check the start gate.
+    Boolean available = transactionalCompletionAvailable;
+    if (available == null) {
+      available =
+          jobCrudStore instanceof JobStore store
+              && store.capability(TransactionalCompletionStore.class).isPresent();
+      transactionalCompletionAvailable = available;
+    }
+    return available;
   }
 
   private void checkSealedBatch(UUID parentId) {
@@ -1306,6 +1339,7 @@ public class DefaultJobCreationService
   // The internal builder crosses a public interface method that must retain transaction advice.
   @SuppressWarnings("ClassEscapesDefinedScope")
   public JobHandle submit(DefaultRecurringJobBuilder builder) {
+    requireStarted();
     JOB_PAYLOAD_CONVERTER.beginPreparationScope();
     try {
       return submitPrepared(builder);
@@ -1993,7 +2027,7 @@ public class DefaultJobCreationService
   private JobPayload validateRunnable(JobPayload payload) {
     JobPayload validated = validate(payload, !argumentResolverAvailable.getAsBoolean());
     try {
-      payloadInvoker.validateTransactionalSubmission(validated, transactionalCompletionAvailable);
+      payloadInvoker.validateTransactionalSubmission(validated, submissionWritesRollBackTogether());
       return validated;
     } catch (RuntimeException failure) {
       JOB_PAYLOAD_CONVERTER.discardPreparedSerialization(validated);

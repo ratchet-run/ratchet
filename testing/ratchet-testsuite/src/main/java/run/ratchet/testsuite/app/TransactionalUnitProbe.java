@@ -117,6 +117,7 @@ public class TransactionalUnitProbe {
     executor.submit(write).get(15, TimeUnit.SECONDS);
   }
 
+  @Transactional(TxType.MANDATORY)
   public void pinSnapshot(UUID jobId, boolean insert) {
     var em = entityManagers.getEntityManager();
     em.createNativeQuery("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").executeUpdate();
@@ -268,6 +269,7 @@ public class TransactionalUnitProbe {
   }
 
   // No new transaction: this write must join the unit's transaction.
+  @Transactional(TxType.MANDATORY)
   public void insert(String key) {
     entityManagers
         .getEntityManager()

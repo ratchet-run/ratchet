@@ -17,9 +17,11 @@ package run.ratchet.ri.core.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -35,7 +37,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.jboss.logging.Logger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,7 +61,6 @@ class JobWakeupServiceTest {
 
   private static final String NODE_ID = "node-test";
   private static final NodeIdentity NODE_IDENTITY = new NodeIdentity(NODE_ID);
-  private static final Logger LOG = Logger.getLogger(JobWakeupServiceTest.class);
 
   @Mock private ClusterCoordinator clusterCoordinator;
   @Mock private Instance<PollerScheduler> pollerSchedulerInstance;
@@ -105,6 +108,28 @@ class JobWakeupServiceTest {
     verify(metricsCollector).localWakeup("job_submit");
     verify(pollerScheduler).wakeup();
     verify(clusterCoordinator).notifyNewWork(JobPriority.NORMAL, NODE_IDENTITY, null);
+  }
+
+  @Test
+  void followerSubmissionsNotifyTheClusterWithoutWarningOrRunningLocalCycles() {
+    var cycles = mock(PollerCycleExecutor.class);
+    when(nodeIdentityProvider.getNodeId()).thenReturn(NODE_ID);
+    when(pollerSchedulerInstance.isResolvable()).thenReturn(true);
+    when(pollerSchedulerInstance.get()).thenReturn(new DefaultPollerScheduler(cycles));
+    var logger = Logger.getLogger(JobWakeupService.class.getPackageName());
+    var handler = mock(Handler.class);
+    logger.addHandler(handler);
+    try {
+      wakeupService.notify(JobPriority.NORMAL, true, null);
+      wakeupService.notify(JobPriority.NORMAL, true, null);
+      verify(clusterCoordinator, times(2)).notifyNewWork(JobPriority.NORMAL, NODE_IDENTITY, null);
+      verify(metricsCollector, times(2)).localWakeup("job_submit");
+      verifyNoInteractions(cycles);
+      verify(handler, never())
+          .publish(argThat(record -> record.getLevel().intValue() >= Level.WARNING.intValue()));
+    } finally {
+      logger.removeHandler(handler);
+    }
   }
 
   @Test

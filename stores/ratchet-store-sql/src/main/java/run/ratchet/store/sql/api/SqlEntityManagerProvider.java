@@ -15,13 +15,13 @@
  */
 package run.ratchet.store.sql.api;
 
-import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.Dependent;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import run.ratchet.store.spi.RatchetEntityManagerProvider;
 
 /** Default SQL EntityManager provider using the deployment's unnamed persistence context. */
-@ApplicationScoped
+@Dependent
 class SqlEntityManagerProvider implements RatchetEntityManagerProvider {
 
   @PersistenceContext private EntityManager em;

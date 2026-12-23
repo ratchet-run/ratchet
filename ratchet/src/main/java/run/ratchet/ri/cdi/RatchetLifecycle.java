@@ -15,21 +15,21 @@
  */
 package run.ratchet.ri.cdi;
 
-/**
- * CDI lifecycle SPI for the Ratchet job scheduler — exposes {@code onShutdown()} so deployments can
- * invoke an orderly stop (and so integration tests can verify the shutdown ordering reflectively).
- * Default implementation: {@link run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle}.
- *
- * @apiNote Startup is wired automatically via CDI observers on the default implementation;
- *     applications do not typically call into this interface. The shutdown method is exposed so
- *     ratchet-testsuite integration tests can drive teardown without tearing down the CDI
- *     container.
- */
+/** Controls the Ratchet engine in a CDI application. Ratchet normally starts and stops itself. */
 public interface RatchetLifecycle {
 
   /**
-   * Stops the scheduler subsystem: drains, stops timers, fires {@code beforeStop}/{@code afterStop}
-   * lifecycle hooks, and releases dependent hook instances. Idempotent.
+   * Starts the engine synchronously on the caller's thread and suspends the caller's transaction
+   * until startup finishes. Repeated calls are safe. If startup fails, Ratchet records the failure
+   * and rethrows it to every later caller.
+   *
+   * <p>Call this method when Ratchet cannot start on its own, for example in an EAR on Open Liberty
+   * or an EAR without a web module on Payara. Call it from the {@code @PostConstruct} method of a
+   * {@code @Startup @Singleton} bean or from an {@code @Initialized(ApplicationScoped.class)}
+   * observer in a web module.
    */
+  void start();
+
+  /** Drains running jobs, stops timers and releases lifecycle hooks. Repeated calls are safe. */
   void onShutdown();
 }

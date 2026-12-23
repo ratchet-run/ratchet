@@ -43,6 +43,7 @@ import run.ratchet.api.JobSchedulerService;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.JobType;
 import run.ratchet.api.KeyRule;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.api.ResourceLimit;
@@ -57,6 +58,7 @@ import run.ratchet.api.event.JobSignaledEvent;
 import run.ratchet.api.event.JobsBulkCancelledEvent;
 import run.ratchet.api.event.JobsBulkRetriedEvent;
 import run.ratchet.api.event.JobsBulkSignaledEvent;
+import run.ratchet.ri.core.DefaultJobCreationService.StartGate;
 import run.ratchet.ri.core.internal.AfterCommitActions;
 import run.ratchet.ri.core.internal.AttemptCompletions;
 import run.ratchet.ri.core.internal.InternalEventPublisher;
@@ -101,8 +103,15 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   // Used when the caller principal can't be resolved (e.g. no Elytron context in tests).
   // JobSignaledEvent's contract requires non-null signalDeliveredBy.
   private static final String DEFAULT_SIGNAL_DELIVERED_BY = "system";
+  private StartGate startGate = () -> {};
   private PartitionService partitionService;
   private final SystemJobCancellation systemCancellation;
+
+  /** CDI supplies the gate so signal delivery waits for payload encryption to be configured. */
+  @Inject
+  public void configureStartGate(@Nullable StartGate gate) {
+    if (gate != null) startGate = gate;
+  }
 
   /** Connects partition generation support. */
   @Inject
@@ -391,12 +400,14 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public int deliverSignal(UUID jobId, Serializable payload) {
+    startGate.requireStarted();
     return deliverSignalRaw(jobId, payload);
   }
 
   @Override
   @Transactional
   public int deliverSignal(UUID jobId, SignalDecision decision) {
+    startGate.requireStarted();
     if (decision == null) {
       throw new IllegalArgumentException("decision must not be null");
     }
@@ -406,12 +417,14 @@ public class DefaultJobSchedulerService implements JobSchedulerService {
   @Override
   @Transactional
   public int deliverSignal(String signalKey, Serializable payload) {
+    startGate.requireStarted();
     return deliverSignalRaw(KeyRule.SIGNAL_KEY.normalizeForLookup(signalKey), payload);
   }
 
   @Override
   @Transactional
   public int deliverSignal(String signalKey, SignalDecision decision) {
+    startGate.requireStarted();
     if (decision == null) {
       throw new IllegalArgumentException("decision must not be null");
     }

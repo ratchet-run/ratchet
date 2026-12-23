@@ -66,7 +66,7 @@ class EncryptionInstallerTest {
   @Test
   void multipleEngines_withWriteAlgorithm_installTheNamedWriteEngine() {
     installerWith(options("engine-b"), new StubEngine("engine-a"), new StubEngine("engine-b"))
-        .onStartup(new Object());
+        .install();
 
     assertEquals("engine-b", EncryptionHolder.writeEngine().algorithmId());
   }
@@ -76,12 +76,12 @@ class EncryptionInstallerTest {
     EncryptionInstaller installer =
         installerWith(options(null), new StubEngine("engine-a"), new StubEngine("engine-b"));
 
-    assertThrows(EncryptionConfigurationException.class, () -> installer.onStartup(new Object()));
+    assertThrows(EncryptionConfigurationException.class, () -> installer.install());
   }
 
   @Test
   void singleEngine_noWriteAlgorithm_usesTheSoleEngine() {
-    installerWith(options(null), new StubEngine("only")).onStartup(new Object());
+    installerWith(options(null), new StubEngine("only")).install();
 
     assertEquals("only", EncryptionHolder.writeEngine().algorithmId());
   }
@@ -90,7 +90,7 @@ class EncryptionInstallerTest {
   void globalEnabled_nothingInstalled_failLoud() {
     EncryptionInstaller installer = installer(enabledOptions(), false /* providerResolvable */);
 
-    assertThrows(EncryptionConfigurationException.class, () -> installer.onStartup(new Object()));
+    assertThrows(EncryptionConfigurationException.class, () -> installer.install());
   }
 
   @Test
@@ -99,7 +99,7 @@ class EncryptionInstallerTest {
     EncryptionHolder.install(List.of(new StubEngine("seed")), "seed", provider, false);
     EncryptionInstaller installer = installer(options(null), false /* providerResolvable */);
 
-    installer.onStartup(new Object());
+    installer.install();
 
     assertFalse(EncryptionHolder.isEnabled());
   }
@@ -108,7 +108,7 @@ class EncryptionInstallerTest {
   void keyProviderWithoutEngine_failLoud() {
     EncryptionInstaller installer = installer(options(null), true /* providerResolvable */);
 
-    assertThrows(EncryptionConfigurationException.class, () -> installer.onStartup(new Object()));
+    assertThrows(EncryptionConfigurationException.class, () -> installer.install());
   }
 
   @Test
@@ -116,7 +116,7 @@ class EncryptionInstallerTest {
     EncryptionInstaller installer =
         installer(options(null), false /* providerResolvable */, new StubEngine("only"));
 
-    assertThrows(EncryptionConfigurationException.class, () -> installer.onStartup(new Object()));
+    assertThrows(EncryptionConfigurationException.class, () -> installer.install());
   }
 
   @Test
@@ -125,7 +125,7 @@ class EncryptionInstallerTest {
     EncryptionInstaller installer =
         installer(options(null), true /* providerResolvable */, new StubEngine("only"));
 
-    assertThrows(EncryptionConfigurationException.class, () -> installer.onStartup(new Object()));
+    assertThrows(EncryptionConfigurationException.class, () -> installer.install());
   }
 
   @Test
@@ -138,7 +138,7 @@ class EncryptionInstallerTest {
     when(nodeIdProvider.getNodeId()).thenReturn("node-1");
     EncryptionInstaller installer = installer(enabledOptions(), false /* providerResolvable */);
 
-    installer.onStartup(new Object());
+    installer.install();
 
     assertEquals("AES-256-GCM", EncryptionHolder.writeEngine().algorithmId());
     assertEquals(true, EncryptionHolder.isGloballyEnabled());
@@ -151,7 +151,7 @@ class EncryptionInstallerTest {
     System.setProperty(ReferenceEncryptionFactory.KEYS_PROPERTY, "k1:" + base64Key());
     EncryptionInstaller installer = installer(options(null), false /* providerResolvable */);
 
-    installer.onStartup(new Object());
+    installer.install();
 
     assertEquals("AES-256-GCM", EncryptionHolder.writeEngine().algorithmId());
     assertFalse(EncryptionHolder.isGloballyEnabled());
@@ -165,7 +165,7 @@ class EncryptionInstallerTest {
 
     CapturingHandler handler = attachHandler();
     try {
-      installer.onStartup(new Object());
+      installer.install();
     } finally {
       detachHandler(handler);
     }
@@ -184,7 +184,7 @@ class EncryptionInstallerTest {
 
     CapturingHandler handler = attachHandler();
     try {
-      installer.onStartup(new Object());
+      installer.install();
     } finally {
       detachHandler(handler);
     }
@@ -235,7 +235,7 @@ class EncryptionInstallerTest {
   void appBeansTakePrecedence_overReferenceKeys() {
     // An application-provided engine/provider wins even when reference keys are also configured.
     System.setProperty(ReferenceEncryptionFactory.KEYS_PROPERTY, "k1:" + base64Key());
-    installerWith(options(null), new StubEngine("app-engine")).onStartup(new Object());
+    installerWith(options(null), new StubEngine("app-engine")).install();
 
     assertEquals("app-engine", EncryptionHolder.writeEngine().algorithmId());
   }
