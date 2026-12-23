@@ -16,6 +16,7 @@
 package run.ratchet.testsuite.startup;
 
 import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.EmptyAsset;
@@ -58,6 +59,14 @@ record StartupDeployment(String name, String nodeId) {
 
   // On Payara, an EJB module gives the whole EAR one CDI container.
   EnterpriseArchive ear(int webModules, boolean ejbModule, Class<?>... application) {
+    return ear(webModules, ejbModule, Map.of(), application);
+  }
+
+  EnterpriseArchive ear(
+      int webModules,
+      boolean ejbModule,
+      Map<Integer, Class<?>> webClasses,
+      Class<?>... application) {
     var strategy = DataSourceStrategyFactory.create();
     JavaArchive support =
         ShrinkWrap.create(JavaArchive.class, "startup-app.jar")
@@ -93,6 +102,7 @@ record StartupDeployment(String name, String nodeId) {
               // A combined CDI container requires distinct bean classes in the two archives.
               .addClass(i == 0 ? StartupServlet.class : SecondStartupServlet.class)
               .addAsWebInfResource(EmptyAsset.INSTANCE, "beans.xml");
+      if (webClasses.containsKey(i)) war.addClass(webClasses.get(i));
       if (PROFILE.startsWith("openliberty")) {
         war.addClass(EarWebStart.class);
       }

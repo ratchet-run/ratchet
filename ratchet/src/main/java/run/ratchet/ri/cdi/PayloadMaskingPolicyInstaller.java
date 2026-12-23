@@ -56,8 +56,16 @@ public class PayloadMaskingPolicyInstaller {
     this.policy = policy;
   }
 
+  private boolean hasPolicy() {
+    return policy != null && policy.isResolvable();
+  }
+
+  public Class<?> beanClass() {
+    return hasPolicy() ? policy.getHandle().getBean().getBeanClass() : null;
+  }
+
   public void install() {
-    if (policy != null && policy.isResolvable()) {
+    if (hasPolicy()) {
       if (runtimeInstallation == null) PayloadMaskingPolicyHolder.set(policy.get());
       else {
         // Borrow the installation; CdiRuntimeContextInstallation owns its shutdown.

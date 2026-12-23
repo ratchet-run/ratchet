@@ -26,11 +26,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -40,9 +42,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.RatchetOptions.EncryptionOptions;
+import run.ratchet.api.exception.EncryptionConfigurationException;
+import run.ratchet.encryption.AesGcmPayloadEncryption;
+import run.ratchet.encryption.SecretKeyProvider;
+import run.ratchet.ri.cdi.EncryptionInstaller;
+import run.ratchet.ri.cdi.PayloadMaskingPolicyInstaller;
+import run.ratchet.ri.cdi.PayloadSecuritySettings;
 import run.ratchet.ri.cdi.RatchetLifecycle;
+import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
+import run.ratchet.ri.cdi.SpiBindingLogger;
+import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.State;
 import run.ratchet.ri.cdi.internal.EngineSlot.Status;
+import run.ratchet.store.util.DefaultPayloadMaskingPolicy;
 
 class EngineRegistryTest {
   private final String app = UUID.randomUUID().toString();
@@ -98,6 +111,7 @@ class EngineRegistryTest {
   @Test
   void stoppingKeepsTheSlotAndLateReleaseCannotEvictItsReplacement() {
     var slot = EngineRegistry.claim(app).slot();
+    slot.publishSettings(PayloadSecuritySettings.NONE);
     slot.publishStarted();
     slot.stopping();
     assertEquals(Status.STOPPING, slot.status());
@@ -135,8 +149,137 @@ class EngineRegistryTest {
     } finally {
       Thread.interrupted();
     }
+    assertThrows(IllegalStateException.class, slot::publishStarted);
+    slot.publishSettings(PayloadSecuritySettings.NONE);
     slot.publishStarted();
     slot.awaitStarted(Duration.ZERO);
+  }
+
+  private void configure(DefaultRatchetLifecycle module, PayloadSecuritySettings settings) {
+    module.recurring = mock(RecurringJobProcessor.class);
+    module.encryption = mock(EncryptionInstaller.class);
+    module.producer = mock(RatchetProducer.class);
+    module.masking = mock(PayloadMaskingPolicyInstaller.class);
+    module.bindings = mock(SpiBindingLogger.class);
+    when(module.masking.beanClass()).thenAnswer(call -> settings.maskingPolicy());
+    when(module.encryption.settings(settings.maskingPolicy())).thenReturn(settings);
+  }
+
+  @Test
+  void ownerPublishesBeforeStartupAndIgnoresAConflictingFollower() {
+    var settings =
+        new PayloadSecuritySettings(
+            new EncryptionOptions(true, "aes"),
+            Set.of(AesGcmPayloadEncryption.class),
+            SecretKeyProvider.class,
+            null);
+    configure(owner, settings);
+    configure(follower, PayloadSecuritySettings.NONE);
+    doAnswer(
+            call -> {
+              var slot = EngineRegistry.claim(app).slot();
+              assertSame(settings, slot.settings());
+              assertFalse(slot.isStarted());
+              assertThrows(EncryptionConfigurationException.class, follower::autoStart);
+              return null;
+            })
+        .when(owner.bindings)
+        .logBindings();
+    owner.start();
+    owner.startGate(runtime).requireStarted();
+    verify(owner.encryption).settings(null);
+    verify(owner.masking).install();
+    assertEquals(State.STARTED, owner.state());
+    verify(runtime).start();
+  }
+
+  @Test
+  void extraKeyProviderFailsDuringPreparationAndLeavesTheOwnerRunning() {
+    configure(owner, PayloadSecuritySettings.NONE);
+    configure(
+        follower,
+        new PayloadSecuritySettings(
+            PayloadSecuritySettings.NONE.encryption(), Set.of(), SecretKeyProvider.class, null));
+    owner.autoStart();
+    assertEquals(State.WAITING, owner.state());
+    var mismatch = assertThrows(EncryptionConfigurationException.class, follower::autoStart);
+    assertTrue(
+        mismatch
+            .getMessage()
+            .contains(
+                "KeyProvider (owner: none, this module: " + SecretKeyProvider.class.getName()));
+    assertSame(mismatch, assertThrows(EncryptionConfigurationException.class, follower::start));
+    owner.start();
+    owner.startGate(runtime).requireStarted();
+    verify(follower.encryption, never()).install();
+    verify(follower.masking, never()).install();
+  }
+
+  @Test
+  void followerCannotEnableEncryptionWhenTheOwnerHasItDisabled() {
+    configure(owner, PayloadSecuritySettings.NONE);
+    configure(
+        follower,
+        new PayloadSecuritySettings(new EncryptionOptions(true, null), Set.of(), null, null));
+    owner.start();
+    var mismatch = assertThrows(EncryptionConfigurationException.class, follower::autoStart);
+    assertTrue(
+        mismatch.getMessage().contains("Encryption enabled (owner: false, this module: true)"));
+    assertEquals(State.FAILED, follower.state());
+  }
+
+  @Test
+  void maskingAloneFailsDuringPreparation() {
+    configure(owner, PayloadSecuritySettings.NONE);
+    configure(
+        follower,
+        new PayloadSecuritySettings(
+            PayloadSecuritySettings.NONE.encryption(),
+            Set.of(),
+            null,
+            DefaultPayloadMaskingPolicy.class));
+    owner.start();
+    var mismatch = assertThrows(IllegalStateException.class, follower::autoStart);
+    assertTrue(
+        mismatch
+            .getMessage()
+            .contains(
+                "PayloadMaskingPolicy (owner: none, this module: "
+                    + DefaultPayloadMaskingPolicy.class.getName()));
+    assertEquals(State.FAILED, follower.state());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void earlyFollowerChecksAtFirstAdmissionAndKeepsTheFailure(boolean startFirst) {
+    configure(owner, PayloadSecuritySettings.NONE);
+    configure(
+        follower,
+        new PayloadSecuritySettings(
+            new EncryptionOptions(true, null),
+            Set.of(AesGcmPayloadEncryption.class),
+            SecretKeyProvider.class,
+            null));
+    doAnswer(
+            call -> {
+              follower.autoStart();
+              assertEquals(State.PREPARED, follower.state());
+              return null;
+            })
+        .when(owner.masking)
+        .install();
+    owner.start();
+    var gate = follower.startGate(unusedRuntime);
+    var mismatch =
+        startFirst
+            ? assertThrows(EncryptionConfigurationException.class, follower::start)
+            : assertThrows(EncryptionConfigurationException.class, gate::requireStarted);
+    assertEquals(State.FAILED, follower.state());
+    assertSame(mismatch, assertThrows(EncryptionConfigurationException.class, follower::start));
+    assertSame(
+        mismatch, assertThrows(EncryptionConfigurationException.class, gate::requireStarted));
+    verify(follower.encryption).settings(null);
+    owner.startGate(runtime).requireStarted();
   }
 
   @ParameterizedTest

@@ -32,6 +32,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.cdi.CdiRuntimeContextInstallation;
 import run.ratchet.ri.cdi.EncryptionInstaller;
 import run.ratchet.ri.cdi.PayloadMaskingPolicyInstaller;
+import run.ratchet.ri.cdi.PayloadSecuritySettings;
 import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
@@ -103,6 +104,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private boolean phaseTwoBegan;
   private volatile boolean runtimeStarted;
   private Claim claim;
+  private PayloadSecuritySettings pendingSettings;
   private Runnable watchdog;
 
   protected DefaultRatchetLifecycle() {
@@ -335,7 +337,16 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
 
     // Payara can run both CDI observers on the same thread before either web listener runs.
     // Only an explicit start waits, and a timeout leaves the follower free to try again.
-    if (!automatic) claim.slot().awaitStarted(waitTimeout);
+    if (!automatic) {
+      claim.slot().awaitStarted(waitTimeout);
+      lock.lock();
+      try {
+        checkTerminalState();
+        checkFollowerSettings();
+      } finally {
+        lock.unlock();
+      }
+    }
   }
 
   private void startRuntime() {
@@ -374,7 +385,19 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     }
 
     if (recurring != null) recurring.validateDeclarations();
-    if (!claim.owner()) {
+    if (claim.owner() && recurring != null) {
+      encryption.install();
+      producer.registerPayloadSerializer();
+      masking.install();
+    }
+    PayloadSecuritySettings settings =
+        encryption == null
+            ? PayloadSecuritySettings.NONE
+            : encryption.settings(masking.beanClass());
+    if (claim.owner()) {
+      claim.slot().publishSettings(settings);
+      if (recurring != null) bindings.logBindings();
+    } else {
       log.warn(
           """
           This web module has its own CDI container, so it uses the Ratchet engine of the module \
@@ -383,15 +406,14 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
           the EAR with the property fish.payara.ear-combined-cdi-deployment=true or add an EJB \
           module to give the application one CDI container.\
           """);
-    } else if (recurring != null) {
-      encryption.install();
-      producer.registerPayloadSerializer();
-      masking.install();
-      bindings.logBindings();
     }
     lock.lock();
     try {
       if (state == State.STOPPED) return false;
+      if (!claim.owner()) {
+        pendingSettings = settings;
+        checkFollowerSettings();
+      }
       state = State.PREPARED;
       return true;
     } finally {
@@ -495,7 +517,24 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     checkTerminalState();
     if (claim == null || claim.owner()) return runtimeStarted;
     if (!claim.slot().isStarted()) throw notStarted();
+    checkFollowerSettings();
     return true;
+  }
+
+  // The lifecycle lock serializes the first comparison across start, submission and signal
+  // delivery.
+  private void checkFollowerSettings() {
+    if (pendingSettings == null) return;
+    PayloadSecuritySettings installed = claim.slot().settings();
+    if (installed == null) return;
+    try {
+      pendingSettings.requireMatch(installed);
+      pendingSettings = null;
+    } catch (RuntimeException mismatch) {
+      failure = mismatch;
+      state = State.FAILED;
+      throw mismatch;
+    }
   }
 
   private static IllegalStateException notStarted() {

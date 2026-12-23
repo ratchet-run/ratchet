@@ -52,7 +52,17 @@ final class StartupChecks {
       return trace.toString();
     }
     deployer.undeploy(app.name());
-    return fail("Deployment succeeded despite the fatal beforeStart hook: " + app.name());
+    return fail("Expected deployment to fail for " + app.name());
+  }
+
+  static void assertNoHeartbeat(StartupDeployment app) throws SQLException {
+    var config = JdbcContainerExtension.getConfig();
+    try (var db = DriverManager.getConnection(config.url(), config.username(), config.password())) {
+      assertEquals(
+          0,
+          count(db, "SELECT COUNT(*) FROM scheduler_node WHERE node_id = ?", app.nodeId()),
+          "Found a heartbeat after failed deployment of " + app.name());
+    }
   }
 
   @FunctionalInterface

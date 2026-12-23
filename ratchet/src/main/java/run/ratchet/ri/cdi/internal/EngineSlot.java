@@ -16,7 +16,9 @@
 package run.ratchet.ri.cdi.internal;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import run.ratchet.ri.cdi.PayloadSecuritySettings;
 
 /** The engine's owner publishes its progress here for the other CDI containers in the EAR. */
 final class EngineSlot {
@@ -28,6 +30,7 @@ final class EngineSlot {
 
   final String appName;
   private volatile Status status = Status.ACTIVE;
+  private volatile PayloadSecuritySettings settings;
   private volatile boolean started;
   private volatile RuntimeException failure;
 
@@ -39,7 +42,16 @@ final class EngineSlot {
     return status;
   }
 
+  void publishSettings(PayloadSecuritySettings settings) {
+    this.settings = Objects.requireNonNull(settings);
+  }
+
+  PayloadSecuritySettings settings() {
+    return settings;
+  }
+
   synchronized void publishStarted() {
+    if (settings == null) throw new IllegalStateException("Payload security settings are missing");
     started = true;
     notifyAll();
   }

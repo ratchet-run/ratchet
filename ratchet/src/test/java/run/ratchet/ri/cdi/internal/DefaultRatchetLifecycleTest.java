@@ -50,6 +50,7 @@ import jakarta.transaction.Transactional.TxType;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -66,9 +67,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.api.RatchetOptions.EncryptionOptions;
+import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.ri.cdi.CdiRuntimeContextInstallation;
 import run.ratchet.ri.cdi.EncryptionInstaller;
 import run.ratchet.ri.cdi.PayloadMaskingPolicyInstaller;
+import run.ratchet.ri.cdi.PayloadSecuritySettings;
 import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
@@ -150,6 +154,7 @@ class DefaultRatchetLifecycleTest {
   @BeforeEach
   void setUp() {
     logger.addHandler(handler);
+    when(encryption.settings(null)).thenReturn(PayloadSecuritySettings.NONE);
     configure(Duration.ofSeconds(5));
   }
 
@@ -200,7 +205,7 @@ class DefaultRatchetLifecycleTest {
   }
 
   @Test
-  void followerOnlyValidatesLocallyAndItsShutdownLeavesTheEngineRunning() {
+  void matchingFollowerSubmitsAndItsShutdownLeavesTheEngineRunning() {
     var engine = mock(RatchetLifecycle.class);
     var first =
         new DefaultRatchetLifecycle(engine, () -> {}, Duration.ofSeconds(5), watchdog) {
@@ -214,32 +219,51 @@ class DefaultRatchetLifecycleTest {
       lifecycle.autoStart();
       lifecycle.autoStart();
       lifecycle.start();
-      var gate = lifecycle.startGate(proxy);
-      gate.requireStarted();
+      acceptJobs();
+      job().submit();
+      verify(store).create(any());
       lifecycle.onShutdown();
-      assertThrows(IllegalStateException.class, gate::requireStarted);
+      assertThrows(IllegalStateException.class, job()::submit);
       first.startGate(proxy).requireStarted();
 
       verify(engine).start();
       verifyNoMoreInteractions(engine);
       verify(recurring).validateDeclarations();
-      verifyNoMoreInteractions(recurring);
+      verify(masking).beanClass();
+      verify(encryption).settings(null);
+      verifyNoMoreInteractions(recurring, encryption, masking);
       verifyNoInteractions(
-          runtime,
-          installation,
-          proxy,
-          configureTimeout,
-          encryption,
-          producer,
-          masking,
-          bindings,
-          readiness);
+          runtime, installation, proxy, configureTimeout, producer, bindings, readiness);
       assertFalse(lifecycle.watchdogArmed());
       assertEquals(1, warnings.size());
       assertTrue(
           warnings.get(0).getMessage().contains("fish.payara.ear-combined-cdi-deployment=true"));
     } finally {
       first.onShutdown();
+    }
+  }
+
+  @Test
+  void earlyFollowerRejectsSignalsAndJobsBeforeSerializationOrStorage() {
+    var slot = EngineRegistry.claim(app).slot();
+    var signals = mock(SignalStore.class);
+    var serializer = mock(PayloadSerializer.class);
+    var scheduler = scheduler(signals, serializer);
+    try {
+      lifecycle.autoStart();
+      slot.publishSettings(
+          new PayloadSecuritySettings(new EncryptionOptions(true, null), Set.of(), null, null));
+      slot.publishStarted();
+      var failure =
+          assertThrows(
+              EncryptionConfigurationException.class,
+              () -> scheduler.deliverSignal("approval", "payload"));
+      assertSame(failure, assertThrows(EncryptionConfigurationException.class, job()::submit));
+      assertSame(failure, assertThrows(EncryptionConfigurationException.class, lifecycle::start));
+      verifyNoInteractions(signals, serializer, store, runtime, proxy);
+    } finally {
+      slot.release(null);
+      EngineRegistry.release(slot);
     }
   }
 
@@ -265,6 +289,8 @@ class DefaultRatchetLifecycleTest {
     order.verify(encryption).install();
     order.verify(producer).registerPayloadSerializer();
     order.verify(masking).install();
+    order.verify(masking).beanClass();
+    order.verify(encryption).settings(null);
     order.verify(bindings).logBindings();
     order.verify(readiness).isReady();
     order.verify(configureTimeout).run();
