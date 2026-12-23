@@ -15,8 +15,10 @@
  */
 package run.ratchet.store.oracle;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStore;
@@ -25,6 +27,27 @@ import run.ratchet.tck.store.AbstractUnreadableRecurringScheduleContract;
 class OracleUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringScheduleContract {
 
   private final OracleTestFixture fixture = new OracleTestFixture();
+
+  /**
+   * One connection for the whole class. A new connection per update can make the Oracle listener
+   * refuse connections (ORA-12516) when many arrive within a few seconds.
+   */
+  private static Connection connection;
+
+  private Connection connection() throws SQLException {
+    if (connection == null || connection.isClosed()) {
+      connection = fixture.openConnection();
+    }
+    return connection;
+  }
+
+  @AfterAll
+  static void closeConnection() throws SQLException {
+    if (connection != null) {
+      connection.close();
+      connection = null;
+    }
+  }
 
   @Override
   public JobStore store() {
@@ -49,9 +72,9 @@ class OracleUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringS
   @Override
   protected void overwrite(UUID id, String column, String value) {
     String parameter = column.endsWith("payload") ? "?" : "?";
-    try (var connection = fixture.openConnection();
-        var update =
-            connection.prepareStatement(
+    try (var update =
+        connection()
+            .prepareStatement(
                 "UPDATE scheduler_recurring_job SET "
                     + column
                     + " = "
@@ -72,8 +95,7 @@ class OracleUnreadableRecurringScheduleTest extends AbstractUnreadableRecurringS
   protected void allowAnyEnumName(boolean allowed) {
     if (loosened == allowed) return;
     loosened = allowed;
-    try (var connection = fixture.openConnection();
-        var statement = connection.createStatement()) {
+    try (var statement = connection().createStatement()) {
       for (String sql : allowed ? LOOSEN : RESTORE) {
         statement.execute(sql);
       }
