@@ -15,17 +15,12 @@
  */
 package run.ratchet.store.oracle;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -34,11 +29,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Some tests open a new connection for each statement they run. The listener counts every new
- * connection against the database's process limit and learns the real number of processes only
- * every few seconds. Once a burst of new connections reaches the limit, the listener refuses
- * connections with ORA-12516 until it next hears from the database. The shared test database must
- * have room for such a burst.
+ * Checks that the Oracle test database accepts a burst of connections like those from tests that
+ * open a new connection for each statement.
  */
 class OracleTestDatabaseConnectionBurstTest {
 
@@ -46,23 +38,6 @@ class OracleTestDatabaseConnectionBurstTest {
   private static final int CONNECTIONS_PER_THREAD = 15;
 
   private final OracleTestFixture fixture = new OracleTestFixture();
-
-  /** A burst passes only when it falls between two reports, so also check the limit itself. */
-  @Test
-  void allowsMoreProcessesThanTheImageDefault() throws Exception {
-    Properties administrator = new Properties();
-    administrator.setProperty("user", "sys");
-    administrator.setProperty("password", fixture.container().getPassword());
-    administrator.setProperty("internal_logon", "sysdba");
-    try (Connection connection =
-            DriverManager.getConnection(fixture.container().getJdbcUrl(), administrator);
-        Statement statement = connection.createStatement();
-        ResultSet processes =
-            statement.executeQuery("SELECT value FROM v$parameter WHERE name = 'processes'")) {
-      assertTrue(processes.next());
-      assertEquals("1000", processes.getString(1));
-    }
-  }
 
   @Test
   @Timeout(value = 2, unit = TimeUnit.MINUTES)

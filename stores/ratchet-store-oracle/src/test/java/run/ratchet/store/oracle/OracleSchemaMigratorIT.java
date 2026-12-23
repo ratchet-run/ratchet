@@ -33,7 +33,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -60,6 +59,7 @@ import run.ratchet.store.migration.SchemaMigrator;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.tck.store.AbstractSchemaMigratorContract;
 import run.ratchet.tck.store.JdbcDriverDataSource;
+import run.ratchet.tck.store.sql.OracleTestContainer;
 
 /**
  * Runs {@link SchemaMigrator} against a virgin Oracle Testcontainer (no init script). Verifies that
@@ -71,14 +71,10 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
 
   @SuppressWarnings("resource")
   private static final OracleContainer CONTAINER =
-      new OracleContainer("gvenzl/oracle-free:slim-faststart")
+      new OracleTestContainer()
           .withDatabaseName("ratchet_migrator_it")
           .withUsername("ratchet")
-          .withPassword("ratchet")
-          // Oracle's SGA needs far more than Docker's default 64 MB /dev/shm; without this the
-          // instance OOMs while opening the database (ORA-03113).
-          .withSharedMemorySize(2L * 1024 * 1024 * 1024)
-          .withStartupTimeout(Duration.ofMinutes(5));
+          .withPassword("ratchet");
 
   @BeforeAll
   static void start() {

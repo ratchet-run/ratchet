@@ -42,6 +42,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.oracle.OracleContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import run.ratchet.tck.store.sql.OracleTestContainer;
 
 /** A real SQL database matching the store selected by {@code -Dstore}. */
 public final class SqlDatabase implements AutoCloseable {
@@ -218,9 +219,7 @@ public final class SqlDatabase implements AutoCloseable {
               new OracleDataContainer(ownedDataDirectory)
                   .withDatabaseName("ratchet_test")
                   .withUsername("ratchet")
-                  .withPassword("ratchet")
-                  .withSharedMemorySize(2L * 1024 * 1024 * 1024)
-                  .withStartupTimeout(Duration.ofMinutes(5)),
+                  .withPassword("ratchet"),
               ownedDataDirectory);
       case "sqlserver" -> {
         String image =
@@ -253,11 +252,11 @@ public final class SqlDatabase implements AutoCloseable {
         Map.of("type", "none", "o", "bind", "device", directory.toString()));
   }
 
-  private static final class OracleDataContainer extends OracleContainer {
+  private static final class OracleDataContainer extends OracleTestContainer {
     private final Path ownedDirectory;
 
     private OracleDataContainer(Path ownedDirectory) {
-      super("gvenzl/oracle-free:slim-faststart");
+      super();
       this.ownedDirectory = ownedDirectory;
     }
 

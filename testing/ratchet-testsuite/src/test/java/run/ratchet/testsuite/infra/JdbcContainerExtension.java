@@ -33,8 +33,8 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import org.testcontainers.mysql.MySQLContainer;
-import org.testcontainers.oracle.OracleContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import run.ratchet.tck.store.sql.OracleTestContainer;
 
 /**
  * JUnit 5 extension that starts a shared Testcontainers SQL database before all tests.
@@ -84,14 +84,10 @@ public class JdbcContainerExtension
               .withPassword("ratchet")
               .withInitScript("ddl/postgresql-schema.sql");
       case "oracle" ->
-          new OracleContainer("gvenzl/oracle-free:slim-faststart")
+          new OracleTestContainer()
               .withDatabaseName("ratchet_test")
               .withUsername("ratchet")
               .withPassword("ratchet")
-              // Oracle's SGA needs far more than Docker's default 64 MB /dev/shm; without this the
-              // instance OOMs while opening the database (ORA-03113).
-              .withSharedMemorySize(2L * 1024 * 1024 * 1024)
-              .withStartupTimeout(Duration.ofMinutes(5))
               .withInitScript("ddl/oracle-schema.sql");
       case "sqlserver" ->
           // No withInitScript: the schema is applied to a dedicated RCSI database after start
