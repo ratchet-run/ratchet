@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -77,6 +78,12 @@ class RatchetWebStartTest {
     verifyNoInteractions(context);
   }
 
+  @Test
+  void destructionWithoutAContainerIsHarmless() {
+    listener.contextDestroyed(event);
+    verifyNoInteractions(context);
+  }
+
   private RatchetWebStartListener listenerWith(CDI<Object> cdi) {
     return new RatchetWebStartListener() {
       @Override
@@ -99,7 +106,30 @@ class RatchetWebStartTest {
 
   @Test
   @SuppressWarnings("unchecked")
-  void failurePropagatesAndDestructionLeavesShutdownToCdi() {
+  void destructionIgnoresAnExcludedTrigger() {
+    CDI<Object> cdi = mock(CDI.class);
+    Instance<RatchetAutoStart> trigger = mock(Instance.class);
+    when(cdi.select(RatchetAutoStart.class)).thenReturn(trigger);
+    listenerWith(cdi).contextDestroyed(event);
+    verify(trigger).isResolvable();
+    verifyNoMoreInteractions(trigger);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void destructionToleratesCdiShuttingDownDuringLookup() {
+    CDI<Object> cdi = mock(CDI.class);
+    Instance<RatchetAutoStart> trigger = mock(Instance.class);
+    when(cdi.select(RatchetAutoStart.class)).thenReturn(trigger);
+    when(trigger.isResolvable()).thenReturn(true);
+    when(trigger.get()).thenThrow(new IllegalStateException("CDI unavailable"));
+    listenerWith(cdi).contextDestroyed(event);
+    verify(trigger).get();
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void startFailurePropagatesAndDestructionStopsRatchet() {
     CDI<Object> cdi = mock(CDI.class);
     Instance<RatchetAutoStart> trigger = mock(Instance.class);
     var starter = mock(RatchetAutoStart.class);
@@ -112,9 +142,26 @@ class RatchetWebStartTest {
     assertSame(
         failure, assertThrows(IllegalStateException.class, () -> web.contextInitialized(event)));
     web.contextDestroyed(event);
-    verify(cdi).select(RatchetAutoStart.class);
+    verify(cdi, times(2)).select(RatchetAutoStart.class);
     verify(starter).start();
+    verify(starter).stop();
     verifyNoMoreInteractions(starter, cdi);
     verifyNoInteractions(context);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void stopFailurePropagates() {
+    CDI<Object> cdi = mock(CDI.class);
+    Instance<RatchetAutoStart> trigger = mock(Instance.class);
+    var starter = mock(RatchetAutoStart.class);
+    when(cdi.select(RatchetAutoStart.class)).thenReturn(trigger);
+    when(trigger.isResolvable()).thenReturn(true);
+    when(trigger.get()).thenReturn(starter);
+    var failure = new IllegalStateException("shutdown failed");
+    doThrow(failure).when(starter).stop();
+    var web = listenerWith(cdi);
+    assertSame(
+        failure, assertThrows(IllegalStateException.class, () -> web.contextDestroyed(event)));
   }
 }

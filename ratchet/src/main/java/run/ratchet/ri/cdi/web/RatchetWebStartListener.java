@@ -20,7 +20,7 @@ import jakarta.servlet.ServletContextEvent;
 import jakarta.servlet.ServletContextListener;
 import run.ratchet.ri.cdi.internal.RatchetAutoStart;
 
-/** Starts Ratchet with the web module's component environment. CDI owns shutdown. */
+/** Starts and stops Ratchet with the web module's component environment. */
 public class RatchetWebStartListener implements ServletContextListener {
   CDI<Object> current() {
     return CDI.current();
@@ -36,5 +36,20 @@ public class RatchetWebStartListener implements ServletContextListener {
     }
     var trigger = cdi.select(RatchetAutoStart.class);
     if (trigger.isResolvable()) trigger.get().start();
+  }
+
+  @Override
+  public void contextDestroyed(ServletContextEvent event) {
+    RatchetAutoStart trigger;
+    try {
+      var instance = current().select(RatchetAutoStart.class);
+      if (!instance.isResolvable()) return;
+      trigger = instance.get();
+    } catch (IllegalStateException unavailable) {
+      return;
+    }
+    // GlassFish and Payara remove a pool defined in WEB-INF/glassfish-resources.xml
+    // after the web module stops and before CDI shuts down.
+    trigger.stop();
   }
 }

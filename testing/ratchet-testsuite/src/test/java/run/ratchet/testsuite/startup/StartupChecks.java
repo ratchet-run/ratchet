@@ -174,15 +174,21 @@ final class StartupChecks {
 
   private static String assertWebModule(HttpClient client, String context, String provider)
       throws IOException, InterruptedException {
+    var response = post(client, context, "/startup");
+    assertEquals(provider + " 1", response.body(), "Expected one completed start for " + context);
+    return response.headers().firstValue("X-Startup-Instance").orElseThrow();
+  }
+
+  static HttpResponse<String> post(HttpClient client, String context, String path)
+      throws IOException, InterruptedException {
     // Unmanaged deployments have no URL to inject when Arquillian enriches the test instance.
     String port = System.getProperty("testsuite.http.port");
-    URI endpoint = URI.create("http://127.0.0.1:" + port + "/" + context + "/startup");
+    URI endpoint = URI.create("http://127.0.0.1:" + port + "/" + context + path);
     var request = HttpRequest.newBuilder(endpoint).timeout(TIMEOUT);
     request.POST(HttpRequest.BodyPublishers.noBody());
     var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-    assertEquals(200, response.statusCode(), context);
-    assertEquals(provider + " 1", response.body(), "Expected one completed start for " + context);
-    return response.headers().firstValue("X-Startup-Instance").orElseThrow();
+    assertEquals(200, response.statusCode(), "POST " + endpoint + " failed");
+    return response;
   }
 
   private static int count(Connection db, String sql, String... parameters) throws SQLException {
@@ -197,7 +203,7 @@ final class StartupChecks {
 
   // Remove only this fixture's rows while the app is down. A previous master must not satisfy
   // the next registration check. Queue rows and execution history cascade from scheduler_job.
-  private static void clean(Connection db, StartupDeployment app) throws SQLException {
+  static void clean(Connection db, StartupDeployment app) throws SQLException {
     String jobs =
         """
         WHERE business_key IN (?, ?) OR recurring_master_id IN

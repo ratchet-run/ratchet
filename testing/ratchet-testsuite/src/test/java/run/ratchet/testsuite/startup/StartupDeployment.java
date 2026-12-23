@@ -16,6 +16,7 @@
 package run.ratchet.testsuite.startup;
 
 import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.EmptyAsset;
@@ -40,6 +41,11 @@ record StartupDeployment(String name, String nodeId) {
   }
 
   WebArchive war(Class<?> optionsProducer, Class<?>... application) {
+    return war(optionsProducer, Map.of(), application);
+  }
+
+  WebArchive war(
+      Class<?> optionsProducer, Map<String, String> extraProperties, Class<?>... application) {
     var strategy = DataSourceStrategyFactory.create();
     return RatchetArchiveBuilder.forArchive(ShrinkWrap.create(WebArchive.class, name + ".war"))
         .addRatchetDependencies(PROFILE, DB)
@@ -47,7 +53,7 @@ record StartupDeployment(String name, String nodeId) {
         .addDataSource(strategy)
         .addClasses(optionsProducer, TestRuntimeConfig.class, TestClassPolicy.class)
         .addClasses(application)
-        .addResource(config(false), "ratchet-testsuite.properties")
+        .addResource(config(false, extraProperties), "ratchet-testsuite.properties")
         .addBeansXml()
         .build();
   }
@@ -64,7 +70,7 @@ record StartupDeployment(String name, String nodeId) {
             .addClasses(
                 TestRatchetOptionsProducer.class, TestRuntimeConfig.class, TestClassPolicy.class)
             .addClasses(application)
-            .addAsResource(new StringAsset(config(true)), "ratchet-testsuite.properties")
+            .addAsResource(new StringAsset(config(true, Map.of())), "ratchet-testsuite.properties")
             .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
     JavaArchive unit =
         ShrinkWrap.create(JavaArchive.class, "startup-pu.jar")
@@ -117,8 +123,8 @@ record StartupDeployment(String name, String nodeId) {
     return index == 0 ? name : name + "-" + index;
   }
 
-  private String config(boolean ear) {
-    var properties = new HashMap<String, String>();
+  private String config(boolean ear, Map<String, String> extraProperties) {
+    var properties = new HashMap<>(extraProperties);
     properties.put("ratchet.node.id", nodeId);
     if (ear && PROFILE.startsWith("wildfly")) {
       // WildFly can fire the library event outside a component naming context.

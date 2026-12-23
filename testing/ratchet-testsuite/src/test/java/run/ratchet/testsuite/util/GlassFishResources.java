@@ -51,10 +51,11 @@ final class GlassFishResources {
   }
 
   /**
-   * The pool keeps no idle connections. At undeploy, GlassFish removes the pool before Ratchet
-   * stops, and a poll that asks for a connection then makes GlassFish build the pool again. Nothing
-   * closes that pool. With the default of 8 idle connections, about 13 such pools used up the
-   * process limit of the Oracle test database, and every later deployment failed.
+   * The pool keeps no idle connections. A WAR's pool outlives Ratchet's shutdown, but GlassFish
+   * removes an EAR's pool, defined in META-INF/glassfish-resources.xml, before any web module
+   * stops. A poll in that gap makes GlassFish build the pool again, and nothing closes that pool.
+   * With the default of 8 idle connections, about 13 such pools used up the process limit of the
+   * Oracle test database, and every later deployment failed.
    */
   private static String resourcesXml(JdbcDatabaseConfig config, String doctype) {
     // language=XML

@@ -85,6 +85,7 @@ import run.ratchet.ri.cdi.RecurringJobProcessor;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.cdi.SpiBindingLogger;
 import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.State;
+import run.ratchet.ri.cdi.internal.EngineSlot.Status;
 import run.ratchet.ri.core.DefaultInvocationSubmissionService;
 import run.ratchet.ri.core.DefaultJobCreationService;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
@@ -321,6 +322,13 @@ class DefaultRatchetLifecycleTest {
         runtime,
         installation);
     assertFalse(lifecycle.watchdogArmed());
+  }
+
+  @Test
+  void webStopCallsLifecycleShutdown() {
+    var application = mock(DefaultRatchetLifecycle.class);
+    new RatchetAutoStart(application).stop();
+    verify(application).onShutdown();
   }
 
   @Test
@@ -807,6 +815,116 @@ class DefaultRatchetLifecycleTest {
   }
 
   @Test
+  void repeatedShutdownStopsTheRuntimeOnce() {
+    lifecycle.start();
+    lifecycle.onShutdown();
+    lifecycle.onShutdown();
+    verify(runtime).onShutdown();
+  }
+
+  private void blockRuntimeShutdown(CountDownLatch entered, CountDownLatch finish) {
+    doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(finish.await(10, SECONDS));
+              return null;
+            })
+        .when(runtime)
+        .onShutdown();
+  }
+
+  @Test
+  void concurrentShutdownWaitsForTheRuntimeToStop() throws Exception {
+    lifecycle.start();
+    var slot = EngineRegistry.claim(app).slot();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    blockRuntimeShutdown(entered, finish);
+    var waiting = new AtomicReference<Thread>();
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var first = pool.submit(lifecycle::onShutdown);
+      assertTrue(entered.await(5, SECONDS));
+      var second =
+          pool.submit(
+              () -> {
+                waiting.set(Thread.currentThread());
+                lifecycle.onShutdown();
+                return slot.status();
+              });
+      await()
+          .atMost(5, SECONDS)
+          .until(
+              () ->
+                  second.isDone()
+                      || (waiting.get() != null
+                          && waiting.get().getState() == Thread.State.TIMED_WAITING));
+      assertFalse(second.isDone(), "The second shutdown returned during the drain");
+      assertEquals(Status.STOPPING, slot.status());
+      finish.countDown();
+      first.get(5, SECONDS);
+      assertEquals(Status.RELEASED, second.get(5, SECONDS));
+      assertTrue(warnings.isEmpty());
+      verify(runtime).onShutdown();
+    } finally {
+      finish.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void interruptedOrTimedOutShutdownWaitLogsAndReturns(boolean interrupt) throws Exception {
+    if (!interrupt) configure(Duration.ofMillis(100));
+    lifecycle.start();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    blockRuntimeShutdown(entered, finish);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var first = pool.submit(lifecycle::onShutdown);
+      assertTrue(entered.await(5, SECONDS));
+      var second =
+          pool.submit(
+              () -> {
+                if (interrupt) Thread.currentThread().interrupt();
+                lifecycle.onShutdown();
+                return Thread.currentThread().isInterrupted();
+              });
+      assertEquals(interrupt, second.get(2, SECONDS));
+      assertEquals(1, warnings.size());
+      assertTrue(warnings.get(0).getMessage().contains(interrupt ? "Interrupted" : "Timed out"));
+      assertFalse(first.isDone());
+      finish.countDown();
+      first.get(5, SECONDS);
+      verify(runtime).onShutdown();
+    } finally {
+      finish.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void recursiveShutdownDoesNotWaitForItself() throws Exception {
+    lifecycle.start();
+    doAnswer(
+            call -> {
+              lifecycle.onShutdown();
+              return null;
+            })
+        .when(runtime)
+        .onShutdown();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      pool.submit(lifecycle::onShutdown).get(2, SECONDS);
+      assertTrue(warnings.isEmpty());
+      verify(runtime).onShutdown();
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
   void drainingAllowsFollowUpJobsAndSignalsButCannotRestartTheEngine() throws Exception {
     lifecycle.start();
     acceptJobs();
@@ -816,14 +934,7 @@ class DefaultRatchetLifecycleTest {
     when(serializer.serialize(eq("payload"), anyLong())).thenReturn("serialized");
     var entered = new CountDownLatch(1);
     var finish = new CountDownLatch(1);
-    doAnswer(
-            call -> {
-              entered.countDown();
-              assertTrue(finish.await(10, SECONDS));
-              return null;
-            })
-        .when(runtime)
-        .onShutdown();
+    blockRuntimeShutdown(entered, finish);
     var pool = Executors.newSingleThreadExecutor();
     try {
       var shutdown = pool.submit(lifecycle::onShutdown);
@@ -866,14 +977,7 @@ class DefaultRatchetLifecycleTest {
     acceptJobs();
     var entered = new CountDownLatch(1);
     var finish = new CountDownLatch(1);
-    doAnswer(
-            call -> {
-              entered.countDown();
-              assertTrue(finish.await(10, SECONDS));
-              return null;
-            })
-        .when(runtime)
-        .onShutdown();
+    blockRuntimeShutdown(entered, finish);
     var pool = Executors.newSingleThreadExecutor();
     try {
       var shutdown = pool.submit(lifecycle::onShutdown);

@@ -34,7 +34,7 @@ Ratchet runs the second step as soon as the server can inject the persistence co
 
 If your application submits a job or delivers a signal before the engine has started, for example from its own `@Initialized(ApplicationScoped.class)` observer, that call starts the engine first. If the server cannot inject the persistence context at that point, the call fails with `Ratchet has not started yet`.
 
-On shutdown, components stop in reverse order and static caches are cleared to release classloader references.
+In a web module, Ratchet stops the engine when the module stops, from the servlet listener that the `ratchet` JAR adds, while the module's resources are still there. Where that listener does not run, Ratchet stops during CDI shutdown. That happens in an EAR without a web module, and on Open Liberty when the `ratchet` JAR is in the EAR's `lib` folder. Code that runs after the engine has stopped, for example another listener's `contextDestroyed` method or a `@PreDestroy` method, gets `Ratchet has stopped` when it submits a job. On shutdown, components stop in reverse order and static caches are cleared to release classloader references.
 
 ### Starting Ratchet in an EAR
 
@@ -74,6 +74,15 @@ public class RatchetStarter {
 ```
 
 `start()` runs outside the caller's transaction, and you can call it more than once. If the engine cannot start, `start()` throws and the deployment fails. A failed `@Recurring` registration does not make it throw: Ratchet logs it and retries. If nothing has started Ratchet 30 seconds after CDI startup, it logs an error that names `RatchetLifecycle.start()`.
+
+### Connection pools on GlassFish and Payara
+
+GlassFish 8 and Payara 6 and 7 remove a connection pool that the application defines in `glassfish-resources.xml` when the application stops. A pool in a WAR's `WEB-INF/glassfish-resources.xml` is still there when Ratchet stops the engine, so Ratchet hands back the claims of jobs that are still running.
+
+A pool in an EAR's `META-INF/glassfish-resources.xml` is removed before any module of the EAR stops. Ratchet then cannot hand back those claims. The jobs stay `RUNNING` until another node's orphan recovery takes them back, which counts as a crash. A poll at that moment also makes the server build the pool again, and the new pool's idle connections stay open. In an EAR, define the data source in one of these ways instead:
+
+- With `<data-source>` in `application.xml`, or with `@DataSourceDefinition`. The server keeps this data source working while Ratchet stops.
+- As a server-level pool created with `asadmin`, as the [database setup guide](/deployment/database-setup#payara-glassfish) shows. Undeploying the application does not remove it.
 
 ## beans.xml
 
@@ -300,7 +309,7 @@ DDL, not a datasource.
 
 ### CDI shutdown
 
-During application shutdown, Ratchet stops polling and gives accepted jobs up to 30 seconds (`PT30S`) to finish. If jobs are still running when the drain ends, Ratchet releases their claims and requests cancellation.
+During application shutdown, Ratchet stops polling and gives accepted jobs up to 30 seconds (`PT30S`) to finish. If jobs are still running when the drain ends, Ratchet releases their claims and requests cancellation. A job that ignores cancellation keeps running after Ratchet has stopped, and it can fail if it then uses a resource that the server has removed.
 
 Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT` to an ISO-8601 duration such as `PT10S`. For a programmatic producer, use `RatchetOptions.builder().shutdownTimeout(Duration.ofSeconds(10))`. Use `PT0S` to skip the wait and proceed directly to shutdown cleanup. Spring Boot and Micronaut use their own `ratchet.shutdown-timeout` property.
 

@@ -100,6 +100,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition completed = lock.newCondition();
   private Thread owner;
+  private Thread shutdownOwner;
   private volatile State state = State.NEW;
   private RuntimeException failure;
   private boolean phaseTwoBegan;
@@ -609,19 +610,25 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   public void onShutdown() {
     lock.lock();
     try {
-      if (state == State.STOPPED) return;
       if (state == State.STARTING && owner == Thread.currentThread()) {
         throw new IllegalStateException("Ratchet startup cannot shut down the engine recursively");
       }
-      cancelWatchdog();
-      if (claim != null && claim.owner()) claim.slot().stopping();
-      if (state == State.STARTING) awaitStartup();
-      if (state == State.STOPPED) return;
+      if (state != State.STOPPED) {
+        cancelWatchdog();
+        if (claim != null && claim.owner()) claim.slot().stopping();
+        if (state == State.STARTING) awaitStartup();
+      }
+      // Another thread can start shutdown while we wait for startup.
+      if (state == State.STOPPED) {
+        awaitShutdown();
+        return;
+      }
       boolean started = state == State.STARTED;
       state = State.STOPPED;
       runtimeStarted = false;
       // If preparation is still in progress, its finally block releases the slot.
       if (owner != null || claim == null || !claim.owner()) return;
+      shutdownOwner = Thread.currentThread();
       // Running jobs of a started engine can still submit follow-up work during the drain.
       draining = started && phaseTwoBegan;
     } finally {
@@ -631,7 +638,34 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
       if (phaseTwoBegan) runtime.onShutdown();
     } finally {
       draining = false;
-      releaseSlot(null);
+      try {
+        releaseSlot(null);
+      } finally {
+        lock.lock();
+        try {
+          shutdownOwner = null;
+          completed.signalAll();
+        } finally {
+          lock.unlock();
+        }
+      }
+    }
+  }
+
+  private void awaitShutdown() {
+    long remaining = waitTimeout.toNanos();
+    while (shutdownOwner != null && shutdownOwner != Thread.currentThread()) {
+      if (remaining <= 0) {
+        log.warnf("Timed out waiting for Ratchet shutdown on thread %s", shutdownOwner.getName());
+        return;
+      }
+      try {
+        remaining = completed.awaitNanos(remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        log.warn("Interrupted while waiting for Ratchet shutdown", interrupted);
+        return;
+      }
     }
   }
 }
