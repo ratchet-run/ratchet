@@ -442,6 +442,25 @@ class JobExecutorServiceTest {
     void verifyNoClaimReturn() {
       verify(store, never()).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
     }
+
+    Runnable unstartedReleaseWithRefusedHandOff() {
+      var releases = mock(ScheduledExecutorService.class);
+      when(executorProvider.getReleaseExecutor()).thenReturn(releases);
+      submit(1800);
+      clock.advance(Duration.ofSeconds(30));
+      var release = ArgumentCaptor.forClass(Runnable.class);
+      verify(releases).execute(release.capture());
+      // Cancellation already woke the poller. Count only wakeups from returning the claim.
+      Mockito.clearInvocations(poller);
+      when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+      doThrow(new RejectedExecutionException("busy"))
+          .when(releases)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      doThrow(new RejectedExecutionException("busy"))
+          .when(scheduledExecutor)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      return release.getValue();
+    }
   }
 
   @Test
@@ -670,6 +689,61 @@ class JobExecutorServiceTest {
         .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
     verify(check.store).releaseBusinessKeyHold(JOB_ID, 7L);
     verify(check.poller).wakeup();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void refusedHandOffRetriesUnstartedClaimOnTheReleaseThread(boolean accepted) {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(accepted);
+
+    release.run();
+
+    verify(check.store, Mockito.times(2))
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    assertEquals(FIXED_NOW.plusSeconds(35), check.clock.clock().instant());
+    verify(check.poller, Mockito.times(accepted ? 1 : 0)).wakeup();
+    verify(check.store, Mockito.times(accepted ? 0 : 1)).releaseBusinessKeyHold(JOB_ID, 7L);
+  }
+
+  @Test
+  void interruptedUnstartedReleaseStopsAndRestoresTheInterrupt() {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(true);
+    check.clock.schedule(Thread.currentThread()::interrupt, 1, TimeUnit.SECONDS);
+
+    try {
+      release.run();
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    verify(check.poller, never()).wakeup();
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+  }
+
+  @Test
+  void refusedHandOffStopsWhenAdmissionClosesDuringTheWait() {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(true);
+    check.clock.schedule(service::closeFinalizationAdmission, 1, TimeUnit.SECONDS);
+
+    release.run();
+
+    assertEquals(FIXED_NOW.plusSeconds(35), check.clock.clock().instant());
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    verify(check.poller, never()).wakeup();
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
   }
 
   @ParameterizedTest

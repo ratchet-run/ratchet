@@ -304,37 +304,61 @@ public final class AttemptRunner {
   }
 
   private void releaseUnstarted(Attempt attempt, AttemptWrites writes, Runnable wakePoller) {
-    try (var permit = attempt.enterFreshFinalization()) {
-      if (permit == null) return;
-      String reason = "The executor did not start the job in time";
-      var id = attempt.jobId();
-      long seq = attempt.claimSeq();
-      int baseline = attempt.baselineAttempts();
-      Instant now = timing.clock().instant();
-      boolean accepted;
-      try {
-        accepted =
-            AttemptWrites.errorsAsExceptions(
-                () -> jobStore.releaseClaim(id, reason, now, baseline, seq));
-      } catch (RuntimeException failure) {
-        // The start check itself revoked this attempt. Only shutdown can stop its retries.
-        log.debugf(failure, "Could not return the claim for job %s", id);
-        writes.handOffClaim(
-            id,
-            seq,
-            reason,
-            now,
-            baseline,
-            () -> false,
-            wakePoller,
-            attempt::releaseHeldKey,
-            () -> {},
-            attempt);
-        return;
+    Instant scheduledTime = timing.clock().instant();
+    while (!Thread.currentThread().isInterrupted()) {
+      try (var permit = attempt.enterFreshFinalization()) {
+        if (permit == null) {
+          log.infof(
+              "This node is stopping. Shutdown reset will return the claim for job %s.",
+              attempt.jobId());
+          return;
+        }
+        if (tryReleaseUnstarted(attempt, writes, wakePoller, scheduledTime)) return;
       }
-      if (accepted) wakePoller.run();
-      else attempt.releaseHeldKey();
+      // Neither executor accepted the retry. Wait without holding up shutdown.
+      try {
+        timing.sleeper().sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
     }
+    log.infof(
+        "Interrupted while returning the claim for job %s. Shutdown reset or orphan recovery will"
+            + " return the claim.",
+        attempt.jobId());
+  }
+
+  /** Returns false only when the write failed and the retry was refused. */
+  private boolean tryReleaseUnstarted(
+      Attempt attempt, AttemptWrites writes, Runnable wakePoller, Instant scheduledTime) {
+    String reason = "The executor did not start the job in time";
+    var id = attempt.jobId();
+    long seq = attempt.claimSeq();
+    int baseline = attempt.baselineAttempts();
+    boolean accepted;
+    try {
+      accepted =
+          AttemptWrites.errorsAsExceptions(
+              () -> jobStore.releaseClaim(id, reason, scheduledTime, baseline, seq));
+    } catch (RuntimeException failure) {
+      // The start check itself revoked this attempt, so revocation does not stop these retries.
+      log.debugf(failure, "Could not return the claim for job %s", id);
+      return writes.handOffClaim(
+          id,
+          seq,
+          reason,
+          scheduledTime,
+          baseline,
+          () -> false,
+          wakePoller,
+          attempt::releaseHeldKey,
+          () -> {},
+          attempt);
+    }
+    if (accepted) wakePoller.run();
+    else attempt.releaseHeldKey();
+    return true;
   }
 
   record Prepared(@Nullable Attempt attempt, JobTask worker) {}
