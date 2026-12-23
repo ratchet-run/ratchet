@@ -162,6 +162,24 @@ PR diagonal reduction preserves these pairs and covers every selected store and
 lane. Changes in the independent Micronaut consumer-tests reactor trigger both
 Micronaut lanes, just as Spring consumer-tests changes trigger the Spring lanes.
 
+## Consumer build jar check
+
+`run-consumer-build.sh` checks jars only when javac fails with
+`COMPILATION ERROR` and `invalid header field (line N)`. A fresh JVM reads
+each jar in the Maven repository and the consumer tests as javac does.
+
+- If every jar reads cleanly, the wrapper retries the build once.
+- If only third-party jars are damaged, the wrapper deletes them and retries
+  once. Maven resolves them again.
+- If a staged Ratchet jar or a consumer jar is damaged, the build stops.
+  It also stops if the check itself fails.
+
+The job uploads the original log and any retry log. For `native-build.log`,
+the retry log is `native-build-retry.log`. The `native-build-jar-check/`
+directory holds the check output, the damaged jar list and copies, and the
+consumer jars from before the retry. `sha256.txt` lists checksums for the
+consumer and staged Ratchet jars.
+
 ## PR and merge queue validation
 
 The CI workflow calls `affected_lanes.py --github-event` against the checked-out

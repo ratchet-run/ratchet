@@ -193,6 +193,8 @@ def classify(graph, paths):
             triggers.update({"micronaut_consumer", "micronaut_native"})
         elif path in {"infra/ci/check_runtime_consumer_reports.py", "infra/ci/runtime-consumer-expected.json"}:
             triggers.add("spring_runtime")
+        elif path in {"infra/ci/run-consumer-build.sh", "infra/ci/CheckJarManifests.java"}:
+            triggers.update({"spring_native", "spring_micrometer", "micronaut_native"})
         elif path == "infra/ci/verify_quarkus4_jvm.py":
             triggers.add("quarkus_jvm_v4")
         elif path == "infra/ci/verify_quarkus4_native_mongo.py":

@@ -19,6 +19,7 @@ import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.util.Map;
 import org.testcontainers.containers.JdbcDatabaseContainer;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.oracle.OracleContainer;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
@@ -40,6 +41,21 @@ public class OracleTestFixture extends JpaContainerFixture {
           // channel). Round-tripped Instant correctness is handled by hibernate.jdbc.time_zone=UTC
           // (see jpaProperties) rather than vendor URL params.
           .withSharedMemorySize(2L * 1024 * 1024 * 1024)
+          // The listener counts every new connection against the process limit and learns the
+          // real number of processes only every few seconds. The image allows 200 processes and
+          // runs about 90 of its own, so a burst of about 100 new connections makes the listener
+          // refuse connections (ORA-12516) until it next hears from the database. Tests that open
+          // a connection per statement make such bursts. The image runs this script before it
+          // reports the database ready.
+          .withCopyToContainer(
+              Transferable.of(
+                  """
+                  WHENEVER SQLERROR EXIT FAILURE
+                  ALTER SYSTEM SET processes = 1000 SCOPE = SPFILE;
+                  SHUTDOWN IMMEDIATE
+                  STARTUP
+                  """),
+              "/container-entrypoint-startdb.d/processes.sql")
           .withStartupTimeout(Duration.ofMinutes(5))
           .withInitScript("ddl/oracle-schema.sql")
           .withReuse(true);

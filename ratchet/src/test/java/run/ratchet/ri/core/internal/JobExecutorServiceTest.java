@@ -15,6 +15,7 @@
  */
 package run.ratchet.ri.core.internal;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -27,11 +28,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
@@ -53,6 +56,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,6 +90,7 @@ import run.ratchet.tck.api.ManualScheduler;
 class JobExecutorServiceTest {
 
   private static final UUID JOB_ID = new UUID(0L, 55L);
+  private static final UUID OTHER_JOB_ID = new UUID(0L, 56L);
   private static final Instant FIXED_NOW = Instant.parse("2026-05-12T12:00:00Z");
   private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
@@ -367,6 +372,506 @@ class JobExecutorServiceTest {
             mock(JobStateFlusher.class),
             RatchetOptions.builder().build()),
         poller);
+  }
+
+  private final class StartCheck {
+    final ManualScheduler clock = new ManualScheduler(FIXED_NOW);
+    final JobStore store = mock(JobStore.class);
+    final DefaultPollerScheduler poller = mock(DefaultPollerScheduler.class);
+    final PostExecutionHandler lifecycle = mock(PostExecutionHandler.class);
+    final JobStateManager state = mock(JobStateManager.class);
+    final JobTimeoutHandler watchdog =
+        new JobTimeoutHandler(
+            store, store, store, lifecycle, 50, 1800, clock.clock(), null, null, null, 1);
+    final JobExecutionCoordinator coordinator;
+
+    StartCheck() {
+      this(DefaultJobExecutorService.START_DEADLINE);
+    }
+
+    StartCheck(Duration deadline) {
+      var wired = wiredReleaseService(store, null, manualTiming(clock), watchdog, poller);
+      service = new DefaultJobExecutorService(wired.attempts, poller, deadline);
+      when(poolRegistry.pool("platform")).thenReturn(pool);
+      when(pool.getExecutor()).thenReturn(jobExecutor);
+      when(pool.poolName()).thenReturn("platform");
+      when(executorProvider.getScheduledExecutor()).thenReturn(clock);
+      coordinator =
+          new JobExecutionCoordinator(
+              mock(JobSubmissionService.class),
+              state,
+              mock(RetryBufferDrainer.class),
+              service,
+              mock(JobStateFlusher.class));
+      coordinator.initRetryBufferDrainer(clock);
+    }
+
+    ExecutionResult submit(int timeout) {
+      return submit(JOB_ID, timeout);
+    }
+
+    ExecutionResult submit(UUID jobId, int timeout) {
+      var claim =
+          new JobClaimDto(
+              jobId,
+              JobStatus.RUNNING,
+              JobExecutionType.SINGLE,
+              JobPriority.NORMAL,
+              FIXED_NOW,
+              0,
+              timeout,
+              "node-1",
+              FIXED_NOW,
+              "business-key",
+              3,
+              5,
+              "platform",
+              null,
+              7L);
+      var result = service.execute(claim, "platform");
+      assertFalse(result.isRejected());
+      return result;
+    }
+
+    Attempt tracked() {
+      var tracked = watchdog.localAttemptsStartedBefore(FIXED_NOW.plusSeconds(1));
+      assertEquals(1, tracked.size());
+      return tracked.get(0);
+    }
+
+    void verifyNoClaimReturn() {
+      verify(store, never()).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    }
+
+    Runnable unstartedReleaseWithRefusedHandOff() {
+      var releases = mock(ScheduledExecutorService.class);
+      when(executorProvider.getReleaseExecutor()).thenReturn(releases);
+      submit(1800);
+      clock.advance(Duration.ofSeconds(30));
+      var release = ArgumentCaptor.forClass(Runnable.class);
+      verify(releases).execute(release.capture());
+      // Cancellation already woke the poller. Count only wakeups from returning the claim.
+      Mockito.clearInvocations(poller);
+      when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+      doThrow(new RejectedExecutionException("busy"))
+          .when(releases)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      doThrow(new RejectedExecutionException("busy"))
+          .when(scheduledExecutor)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      return release.getValue();
+    }
+  }
+
+  @Test
+  void droppedTaskReturnsOnlyItsClaimAndCannotRunLate() throws Exception {
+    var check = new StartCheck();
+    var releases = new ManualScheduler(FIXED_NOW);
+    when(executorProvider.getReleaseExecutor()).thenReturn(releases);
+    when(check.store.releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L)))
+        .thenReturn(true);
+    var idle = new AtomicInteger();
+    service.onIdle(idle::incrementAndGet);
+    var future = check.submit(1800).future();
+    var attempt = check.tracked();
+    check.clock.advance(Duration.ofSeconds(30).minusNanos(1));
+    assertFalse(future.isDone());
+    assertFalse(service.awaitIdle(Duration.ZERO));
+    check.clock.advance(Duration.ofNanos(1));
+    assertTrue(future.isCancelled());
+    assertTrue(attempt.isRevoked());
+    assertFalse(attempt.markBodyStarted());
+    assertFalse(attempt.claimTimeoutForWatchdog());
+    assertTrue(service.awaitIdle(Duration.ZERO));
+    assertFalse(check.watchdog.requestUserCancel(JOB_ID));
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    check.verifyNoClaimReturn();
+    verify(check.poller).wakeup();
+
+    releases.advance(Duration.ZERO);
+    ((Runnable) future).run();
+    check.clock.advance(Duration.ofHours(1));
+    releases.advance(Duration.ofHours(1));
+    verify(check.store, never()).findById(any());
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+    var order = Mockito.inOrder(check.store, check.poller);
+    order
+        .verify(check.store)
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    order.verify(check.poller).wakeup();
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    verify(check.poller, Mockito.times(2)).wakeup();
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    assertEquals(1, idle.get());
+    Mockito.verifyNoInteractions(check.lifecycle);
+  }
+
+  @Test
+  void failedWakeupAfterCancellationStillReturnsTheClaimOnce() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L))).thenReturn(true);
+    doThrow(new RejectedExecutionException("scheduler stopped"))
+        .doNothing()
+        .when(check.poller)
+        .wakeup();
+    var future = check.submit(1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(future.isCancelled());
+    verify(check.store)
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+  }
+
+  @Test
+  void wrappedOutOfMemoryDuringCancellationStopsClaimingAndReturnsTheClaim() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    var oom = new OutOfMemoryError("wakeup");
+    doThrow(new RejectedExecutionException(oom)).when(check.poller).wakeup();
+    var future = check.submit(1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(future.isCancelled());
+    verify(check.poller).stopOnOutOfMemory(oom);
+    verify(check.store).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void firstReleaseFailureDoesNotSkipTheOtherDroppedTaskInTheSameScan() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    check.submit(1800);
+    check.submit(OTHER_JOB_ID, 1800);
+    doThrow(new IllegalStateException("permit release failed"))
+        .doNothing()
+        .when(pool)
+        .releasePermit(JobExecutionType.SINGLE);
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    verify(check.store).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+    verify(check.store).releaseClaim(eq(OTHER_JOB_ID), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void firstClaimReturnFailureDoesNotSkipTheOtherDroppedTaskInTheSameScan() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor())
+        .thenThrow(new AssertionError("release executor unavailable"))
+        .thenReturn(check.clock);
+    var first = check.submit(1800).future();
+    var second = check.submit(OTHER_JOB_ID, 1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(first.isCancelled());
+    assertTrue(second.isCancelled());
+    verify(check.store).releaseClaim(any(), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void shutdownCancelsBothDroppedTasksWhenTheFirstReleaseFails() {
+    var check = new StartCheck();
+    var first = check.submit(1800).future();
+    var second = check.submit(OTHER_JOB_ID, 1800).future();
+    doThrow(new IllegalStateException("permit release failed"))
+        .doNothing()
+        .when(pool)
+        .releasePermit(JobExecutionType.SINGLE);
+
+    service.cancelUnstarted();
+
+    assertTrue(first.isCancelled());
+    assertTrue(second.isCancelled());
+    check.verifyNoClaimReturn();
+  }
+
+  @Test
+  void blockedSubmissionHasItsWholeDeadlineAfterExecuteReturns() {
+    var check = new StartCheck(Duration.ofSeconds(10));
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    doAnswer(
+            invocation -> {
+              check.clock.advance(Duration.ofSeconds(40));
+              assertFalse(invocation.<Future<?>>getArgument(0).isDone());
+              check.verifyNoClaimReturn();
+              return null;
+            })
+        .when(jobExecutor)
+        .execute(any(Runnable.class));
+    var future = check.submit(1800).future();
+    check.clock.advance(Duration.ofSeconds(10).minusNanos(1));
+    assertFalse(future.isDone());
+    check.clock.advance(Duration.ofNanos(1));
+    assertTrue(future.isCancelled());
+    verify(check.store)
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(50)), eq(3), eq(7L));
+  }
+
+  @Test
+  void watchdogCancellationDuringExecuteDoesNotRejectTheSameClaim() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    doAnswer(
+            invocation -> {
+              // The executor accepted the task. The hard watchdog fires before the caller can
+              // check isCancelled() on its return from execute().
+              check.clock.advance(Duration.ofSeconds(10));
+              assertTrue(invocation.<Future<?>>getArgument(0).isCancelled());
+              return null;
+            })
+        .when(jobExecutor)
+        .execute(any(Runnable.class));
+    var result = check.submit(10);
+    assertTrue(result.future().isCancelled());
+    check.clock.advance(Duration.ofMinutes(1));
+    verify(check.lifecycle).handleTimeoutTransition(any(), eq(false), any());
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    check.verifyNoClaimReturn();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {20, 30})
+  void shortTimeoutStillBelongsToTheHardWatchdog(int timeout) {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    var job = new JobEntity();
+    job.setId(JOB_ID);
+    job.setClaimSeq(7L);
+    job.setStatus(JobStatus.RUNNING);
+    job.setAttempts(3);
+    job.setMaxRetries(3);
+    when(check.store.findById(JOB_ID)).thenReturn(Optional.of(job));
+    when(check.lifecycle.handleTimeoutTransition(any(), eq(false), any()))
+        .thenAnswer(call -> call.<Supplier<Optional<?>>>getArgument(2).get().isPresent());
+    when(check.lifecycle.completeTimeoutFailure(
+            eq(job), eq(JobStatus.RUNNING), eq(false), any(), any()))
+        .thenReturn(true);
+    var future = check.submit(timeout).future();
+    check.clock.advance(Duration.ofSeconds(30));
+    assertTrue(future.isCancelled());
+    verify(check.lifecycle).handleTimeoutTransition(any(), eq(false), any());
+    assertEquals(4, job.getAttempts());
+    assertEquals(JobStatus.FAILED, job.getStatus());
+    check.verifyNoClaimReturn();
+  }
+
+  @Test
+  void scanCannotCancelAfterWatchdogTakesOwnershipButBeforeItCancels() {
+    var check = new StartCheck();
+    var future = check.submit(60).future();
+    var attempt = check.tracked();
+    assertTrue(attempt.claimTimeoutForWatchdog());
+    check.clock.advance(Duration.ofSeconds(30));
+    assertFalse(future.isDone());
+    assertTrue(attempt.cancelExecution(future));
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    check.verifyNoClaimReturn();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rejectedClaimReturnReleasesTheHoldEvenAfterARetry(boolean retry) {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    if (retry) {
+      when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+          .thenThrow(new IllegalStateException("offline"))
+          .thenReturn(false);
+    }
+    check.submit(1800);
+    check.clock.advance(Duration.ofSeconds(31));
+    verify(check.store, Mockito.times(retry ? 2 : 1))
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    verify(check.store).releaseBusinessKeyHold(JOB_ID, 7L);
+    verify(check.poller).wakeup();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void refusedHandOffRetriesUnstartedClaimOnTheReleaseThread(boolean accepted) {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(accepted);
+
+    release.run();
+
+    verify(check.store, Mockito.times(2))
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    assertEquals(FIXED_NOW.plusSeconds(35), check.clock.clock().instant());
+    verify(check.poller, Mockito.times(accepted ? 1 : 0)).wakeup();
+    verify(check.store, Mockito.times(accepted ? 0 : 1)).releaseBusinessKeyHold(JOB_ID, 7L);
+  }
+
+  @Test
+  void interruptedUnstartedReleaseStopsAndRestoresTheInterrupt() {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(true);
+    check.clock.schedule(Thread.currentThread()::interrupt, 1, TimeUnit.SECONDS);
+
+    try {
+      release.run();
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    verify(check.poller, never()).wakeup();
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+  }
+
+  @Test
+  void refusedHandOffStopsWhenAdmissionClosesDuringTheWait() {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(true);
+    check.clock.schedule(service::closeFinalizationAdmission, 1, TimeUnit.SECONDS);
+
+    release.run();
+
+    assertEquals(FIXED_NOW.plusSeconds(35), check.clock.clock().instant());
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+    verify(check.poller, never()).wakeup();
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void backgroundReleaseRechecksShutdownAdmissionOnEveryTry(boolean close) {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenThrow(new IllegalStateException("still offline"))
+        .thenReturn(true);
+    check.submit(1800);
+    check.clock.advance(Duration.ofSeconds(31));
+    verify(check.store, Mockito.times(2)).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+    if (close) service.closeFinalizationAdmission();
+    check.clock.advance(Duration.ofMinutes(1));
+    verify(check.store, Mockito.times(close ? 2 : 3))
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    verify(check.poller, Mockito.times(close ? 1 : 2)).wakeup();
+    verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void stoppingBeforeFirstReleaseLeavesClaimForReset(boolean releaseExecutorStopped) {
+    var check = new StartCheck();
+    var releases = new ManualScheduler(FIXED_NOW);
+    when(executorProvider.getReleaseExecutor()).thenReturn(releases);
+    if (releaseExecutorStopped) releases.shutdown();
+    var future = check.submit(1800).future();
+    check.clock.advance(Duration.ofSeconds(30));
+    assertTrue(future.isCancelled());
+    service.closeFinalizationAdmission();
+    releases.advance(Duration.ZERO);
+    check.verifyNoClaimReturn();
+  }
+
+  @Test
+  void shutdownDrainsBeforeCancellingDroppedWorkAndResettingItsClaim() throws Exception {
+    var check = new StartCheck(Duration.ofSeconds(5));
+    var future = check.submit(1800).future();
+    when(check.state.resetRunningJobsForNode())
+        .thenAnswer(
+            invocation -> {
+              assertEquals(Duration.ofSeconds(10).toNanos(), check.clock.nanoTime());
+              assertTrue(future.isCancelled());
+              assertTrue(service.awaitIdle(Duration.ZERO));
+              return 1;
+            });
+    check.coordinator.shutdown(Duration.ofSeconds(10));
+    check.clock.advance(Duration.ofMinutes(1));
+    verify(check.state).resetRunningJobsForNode();
+    verify(pool).releasePermit(JobExecutionType.SINGLE);
+    verify(executorProvider, never()).getReleaseExecutor();
+    check.verifyNoClaimReturn();
+  }
+
+  @Test
+  void startingJustBeforeTheDeadlineProtectsTheRunner() throws Exception {
+    var check = new StartCheck(Duration.ofSeconds(5));
+    var entered = new AtomicBoolean();
+    var result =
+        invokeExecute(
+            () -> {
+              entered.set(true);
+              check.clock.advance(Duration.ofNanos(1));
+              return null;
+            },
+            new AtomicReference<>());
+    check.clock.advance(Duration.ofSeconds(5).minusNanos(1));
+    ((Runnable) result.future()).run();
+    result.future().get(5, TimeUnit.SECONDS);
+    assertTrue(entered.get());
+    verify(executorProvider, never()).getReleaseExecutor();
+    check.verifyNoClaimReturn();
+  }
+
+  @Test
+  void scanWaitingOnTheTaskMonitorRechecksWhetherTheRunnerStarted() throws Exception {
+    var check = new StartCheck(Duration.ofSeconds(5));
+    var scanned = new CountDownLatch(1);
+    var queued = new AtomicReference<Future<Void>>();
+    var result =
+        invokeExecute(
+            () -> {
+              // Let the blocked scan take the task monitor while the worker is still running.
+              var future = queued.get();
+              long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+              while (scanned.getCount() != 0) {
+                long remaining = deadline - System.nanoTime();
+                assertTrue(remaining > 0);
+                TimeUnit.NANOSECONDS.timedWait(future, remaining);
+              }
+              return null;
+            },
+            new AtomicReference<>());
+    var future = result.future();
+    queued.set(future);
+    var scan =
+        new Thread(
+            () -> {
+              check.clock.advance(Duration.ofSeconds(5));
+              scanned.countDown();
+              synchronized (future) {
+                future.notifyAll();
+              }
+            });
+    var threads = ManagementFactory.getThreadMXBean();
+    long owner = Thread.currentThread().getId();
+    try {
+      synchronized (future) {
+        scan.start();
+        await()
+            .atMost(5, TimeUnit.SECONDS)
+            .until(
+                () -> {
+                  var waiting = threads.getThreadInfo(scan.getId());
+                  return waiting != null && waiting.getLockOwnerId() == owner;
+                });
+        assertEquals(1, scanned.getCount());
+        ((Runnable) future).run();
+      }
+    } finally {
+      scan.join(5000);
+    }
+    assertFalse(scan.isAlive());
+    future.get(5, TimeUnit.SECONDS);
+    check.verifyNoClaimReturn();
   }
 
   @Test

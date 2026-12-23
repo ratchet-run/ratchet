@@ -139,6 +139,10 @@ jobs:
         run: scripts/test-materialize-runtime-conformance-reports.sh
       - name: Test release version synchronization
         run: scripts/test-sync-version.sh
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
       - name: Test dependency license policy and audit reporting
         run: python3 -m unittest discover -s infra/ci -p 'test_*.py' -v
       - name: Test signed commit request generation
@@ -1438,11 +1442,13 @@ jobs:
           set -o pipefail
           consumer=:sql-consumer
           if [ "${{ matrix.store }}" = "mongodb" ]; then consumer=:mongodb-consumer; fi
-          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-            -Dmaven.repo.local="$RUNNER_TEMP/ratchet-native-repository" \
-            -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
-            -pl "$consumer" -am -Paot clean verify \
-            -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee aot-build.log
+          bash infra/ci/run-consumer-build.sh aot-build.log \
+            "$RUNNER_TEMP/ratchet-native-repository" integrations/ratchet-spring-boot/consumer-tests -- \
+            mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+              -Dmaven.repo.local="$RUNNER_TEMP/ratchet-native-repository" \
+              -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
+              -pl "$consumer" -am -Paot clean verify \
+              -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
           mkdir -p aot-evidence
           cp -r integrations/ratchet-spring-boot/consumer-tests/*/target/failsafe-reports aot-evidence/
           find integrations/ratchet-spring-boot/consumer-tests -path '*/target/*.log' -exec cp {} aot-evidence/ \;
@@ -1452,11 +1458,13 @@ jobs:
           set -o pipefail
           consumer=:sql-consumer
           if [ "${{ matrix.store }}" = "mongodb" ]; then consumer=:mongodb-consumer; fi
-          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-            -Dmaven.repo.local="$RUNNER_TEMP/ratchet-native-repository" \
-            -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
-            -pl "$consumer" -am -Pnative clean verify \
-            -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee native-build.log
+          bash infra/ci/run-consumer-build.sh native-build.log \
+            "$RUNNER_TEMP/ratchet-native-repository" integrations/ratchet-spring-boot/consumer-tests -- \
+            mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+              -Dmaven.repo.local="$RUNNER_TEMP/ratchet-native-repository" \
+              -Dspring-boot.version=${{ matrix.boot }} -Dstore=${{ matrix.store }} \
+              -pl "$consumer" -am -Pnative clean verify \
+              -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
       - name: Warm the cache for every store
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql'
         env:
@@ -1480,7 +1488,11 @@ jobs:
           path: |
             native-stage.log
             aot-build.log
+            aot-build-retry.log
+            aot-build-jar-check/
             native-build.log
+            native-build-retry.log
+            native-build-jar-check/
             aot-evidence/
             integrations/ratchet-spring-boot/consumer-tests/**/target/*.log
             integrations/ratchet-spring-boot/consumer-tests/**/target/failsafe-reports/
@@ -1557,12 +1569,14 @@ jobs:
           set -o pipefail
           profiles=micrometer
           if [ "${{ matrix.mode }}" = "native" ]; then profiles=micrometer,native; fi
-          mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-            -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micrometer-repository" \
-            -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql \
-            -pl :sql-consumer -am -P "$profiles" clean verify \
-            -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dit.test=SqlMicrometerIT -Dfailsafe.failIfNoSpecifiedTests=false 2>&1 | tee micrometer-build.log
+          bash infra/ci/run-consumer-build.sh micrometer-build.log \
+            "$RUNNER_TEMP/ratchet-micrometer-repository" integrations/ratchet-spring-boot/consumer-tests -- \
+            mvn -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
+              -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micrometer-repository" \
+              -Dspring-boot.version=${{ matrix.boot }} -Dstore=postgresql \
+              -pl :sql-consumer -am -P "$profiles" clean verify \
+              -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
+              -Dit.test=SqlMicrometerIT -Dfailsafe.failIfNoSpecifiedTests=false
       - uses: actions/setup-java@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && startsWith(matrix.boot, '4.') && matrix.mode == 'native'
         with:
@@ -1591,6 +1605,8 @@ jobs:
           name: spring-boot-micrometer-${{ matrix.boot }}-${{ matrix.mode }}
           path: |
             micrometer-build.log
+            micrometer-build-retry.log
+            micrometer-build-jar-check/
             integrations/ratchet-spring-boot/consumer-tests/**/target/*.log
             integrations/ratchet-spring-boot/consumer-tests/**/target/failsafe-reports/
             integrations/ratchet-spring-boot/consumer-tests/**/target/surefire-reports/
@@ -1759,11 +1775,13 @@ jobs:
           else
             selection=(-pl :sql-consumer -am -Dstore=${{ matrix.store }})
           fi
-          mvn -B -ntp -f integrations/ratchet-micronaut/consumer-tests/pom.xml \
-            -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository" \
-            -P${{ matrix.lane }},native "${selection[@]}" clean verify \
-            -Dgoogle-java-format.version=1.35.0 \
-            -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee micronaut-native-build.log
+          bash infra/ci/run-consumer-build.sh micronaut-native-build.log \
+            "$RUNNER_TEMP/ratchet-micronaut-native-repository" integrations/ratchet-micronaut/consumer-tests -- \
+            mvn -B -ntp -f integrations/ratchet-micronaut/consumer-tests/pom.xml \
+              -Dmaven.repo.local="$RUNNER_TEMP/ratchet-micronaut-native-repository" \
+              -P${{ matrix.lane }},native "${selection[@]}" clean verify \
+              -Dgoogle-java-format.version=1.35.0 \
+              -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false
       - name: Warm the cache for every store in both Micronaut lanes
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.m2.outputs.cache-hit != 'true' && matrix.store == 'postgresql' && matrix.lane == 'mn4'
         env:
@@ -1794,6 +1812,8 @@ jobs:
           path: |
             micronaut-native-stage.log
             micronaut-native-build.log
+            micronaut-native-build-retry.log
+            micronaut-native-build-jar-check/
             integrations/ratchet-micronaut/consumer-tests/**/target/*.log
             integrations/ratchet-micronaut/consumer-tests/**/target/surefire-reports/
             integrations/ratchet-micronaut/consumer-tests/**/target/failsafe-reports/

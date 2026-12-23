@@ -145,11 +145,15 @@ final class Attempt {
       }
     }
     if (previous == CancelFinish.NO_WORKER) {
-      if (isExecutionCancelled()) runQuietly(holdRelease, "release the business-key hold");
+      if (isExecutionCancelled()) releaseHeldKey();
     } else {
       runQuietly(cancelRecord, "record the cancellation");
-      runQuietly(holdRelease, "release the business-key hold");
+      releaseHeldKey();
     }
+  }
+
+  void releaseHeldKey() {
+    runQuietly(holdRelease, "release the business-key hold");
   }
 
   private void runQuietly(@Nullable Runnable action, String what) {
@@ -222,14 +226,14 @@ final class Attempt {
   final AttemptHistory history = new AttemptHistory(this);
 
   private volatile @Nullable FinalizationAdmission finalizationAdmission;
-  private volatile boolean claimAuditEnabled;
+  private volatile boolean finalizationAdmissionRequired;
 
   void bindFinalizationAdmission(FinalizationAdmission admission) {
     finalizationAdmission = admission;
   }
 
   void enableClaimAudit() {
-    claimAuditEnabled = true;
+    finalizationAdmissionRequired = true;
   }
 
   boolean usesBodyAdmission() {
@@ -237,12 +241,12 @@ final class Attempt {
   }
 
   boolean usesFinalizationAdmission() {
-    return claimAuditEnabled && finalizationAdmission != null;
+    return finalizationAdmissionRequired && finalizationAdmission != null;
   }
 
   @Nullable FinalizationAdmission.Permit enterFreshFinalization() {
     var admission = finalizationAdmission;
-    return claimAuditEnabled && admission != null
+    return finalizationAdmissionRequired && admission != null
         ? admission.enter()
         : FinalizationAdmission.UNRESTRICTED;
   }
@@ -491,6 +495,15 @@ final class Attempt {
               + " orphan recovery",
           jobId);
     }
+  }
+
+  /** The start check owns the claim only if the hard watchdog has not already taken it. */
+  boolean takeOverUnstarted() {
+    if (!claimTimeoutForWatchdog()) return false;
+    // No worker will finish this claim. Its release and every retry must respect shutdown,
+    // including on stores that do not audit executions.
+    finalizationAdmissionRequired = true;
+    return true;
   }
 
   /** Claims the timeout for the watchdog, or records that it passed a worker-owned timeout. */
