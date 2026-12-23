@@ -473,7 +473,7 @@ public class RecurringJobProcessor {
     return CallerPrincipalResolution.asSystem(this::registerAndCleanUp);
   }
 
-  private boolean registerAndCleanUp() {
+  private synchronized boolean registerAndCleanUp() {
     if (cleanupCutoff == null) {
       // Retries can go on for a long time. Cleanup still spares what was created since the start.
       cleanupCutoff =
