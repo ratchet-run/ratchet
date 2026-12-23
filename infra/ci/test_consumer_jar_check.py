@@ -231,6 +231,8 @@ class ConsumerBuildWorkflowTest(unittest.TestCase):
                 self.assertIn(f'bash infra/ci/run-consumer-build.sh {log}.log '
                               f'"$RUNNER_TEMP/{repository}" {consumers} -- mvn ', command)
                 upload = next(s for s in steps if "uses: actions/upload-artifact" in s)
+                # A retry that passes leaves the job green, so the upload must not need a failure.
+                self.assertEqual(setting(upload, "if"), "always()")
                 paths = upload.split("path: |\n")[1].split()
                 self.assertIn(f"{log}.log", paths)
                 self.assertIn(f"{log}-retry.log", paths)
