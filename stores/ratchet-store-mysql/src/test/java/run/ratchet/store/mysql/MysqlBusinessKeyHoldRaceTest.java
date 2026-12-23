@@ -25,6 +25,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -130,6 +131,74 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
     }
   }
 
+  @Test
+  void releaseWaitsForATransactionThatLocksTheLiveHold() throws Exception {
+    // The release skips a hold that another transaction has locked, then reads it again under a
+    // shared lock. That read waits for the other transaction, so the live hold is still deleted.
+    var store = fixture.store();
+    String key = "locked-hold-" + UUID.randomUUID();
+    var job = fixture.newPendingJob();
+    job.setBusinessKey(key);
+    store.create(job);
+    var id = job.getId();
+    var claimed = store.claimNextBatch(1, "locked-hold-node");
+    assertEquals(1, claimed.size());
+    assertEquals(id, claimed.get(0).getId());
+    long claimSeq = claimed.get(0).getClaimSeq();
+    assertTrue(store.cancelRunningJob(id, Instant.now().plusSeconds(3600)));
+
+    try (var locker = fixture.openConnection()) {
+      locker.setAutoCommit(false);
+      try (var lock =
+          locker.prepareStatement(
+              """
+              SELECT business_key FROM scheduler_business_key_reservation
+              WHERE business_key = ? FOR UPDATE
+              """)) {
+        lock.setString(1, key);
+        try (var rows = lock.executeQuery()) {
+          assertTrue(rows.next());
+        }
+      }
+      var executor = Executors.newSingleThreadExecutor();
+      try {
+        var sessionId = new CompletableFuture<Long>();
+        var returned = new AtomicBoolean();
+        fixture.observeNativeQueries(
+            (sql, event) -> {
+              if (isUnlockedHoldRead(sql, event) && !sessionId.isDone()) {
+                sessionId.complete(fixture.currentSessionId("SELECT CONNECTION_ID()"));
+              }
+            });
+        Future<Boolean> release =
+            executor.submit(
+                () -> {
+                  try {
+                    return store.releaseBusinessKeyHold(id, claimSeq);
+                  } finally {
+                    returned.set(true);
+                  }
+                });
+        assertTrue(
+            waitForReleaseToBlockOrReturn(sessionId.get(30, TimeUnit.SECONDS), returned),
+            "The release must wait for the transaction that locks the hold");
+        locker.commit();
+        assertTrue(release.get(30, TimeUnit.SECONDS));
+        assertEquals(0, countReservations(key));
+      } finally {
+        fixture.observeNativeQueries((sql, event) -> {});
+        executor.shutdownNow();
+        try {
+          assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+        } finally {
+          if (!locker.isClosed()) {
+            locker.rollback();
+          }
+        }
+      }
+    }
+  }
+
   private static boolean isUnlockedHoldRead(String sql, NativeQueryEvent event) {
     if (!event.completed() || !event.operation().equals("getResultList")) return false;
     String normalized = sql.replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
@@ -160,7 +229,8 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
     }
   }
 
-  private static void waitForReleaseToBlockOrReturn(long sessionId, AtomicBoolean returned)
+  // True once the release waits for a row lock. False if it returns or 10 seconds pass first.
+  private static boolean waitForReleaseToBlockOrReturn(long sessionId, AtomicBoolean returned)
       throws SQLException, InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     try (var root =
@@ -176,10 +246,24 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
       while (!returned.get() && System.nanoTime() < deadline) {
         try (var rows = query.executeQuery()) {
           assertTrue(rows.next());
-          if (rows.getInt(1) > 0) return;
+          if (rows.getInt(1) > 0) return true;
         }
         // INNODB_TRX refreshes only after 100 ms without a read.
         Thread.sleep(250);
+      }
+    }
+    return false;
+  }
+
+  private int countReservations(String key) throws SQLException {
+    try (var connection = fixture.openConnection();
+        var count =
+            connection.prepareStatement(
+                "SELECT COUNT(*) FROM scheduler_business_key_reservation WHERE business_key = ?")) {
+      count.setString(1, key);
+      try (var rows = count.executeQuery()) {
+        assertTrue(rows.next());
+        return rows.getInt(1);
       }
     }
   }
