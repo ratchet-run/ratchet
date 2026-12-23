@@ -32,6 +32,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.opentest4j.TestAbortedException;
+import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.spi.EncryptionKey;
@@ -51,6 +53,17 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   @AfterEach
   void cleanupArchiveFixture() {
     cleanupStore();
+  }
+
+  /** Removes or restores the schema rule that lists the known backoff policy names. */
+  protected void allowAnyBackoffPolicyName(boolean allowed) {}
+
+  /**
+   * Stores a backoff policy name directly on a job. The default skips the test for fixtures that
+   * cannot write raw values. Each bundled store overrides this method.
+   */
+  protected void overwriteBackoffPolicy(UUID jobId, String name) {
+    throw new TestAbortedException("store does not expose raw backoff policy writes");
   }
 
   @Test
@@ -195,6 +208,39 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     assertEquals(2, count, "archiveAndDeleteJobsBatch should move both jobs");
     assertTrue(store().findById(job1.getId()).isEmpty(), "first active job should be deleted");
     assertTrue(store().findById(job2.getId()).isEmpty(), "second active job should be deleted");
+  }
+
+  @Test
+  void archivesUnknownBackoffPolicyAsNone() {
+    var job1 = newPendingJob();
+    var job2 = newPendingJob();
+    job1.setBackoffPolicy(BackoffPolicy.FIXED);
+    job2.setBackoffPolicy(BackoffPolicy.FIXED);
+    UUID first = completeJob(persist(job1)).getId();
+    UUID second = completeJob(persist(job2)).getId();
+
+    try {
+      // A newer version can add a policy during a rolling upgrade.
+      allowAnyBackoffPolicyName(true);
+      overwriteBackoffPolicy(first, "FIBONACCI");
+
+      assertEquals(
+          2, archiveStore().archiveAndDeleteJobsBatch(List.of(first, second), "test", "tck"));
+      assertTrue(store().findMetadataById(first).isEmpty());
+      assertTrue(store().findMetadataById(second).isEmpty());
+      assertEquals(
+          BackoffPolicy.NONE,
+          archiveStore().findArchivedJob(first).orElseThrow().getBackoffPolicy());
+      assertEquals(
+          BackoffPolicy.FIXED,
+          archiveStore().findArchivedJob(second).orElseThrow().getBackoffPolicy());
+    } finally {
+      try {
+        cleanupStore();
+      } finally {
+        allowAnyBackoffPolicyName(false);
+      }
+    }
   }
 
   @Test
