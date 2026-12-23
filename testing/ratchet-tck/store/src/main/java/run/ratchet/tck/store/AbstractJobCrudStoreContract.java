@@ -53,6 +53,7 @@ import org.junit.jupiter.api.function.Executable;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.exception.DuplicateIdempotencyKeyException;
+import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
@@ -85,6 +86,7 @@ import run.ratchet.store.util.EncryptionTarget;
 import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.FailingKeys;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RankingKeys;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RemovedKey;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 import run.ratchet.tck.util.ConcurrentTestRunner;
@@ -707,6 +709,62 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
       assertEquals(StoredDataFailure.NEWER_ENVELOPE, StoredDataFailure.classify(result.cause()));
     } finally {
       EncryptionHolder.disable();
+    }
+  }
+
+  /** The value read first must not decide a strict read when another value fails more severely. */
+  @Test
+  void findByIdAndFindStoredJobRankEveryProtectedValue() {
+    try {
+      var keys = new RankingKeys();
+      installKeys(keys);
+      JobEntity job = encryptedJob(this);
+      job.setOnSuccessPayload(
+          new JobPayload(
+              "example.Task", "done", "(Ljava/lang/String;)V", true, List.of("a"), null));
+      job.setOnFailurePayload(
+          new JobPayload(
+              "example.Task", "fail", "(Ljava/lang/String;)V", true, List.of("b"), null));
+      job.setParams(Map.of("first", "one", "second", "two"));
+      UUID id = persist(job).getId();
+
+      // The write also requests a key for encryption_key_id. Only the read identifies the five
+      // keys that protect the payload, both callbacks and both parameters.
+      keys.requested.clear();
+      store().findById(id).orElseThrow();
+      Set<String> protectedKeys = Set.copyOf(keys.requested);
+      assertEquals(5, protectedKeys.size());
+
+      Function<String, RuntimeException> outage = KeyProviderUnavailableException::new;
+      Function<String, RuntimeException> removed = KeyNotFoundException::new;
+      Function<String, RuntimeException> newer =
+          key -> new UnsupportedEnvelopeVersionException(2, 1);
+      for (String key : protectedKeys) {
+        keys.fail(key, outage, removed);
+        assertRankedReads(id, StoredDataFailure.UNREADABLE, "outage on " + key + ", others gone");
+        keys.fail(key, newer, removed);
+        assertRankedReads(id, StoredDataFailure.UNREADABLE, "newer on " + key + ", others gone");
+        keys.fail(key, removed, outage);
+        assertRankedReads(id, StoredDataFailure.UNREADABLE, "removed " + key + ", others offline");
+        keys.fail(key, newer, outage);
+        assertRankedReads(id, StoredDataFailure.OUTAGE, "newer on " + key + ", others offline");
+      }
+    } finally {
+      EncryptionHolder.disable();
+    }
+  }
+
+  private void assertRankedReads(UUID id, StoredDataFailure expected, String message) {
+    var strict = assertThrows(RuntimeException.class, () -> store().findById(id), message);
+    assertEquals(expected, StoredDataFailure.classify(strict), message);
+    if (expected == StoredDataFailure.OUTAGE) {
+      var thrown = assertThrows(RuntimeException.class, () -> store().findStoredJob(id), message);
+      assertEquals(expected, StoredDataFailure.classify(thrown), message);
+    } else {
+      var stored =
+          assertInstanceOf(
+              StoredJob.Undecodable.class, store().findStoredJob(id).orElseThrow(), message);
+      assertEquals(expected, StoredDataFailure.classify(stored.cause()), message);
     }
   }
 

@@ -217,6 +217,12 @@ of three states:
 At read time, a value that cannot be decrypted because the bytes are corrupt, the key is
 wrong, or the binding does not match fails the job instead of looping into a retry storm.
 
+A job can have several encrypted values: its parameters, the payload and the two callbacks. When more
+than one of them cannot be read, the worst failure decides, whichever value Ratchet reads first. A value
+that cannot be decrypted, for example because its key was removed, ranks first. A key service outage
+comes next, then a value in a newer encryption format. So a job with a removed key fails at its first
+claim, even when another of its values needs the key service while it is away.
+
 A recurring schedule that cannot be decrypted does not run, and the other schedules still do. Ratchet
 logs an error that names the schedule and leaves the stored row unchanged. The schedule runs again
 once a node can read it. See
@@ -229,8 +235,10 @@ See [A job that waits for a signal does not time out](../troubleshooting/common-
 
 A key service outage is different. When the `KeyProvider` throws `KeyProviderUnavailableException`,
 Ratchet cannot tell which schedules are readable. The whole poll fails and the next poll tries again.
-The poll also fails when a schedule holds an unknown value, or a value from a newer Ratchet version, and
-another of its values needs the key service. Before the poll fails, Ratchet checks the other encrypted
+Any other exception from the `KeyProvider` marks only the schedule that Ratchet was reading as unreadable,
+so a `KeyProvider` that cannot reach its key service must throw `KeyProviderUnavailableException`.
+The poll also fails when a schedule holds an unknown value, a value from a newer Ratchet version or a value
+that fails for another reason, and another of its values needs the key service. Before the poll fails, Ratchet checks the other encrypted
 values of the schedule. If one of them has a removed key or damaged ciphertext, the schedule stays
 unreadable after the outage. Ratchet then reports it as unreadable and the poll goes on. The order in
 which Ratchet reads the values does not change the result.

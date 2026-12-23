@@ -252,18 +252,13 @@ public class InMemoryJobStore implements JobStore {
     try {
       return Optional.of(new StoredJob.Decoded(restore(row)));
     } catch (RuntimeException failure) {
-      // Rank the other protected values only here: the strict findById decides by the first
-      // failure, as the production stores do.
-      RuntimeException decided =
-          StoredDataFailure.needsOtherFields(failure)
-              ? payloads.get(id).rankSurfaces(row, failure)
-              : failure;
-      StoredDataFailure kind = StoredDataFailure.classify(decided);
+      // All job reads share the ranking in restore.
+      StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
-        throw decided;
+        throw failure;
       return Optional.of(
           new StoredJob.Undecodable(
-              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), decided));
+              JobMetadata.copyOf(row), row.getTags() == null ? List.of() : row.getTags(), failure));
     }
   }
 
@@ -1135,9 +1130,16 @@ public class InMemoryJobStore implements JobStore {
   }
 
   private JobEntity restore(JobEntity row) {
-    JobEntity result = copy(row);
-    payloads.get(row.getId()).restore(result);
-    return result;
+    var stored = payloads.get(row.getId());
+    try {
+      JobEntity result = copy(row);
+      stored.restore(result);
+      return result;
+    } catch (RuntimeException failure) {
+      throw StoredDataFailure.needsOtherFields(failure)
+          ? stored.rankSurfaces(row, failure)
+          : failure;
+    }
   }
 
   private static JobEntity copy(JobEntity source) {

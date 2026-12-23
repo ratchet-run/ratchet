@@ -58,13 +58,9 @@ public sealed interface StoredRecurringJob
   }
 
   /**
-   * Reads the plain columns separately only when the schedule cannot be decoded.
-   *
-   * <p>When the decode failure is an outage, a newer envelope or damaged data ({@link
-   * StoredDataFailure#needsOtherFields}), {@code rankSurfaces} reads the other protected values of
-   * the schedule and returns the worst failure ({@link StoredDataFailure#worse}). A removed key or
-   * damaged ciphertext then marks the schedule whichever value was read first, and an outage is
-   * thrown only when nothing ranks worse.
+   * Decodes one schedule. If decoding fails, {@link #unreadableCause} throws an outage or returns
+   * the cause for {@link Undecodable}. Only then does the store read the plain columns separately.
+   * If that read fails, its exception carries the decode failure as a suppressed exception.
    */
   static StoredRecurringJob read(
       Supplier<RecurringJobDefinition> decode,
@@ -73,18 +69,35 @@ public sealed interface StoredRecurringJob
     try {
       return new Decoded(decode.get());
     } catch (RuntimeException failure) {
-      if (StoredDataFailure.needsOtherFields(failure)) {
-        failure = rankSurfaces.apply(failure);
-      }
-      StoredDataFailure kind = StoredDataFailure.classify(failure);
-      if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
-        throw failure;
+      RuntimeException cause = unreadableCause(failure, rankSurfaces);
       try {
-        return new Undecodable(metadata.get(), failure);
+        return new Undecodable(metadata.get(), cause);
       } catch (RuntimeException metadataFailure) {
-        metadataFailure.addSuppressed(failure);
+        metadataFailure.addSuppressed(cause);
         throw metadataFailure;
       }
     }
+  }
+
+  /**
+   * Applies the rule that {@link #read} and the recurring claim share. Unless the first failure is
+   * a removed key or damaged ciphertext, {@code rankSurfaces} checks the other protected values and
+   * keeps the worst failure with {@link StoredDataFailure#worse}.
+   *
+   * <p>Only an outage fails the read because it says nothing about one schedule. Any other failure,
+   * even one caused by a bug, marks only that schedule as unreadable. The engine logs each one at
+   * ERROR.
+   *
+   * @return the ranked failure that makes the schedule unreadable
+   * @throws RuntimeException if the ranked failure is a store or key service outage
+   */
+  static RuntimeException unreadableCause(
+      RuntimeException failure, UnaryOperator<RuntimeException> rankSurfaces) {
+    if (StoredDataFailure.needsOtherFields(failure)
+        || StoredDataFailure.classify(failure) == StoredDataFailure.OTHER) {
+      failure = rankSurfaces.apply(failure);
+    }
+    if (StoredDataFailure.classify(failure) == StoredDataFailure.OUTAGE) throw failure;
+    return failure;
   }
 }

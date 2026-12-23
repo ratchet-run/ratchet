@@ -213,6 +213,77 @@ class SqlStoredJobReadTest {
   }
 
   @Test
+  void strictReadLetsARemovedCallbackKeyOutrankAPayloadOutage() {
+    TestKeys keys = installKeys();
+    Object[] row = encryptedRow();
+    put(row, AbstractJobRowMapper.IDX_PAYLOAD, frame(TestKeys.OFFLINE));
+    put(row, AbstractJobRowMapper.IDX_ON_SUCCESS, frame(TestKeys.REMOVED));
+
+    var failure = strictFailure(row);
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    assertTrue(hasCause(failure, KeyNotFoundException.class));
+    assertTrue(Arrays.asList(failure.getSuppressed()).contains(keys.outages.get(0)));
+  }
+
+  @Test
+  void strictReadChecksCallbacksAfterANewerEnvelopeOrAnUnknownBackoffPolicy() {
+    installKeys();
+    Object[] newer = encryptedRow();
+    put(newer, AbstractJobRowMapper.IDX_PAYLOAD, NEWER_FRAME);
+    Object[] damaged = encryptedRow();
+    damaged[AbstractJobRowMapper.IDX_BACKOFF_POLICY] = "FUTURE";
+    for (Object[] row : List.of(newer, damaged)) {
+      put(row, AbstractJobRowMapper.IDX_ON_SUCCESS, frame(TestKeys.OFFLINE));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(strictFailure(row)));
+
+      put(row, AbstractJobRowMapper.IDX_ON_SUCCESS, frame(TestKeys.REMOVED));
+      var failure = strictFailure(row);
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      assertTrue(hasCause(failure, KeyNotFoundException.class));
+    }
+  }
+
+  @Test
+  void strictReadStopsAtARemovedKeyInThePayload() {
+    TestKeys keys = installKeys();
+    var failure = strictFailure(everySurface(frame(TestKeys.REMOVED)));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    assertTrue(hasCause(failure, KeyNotFoundException.class));
+    assertEquals(List.of(TestKeys.REMOVED), keys.requested);
+  }
+
+  @Test
+  void anUnexpectedKeyFailureMarksOnlyTheRecurringSchedule() {
+    Object[] row = recurringRow();
+    row[RECURRING_PAYLOAD] = args(frame(TestKeys.BROKEN));
+    installKeys();
+    assertInstanceOf(IllegalStateException.class, recurringUndecodable(row).cause());
+    assertInstanceOf(IllegalStateException.class, scannedAside(row));
+  }
+
+  @Test
+  void anUnexpectedRecurringFailureDoesNotHideARemovedKey() {
+    Object[] row = recurringRow();
+    row[RECURRING_PAYLOAD] = args(frame(TestKeys.BROKEN));
+    row[RECURRING_ON_SUCCESS] = args(frame(TestKeys.REMOVED));
+    installKeys();
+    assertInstanceOf(KeyNotFoundException.class, recurringUndecodable(row).cause());
+    assertInstanceOf(KeyNotFoundException.class, scannedAside(row));
+  }
+
+  @Test
+  void anUnexpectedRecurringFailureDoesNotHideAnOutage() {
+    Object[] row = recurringRow();
+    row[RECURRING_PAYLOAD] = args(frame(TestKeys.BROKEN));
+    row[RECURRING_ON_SUCCESS] = args(frame(TestKeys.OFFLINE));
+    installKeys();
+    var listed = assertThrows(RuntimeException.class, () -> RecurringJobRows.readStored(row));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed));
+    var scanned = assertThrows(RuntimeException.class, () -> scan(row));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+  }
+
+  @Test
   void aRecurringOutageReadFirstDoesNotHideARemovedKey() {
     TestKeys keys = installKeys();
     Object[] outageFirst = recurringRow();
@@ -442,6 +513,10 @@ class SqlStoredJobReadTest {
     }
   }
 
+  private static RuntimeException strictFailure(Object[] row) {
+    return assertThrows(RuntimeException.class, () -> MAPPER.hydrateRow(row));
+  }
+
   private static StoredDataFailure failureOf(Object[] row) {
     return StoredDataFailure.classify(undecodable(row).cause());
   }
@@ -487,6 +562,7 @@ class SqlStoredJobReadTest {
     static final String GOOD = "good";
     static final String REMOVED = "removed";
     static final String OFFLINE = "offline";
+    static final String BROKEN = "broken-state";
     int lookups;
     final List<String> requested = new ArrayList<>();
     final List<KeyProviderUnavailableException> outages = new ArrayList<>();
@@ -501,6 +577,7 @@ class SqlStoredJobReadTest {
       lookups++;
       requested.add(keyId);
       if (GOOD.equals(keyId)) return () -> GOOD;
+      if (BROKEN.equals(keyId)) throw new IllegalStateException(keyId);
       if (OFFLINE.equals(keyId)) {
         var outage = new KeyProviderUnavailableException("key service down");
         outages.add(outage);

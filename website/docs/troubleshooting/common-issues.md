@@ -440,7 +440,7 @@ that time and then logs one more error that says there are others.
 | `PayloadDecryptionException` | The key was found, but the value cannot be decrypted. The key is the wrong one, the encryption engine that wrote the value is not installed, or the value is damaged | Check that the key provider returns the original key and that the engine is installed. If both are right, the value is damaged: cancel the schedule and create it again |
 | `UnsupportedEnvelopeVersionException` | A newer Ratchet version wrote the schedule | Upgrade this node. Do not cancel the schedule, because upgraded nodes can run it |
 | `EncryptionConfigurationException` | The schedule is encrypted and this node has no encryption configured | Configure the same encryption on every node |
-| `IllegalArgumentException` or another class, "cannot read it" | The stored row has a value that this version does not know, or its JSON is damaged | Upgrade the node if a newer version wrote the row. Otherwise, cancel the schedule and create it again |
+| `IllegalArgumentException` or another class, "cannot read it" | The stored row has a value that this version does not know, or its JSON is damaged. Another class can also come from your own `KeyProvider` or `PayloadSerializer`, or from a bug in Ratchet | Upgrade the node if a newer version wrote the row. If the class comes from your own code, fix it. A `KeyProvider` that cannot reach its key service must throw `KeyProviderUnavailableException`. Otherwise, cancel the schedule and create it again |
 | Any class, "cannot run" | The cron expression, the time zone or another stored setting is not valid | Cancel the schedule and create it again with valid settings |
 
 To cancel the schedule, use its business key:
@@ -451,8 +451,8 @@ scheduler.cancelRecurringJobByBusinessKey("nightly-report");
 
 This works when the schedule cannot be read. Calls that have to read the schedule fail until it is
 readable again: cancel, pause and resume by job ID. The list of recurring schedules still shows it. It sets
-`dataUnreadable()` to `true` only when the stored values of the schedule cannot be read. A schedule without
-a payload counts as such, and on MongoDB so does a damaged tags array.
+`dataUnreadable()` to `true` for every schedule whose stored values a node cannot read, whatever the error
+class. A schedule without a payload counts as such, and on MongoDB so does a damaged tags array.
 
 An encrypted schedule that holds no encrypted value, because neither its payload nor a callback has an
 argument list, is different on a node without encryption. The node can read its stored values, so the list
