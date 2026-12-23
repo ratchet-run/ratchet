@@ -42,7 +42,6 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -64,11 +63,6 @@ class RecurringDeclarationTest {
   private final RecurringMethodInvoker invoker = mock(RecurringMethodInvoker.class);
   private final RecurringRegistrationState state = mock(RecurringRegistrationState.class);
   private final RecurringJobBuilder builder = mockRecurringJobBuilder();
-
-  @AfterEach
-  void clearDeferFlag() {
-    System.clearProperty(RatchetRuntimeStart.DEFER_PROPERTY);
-  }
 
   // Ids kept from clean-up, and ids registered
 
@@ -196,23 +190,8 @@ class RecurringDeclarationTest {
   void duplicateStopsStartupBeforeAnythingIsResolvedOrStored() {
     var processor = processor(Overloads.class);
 
-    assertThrows(IllegalStateException.class, () -> processor.validateOnStartup(new Object()));
-    assertThrows(
-        IllegalStateException.class,
-        () -> processor.validateOnRuntimeStart(new RatchetRuntimeStart()));
+    assertThrows(IllegalStateException.class, processor::validateDeclarations);
     verifyNoInteractions(invoker, submissions, maintenance, state);
-  }
-
-  @Test
-  void startupCheckWaitsForTheRuntimeStartEventWhenStartIsDeferred() {
-    System.setProperty(RatchetRuntimeStart.DEFER_PROPERTY, "true");
-    var processor = processor(Overloads.class);
-
-    processor.validateOnStartup(new Object());
-
-    assertThrows(
-        IllegalStateException.class,
-        () -> processor.validateOnRuntimeStart(new RatchetRuntimeStart()));
   }
 
   private void assertRejected(RecurringJobProcessor processor, String... parts) {

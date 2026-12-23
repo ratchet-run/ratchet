@@ -1272,6 +1272,16 @@ public class SqlJobStoreImpl implements SqlJobStore {
 
   private void initialize(SqlStoreBootstrap installed) {
     em = entityManagerProvider.getEntityManager();
+    if (em == null) {
+      throw new IllegalStateException(
+          """
+          The provider %s returned no EntityManager. This can happen when the provider was \
+          created outside a Jakarta EE component, for example during CDI startup before the \
+          web module exists. Ratchet starts from the web module or from RatchetLifecycle.start(). \
+          On GlassFish 8 an EAR needs a web module.\
+          """
+              .formatted(entityManagerProvider.getClass().getName()));
+    }
     installed.checkIsolation(em, options);
     var binding = installed.bind(em, options, metricsCollector, this::bulkInsert);
     operations = binding.assemble();

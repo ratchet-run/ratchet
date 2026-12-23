@@ -52,7 +52,7 @@ class SpiBindingLoggerTest {
 
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }
@@ -66,7 +66,7 @@ class SpiBindingLoggerTest {
 
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }
@@ -89,7 +89,7 @@ class SpiBindingLoggerTest {
     SpiBindingLogger logger = new SpiBindingLogger(beanManager);
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }
@@ -111,7 +111,7 @@ class SpiBindingLoggerTest {
     SpiBindingLogger logger = new SpiBindingLogger(beanManager);
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }
@@ -128,7 +128,7 @@ class SpiBindingLoggerTest {
     SpiBindingLogger logger = new SpiBindingLogger(beanManager);
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }
@@ -144,7 +144,7 @@ class SpiBindingLoggerTest {
     SpiBindingLogger logger = new SpiBindingLogger(beanManager);
     CapturingHandler handler = attachHandler();
     try {
-      logger.logBindings(new Object());
+      logger.logBindings();
     } finally {
       detachHandler(handler);
     }

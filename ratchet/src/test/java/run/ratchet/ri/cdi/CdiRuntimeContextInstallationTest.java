@@ -38,7 +38,7 @@ class CdiRuntimeContextInstallationTest {
     PayloadMaskingPolicyInstaller installer = new PayloadMaskingPolicyInstaller(policies);
     installer.runtimeInstallation = owner;
     try {
-      installer.onStartup(new Object());
+      installer.install();
       assertSame(policy, PayloadMaskingPolicyHolder.get());
       assertThrows(
           IllegalStateException.class,

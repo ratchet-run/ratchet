@@ -253,6 +253,8 @@ Servers known to work:
 | Payara EE 11 | Payara Community 7; CI-managed tests currently use 7.2026.9 | Jakarta EE 11 runtime; requires JDK 21+ |
 | GlassFish EE 11 | GlassFish 8 / Omnifish line; CI-managed tests currently use 8.0.1 | Jakarta EE 11 runtime; currently tracked with a known upstream workaround |
 
+In an EAR, how Ratchet starts depends on the server. See [Starting Ratchet in an EAR](/getting-started/configuration#starting-ratchet-in-an-ear).
+
 Plain Web Profile or standalone CDI environments can opt into
 `run.ratchet.ri.cdi.StandaloneExecutorProvider` as an alternative
 `ExecutorProvider`. That fallback owns unmanaged executors and is intended for tests, demos, and

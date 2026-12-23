@@ -16,6 +16,7 @@
 package run.ratchet.ri.security;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.JobContext;
 import run.ratchet.spi.CallerPrincipalResolver;
@@ -30,8 +31,28 @@ import run.ratchet.spi.CallerPrincipalResolver;
 public final class CallerPrincipalResolution {
 
   private static final Logger log = Logger.getLogger(CallerPrincipalResolution.class);
+  private static final ThreadLocal<Boolean> SYSTEM = new ThreadLocal<>();
 
   private CallerPrincipalResolution() {}
+
+  /** Startup work belongs to the system even when it runs on a request thread. */
+  public static void asSystem(Runnable action) {
+    asSystem(
+        () -> {
+          action.run();
+          return null;
+        });
+  }
+
+  public static <T> T asSystem(Supplier<T> action) {
+    if (SYSTEM.get() != null) return action.get();
+    SYSTEM.set(true);
+    try {
+      return action.get();
+    } finally {
+      SYSTEM.remove();
+    }
+  }
 
   /**
    * Resolves the current caller principal.
@@ -58,6 +79,7 @@ public final class CallerPrincipalResolution {
    */
   public static Optional<String> resolve(
       CallerPrincipalResolver optionResolver, CallerPrincipalProvider provider) {
+    if (SYSTEM.get() != null) return Optional.empty();
     Optional<String> resolved = resolveFromOption(optionResolver);
     if (resolved.isPresent()) {
       return resolved;

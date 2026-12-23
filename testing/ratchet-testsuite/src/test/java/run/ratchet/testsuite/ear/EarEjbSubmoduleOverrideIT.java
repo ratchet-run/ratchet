@@ -49,18 +49,16 @@ import run.ratchet.testsuite.app.SimpleJob;
 import run.ratchet.testsuite.app.SqlDialectTestSupportProvider;
 import run.ratchet.testsuite.app.TestCleanupStrategy;
 import run.ratchet.testsuite.app.TestDataManipulator;
-import run.ratchet.testsuite.app.TestEntityManagerProvider;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.app.TestMongoProducer;
 import run.ratchet.testsuite.app.TestRatchetOptionsProducer;
 import run.ratchet.testsuite.app.TestRuntimeConfig;
 import run.ratchet.testsuite.infra.JdbcContainerExtension;
+import run.ratchet.testsuite.startup.EarWebStart;
 import run.ratchet.testsuite.util.BaseRatchetIT;
 import run.ratchet.testsuite.util.DataSourceStrategy;
 import run.ratchet.testsuite.util.DataSourceStrategyFactory;
-import run.ratchet.testsuite.util.GlassFishDataSourceStrategy;
 import run.ratchet.testsuite.util.JobAssertions;
-import run.ratchet.testsuite.util.PayaraDataSourceStrategy;
 import run.ratchet.testsuite.util.PollerControl;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 import run.ratchet.testsuite.util.TestClassPolicy;
@@ -115,10 +113,6 @@ class EarEjbSubmoduleOverrideIT extends BaseRatchetIT {
     String profile = System.getProperty("testsuite.profile", "wildfly-managed");
     DataSourceStrategy strategy = DataSourceStrategyFactory.create();
     boolean sql = !"mongodb".equals(dbType);
-    boolean earLevelDataSource =
-        sql
-            && (strategy instanceof PayaraDataSourceStrategy
-                || strategy instanceof GlassFishDataSourceStrategy);
 
     Map<String, String> executorOverrides =
         profile.startsWith("wildfly")
@@ -156,7 +150,6 @@ class EarEjbSubmoduleOverrideIT extends BaseRatchetIT {
 
     JavaArchive persistenceUnitJar = null;
     if (sql) {
-      supportJar.addClass(TestEntityManagerProvider.class);
       persistenceUnitJar =
           ShrinkWrap.create(JavaArchive.class, "ejb-submodule-pu.jar")
               .addAsManifestResource(
@@ -189,16 +182,15 @@ class EarEjbSubmoduleOverrideIT extends BaseRatchetIT {
             .addAsWebInfResource(EmptyAsset.INSTANCE, "beans.xml");
 
     if (sql) {
+      if (profile.startsWith("openliberty")) {
+        war.addClass(EarWebStart.class);
+      }
       war.addClasses(
           JpaTestCleanupStrategy.class,
           JpaTestDataManipulator.class,
           JpaPerformanceTestHelper.class,
           SqlDialectTestSupportProvider.class);
-      RatchetArchiveBuilder warBuilder =
-          RatchetArchiveBuilder.forArchive(war).addSqlDialectTestSupport();
-      if (!earLevelDataSource) {
-        warBuilder.addDataSource(strategy);
-      }
+      RatchetArchiveBuilder.forArchive(war).addSqlDialectTestSupport();
     } else {
       war.addClasses(
           DocumentStoreTestCleanupStrategy.class,
@@ -217,9 +209,6 @@ class EarEjbSubmoduleOverrideIT extends BaseRatchetIT {
 
     if (persistenceUnitJar != null) {
       ear.addAsLibraries(persistenceUnitJar);
-    }
-
-    if (earLevelDataSource) {
       strategy.configureEnterpriseArchive(ear, JdbcContainerExtension.getConfig());
     }
 
