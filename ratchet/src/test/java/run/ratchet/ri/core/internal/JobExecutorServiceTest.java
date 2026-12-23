@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -89,6 +90,7 @@ import run.ratchet.tck.api.ManualScheduler;
 class JobExecutorServiceTest {
 
   private static final UUID JOB_ID = new UUID(0L, 55L);
+  private static final UUID OTHER_JOB_ID = new UUID(0L, 56L);
   private static final Instant FIXED_NOW = Instant.parse("2026-05-12T12:00:00Z");
   private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
@@ -375,7 +377,7 @@ class JobExecutorServiceTest {
   private final class StartCheck {
     final ManualScheduler clock = new ManualScheduler(FIXED_NOW);
     final JobStore store = mock(JobStore.class);
-    final PollerScheduler poller = mock(PollerScheduler.class);
+    final DefaultPollerScheduler poller = mock(DefaultPollerScheduler.class);
     final PostExecutionHandler lifecycle = mock(PostExecutionHandler.class);
     final JobStateManager state = mock(JobStateManager.class);
     final JobTimeoutHandler watchdog =
@@ -405,9 +407,13 @@ class JobExecutorServiceTest {
     }
 
     ExecutionResult submit(int timeout) {
+      return submit(JOB_ID, timeout);
+    }
+
+    ExecutionResult submit(UUID jobId, int timeout) {
       var claim =
           new JobClaimDto(
-              JOB_ID,
+              jobId,
               JobStatus.RUNNING,
               JobExecutionType.SINGLE,
               JobPriority.NORMAL,
@@ -479,6 +485,90 @@ class JobExecutorServiceTest {
     verify(pool).releasePermit(JobExecutionType.SINGLE);
     assertEquals(1, idle.get());
     Mockito.verifyNoInteractions(check.lifecycle);
+  }
+
+  @Test
+  void failedWakeupAfterCancellationStillReturnsTheClaimOnce() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L))).thenReturn(true);
+    doThrow(new RejectedExecutionException("scheduler stopped"))
+        .doNothing()
+        .when(check.poller)
+        .wakeup();
+    var future = check.submit(1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(future.isCancelled());
+    verify(check.store)
+        .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+    verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+  }
+
+  @Test
+  void wrappedOutOfMemoryDuringCancellationStopsClaimingAndReturnsTheClaim() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    var oom = new OutOfMemoryError("wakeup");
+    doThrow(new RejectedExecutionException(oom)).when(check.poller).wakeup();
+    var future = check.submit(1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(future.isCancelled());
+    verify(check.poller).stopOnOutOfMemory(oom);
+    verify(check.store).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void firstReleaseFailureDoesNotSkipTheOtherDroppedTaskInTheSameScan() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor()).thenReturn(check.clock);
+    check.submit(1800);
+    check.submit(OTHER_JOB_ID, 1800);
+    doThrow(new IllegalStateException("permit release failed"))
+        .doNothing()
+        .when(pool)
+        .releasePermit(JobExecutionType.SINGLE);
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    verify(check.store).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+    verify(check.store).releaseClaim(eq(OTHER_JOB_ID), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void firstClaimReturnFailureDoesNotSkipTheOtherDroppedTaskInTheSameScan() {
+    var check = new StartCheck();
+    when(executorProvider.getReleaseExecutor())
+        .thenThrow(new AssertionError("release executor unavailable"))
+        .thenReturn(check.clock);
+    var first = check.submit(1800).future();
+    var second = check.submit(OTHER_JOB_ID, 1800).future();
+
+    check.clock.advance(Duration.ofSeconds(30));
+
+    assertTrue(first.isCancelled());
+    assertTrue(second.isCancelled());
+    verify(check.store).releaseClaim(any(), any(), any(), eq(3), eq(7L));
+  }
+
+  @Test
+  void shutdownCancelsBothDroppedTasksWhenTheFirstReleaseFails() {
+    var check = new StartCheck();
+    var first = check.submit(1800).future();
+    var second = check.submit(OTHER_JOB_ID, 1800).future();
+    doThrow(new IllegalStateException("permit release failed"))
+        .doNothing()
+        .when(pool)
+        .releasePermit(JobExecutionType.SINGLE);
+
+    service.cancelUnstarted();
+
+    assertTrue(first.isCancelled());
+    assertTrue(second.isCancelled());
+    check.verifyNoClaimReturn();
   }
 
   @Test

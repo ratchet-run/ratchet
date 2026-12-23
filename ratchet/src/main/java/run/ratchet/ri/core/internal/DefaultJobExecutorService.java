@@ -125,26 +125,38 @@ public class DefaultJobExecutorService implements JobExecutorService {
       if (startCheck == null) return;
       if (!task.handedOff || task.runnerStarted.get() || now - task.handedOffAt < deadlineNanos)
         continue;
-      // Honor short timeouts even if the scan and the hard watchdog are due together.
-      var attempt = Objects.requireNonNull(task.attempt);
-      if (attempt.timeoutSeconds() <= startDeadline.toSeconds() || !task.abandonUnstarted())
-        continue;
-      log.warnf(
-          """
-          Executor for pool '%s' did not start job %s within %d seconds; returning its claim to the \
-          queue. The executor dropped the task or is saturated.""",
-          task.poolName, attempt.jobId(), startDeadline.toSeconds());
-      attempts.giveBackUnstarted(
-          attempt,
-          () -> {
-            if (pollerScheduler != null) pollerScheduler.wakeup();
-          });
+      try {
+        // Honor short timeouts even if the scan and the hard watchdog are due together.
+        var attempt = Objects.requireNonNull(task.attempt);
+        if (attempt.timeoutSeconds() <= startDeadline.toSeconds() || !task.abandonUnstarted())
+          continue;
+        attempts.giveBackUnstarted(
+            attempt,
+            () -> {
+              if (pollerScheduler != null) pollerScheduler.wakeup();
+            });
+        log.warnf(
+            """
+            Executor for pool '%s' did not start job %s within %d seconds; returning its claim to the \
+            queue. The executor dropped the task or is saturated.""",
+            task.poolName, attempt.jobId(), startDeadline.toSeconds());
+      } catch (Throwable failure) {
+        task.reportUnstartedFailure(
+            failure, "Ratchet could not recover the unstarted task of job %s");
+      }
     }
   }
 
   /** The drain has ended. Shutdown reset returns these claims in one store operation. */
   void cancelUnstarted() {
-    for (var task : activeFutures) task.abandonUnstarted();
+    for (var task : activeFutures) {
+      try {
+        task.abandonUnstarted();
+      } catch (Throwable failure) {
+        task.reportUnstartedFailure(
+            failure, "Ratchet could not cancel the unstarted task of job %s during shutdown");
+      }
+    }
   }
 
   private static void cancelTimeoutHandles(
@@ -249,7 +261,8 @@ public class DefaultJobExecutorService implements JobExecutorService {
       // Only the caller that cancels a pending task can report rejection. A runner or an
       // earlier cancellation already owns the claim in every other case.
       if (!task.cancelBeforeStart()) {
-        reportSubmissionFailure(jobId, e);
+        reportCallbackFailure(
+            jobId, e, "Executor reported failure after job %s started or was cancelled");
         return task.success;
       }
       cancelTimeoutHandles(handlesRef);
@@ -262,7 +275,7 @@ public class DefaultJobExecutorService implements JobExecutorService {
     }
   }
 
-  private void reportSubmissionFailure(UUID jobId, Throwable failure) {
+  private void reportCallbackFailure(UUID jobId, Throwable failure, String message) {
     try {
       OutOfMemoryError oom = EngineScheduler.outOfMemory(failure);
       if (oom != null) {
@@ -272,9 +285,9 @@ public class DefaultJobExecutorService implements JobExecutorService {
         }
         if (pollerScheduler != null) pollerScheduler.stop();
       }
-      log.warnf(failure, "Executor reported failure after job %s started or was cancelled", jobId);
+      log.warnf(failure, message, jobId);
     } catch (RuntimeException | Error ignored) {
-      // Reporting must never hand the claim back to the caller.
+      // A reporting failure cannot change who owns the claim.
     }
   }
 
@@ -465,7 +478,23 @@ public class DefaultJobExecutorService implements JobExecutorService {
       if (!handedOff || runnerStarted.get() || isDone()) return false;
       var owner = Objects.requireNonNull(attempt);
       // Take ownership under the claim monitor, then drop it before cancellation calls done().
-      return owner.takeOverUnstarted() && owner.cancelExecution(this);
+      if (!owner.takeOverUnstarted()) return false;
+      try {
+        return owner.cancelExecution(this);
+      } catch (Throwable failure) {
+        // FutureTask marks the task cancelled before done() runs the release callbacks.
+        if (!isCancelled()) throw failure;
+        reportCallbackFailure(
+            owner.jobId(),
+            failure,
+            "A callback failed while Ratchet canceled the unstarted task of job %s. Ratchet still returns its claim.");
+        return true;
+      }
+    }
+
+    private void reportUnstartedFailure(Throwable failure, String message) {
+      EngineScheduler.rethrowOutOfMemory(failure);
+      log.warnf(failure, message, attempt == null ? null : attempt.jobId());
     }
 
     @Override
