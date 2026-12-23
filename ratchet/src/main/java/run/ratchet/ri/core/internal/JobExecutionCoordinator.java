@@ -82,9 +82,11 @@ public class JobExecutionCoordinator {
   public void initRetryBufferDrainer(ScheduledExecutorService scheduler) {
     if (jobExecutorService instanceof DefaultJobExecutorService service) {
       try {
+        service.watchForUnstartedTasks(scheduler);
         retryBufferDrainer.startWithGuardedOutcomeRecovery(
             scheduler, service::recoverGuardedOutcome);
       } catch (RuntimeException | Error failure) {
+        service.stopStartCheck();
         service.stopGuardedOutcomeRecovery();
         throw failure;
       }
@@ -104,8 +106,10 @@ public class JobExecutionCoordinator {
       try {
         retryBufferDrainer.shutdown();
       } finally {
-        if (jobExecutorService instanceof DefaultJobExecutorService service)
+        if (jobExecutorService instanceof DefaultJobExecutorService service) {
+          service.stopStartCheck();
           service.stopGuardedOutcomeRecovery();
+        }
       }
       if (!timeout.isZero() && !timeout.isNegative()) {
         try {
@@ -116,6 +120,7 @@ public class JobExecutionCoordinator {
       }
       if (jobExecutorService instanceof DefaultJobExecutorService service) {
         service.closeFinalizationAdmission();
+        service.cancelUnstarted();
       }
       try {
         jobStateFlusher.flushAll();

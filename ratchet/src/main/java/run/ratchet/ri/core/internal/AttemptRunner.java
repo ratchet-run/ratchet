@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.Future;
+import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.core.JobTransaction;
@@ -48,6 +49,7 @@ import run.ratchet.store.spi.JobStore;
  */
 @Dependent
 public final class AttemptRunner {
+  private static final Logger log = Logger.getLogger(AttemptRunner.class);
   private final ConnectionPoolSize connectionPoolSize;
   private final PoolRegistry poolRegistry;
   private final JobTimeoutHandler timeoutHandler;
@@ -289,6 +291,74 @@ public final class AttemptRunner {
       Attempt attempt, Future<?> future, Instant start) {
     return timeoutHandler.scheduleTimeoutMonitoring(
         attempt, future, executorProvider.getScheduledExecutor(), start, attemptWrites());
+  }
+
+  void giveBackUnstarted(Attempt attempt, Runnable wakePoller) {
+    var writes = attemptWrites();
+    String what = "return of the unstarted claim for job " + attempt.jobId();
+    if (!writes.executeTimeout(what, () -> releaseUnstarted(attempt, writes, wakePoller))) {
+      log.infof(
+          "This node is stopping. Shutdown reset will return the claim for job %s.",
+          attempt.jobId());
+    }
+  }
+
+  private void releaseUnstarted(Attempt attempt, AttemptWrites writes, Runnable wakePoller) {
+    Instant scheduledTime = timing.clock().instant();
+    while (!Thread.currentThread().isInterrupted()) {
+      try (var permit = attempt.enterFreshFinalization()) {
+        if (permit == null) {
+          log.infof(
+              "This node is stopping. Shutdown reset will return the claim for job %s.",
+              attempt.jobId());
+          return;
+        }
+        if (tryReleaseUnstarted(attempt, writes, wakePoller, scheduledTime)) return;
+      }
+      // Neither executor accepted the retry. Wait without holding up shutdown.
+      try {
+        timing.sleeper().sleep(AttemptWrites.FIRST_RETRY_DELAY.toMillis());
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+    }
+    log.infof(
+        "Interrupted while returning the claim for job %s. Shutdown reset or orphan recovery will"
+            + " return the claim.",
+        attempt.jobId());
+  }
+
+  /** Returns false only when the write failed and the retry was refused. */
+  private boolean tryReleaseUnstarted(
+      Attempt attempt, AttemptWrites writes, Runnable wakePoller, Instant scheduledTime) {
+    String reason = "The executor did not start the job in time";
+    var id = attempt.jobId();
+    long seq = attempt.claimSeq();
+    int baseline = attempt.baselineAttempts();
+    boolean accepted;
+    try {
+      accepted =
+          AttemptWrites.errorsAsExceptions(
+              () -> jobStore.releaseClaim(id, reason, scheduledTime, baseline, seq));
+    } catch (RuntimeException failure) {
+      // The start check itself revoked this attempt, so revocation does not stop these retries.
+      log.debugf(failure, "Could not return the claim for job %s", id);
+      return writes.handOffClaim(
+          id,
+          seq,
+          reason,
+          scheduledTime,
+          baseline,
+          () -> false,
+          wakePoller,
+          attempt::releaseHeldKey,
+          () -> {},
+          attempt);
+    }
+    if (accepted) wakePoller.run();
+    else attempt.releaseHeldKey();
+    return true;
   }
 
   record Prepared(@Nullable Attempt attempt, JobTask worker) {}

@@ -26,23 +26,48 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /**
  * Ratchet's timers on a scheduler that belongs to the server. Shutting this down cancels what
  * Ratchet planned and leaves the server's scheduler alone, which outlives the application.
+ *
+ * <p>The next call makes up for a skipped call. If the server stops calling a timer altogether,
+ * another timer or a new submission notices the silence and arms it again.
  */
 final class ServerScheduler extends AbstractExecutorService implements ScheduledExecutorService {
   private final ScheduledExecutorService server;
+  private final LongSupplier nanoTime;
+  private final AtomicLong lastSweep;
   private final Set<PlannedTask<?>> open = ConcurrentHashMap.newKeySet();
   private volatile boolean closed;
 
   ServerScheduler(ScheduledExecutorService server) {
+    this(server, System::nanoTime);
+  }
+
+  ServerScheduler(ScheduledExecutorService server, LongSupplier nanoTime) {
     this.server = Objects.requireNonNull(server);
+    this.nanoTime = nanoTime;
+    this.lastSweep = new AtomicLong(nanoTime.getAsLong());
+  }
+
+  private void sweep(long now) {
+    long previous = lastSweep.get();
+    if (now - previous < TimeUnit.SECONDS.toNanos(1) || !lastSweep.compareAndSet(previous, now)) {
+      return;
+    }
+    for (var task : open) {
+      if (closed) return;
+      task.rearmIfSilent(server, now);
+    }
   }
 
   @Override
   public void execute(Runnable command) {
     if (closed) throw refused();
+    sweep(nanoTime.getAsLong());
     server.execute(command);
   }
 
@@ -53,7 +78,8 @@ final class ServerScheduler extends AbstractExecutorService implements Scheduled
 
   @Override
   public <V> ScheduledFuture<V> schedule(Callable<V> command, long delay, TimeUnit unit) {
-    return start(new PlannedTask<>(command, open, 0, false, System::nanoTime), unit.toNanos(delay));
+    return start(
+        new PlannedTask<>(command, open, 0, false, nanoTime, this::sweep), unit.toNanos(delay));
   }
 
   @Override
@@ -74,11 +100,12 @@ final class ServerScheduler extends AbstractExecutorService implements Scheduled
     long nanos = unit.toNanos(period);
     if (nanos <= 0) throw new IllegalArgumentException();
     return start(
-        new PlannedTask<>(action, open, nanos, fixedRate, System::nanoTime),
+        new PlannedTask<>(action, open, nanos, fixedRate, nanoTime, this::sweep),
         unit.toNanos(initialDelay));
   }
 
   private <V> ScheduledFuture<V> start(PlannedTask<V> task, long delay) {
+    sweep(nanoTime.getAsLong());
     // Register first, so that either shutdown() sees the plan or this method sees the flag.
     open.add(task);
     try {
