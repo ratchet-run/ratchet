@@ -148,27 +148,37 @@ class RequiredChecksTest(unittest.TestCase):
         job = job_block("mariadb-integration")
         images = re.findall(r"-Dratchet\.mysql\.test\.image=mariadb:(\S+)", job)
         self.assertEqual(images, [versions[-1]])
-        self.assertEqual(setting(job, "name"), f"integration-test (wildfly-managed, MariaDB {versions[-1]})")
+        self.assertEqual(setting(job, "name"), f"integration-test (${{{{ matrix.server }}}}, MariaDB {versions[-1]})")
 
-    def test_mariadb_integration_requires_a_non_skipped_hint_test(self):
+    def test_mariadb_integration_rows_cover_both_providers_drivers_and_isolation_levels(self):
+        rows = dict(re.findall(r"(?m)^\s+- server: (\S+)\n\s+options: (.*)$", job_block("mariadb-integration")))
+        self.assertEqual(rows, {
+            "wildfly-managed": "''",
+            "glassfish-managed": "-Dratchet.mysql.test.driver=mariadb -Dratchet.mysql.test.isolation=4",
+        })
+
+    def test_mariadb_integration_requires_non_skipped_hint_and_pool_tests(self):
         step = next(s for s in job_steps("mariadb-integration") if s.startswith("name: Check MariaDB"))
         script = textwrap.dedent(step.split("run: |\n", 1)[1])
-        with tempfile.TemporaryDirectory() as directory:
-            reports = Path(directory) / lanes.TESTSUITE / "target/failsafe-reports"
-            reports.mkdir(parents=True)
-            (reports / "TEST-OtherIT.xml").write_text('<testsuite tests="1" skipped="0"><testcase/></testsuite>')
-            hint = reports / "TEST-run.ratchet.testsuite.mariadb.MariadbStatementHintIT.xml"
-            for xml, expected in [
-                (None, False),
-                ('<testsuite tests="0" skipped="0"/>', False),
-                ('<testsuite tests="1" skipped="1"><testcase><skipped/></testcase></testsuite>', False),
-                ('<testsuite tests="1" skipped="0"><testcase/></testsuite>', True),
-            ]:
-                with self.subTest(xml=xml):
-                    if xml:
-                        hint.write_text(xml)
-                    result = subprocess.run(["bash", "-ec", script], cwd=directory, capture_output=True)
-                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+        passed = '<testsuite tests="1" skipped="0"><testcase/></testsuite>'
+        for name, other in [("MariadbStatementHintIT", "MariadbPoolIT"), ("MariadbPoolIT", "MariadbStatementHintIT")]:
+            with tempfile.TemporaryDirectory() as directory:
+                reports = Path(directory) / lanes.TESTSUITE / "target/failsafe-reports"
+                reports.mkdir(parents=True)
+                (reports / "TEST-OtherIT.xml").write_text(passed)
+                (reports / f"TEST-run.ratchet.testsuite.mariadb.{other}.xml").write_text(passed)
+                report = reports / f"TEST-run.ratchet.testsuite.mariadb.{name}.xml"
+                for xml, expected in [
+                    (None, False),
+                    ('<testsuite tests="0" skipped="0"/>', False),
+                    ('<testsuite tests="1" skipped="1"><testcase><skipped/></testcase></testsuite>', False),
+                    (passed, True),
+                ]:
+                    with self.subTest(name=name, xml=xml):
+                        if xml:
+                            report.write_text(xml)
+                        result = subprocess.run(["bash", "-ec", script], cwd=directory, capture_output=True)
+                        self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def test_actions_keeps_one_coverage_cell_and_requires_remaining_stores(self):
         with tempfile.TemporaryDirectory() as directory:

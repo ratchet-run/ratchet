@@ -26,6 +26,14 @@ final class GlassFishResources {
   static final int MAXIMUM_POOL_SIZE = 32;
   static final String JTA_DATASOURCE = "java:app/jdbc/RatchetDS";
 
+  /**
+   * The MySQL pool's driver: {@code mysql} (default) or {@code mariadb} for MariaDB Connector/J.
+   */
+  static final String MYSQL_DRIVER = "ratchet.mysql.test.driver";
+
+  /** The MySQL pool's JDBC isolation level: 2 (READ COMMITTED, default) or 4 (REPEATABLE READ). */
+  static final String MYSQL_ISOLATION = "ratchet.mysql.test.isolation";
+
   private GlassFishResources() {}
 
   static void addResources(WebArchive archive, JdbcDatabaseConfig config, String doctype) {
@@ -69,7 +77,7 @@ final class GlassFishResources {
                                 datasource-classname="%s"
                                 steady-pool-size="0"
                                 max-pool-size="%d"
-                                transaction-isolation-level="read-committed"
+                                transaction-isolation-level="%s"
                                 is-isolation-level-guaranteed="true">
             <property name="URL" value="%s"/>
             <property name="User" value="%s"/>
@@ -82,15 +90,39 @@ final class GlassFishResources {
                          pool-name="RatchetPool"/>
         </resources>
         """;
+    // MariaDB Connector/J accepts only jdbc:mariadb: URLs and needs neither MySQL property.
+    boolean mariadb = mariadbDriver(config.dbType());
     return template.formatted(
         doctype,
-        DataSourceResources.dataSourceClassName(config.dbType()),
+        mariadb
+            ? "org.mariadb.jdbc.MariaDbDataSource"
+            : DataSourceResources.dataSourceClassName(config.dbType()),
         MAXIMUM_POOL_SIZE,
-        DataSourceResources.xml(config.url()),
+        isolation(config.dbType()),
+        DataSourceResources.xml(
+            mariadb ? config.url().replaceFirst("^jdbc:mysql:", "jdbc:mariadb:") : config.url()),
         DataSourceResources.xml(config.username()),
         DataSourceResources.xml(config.password()),
-        mysqlProperties(config.dbType()),
+        mariadb ? "" : mysqlProperties(config.dbType()),
         JTA_DATASOURCE);
+  }
+
+  private static boolean mariadbDriver(String dbType) {
+    String driver = System.getProperty(MYSQL_DRIVER, "mysql");
+    return switch (driver) {
+      case "mysql" -> false;
+      case "mariadb" -> "mysql".equals(dbType);
+      default -> throw new IllegalArgumentException(MYSQL_DRIVER + " must be mysql or mariadb");
+    };
+  }
+
+  private static String isolation(String dbType) {
+    String level = "mysql".equals(dbType) ? System.getProperty(MYSQL_ISOLATION, "2") : "2";
+    return switch (level) {
+      case "2" -> "read-committed";
+      case "4" -> "repeatable-read";
+      default -> throw new IllegalArgumentException(MYSQL_ISOLATION + " must be 2 or 4");
+    };
   }
 
   private static String mysqlProperties(String dbType) {
@@ -105,6 +137,8 @@ final class GlassFishResources {
   }
 
   private static String driverCoordinates(String dbType) {
-    return DataSourceResources.driverCoordinates(dbType);
+    return mariadbDriver(dbType)
+        ? "org.mariadb.jdbc:mariadb-java-client"
+        : DataSourceResources.driverCoordinates(dbType);
   }
 }

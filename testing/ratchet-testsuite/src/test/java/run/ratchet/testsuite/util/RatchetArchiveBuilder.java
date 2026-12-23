@@ -340,6 +340,7 @@ public class RatchetArchiveBuilder {
     putIfPresent(properties, "ratchet.test.db.driver.name");
     putIfPresent(properties, "ratchet.test.mongo.uri");
     putIfPresent(properties, "ratchet.test.mongo.database");
+    putIfPresent(properties, "ratchet.mariadb.snapshot-isolation-hint");
 
     put(properties, "ratchet.poller.deep-idle-threshold-ms", "5000");
     put(properties, "ratchet.poller.deep-idle-delay-ms", "2000");
