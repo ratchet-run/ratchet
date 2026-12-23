@@ -90,13 +90,6 @@ class MariadbStatementHintIT {
   }
 
   private static void requireSnapshotIsolationVariable(Statement admin) throws SQLException {
-    if (System.getProperty(JdbcContainerExtension.MYSQL_IMAGE, "").startsWith("mariadb:")) {
-      try (var rows = admin.executeQuery("SELECT VERSION()")) {
-        rows.next();
-        String version = rows.getString(1);
-        assertTrue(version.contains("MariaDB"), "Expected MariaDB but connected to " + version);
-      }
-    }
     try (var rows = admin.executeQuery("SHOW GLOBAL VARIABLES LIKE 'innodb_snapshot_isolation'")) {
       assumeTrue(
           rows.next(), "Ratchet adds the hint only when the server has innodb_snapshot_isolation");

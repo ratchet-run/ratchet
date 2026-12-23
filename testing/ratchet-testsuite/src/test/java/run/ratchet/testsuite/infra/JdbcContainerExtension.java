@@ -55,11 +55,12 @@ public class JdbcContainerExtension
   private static final Logger log = Logger.getLogger(JdbcContainerExtension.class.getName());
 
   private static final String STORE_KEY = "ratchet-db-container";
-  public static final String MYSQL_IMAGE = "ratchet.mysql.test.image";
+  private static final String MYSQL_IMAGE = "ratchet.mysql.test.image";
 
   private static volatile JdbcDatabaseContainer<?> container;
   private static volatile JdbcDatabaseConfig config;
   private static volatile boolean started = false;
+  private static volatile boolean mariaDb;
 
   public static JdbcDatabaseConfig getConfig() {
     if (config == null) {
@@ -68,6 +69,12 @@ public class JdbcContainerExtension
               + "Ensure @ExtendWith(JdbcContainerExtension.class) is present.");
     }
     return config;
+  }
+
+  /** Returns whether the started database reports itself as MariaDB. */
+  public static boolean isMariaDb() {
+    getConfig();
+    return mariaDb;
   }
 
   private static final String SQLSERVER_DB = "ratchet";
@@ -278,7 +285,8 @@ public class JdbcContainerExtension
             DriverManager.getConnection(mysql.getJdbcUrl(), "root", mysql.getPassword());
         Statement s = c.createStatement()) {
       s.execute("GRANT PROCESS ON *.* TO '" + mysql.getUsername() + "'@'%'");
-      if (!LockWaitQueries.isMariaDb(c)) {
+      mariaDb = LockWaitQueries.isMariaDb(c);
+      if (!mariaDb) {
         s.execute(
             "GRANT SELECT ON performance_schema.data_lock_waits TO '"
                 + mysql.getUsername()
