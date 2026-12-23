@@ -15,6 +15,9 @@
  */
 package run.ratchet.store.sql;
 
+import static run.ratchet.store.sql.AbstractJobRowMapper.IDX_BACKOFF_POLICY;
+import static run.ratchet.store.sql.AbstractJobRowMapper.IDX_JOB_ID;
+
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.util.ArrayList;
@@ -23,11 +26,14 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import run.ratchet.store.internal.NativeQueries;
+import run.ratchet.store.util.ArchiveHelper;
+import run.ratchet.store.util.RowValues;
 
 /**
  * Locks finished jobs for archiving and reads what the archive keeps. Columns that the archive does
  * not keep are read as {@code NULL}, so a value that cannot be decrypted never blocks the move. The
- * column order is the one {@link AbstractJobRowMapper} expects.
+ * column order is the one {@link AbstractJobRowMapper} expects. A backoff policy this version does
+ * not know is archived as {@code NONE}.
  */
 public final class SqlTerminalJobRows {
   private SqlTerminalJobRows() {}
@@ -78,6 +84,12 @@ public final class SqlTerminalJobRows {
       int index = 1;
       for (UUID id : chunk) query.setParameter(index++, codec.uuid(id));
       rows.addAll(query.getResultList());
+    }
+    for (Object[] row : rows) {
+      row[IDX_BACKOFF_POLICY] =
+          ArchiveHelper.archivedBackoffPolicy(
+              RowValues.uuidOrNull(row[IDX_JOB_ID]),
+              RowValues.stringOrNull(row[IDX_BACKOFF_POLICY]));
     }
     return rows;
   }

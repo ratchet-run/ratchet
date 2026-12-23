@@ -25,11 +25,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
@@ -67,6 +65,16 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
     fixture.cleanupStore();
   }
 
+  @Override
+  protected void overwriteBackoffPolicy(UUID id, String name) {
+    var result =
+        fixture
+            .database()
+            .getCollection("scheduler_job")
+            .updateOne(eq("_id", id), set("backoff_policy", name));
+    assertEquals(1, result.getMatchedCount());
+  }
+
   @Test
   void archiveBatch_usesConfiguredClockForArchivedAt() {
     var job = persist(newPendingJob());
@@ -81,10 +89,8 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
     assertEquals(ARCHIVE_NOW, archived.getArchivedAt());
   }
 
-  @ParameterizedTest
-  @NullSource
-  @ValueSource(strings = "FIBONACCI")
-  void unknownBackoffPolicyDoesNotStopTheBatch(String policy) {
+  @Test
+  void nullBackoffPolicyDoesNotStopTheBatch() {
     var damaged = persist(newPendingJob()).getId();
     var intact = newPendingJob();
     intact.setBackoffPolicy(BackoffPolicy.FIXED);
@@ -93,10 +99,7 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
       assertTrue(
           store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.CANCELED, "no longer"));
     }
-    fixture
-        .database()
-        .getCollection("scheduler_job")
-        .updateOne(eq("_id", damaged), set("backoff_policy", policy));
+    overwriteBackoffPolicy(damaged, null);
 
     assertEquals(
         2,

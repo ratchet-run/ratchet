@@ -51,7 +51,6 @@ import com.mongodb.client.result.DeleteResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,7 +59,6 @@ import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
 import org.bson.conversions.Bson;
-import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
@@ -174,10 +172,9 @@ final class MongoArchiveOperations implements ArchiveStore {
   // A finished job needs no backoff policy, so a name that this version does not know must not stop
   // the whole batch.
   private static Document withKnownBackoffPolicy(Document doc) {
-    Object stored = doc.get("backoff_policy");
-    boolean known =
-        Arrays.stream(BackoffPolicy.values()).anyMatch(policy -> policy.name().equals(stored));
-    return known ? doc : doc.append("backoff_policy", BackoffPolicy.NONE.name());
+    return doc.append(
+        "backoff_policy",
+        ArchiveHelper.archivedBackoffPolicy(doc.get("_id", UUID.class), doc.get("backoff_policy")));
   }
 
   int insertArchiveDocuments(

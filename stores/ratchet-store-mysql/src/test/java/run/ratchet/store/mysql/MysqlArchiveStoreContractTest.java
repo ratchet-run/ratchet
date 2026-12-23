@@ -49,6 +49,7 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   private static final String STATE_NAMESPACE = "archive-state";
 
   private final MysqlTestFixture fixture = new MysqlTestFixture();
+  private boolean loosened;
 
   @Override
   public JobStore store() {
@@ -68,6 +69,42 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected void allowAnyBackoffPolicyName(boolean allowed) {
+    if (loosened == allowed) return;
+    try (var connection = fixture.openConnection();
+        var statement = connection.createStatement()) {
+      statement.execute(
+          allowed
+              ? """
+                ALTER TABLE scheduler_job
+                MODIFY backoff_policy ENUM ('NONE','FIXED','EXPONENTIAL','FIBONACCI')
+                NOT NULL DEFAULT 'NONE'
+                """
+              : """
+                ALTER TABLE scheduler_job
+                MODIFY backoff_policy ENUM ('NONE','FIXED','EXPONENTIAL') NOT NULL DEFAULT 'NONE'
+                """);
+      loosened = allowed;
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Override
+  protected void overwriteBackoffPolicy(UUID id, String name) {
+    try (var connection = fixture.openConnection();
+        var update =
+            connection.prepareStatement(
+                "UPDATE scheduler_job SET backoff_policy = ? WHERE job_id = ?")) {
+      update.setString(1, name);
+      update.setBytes(2, UuidByteArrayConverter.toBytes(id));
+      if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private record TerminalBatch(JobEntity parent, JobEntity child) {
