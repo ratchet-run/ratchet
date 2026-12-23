@@ -30,7 +30,7 @@ Ratchet starts in two steps:
 1. During CDI startup, it checks the `@Recurring` declarations and installs the payload serializer, the masking policy and payload encryption. This step does not use the database.
 2. It then starts the engine: lifecycle hooks such as schema migration, node registration, pollers, recurring scheduling and recovery timers. With a SQL store, this step needs a working `EntityManager`.
 
-Ratchet runs the second step as soon as the server can inject the persistence context into the store's entity-manager provider. WildFly, and Open Liberty for a WAR, can do this during CDI startup, so the engine starts there. GlassFish and Payara send the CDI startup event to library JARs before the web module's environment exists, so the engine starts a moment later, from a servlet listener that the `ratchet` JAR adds to the web module. In both cases an error while starting the engine fails the deployment.
+Ratchet runs the second step as soon as the server can inject the persistence context into the store's entity-manager provider. WildFly, and Open Liberty for a WAR, can do this during CDI startup, so the engine starts there. GlassFish and Payara send the CDI startup event to library JARs before the web module's environment exists, so the engine starts a moment later, from a servlet listener that the `ratchet` JAR adds to the web module. In both cases an error while starting the engine fails the deployment. Registering the `@Recurring` schedules is the exception: Ratchet makes the first attempt while it starts, and if that attempt fails, it logs the error and retries in the background, so the deployment still succeeds.
 
 If your application submits a job or delivers a signal before the engine has started, for example from its own `@Initialized(ApplicationScoped.class)` observer, that call starts the engine first. If the server cannot inject the persistence context at that point, the call fails with `Ratchet has not started yet`.
 
@@ -47,6 +47,14 @@ When Ratchet is in the EAR's `lib/` folder, how it starts depends on the server:
 | Payara 6/7, EAR without a web module | Your code calls `RatchetLifecycle.start()` |
 | Open Liberty | Your code calls `RatchetLifecycle.start()`. Open Liberty does not run servlet initializers from the EAR's `lib/` folder |
 | GlassFish 8, EAR without a web module | Not supported. Add a web module to the EAR |
+
+On Payara 6 and 7, an EAR without an EJB module gets a separate CDI container for each web module. Ratchet then runs in the container of the web module that starts first, and the other web modules use that engine. This has limits: jobs and `@Recurring` methods whose classes exist only in another web module cannot run, job events reach only the first module's observers, and a job submitted from another module can wait for the next poll. Ratchet logs a warning when this happens. To give the application one CDI container, deploy it with the Payara property `fish.payara.ear-combined-cdi-deployment=true`, or add an EJB module to the EAR:
+
+```bash
+asadmin deploy --properties fish.payara.ear-combined-cdi-deployment=true app.ear
+```
+
+With one CDI container, two web modules must not contain classes with the same name.
 
 Call `start()` from a `@Startup @Singleton` EJB or from an `@Initialized(ApplicationScoped.class)` observer in a web module:
 
@@ -65,7 +73,7 @@ public class RatchetStarter {
 }
 ```
 
-`start()` runs outside the caller's transaction, and you can call it more than once. If the engine cannot start, `start()` throws and the deployment fails. If nothing has started Ratchet 30 seconds after CDI startup, it logs an error that names `RatchetLifecycle.start()`.
+`start()` runs outside the caller's transaction, and you can call it more than once. If the engine cannot start, `start()` throws and the deployment fails. A failed `@Recurring` registration does not make it throw: Ratchet logs it and retries. If nothing has started Ratchet 30 seconds after CDI startup, it logs an error that names `RatchetLifecycle.start()`.
 
 ## beans.xml
 
@@ -221,7 +229,7 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
-`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context.
+`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context. If the provider gets its `EntityManager` from another bean, make that bean `@Dependent` too.
 
 When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
 query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and
