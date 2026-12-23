@@ -402,6 +402,17 @@ class RealRepoTest(unittest.TestCase):
         self.assertEqual(outputs['unit_scope'], 'none')
         self.assertEqual(outputs['has_showcase'], 'false')
 
+    def test_consumer_jar_check(self):
+        for path in ('infra/ci/run-consumer-build.sh', 'infra/ci/CheckJarManifests.java'):
+            with self.subTest(path=path):
+                outputs = self.output(path)
+                self.counts(outputs, dict(spring_native=5, spring_micrometer=3, micronaut_native=5))
+                self.assertEqual(outputs['has_mysql_read_committed'], 'false')
+                self.assertEqual(outputs['unit_scope'], 'none')
+                self.assertEqual(outputs['ee11_scope'], 'none')
+                self.assertEqual(outputs['has_showcase'], 'false')
+                self.assertEqual(self.rows(outputs, 'store_its'), [])
+
     def test_shared_maven_cache_keys_include_the_version_inventory_and_model_warmers(self):
         keys = {}
         workflows = REPO / '.github/workflows'
