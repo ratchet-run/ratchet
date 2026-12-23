@@ -135,7 +135,11 @@ and on every non-PR event. The `mariadb-store` job runs the same suite with
 MariaDB's own driver, for the same changes, once with
 `-Dratchet.mysql.test.image=mariadb:10.11` and once with `mariadb:12.3.4`. Both
 legs use the server defaults, so 12.3 runs with `innodb_snapshot_isolation` on.
-Both jobs are part of `CI required`.
+The `mariadb-integration` job runs the `wildfly-managed`/MySQL cell on MariaDB
+12.3.4 and checks the statement hint in the server's general log. It runs when
+the WildFly/MySQL managed deployment's module closure changes and on every
+non-PR event. The merge queue and managed-only runs skip it. All three jobs
+are part of `CI required`.
 
 The Spring Boot consumer lane has one row that compiles Ratchet on Java 21 and
 runs the consumer on Java 17, matching how releases are built. Pull requests keep

@@ -57,6 +57,7 @@ import run.ratchet.testsuite.app.SimpleJob;
 import run.ratchet.testsuite.app.TestJobService;
 import run.ratchet.testsuite.idempotency.CallerTransactionBean.CallerResult;
 import run.ratchet.testsuite.util.BaseRatchetIT;
+import run.ratchet.testsuite.util.LockWaitQueries;
 import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
 /**
@@ -104,7 +105,7 @@ class BusinessKeyCallerTransactionIT extends BaseRatchetIT {
             CallerTransactionBean.class,
             CallerTransactionBean.Step.class,
             CallerTransactionBean.CallerResult.class)
-        .addClasses(JdbcLockWait.class, JdbcLockWait.ConnectionFactory.class)
+        .addClasses(JdbcLockWait.class, JdbcLockWait.ConnectionFactory.class, LockWaitQueries.class)
         .addStoreInfrastructure()
         .addBeansXml()
         .build();
@@ -451,32 +452,11 @@ class BusinessKeyCallerTransactionIT extends BaseRatchetIT {
     }
   }
 
-  private static void awaitBlockedSession(long waiter, long holder) throws NamingException {
-    String query =
-        switch (System.getProperty("ratchet.test.db.type")) {
-          // JdbcContainerExtension grants access to the MySQL and Oracle lock-wait views.
-          case "mysql" ->
-              """
-              SELECT COUNT(*)
-              FROM performance_schema.data_lock_waits w
-              JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
-              JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
-              WHERE r.trx_mysql_thread_id = ? AND b.trx_mysql_thread_id = ?
-              """;
-          case "postgresql" ->
-              """
-              SELECT COUNT(*) FROM unnest(pg_blocking_pids(CAST(? AS integer))) AS b(pid)
-              WHERE b.pid = CAST(? AS integer)
-              """;
-          case "sqlserver" ->
-              """
-              SELECT COUNT(*) FROM sys.dm_exec_requests
-              WHERE session_id = ? AND blocking_session_id = ?
-              """;
-          case "oracle" -> "SELECT COUNT(*) FROM v$session WHERE sid = ? AND blocking_session = ?";
-          default -> throw new AssertionError("Unsupported database for lock-wait observation");
-        };
+  private static void awaitBlockedSession(long waiter, long holder)
+      throws NamingException, SQLException {
     DataSource dataSource = dataSource();
+    String query =
+        LockWaitQueries.blockedSession(System.getProperty("ratchet.test.db.type"), dataSource);
     assertTrue(
         JdbcLockWait.awaitBlockedSession(
             dataSource::getConnection, query, Duration.ofSeconds(30), waiter, holder),

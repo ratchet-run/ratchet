@@ -16,15 +16,16 @@
 package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static run.ratchet.store.mysql.StatementHintAudit.Kind.HINTED;
-import static run.ratchet.store.mysql.StatementHintAudit.Kind.IGNORED;
-import static run.ratchet.store.mysql.StatementHintAudit.Kind.PLAIN_READ;
-import static run.ratchet.store.mysql.StatementHintAudit.Kind.UNHINTED_WRITE;
+import static run.ratchet.tck.store.StatementHintAudit.Kind.HINTED;
+import static run.ratchet.tck.store.StatementHintAudit.Kind.IGNORED;
+import static run.ratchet.tck.store.StatementHintAudit.Kind.PLAIN_READ;
+import static run.ratchet.tck.store.StatementHintAudit.Kind.UNHINTED_WRITE;
 
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.ratchet.tck.store.StatementHintAudit;
 
 class StatementHintAuditTest {
   @Test

@@ -164,7 +164,7 @@ class RealRepoTest(unittest.TestCase):
                                  spring_runtime=4, spring_micrometer=3, quarkus_jvm=5, quarkus_jvm_v4=5,
                                  quarkus_native=3,
                                  micronaut_consumer=10, micronaut_native=10))
-        for key in ['code', 'web', 'has_showcase', 'has_mysql_read_committed']:
+        for key in ['code', 'web', 'has_showcase', 'has_mysql_read_committed', 'has_mariadb_integration']:
             self.assertEqual(outputs[key], 'true')
         for prefix in ['unit', 'ee11']:
             self.assertEqual(outputs[prefix + '_scope'], 'all')
@@ -203,6 +203,7 @@ class RealRepoTest(unittest.TestCase):
         self.reduced_all(outputs)
         # The MySQL store suite does not load the engine, so an engine-only change cannot change it.
         self.assertEqual(outputs['has_mysql_read_committed'], 'false')
+        self.assertEqual(outputs['has_mariadb_integration'], 'true')
         self.assertEqual({r['server'] for r in self.rows(outputs, 'integration')}, set(SERVERS))
         self.assertEqual({r['database'] for r in self.rows(outputs, 'integration')}, set(DATABASES))
         self.assertTrue(outputs['unit_scope'] == 'all' or 'ratchet' in outputs['unit_modules'].split(','))
@@ -369,9 +370,12 @@ class RealRepoTest(unittest.TestCase):
                                      set(MICRONAUT_VERSIONS))
 
     def test_testsuite_and_coverage(self):
-        for path in ['testing/ratchet-testsuite/src/test/java/Foo.java', 'testing/ratchet-coverage/pom.xml']:
+        for path, mariadb in [('testing/ratchet-testsuite/src/test/java/Foo.java', 'true'),
+                              ('testing/ratchet-coverage/pom.xml', 'false')]:
             with self.subTest(path=path):
-                self.counts(self.output(path), dict(integration=7))
+                outputs = self.output(path)
+                self.counts(outputs, dict(integration=7))
+                self.assertEqual(outputs['has_mariadb_integration'], mariadb)
 
     def test_docs_and_no_lane(self):
         for paths, code, web in [(['README.md', 'website/docs/x.md'], 'false', 'true'),
@@ -380,6 +384,7 @@ class RealRepoTest(unittest.TestCase):
             self.counts(outputs, {})
             self.assertEqual(outputs['has_showcase'], 'false')
             self.assertEqual(outputs['has_mysql_read_committed'], 'false')
+            self.assertEqual(outputs['has_mariadb_integration'], 'false')
             self.assertEqual(outputs['code'], code)
             self.assertEqual(outputs['web'], web)
             for prefix in ['unit', 'ee11']:
@@ -541,6 +546,7 @@ class RealRepoTest(unittest.TestCase):
             self.assertEqual(lines[0], 'previous=value')
             self.assertEqual(dict(line.split('=', 1) for line in lines[1:]), self.output('stores/ratchet-store-mysql/pom.xml'))
             self.assertIn('stores/ratchet-store-mysql', summary.read_text())
+            self.assertIn('mariadb_integration: true', summary.read_text())
             self.assertIn('integration: 7 rows; databases/stores: mysql', summary.read_text())
 
 

@@ -48,6 +48,7 @@ import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.RecurringJobStore.ArchiveReason;
 import run.ratchet.store.spi.ResourcePermitStore.AcquireResult;
+import run.ratchet.tck.store.StatementHintAudit;
 
 @Isolated
 class MysqlStatementHintCoverageTest {
