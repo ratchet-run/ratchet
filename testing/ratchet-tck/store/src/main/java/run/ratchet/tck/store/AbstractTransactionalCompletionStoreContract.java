@@ -621,6 +621,52 @@ public abstract class AbstractTransactionalCompletionStoreContract
   }
 
   @Test
+  void firstFencedStateWriteDoesNotBlockAnotherJob() throws Exception {
+    requireOwnerTransaction();
+    JobEntity first = runningJob();
+    JobEntity second = runningJob();
+    CountDownLatch written = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      var owner =
+          pool.submit(
+              () ->
+                  inOwnerTransaction(
+                      () -> {
+                        var result =
+                            stateStore()
+                                .initState(first.getId(), NAMESPACE, A, first.getClaimSeq());
+                        written.countDown();
+                        await(release, 60);
+                        assertEquals(StateWriteResult.UPDATED, result);
+                      }));
+      try {
+        await(written);
+        var other =
+            pool.submit(
+                () ->
+                    inOwnerTransaction(
+                        () ->
+                            assertEquals(
+                                StateWriteResult.UPDATED,
+                                stateStore()
+                                    .initState(
+                                        second.getId(), NAMESPACE, B, second.getClaimSeq()))));
+        other.get(30, TimeUnit.SECONDS);
+      } finally {
+        release.countDown();
+      }
+      owner.get(30, TimeUnit.SECONDS);
+      assertState(first, A, 0);
+      assertState(second, B, 0);
+    } finally {
+      pool.shutdownNow();
+      terminate(pool);
+    }
+  }
+
+  @Test
   void claimStateWriteHoldsQueueLockUntilCommit() throws Exception {
     requireOwnerTransaction();
     claimStateWriteHoldsQueueLockUntilCommit(false);
@@ -994,8 +1040,13 @@ public abstract class AbstractTransactionalCompletionStoreContract
   }
 
   private static void await(CountDownLatch latch) {
+    await(latch, 30);
+  }
+
+  private static void await(CountDownLatch latch, long timeoutSeconds) {
     try {
-      assertTrue(latch.await(30, TimeUnit.SECONDS), "Timed out waiting for transaction");
+      assertTrue(
+          latch.await(timeoutSeconds, TimeUnit.SECONDS), "Timed out waiting for transaction");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new AssertionError(e);

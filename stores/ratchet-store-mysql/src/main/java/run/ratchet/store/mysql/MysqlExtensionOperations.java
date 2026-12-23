@@ -84,6 +84,28 @@ final class MysqlExtensionOperations extends SqlExtensionStatements {
   @Override
   protected int insertFencedState(
       UUID jobId, String namespace, String stored, boolean active, long expectedClaimSeq) {
+    // A plain SELECT is a consistent read at REPEATABLE READ and READ COMMITTED. It takes
+    // no row or gap locks. At REPEATABLE READ, NOT EXISTS in INSERT ... SELECT takes a shared
+    // gap lock. First writes for different jobs in the same gap can then deadlock.
+    // Another transaction can commit a row after this read. A direct SPI caller can also miss
+    // a row in an older REPEATABLE READ snapshot. Either way the insert fails with a duplicate
+    // key. The caller reports VERSION_CONFLICT and the transaction may be marked for rollback.
+    // The engine's writers read state first and do not race on the same job.
+    byte[] id = UuidByteArrayConverter.toBytes(jobId);
+    List<?> existing =
+        NativeQueries.create(
+                ctx.em(),
+                """
+                SELECT 1 FROM scheduler_job_extension_state
+                WHERE job_id = ? AND namespace = ?
+                """)
+            .setParameter(1, id)
+            .setParameter(2, namespace)
+            .getResultList();
+    if (!existing.isEmpty()) {
+      return 0;
+    }
+
     // language=MySQL
     String sql =
         """
@@ -92,32 +114,34 @@ final class MysqlExtensionOperations extends SqlExtensionStatements {
         SELECT ?, ?, ?, ?, ?, 0, ? FROM DUAL
         WHERE EXISTS (SELECT 1 FROM scheduler_job_queue q
                       WHERE q.job_id = ? AND q.claim_seq = ? AND q.status = 'RUNNING')
-          AND NOT EXISTS (SELECT 1 FROM scheduler_job_extension_state s
-                          WHERE s.job_id = ? AND s.namespace = ?)
         """;
     return NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
+        .setParameter(1, id)
         .setParameter(2, namespace)
         .setParameter(3, stored)
         .setParameter(4, active)
         .setParameter(5, JobEncryption.keyId(active))
         .setParameter(6, Timestamp.from(Instant.now()))
-        .setParameter(7, UuidByteArrayConverter.toBytes(jobId))
+        .setParameter(7, id)
         .setParameter(8, expectedClaimSeq)
-        .setParameter(9, UuidByteArrayConverter.toBytes(jobId))
-        .setParameter(10, namespace)
         .executeUpdate();
   }
 
   @Override
   protected Optional<Boolean> encryptedPayloadForStateWrite(UUID jobId) {
-    // Lock queue, then job, then state: the queue-then-job order of cancel and completion. The
-    // job lock comes before the state write to avoid FK deadlocks.
-    // LOCK IN SHARE MODE, not FOR SHARE: MariaDB rejects FOR SHARE.
-    NativeQueries.create(
-            ctx.em(), "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? LOCK IN SHARE MODE")
-        .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
-        .getResultList();
+    // Lock the queue row before the job row, as cancel and completion do. Lock the job before
+    // writing state to avoid foreign key deadlocks. If the queue row is missing, stop here.
+    // Locking the job while holding a queue gap lock can deadlock with resetFailedToPending,
+    // which locks the job before inserting the queue row. LOCK IN SHARE MODE, not FOR SHARE:
+    // MariaDB rejects FOR SHARE.
+    List<?> queueRows =
+        NativeQueries.create(
+                ctx.em(), "SELECT 1 FROM scheduler_job_queue WHERE job_id = ? LOCK IN SHARE MODE")
+            .setParameter(1, UuidByteArrayConverter.toBytes(jobId))
+            .getResultList();
+    if (queueRows.isEmpty()) {
+      return Optional.empty();
+    }
     return encryptedPayloadForClaimStateWrite(jobId);
   }
 

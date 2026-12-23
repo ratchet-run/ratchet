@@ -32,6 +32,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
 import run.ratchet.store.sql.api.SqlJobStore;
 import run.ratchet.tck.util.ConcurrentTestRunner;
@@ -65,15 +66,53 @@ class MysqlStateClaimFenceConcurrencyTest {
     exercise("recovery");
   }
 
-  private void exercise(String transition) {
+  @Test
+  void staleInitStateDoesNotLockFailedJob() {
+    try (var emf = newFactory()) {
+      fixture.cleanupStore();
+      UUID id = tx(emf, store -> store.create(fixture.newPendingJob()).getId());
+      long claim = tx(emf, store -> store.claimNextBatch(1, "state-owner").get(0).getClaimSeq());
+      boolean failed = tx(emf, store -> store.markJobFailedTerminal(id, "timeout", 1, claim));
+      assertTrue(failed);
+      tx(
+          emf,
+          store -> {
+            assertEquals(StateWriteResult.SUPERSEDED, store.initState(id, "race", "stale", claim));
+            assertJobRowLockAvailable(emf, id);
+            return null;
+          });
+    } finally {
+      fixture.cleanupStore();
+    }
+  }
+
+  private void assertJobRowLockAvailable(EntityManagerFactory emf, UUID id) {
+    try (var probe = emf.createEntityManager()) {
+      var transaction = probe.getTransaction();
+      transaction.begin();
+      try {
+        probe
+            .createNativeQuery("SELECT 1 FROM scheduler_job WHERE job_id = ? FOR UPDATE NOWAIT")
+            .setParameter(1, UuidByteArrayConverter.toBytes(id))
+            .getSingleResult();
+      } finally {
+        transaction.rollback();
+      }
+    }
+  }
+
+  private EntityManagerFactory newFactory() {
     var container = fixture.container();
     var properties = new HashMap<String, Object>(fixture.jpaProperties());
     properties.put("jakarta.persistence.jdbc.url", container.getJdbcUrl());
     properties.put("jakarta.persistence.jdbc.user", container.getUsername());
     properties.put("jakarta.persistence.jdbc.password", container.getPassword());
     properties.put("hibernate.connection.pool_size", "4");
-    EntityManagerFactory emf =
-        Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+    return Persistence.createEntityManagerFactory("ratchet-mysql-tck", properties);
+  }
+
+  private void exercise(String transition) {
+    EntityManagerFactory emf = newFactory();
     try {
       fixture.cleanupStore();
       for (int round = 0; round < 4; round++) {
