@@ -34,7 +34,9 @@ import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 import run.ratchet.tck.store.sql.OracleTestContainer;
+import run.ratchet.testsuite.util.LockWaitQueries;
 
 /**
  * JUnit 5 extension that starts a shared Testcontainers SQL database before all tests.
@@ -44,6 +46,8 @@ import run.ratchet.tck.store.sql.OracleTestContainer;
  * {@code sqlserver}; other values leave the extension inactive, and {@link #getConfig()} will fail
  * until a SQL-backed run initializes it. The container is started once and shared across all test
  * classes via the JUnit {@link ExtensionContext.Store} with GLOBAL namespace.
+ *
+ * <p>The {@code mysql} profile uses {@code ratchet.mysql.test.image} (default {@code mysql:8.0}).
  */
 public class JdbcContainerExtension
     implements BeforeAllCallback, ExtensionContext.Store.CloseableResource {
@@ -51,10 +55,12 @@ public class JdbcContainerExtension
   private static final Logger log = Logger.getLogger(JdbcContainerExtension.class.getName());
 
   private static final String STORE_KEY = "ratchet-db-container";
+  private static final String MYSQL_IMAGE = "ratchet.mysql.test.image";
 
   private static volatile JdbcDatabaseContainer<?> container;
   private static volatile JdbcDatabaseConfig config;
   private static volatile boolean started = false;
+  private static volatile boolean mariaDb;
 
   public static JdbcDatabaseConfig getConfig() {
     if (config == null) {
@@ -65,18 +71,30 @@ public class JdbcContainerExtension
     return config;
   }
 
+  /** Returns whether the started database reports itself as MariaDB. */
+  public static boolean isMariaDb() {
+    getConfig();
+    return mariaDb;
+  }
+
   private static final String SQLSERVER_DB = "ratchet";
   private static final String SQLSERVER_PASSWORD = "Ratchet!Str0ngPwd";
 
   @SuppressWarnings({"resource"})
   private static JdbcDatabaseContainer<?> createContainer(String dbType) {
     return switch (dbType) {
-      case "mysql" ->
-          new MySQLContainer("mysql:8.0")
-              .withDatabaseName("ratchet_test")
-              .withUsername("ratchet")
-              .withPassword("ratchet")
-              .withInitScript("ddl/mysql-schema.sql");
+      case "mysql" -> {
+        // The servers use MySQL Connector/J, so use MariaDB 11.0 or later. MariaDB 10.x reports
+        // a 5.5.5- version prefix and Connector/J then sends no fractions of a second. Without
+        // that prefix, Connector/J treats MariaDB as MySQL 8 when it reads metadata, so Hibernate
+        // deployments name the dialect (see RatchetArchiveBuilder).
+        String image = System.getProperty(MYSQL_IMAGE, "mysql:8.0");
+        yield new MySQLContainer(DockerImageName.parse(image).asCompatibleSubstituteFor("mysql"))
+            .withDatabaseName("ratchet_test")
+            .withUsername("ratchet")
+            .withPassword("ratchet")
+            .withInitScript("ddl/mysql-schema.sql");
+      }
       case "postgresql" ->
           new PostgreSQLContainer("postgres:16")
               .withDatabaseName("ratchet_test")
@@ -254,20 +272,22 @@ public class JdbcContainerExtension
   }
 
   /**
-   * Lets the test user read {@code information_schema.INNODB_TRX} and {@code
-   * performance_schema.data_lock_waits}, so race tests can identify the waiting and blocking
-   * sessions. The grants run before any test connection opens, which global privileges need.
-   * Testcontainers gives root the test user's password.
+   * Grants PROCESS before test sessions open so they can read {@code information_schema.INNODB_TRX}
+   * and MariaDB's {@code information_schema.INNODB_LOCK_WAITS}. MySQL also needs SELECT on {@code
+   * performance_schema.data_lock_waits}. Testcontainers gives root the test user's password.
    */
   private static void grantMysqlLockWaitPrivileges(JdbcDatabaseContainer<?> mysql) {
     try (Connection c =
             DriverManager.getConnection(mysql.getJdbcUrl(), "root", mysql.getPassword());
         Statement s = c.createStatement()) {
       s.execute("GRANT PROCESS ON *.* TO '" + mysql.getUsername() + "'@'%'");
-      s.execute(
-          "GRANT SELECT ON performance_schema.data_lock_waits TO '"
-              + mysql.getUsername()
-              + "'@'%'");
+      mariaDb = LockWaitQueries.isMariaDb(c);
+      if (!mariaDb) {
+        s.execute(
+            "GRANT SELECT ON performance_schema.data_lock_waits TO '"
+                + mysql.getUsername()
+                + "'@'%'");
+      }
     } catch (SQLException e) {
       throw new IllegalStateException(
           "Could not grant lock-wait privileges to the MySQL test user", e);

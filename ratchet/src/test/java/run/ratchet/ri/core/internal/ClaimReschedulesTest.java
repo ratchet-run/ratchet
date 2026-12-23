@@ -713,6 +713,204 @@ class ClaimReschedulesTest {
   }
 
   @Test
+  void liveRefusalRetainsAcceptedClaimUntilRecoveryWritesItOnce() {
+    var current = new AtomicReference<>(scheduler);
+    AttemptWrites writes = withRefusingTimer(current);
+    Runnable accepted = mock(Runnable.class);
+    Runnable nextAccepted = mock(Runnable.class);
+    Runnable rejected = mock(Runnable.class);
+    Runnable dropped = mock(Runnable.class);
+    when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenReturn(true);
+    when(store.releaseClaim(JOB, "release", TIME, 2, 8L)).thenReturn(true);
+    writes.startGuardedRecovery(this);
+    try {
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+      Runnable oldTask = tasks.remove();
+      current.set(refusingExecutor());
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 8, "release", TIME, 2, () -> false, nextAccepted, rejected, dropped));
+
+      oldTask.run();
+      clock.set(TimeUnit.SECONDS.toNanos(1) - 1);
+      writes.recoverGuardedOutcome();
+      verifyNoInteractions(store, accepted, nextAccepted, rejected, dropped);
+      clock.incrementAndGet();
+      writes.recoverGuardedOutcome();
+      verify(store).releaseClaim(JOB, "release", TIME, 2, 7L);
+      verify(accepted).run();
+      verifyNoMoreInteractions(store);
+      verifyNoInteractions(nextAccepted);
+      writes.recoverGuardedOutcome();
+      verify(store).releaseClaim(JOB, "release", TIME, 2, 8L);
+      verify(nextAccepted).run();
+      writes.recoverGuardedOutcome();
+      verifyNoMoreInteractions(store, accepted, nextAccepted);
+      verifyNoInteractions(rejected, dropped);
+
+      current.set(scheduler);
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 7, "release", TIME, 2, () -> false, accepted, rejected, dropped));
+      assertEquals(1, tasks.size());
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
+  void stoppedRecoveryDropsRetainedClaimAndLaterRefusals() {
+    var current = new AtomicReference<>(scheduler);
+    AttemptWrites writes = withRefusingTimer(current);
+    Runnable dropped = mock(Runnable.class);
+    Runnable laterDropped = mock(Runnable.class);
+    writes.startGuardedRecovery(this);
+    try {
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, dropped));
+      retainThroughRefusal(writes, current, dropped);
+      writes.stopGuardedRecovery(this);
+      verify(dropped).run();
+      clock.set(TimeUnit.SECONDS.toNanos(2));
+      writes.recoverGuardedOutcome();
+
+      current.set(scheduler);
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 9, "release", TIME, 2, () -> false, () -> {}, () -> {}, laterDropped));
+      current.set(refusingExecutor());
+      assertFalse(
+          writes.handOffClaim(
+              JOB, 10, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {}));
+      verify(laterDropped).run();
+      clock.set(TimeUnit.SECONDS.toNanos(3));
+      writes.recoverGuardedOutcome();
+      verifyNoInteractions(store);
+      verifyNoMoreInteractions(dropped, laterDropped);
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
+  void stoppingExecutorRefusesNewClaimButRetainsAcceptedOnes() {
+    var current = new AtomicReference<>(scheduler);
+    AttemptWrites writes = withRefusingTimer(current);
+    ScheduledExecutorService stopping = refusingExecutor();
+    when(stopping.isShutdown()).thenReturn(true);
+    when(store.releaseClaim(JOB, "release", TIME, 2, 7L)).thenReturn(true);
+    Runnable dropped = mock(Runnable.class);
+    writes.startGuardedRecovery(this);
+    try {
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 7, "release", TIME, 2, () -> false, () -> {}, () -> {}, dropped));
+      current.set(stopping);
+      assertFalse(
+          writes.handOffClaim(
+              JOB, 8, "release", TIME, 2, () -> false, () -> {}, () -> {}, dropped));
+
+      clock.set(TimeUnit.SECONDS.toNanos(1));
+      writes.recoverGuardedOutcome();
+      verify(store).releaseClaim(JOB, "release", TIME, 2, 7L);
+      writes.recoverGuardedOutcome();
+      verifyNoMoreInteractions(store);
+      verifyNoInteractions(dropped);
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
+  void closedAdmissionSkipsRetainedClaimWrite() {
+    var current = new AtomicReference<>(scheduler);
+    AttemptWrites writes = withRefusingTimer(current);
+    var admission = new FinalizationAdmission();
+    var attempt = new Attempt(JOB, TIME.plusSeconds(30), 30, TIME, 2, 7L, "node-1");
+    attempt.bindFinalizationAdmission(admission);
+    attempt.enableClaimAudit();
+    Runnable dropped = mock(Runnable.class);
+    writes.startGuardedRecovery(this);
+    try {
+      assertTrue(
+          writes.handOffClaim(
+              JOB,
+              7,
+              "release",
+              TIME,
+              2,
+              attempt::isRevoked,
+              () -> {},
+              () -> {},
+              dropped,
+              attempt));
+      retainThroughRefusal(writes, current, dropped);
+      admission.close();
+
+      clock.set(TimeUnit.SECONDS.toNanos(1));
+      writes.recoverGuardedOutcome();
+      verify(dropped).run();
+      writes.recoverGuardedOutcome();
+      verifyNoMoreInteractions(dropped);
+      verifyNoInteractions(store);
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
+  void revokedRetainedClaimEndsWithoutWrite() {
+    var current = new AtomicReference<>(scheduler);
+    AttemptWrites writes = withRefusingTimer(current);
+    AtomicBoolean revoked = new AtomicBoolean();
+    Runnable dropped = mock(Runnable.class);
+    writes.startGuardedRecovery(this);
+    try {
+      assertTrue(
+          writes.handOffClaim(
+              JOB, 7, "release", TIME, 2, revoked::get, () -> {}, () -> {}, dropped));
+      retainThroughRefusal(writes, current, dropped);
+      revoked.set(true);
+
+      clock.set(TimeUnit.SECONDS.toNanos(1));
+      writes.recoverGuardedOutcome();
+      verify(dropped).run();
+      writes.recoverGuardedOutcome();
+      verifyNoMoreInteractions(dropped);
+      verifyNoInteractions(store);
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  private AttemptWrites withRefusingTimer(AtomicReference<ScheduledExecutorService> current) {
+    ScheduledExecutorService timer = refusingExecutor();
+    return new AttemptWrites(2, store, current::get, () -> timer, clock::get);
+  }
+
+  private static ScheduledExecutorService refusingExecutor() {
+    ScheduledExecutorService refusing = mock(ScheduledExecutorService.class);
+    doThrow(new RejectedExecutionException("busy"))
+        .when(refusing)
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+    return refusing;
+  }
+
+  private void retainThroughRefusal(
+      AttemptWrites writes, AtomicReference<ScheduledExecutorService> current, Runnable dropped) {
+    // Keep claim 8 due later so the tick at one second can only recover claim 7.
+    clock.set(TimeUnit.MILLISECONDS.toNanos(500));
+    current.set(refusingExecutor());
+    boolean accepted =
+        writes.handOffClaim(JOB, 8, "release", TIME, 2, () -> false, () -> {}, () -> {}, () -> {});
+    verifyNoInteractions(dropped);
+    assertTrue(accepted);
+  }
+
+  @Test
   void bothExecutorsRefusingDropsHandoffAndDrainItems() {
     ScheduledExecutorService timer = mock(ScheduledExecutorService.class);
     doThrow(new RejectedExecutionException("busy"))

@@ -7425,6 +7425,51 @@ class JobTaskTest {
   }
 
   @Test
+  void workerGiveBackSurvivesARefusedRearmWhileRecoveryRuns() throws Exception {
+    JobClaimDto claim = claimForNode("node-1");
+    jobTask.initFromClaim(claim);
+    UnsupportedEnvelopeVersionException skew = new UnsupportedEnvelopeVersionException(2, 1);
+    String reason = "sanitized skew";
+    when(jobStore.findById(JOB_UUID)).thenThrow(skew);
+    when(errorSanitizer.sanitize(skew)).thenReturn(reason);
+    var unavailable = new RatchetTransientStoreException("unavailable");
+    when(jobStore.releaseClaim(eq(JOB_UUID), eq(reason), any(), eq(claim.attempts()), eq(0L)))
+        .thenThrow(unavailable, unavailable, unavailable, unavailable)
+        .thenReturn(true);
+    useBackgroundRetries();
+    writes.startGuardedRecovery(this);
+    try {
+      jobTask.call();
+
+      var scheduled = ArgumentCaptor.forClass(Instant.class);
+      verify(jobStore, times(3))
+          .releaseClaim(
+              eq(JOB_UUID), eq(reason), scheduled.capture(), eq(claim.attempts()), eq(0L));
+      Assertions.assertEquals(1, outcomePending.size());
+      Assertions.assertEquals(List.of(1000L), outcomeDelays);
+      doThrow(new RejectedExecutionException("busy"))
+          .when(outcomeScheduler)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      runOutcomeRetryOffWorker();
+      verify(jobStore, times(4))
+          .releaseClaim(JOB_UUID, reason, scheduled.getValue(), claim.attempts(), 0L);
+
+      outcomeClock.set(TimeUnit.SECONDS.toNanos(5) - 1);
+      runOffWorker(writes::recoverGuardedOutcome);
+      verify(jobStore, times(4)).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+      outcomeClock.incrementAndGet();
+      runOffWorker(writes::recoverGuardedOutcome);
+      verify(jobStore, times(5))
+          .releaseClaim(JOB_UUID, reason, scheduled.getValue(), claim.attempts(), 0L);
+      runOffWorker(writes::recoverGuardedOutcome);
+      verify(jobStore, times(5)).releaseClaim(any(), any(), any(), anyInt(), anyLong());
+      verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
+    } finally {
+      writes.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
   void call_batchGuardRescheduleExhaustedHandsOff() throws Exception {
     when(jobStore.releaseClaim(eq(JOB_UUID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(2), eq(7L)))
         .thenThrow(new RatchetTransientStoreException("unavailable"));
@@ -12858,8 +12903,9 @@ class JobTaskTest {
       List<ExecutionStatus> saved) {
     void cancel() {
       exactCancel.set(status.get() == JobStatus.RUNNING);
-      status.set(JobStatus.CANCELED);
+      // Take the hold before a worker can see the cancel and release it.
       held.set(exactCancel.get());
+      status.set(JobStatus.CANCELED);
     }
   }
 

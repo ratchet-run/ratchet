@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import affected_lanes as lanes
+from test_spring_cache_workflow import job_block, job_steps, setting
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -128,6 +129,47 @@ class ValidationPlanTest(unittest.TestCase):
 
 
 class RequiredChecksTest(unittest.TestCase):
+    def test_mariadb_integration_events(self):
+        full = lanes.select(ROOT)[0]
+        for event in ("push", "pull_request", "workflow_call"):
+            with self.subTest(event=event):
+                self.assertIn("mariadb-integration", lanes.required_jobs(full, event))
+        self.assertNotIn("mariadb-integration", lanes.required_jobs(full, "merge_group"))
+        self.assertNotIn("mariadb-integration", lanes.required_jobs(full, "workflow_call", managed_only=True))
+
+    def test_mariadb_integration_follows_the_mysql_store(self):
+        for store, expected in (("mysql", True), ("postgresql", False)):
+            with self.subTest(store=store):
+                plan = lanes.select(ROOT, [f"stores/ratchet-store-{store}/pom.xml"])[0]
+                self.assertEqual("mariadb-integration" in lanes.required_jobs(plan, "pull_request"), expected)
+
+    def test_mariadb_integration_uses_the_newest_store_image(self):
+        versions = re.findall(r"'([^']+)'", setting(job_block("mariadb-store"), "version"))
+        job = job_block("mariadb-integration")
+        images = re.findall(r"-Dratchet\.mysql\.test\.image=mariadb:(\S+)", job)
+        self.assertEqual(images, [versions[-1]])
+        self.assertEqual(setting(job, "name"), f"integration-test (wildfly-managed, MariaDB {versions[-1]})")
+
+    def test_mariadb_integration_requires_a_non_skipped_hint_test(self):
+        step = next(s for s in job_steps("mariadb-integration") if s.startswith("name: Check MariaDB"))
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / lanes.TESTSUITE / "target/failsafe-reports"
+            reports.mkdir(parents=True)
+            (reports / "TEST-OtherIT.xml").write_text('<testsuite tests="1" skipped="0"><testcase/></testsuite>')
+            hint = reports / "TEST-run.ratchet.testsuite.mariadb.MariadbStatementHintIT.xml"
+            for xml, expected in [
+                (None, False),
+                ('<testsuite tests="0" skipped="0"/>', False),
+                ('<testsuite tests="1" skipped="1"><testcase><skipped/></testcase></testsuite>', False),
+                ('<testsuite tests="1" skipped="0"><testcase/></testsuite>', True),
+            ]:
+                with self.subTest(xml=xml):
+                    if xml:
+                        hint.write_text(xml)
+                    result = subprocess.run(["bash", "-ec", script], cwd=directory, capture_output=True)
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+
     def test_actions_keeps_one_coverage_cell_and_requires_remaining_stores(self):
         with tempfile.TemporaryDirectory() as directory:
             payload = Path(directory) / "event.json"

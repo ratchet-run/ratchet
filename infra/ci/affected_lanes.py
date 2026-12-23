@@ -35,6 +35,8 @@ MICRONAUT_VERSIONS = [("mn4", 17), ("mn5", 25)]
 TESTSUITE = "testing/ratchet-testsuite"
 COVERAGE = "testing/ratchet-coverage"
 COVERAGE_CELL = {"server": "wildfly-managed", "database": "mysql"}
+# The managed-server cell that also runs on MariaDB in the mariadb-integration job.
+MARIADB_CELL = {"server": "wildfly-managed", "database": "mysql"}
 QUARKUS_ROOT = "integrations/ratchet-quarkus"
 QUARKUS_V4 = f"{QUARKUS_ROOT}/v4"
 QUARKUS = f"{QUARKUS_ROOT}/integration-tests"
@@ -227,6 +229,8 @@ def row_model(lane, row):
         return [QUARKUS], profiles, {store[p] for p in profiles if p in store}
     if lane == "mysql_read_committed":
         return [STORE_MODULES["mysql"]], set(), {"mysql"}
+    if lane == "mariadb_integration":
+        return [TESTSUITE], set(MARIADB_CELL.values()), {"mysql"}
     if lane == "showcase":
         return [SHOWCASE], {"wildfly-managed", "postgresql"}, {"postgresql"}
     if lane == "spring_micrometer":
@@ -312,6 +316,7 @@ def select(repo_root, paths=None):
     outputs["store_its"] = json.dumps(standalone_stores(graph, json.loads(outputs["integration"])))
     outputs["has_showcase"] = str(affected("showcase", {})).lower()
     outputs["has_mysql_read_committed"] = str(affected("mysql_read_committed", {})).lower()
+    outputs["has_mariadb_integration"] = str(affected("mariadb_integration", {})).lower()
     return outputs, changed, reasons
 
 
@@ -394,6 +399,8 @@ def required_jobs(plan, event, managed_only=False):
     if plan["has_mysql_read_committed"] == "true":
         jobs.extend(["mysql-read-committed", "mariadb-store"])
     if event != "merge_group":
+        if plan["has_mariadb_integration"] == "true":
+            jobs.append("mariadb-integration")
         if plan["ee11_scope"] != "none":
             jobs.append("ee11-verify")
         if plan["web"] == "true":
@@ -471,6 +478,7 @@ def main():
                 return
             stream.write(f"- Unit scope: {outputs['unit_scope']} {outputs['unit_modules']}\n")
             stream.write(f"- mysql_read_committed: {outputs['has_mysql_read_committed']}\n")
+            stream.write(f"- mariadb_integration: {outputs['has_mariadb_integration']}\n")
             if event == "merge_group":
                 stream.write("- Queue validation excludes PR-only matrices.\n")
                 return
