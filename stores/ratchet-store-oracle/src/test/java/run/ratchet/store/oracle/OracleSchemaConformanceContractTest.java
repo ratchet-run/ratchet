@@ -18,11 +18,11 @@ package run.ratchet.store.oracle;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.oracle.OracleContainer;
 import run.ratchet.tck.store.AbstractBundledSqlSchemaContract;
 import run.ratchet.tck.store.schema.DialectTypeMapper;
+import run.ratchet.tck.store.sql.OracleTestContainer;
 
 /**
  * Oracle conformance test for the canonical Ratchet schema. Owns its own Testcontainer so the
@@ -34,12 +34,10 @@ class OracleSchemaConformanceContractTest extends AbstractBundledSqlSchemaContra
 
   @SuppressWarnings({"resource", "rawtypes"})
   private static final OracleContainer CONTAINER =
-      new OracleContainer("gvenzl/oracle-free:slim-faststart")
+      new OracleTestContainer()
           .withDatabaseName("ratchet_schema")
           .withUsername("ratchet")
           .withPassword("ratchet")
-          .withSharedMemorySize(2L * 1024 * 1024 * 1024)
-          .withStartupTimeout(Duration.ofMinutes(5))
           .withInitScript("ddl/oracle-schema.sql")
           .withReuse(true);
 

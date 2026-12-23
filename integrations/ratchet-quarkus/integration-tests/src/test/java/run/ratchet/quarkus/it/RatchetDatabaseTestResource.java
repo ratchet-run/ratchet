@@ -33,9 +33,9 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import org.testcontainers.mysql.MySQLContainer;
-import org.testcontainers.oracle.OracleContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import run.ratchet.tck.store.sql.OracleTestContainer;
 
 /**
  * Starts the database selected by {@code quarkus.datasource.db-kind} with standalone Testcontainers
@@ -85,16 +85,12 @@ public class RatchetDatabaseTestResource implements QuarkusTestResourceLifecycle
               .withUrlParam("serverTimezone", "UTC")
               .withInitScript("ddl/mysql-schema.sql");
       case "oracle" ->
-          new OracleContainer("gvenzl/oracle-free:slim-faststart")
+          // Oracle needs no time zone URL parameter: hibernate.jdbc.time_zone=UTC keeps Instant
+          // round-trips correct.
+          new OracleTestContainer()
               .withDatabaseName("ratchet_test")
               .withUsername("ratchet")
               .withPassword("ratchet")
-              // Oracle's SGA needs far more than Docker's default 64 MB /dev/shm; without this
-              // the instance OOMs while opening the database (ORA-03113 end-of-file on
-              // communication channel). Round-tripped Instant correctness is handled by
-              // hibernate.jdbc.time_zone=UTC rather than vendor URL params.
-              .withSharedMemorySize(2L * 1024 * 1024 * 1024)
-              .withStartupTimeout(Duration.ofMinutes(5))
               .withInitScript("ddl/oracle-schema.sql");
       case "mssql" -> {
         String image =
