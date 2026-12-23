@@ -147,16 +147,28 @@ class AttemptWrites {
     return outcomes.deferGuarded(outcomeWrite(what, write));
   }
 
+  /** Starts periodic recovery for refused guarded outcome writes and refused claim releases. */
   void startGuardedRecovery(Object owner) {
     outcomes.startGuardedRecovery(owner);
+    claims.startRecovery(owner);
   }
 
+  /** Stops periodic recovery for refused guarded outcome writes and refused claim releases. */
   void stopGuardedRecovery(Object owner) {
-    outcomes.stopGuardedRecovery(owner);
+    try {
+      outcomes.stopGuardedRecovery(owner);
+    } finally {
+      claims.stopRecovery(owner);
+    }
   }
 
+  /** Retries one refused guarded outcome write and one refused claim release if due. */
   void recoverGuardedOutcome() {
-    outcomes.recoverGuardedOutcome();
+    try {
+      outcomes.recoverGuardedOutcome();
+    } finally {
+      claims.recoverOne();
+    }
   }
 
   private ReleaseRetries.Release outcomeWrite(String what, Runnable write) {
@@ -169,11 +181,11 @@ class AttemptWrites {
   }
 
   /**
-   * Retries, on a release executor thread, a claim release that a worker could not write. A worker
-   * gives back a claim it will not run (after a transient permit failure, a superseded permit, an
-   * open circuit, an envelope upgrade, a failed batch check or a completed continuation) through
-   * {@link JobRetryStore#releaseClaim}. If the store keeps failing, the job would stay RUNNING with
-   * no worker: the timeout watchdog stops when the worker returns, and orphan recovery skips nodes
+   * Retries a claim release that a worker could not write. A worker gives back a claim it will not
+   * run (after a transient permit failure, a superseded permit, an open circuit, an envelope
+   * upgrade, a failed batch check or a completed continuation) through {@link
+   * JobRetryStore#releaseClaim}. If the store keeps failing, the job stays RUNNING without a
+   * worker. The timeout watchdog stops when the worker returns, and orphan recovery skips nodes
    * that still heartbeat.
    *
    * <p>Pending writes are keyed by job and claim sequence. Each write is fenced on the claim
@@ -182,12 +194,15 @@ class AttemptWrites {
    * accepted, rejected or dropped callback. A hand-off for a job and claim that already has an
    * entry adds nothing, and the first entry's callbacks run. A dropped write has no store result,
    * including when the watchdog revokes it. There is one entry per ended attempt whose write still
-   * fails, so at most the attempts this node ended during the outage. Entries are dropped when
-   * revoked, or if both executors refuse the task. If this node stops with a drain still scheduled,
-   * its entries run no callback. Shutdown reset or orphan recovery handles unwritten rows, and
-   * orphan recovery closes their stale execution rows. The revoked check only avoids a write the
-   * timeout watchdog has taken over. Refused release tasks are resubmitted from the scheduled
-   * executor while this node runs.
+   * fails, so at most the attempts this node ended during the outage.
+   *
+   * <p>If the release executor refuses a task, the timer tries to submit it again. A stopping
+   * executor leaves a new release with its caller. While the runtime's retry buffer tick runs, a
+   * release that both executors refuse waits for that tick. The tick retries it when due until the
+   * release lands, the watchdog revokes the attempt, finalization admission closes or the node
+   * stops. When the node stops, recovery drops retained entries and runs their dropped callbacks.
+   * Entries still scheduled on an executor may never run a callback. Shutdown reset or orphan
+   * recovery handles unwritten rows, and orphan recovery closes stale execution rows.
    */
   boolean handOffClaim(
       UUID jobId,
@@ -267,7 +282,8 @@ class AttemptWrites {
             key,
             item.due,
             entry -> () -> tryItem(key, item, entry),
-            () -> runCallback(key, afterDropped, "Dropped"));
+            () -> runCallback(key, afterDropped, "Dropped"),
+            () -> true);
     if (result == RetryDrain.Submission.DUPLICATE) return true;
     if (result == RetryDrain.Submission.REFUSED) return false;
     claimLog.warnf(
