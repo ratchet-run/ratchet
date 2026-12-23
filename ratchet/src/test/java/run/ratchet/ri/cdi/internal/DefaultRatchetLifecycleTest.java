@@ -21,6 +21,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,12 +51,14 @@ import jakarta.transaction.Transactional.TxType;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
@@ -67,7 +70,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.RatchetOptions.EncryptionOptions;
+import run.ratchet.api.Recurring;
 import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.ri.cdi.CdiRuntimeContextInstallation;
 import run.ratchet.ri.cdi.EncryptionInstaller;
@@ -76,18 +82,23 @@ import run.ratchet.ri.cdi.PayloadSecuritySettings;
 import run.ratchet.ri.cdi.RatchetLifecycle;
 import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
+import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.cdi.SpiBindingLogger;
 import run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.State;
 import run.ratchet.ri.core.DefaultInvocationSubmissionService;
 import run.ratchet.ri.core.DefaultJobCreationService;
 import run.ratchet.ri.core.DefaultJobSchedulerService;
 import run.ratchet.ri.core.JobExecutorService;
+import run.ratchet.ri.core.RecurringScheduler;
 import run.ratchet.ri.core.internal.JobWakeupService;
 import run.ratchet.ri.payload.DefaultJobInvocationResolver;
+import run.ratchet.ri.security.CallerPrincipalProvider;
+import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.ri.security.JobPayloadInputValidator;
 import run.ratchet.ri.testsupport.EncryptionTestKit;
 import run.ratchet.spi.AfterCommitRegistrar;
+import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationJobBuilder;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.PayloadSerializer;
@@ -95,6 +106,8 @@ import run.ratchet.spi.SchedulerLifecycleHook;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.spi.RecurringJobDefinition;
+import run.ratchet.store.spi.RecurringJobStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.util.EncryptionEnvelope;
 
@@ -565,6 +578,18 @@ class DefaultRatchetLifecycleTest {
   }
 
   private InvocationJobBuilder job() {
+    return job(submissions(null, null));
+  }
+
+  private InvocationJobBuilder job(DefaultInvocationSubmissionService submissions) {
+    var invocation =
+        new JobInvocation(
+            DefaultRatchetLifecycleTest.class.getName(), "run", "()V", true, List.of(), null);
+    return submissions.enqueueInvocation(invocation);
+  }
+
+  private DefaultInvocationSubmissionService submissions(
+      RecurringJobStore schedules, CallerPrincipalProvider caller) {
     var resolver = new DefaultJobInvocationResolver();
     var service =
         new DefaultJobCreationService(
@@ -574,12 +599,12 @@ class DefaultRatchetLifecycleTest {
             null,
             store,
             null,
-            null,
+            schedules,
             mock(JobWakeupService.class),
-            null,
+            mock(RecurringScheduler.class),
             resolver,
             new JobPayloadInputValidator(),
-            null,
+            caller,
             null,
             null,
             name -> true,
@@ -592,11 +617,7 @@ class DefaultRatchetLifecycleTest {
             mock(AfterCommitRegistrar.class),
             new DefaultErrorSanitizer());
     service.configureStartGate(lifecycle.startGate(proxy));
-    var submissions = new DefaultInvocationSubmissionService(service, resolver);
-    var invocation =
-        new JobInvocation(
-            DefaultRatchetLifecycleTest.class.getName(), "run", "()V", true, List.of(), null);
-    return submissions.enqueueInvocation(invocation);
+    return new DefaultInvocationSubmissionService(service, resolver);
   }
 
   private void acceptJobs() {
@@ -607,6 +628,85 @@ class DefaultRatchetLifecycleTest {
               entity.setId(UUID.randomUUID());
               return entity;
             });
+  }
+
+  static class ScheduledBean {
+    @Recurring(id = "startup-job", cron = "0 0/5 * * * ?")
+    public void run() {}
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void firstSubmissionKeepsItsCallerOffHooksAndRecurringMasters(boolean retry) throws Exception {
+    var hook = mock(SchedulerLifecycleHook.class);
+    lifecycle = DefaultRatchetLifecycleHookTest.withHooks(hook);
+    lifecycle.readiness = readiness;
+    lifecycle.encryption = encryption;
+    lifecycle.producer = producer;
+    lifecycle.masking = masking;
+    lifecycle.bindings = bindings;
+    var schedules = mock(RecurringJobStore.class);
+    var caller = CallerPrincipalProvider.fromSupplier(() -> Optional.of("request-user"));
+    var submissions = submissions(schedules, caller);
+    lifecycle.recurring =
+        new RecurringJobProcessor(
+            submissions,
+            store,
+            null,
+            mock(RecurringMethodInvoker.class),
+            null,
+            null,
+            RatchetOptions.defaults(),
+            Set.of(ScheduledBean.class),
+            Clock.systemUTC(),
+            null,
+            type -> type);
+    var scheduler = mock(ScheduledExecutorService.class);
+    if (retry) {
+      var provider = mock(ExecutorProvider.class);
+      when(provider.getScheduledExecutor()).thenReturn(scheduler);
+      var field = RecurringJobProcessor.class.getDeclaredField("executorProvider");
+      field.setAccessible(true);
+      field.set(lifecycle.recurring, provider);
+      when(schedules.createRecurring(any(), any()))
+          .thenThrow(new IllegalStateException("store unavailable"))
+          .thenReturn(UUID.randomUUID());
+    }
+    doAnswer(call -> job(submissions).submit()).when(hook).afterStart();
+    when(readiness.isReadyForSubmission()).thenReturn(true);
+    forwardStartThroughProxy();
+    acceptJobs();
+
+    job(submissions).submit();
+
+    var jobs = ArgumentCaptor.forClass(JobEntity.class);
+    verify(store, times(2)).create(jobs.capture());
+    assertNull(jobs.getAllValues().get(0).getCallerPrincipal());
+    assertEquals("request-user", jobs.getAllValues().get(1).getCallerPrincipal());
+    if (retry) {
+      var attempt = ArgumentCaptor.forClass(Runnable.class);
+      verify(scheduler).schedule(attempt.capture(), eq(500L), eq(MILLISECONDS));
+      var pool = Executors.newSingleThreadExecutor();
+      try {
+        pool.submit(
+                () -> {
+                  assertEquals(
+                      Optional.of("request-user"), CallerPrincipalResolution.resolve(null, caller));
+                  attempt.getValue().run();
+                  assertEquals(
+                      Optional.of("request-user"), CallerPrincipalResolution.resolve(null, caller));
+                })
+            .get(5, SECONDS);
+      } finally {
+        pool.shutdownNow();
+      }
+    }
+    var masters = ArgumentCaptor.forClass(RecurringJobDefinition.class);
+    verify(schedules, times(retry ? 2 : 1)).createRecurring(masters.capture(), any());
+    for (var master : masters.getAllValues()) {
+      assertEquals("startup-job", master.businessKey());
+      assertNull(master.callerPrincipal());
+    }
   }
 
   @Test
@@ -703,6 +803,88 @@ class DefaultRatchetLifecycleTest {
       assertEquals(State.STARTED, lifecycle.state());
     } finally {
       EncryptionHolder.disable();
+    }
+  }
+
+  @Test
+  void drainingAllowsFollowUpJobsAndSignalsButCannotRestartTheEngine() throws Exception {
+    lifecycle.start();
+    acceptJobs();
+    var signals = mock(SignalStore.class);
+    var serializer = mock(PayloadSerializer.class);
+    var scheduler = scheduler(signals, serializer);
+    when(serializer.serialize(eq("payload"), anyLong())).thenReturn("serialized");
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(finish.await(10, SECONDS));
+              return null;
+            })
+        .when(runtime)
+        .onShutdown();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var shutdown = pool.submit(lifecycle::onShutdown);
+      assertTrue(entered.await(5, SECONDS));
+      assertEquals(
+          "Ratchet has stopped",
+          assertThrows(IllegalStateException.class, lifecycle::start).getMessage());
+      job().submit();
+      scheduler.deliverSignal("approval", "payload");
+      verify(store).create(any());
+      verify(signals)
+          .deliverSignalByKey(
+              eq("approval"),
+              eq("serialized"),
+              eq("RAW"),
+              eq("APPROVED"),
+              isNull(),
+              anyString(),
+              any(),
+              anyString());
+
+      finish.countDown();
+      shutdown.get(5, SECONDS);
+      assertEquals(
+          "Ratchet has stopped",
+          assertThrows(IllegalStateException.class, job()::submit).getMessage());
+      assertThrows(
+          IllegalStateException.class, () -> scheduler.deliverSignal("approval", "payload"));
+      verifyNoInteractions(proxy, readiness);
+    } finally {
+      finish.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void failedEngineRejectsSubmissionsWhileItShutsDown() throws Exception {
+    doThrow(new IllegalStateException("engine failed")).when(runtime).start();
+    assertThrows(IllegalStateException.class, lifecycle::start);
+    acceptJobs();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(finish.await(10, SECONDS));
+              return null;
+            })
+        .when(runtime)
+        .onShutdown();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var shutdown = pool.submit(lifecycle::onShutdown);
+      assertTrue(entered.await(5, SECONDS));
+      assertThrows(IllegalStateException.class, job()::submit);
+      verifyNoInteractions(store);
+      finish.countDown();
+      shutdown.get(5, SECONDS);
+    } finally {
+      finish.countDown();
+      pool.shutdownNow();
     }
   }
 

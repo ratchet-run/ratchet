@@ -29,8 +29,10 @@ final class EngineSlot {
   }
 
   final String appName;
+  private final Thread claimingThread = Thread.currentThread();
   private volatile Status status = Status.ACTIVE;
   private volatile PayloadSecuritySettings settings;
+  private volatile boolean starting;
   private volatile boolean started;
   private volatile RuntimeException failure;
 
@@ -50,9 +52,14 @@ final class EngineSlot {
     return settings;
   }
 
+  void starting() {
+    starting = true;
+  }
+
   synchronized void publishStarted() {
     if (settings == null) throw new IllegalStateException("Payload security settings are missing");
     started = true;
+    starting = false;
     notifyAll();
   }
 
@@ -65,6 +72,7 @@ final class EngineSlot {
 
   synchronized void release(RuntimeException startupFailure) {
     if (startupFailure != null) failure = startupFailure;
+    starting = false;
     status = Status.RELEASED;
     notifyAll();
   }
@@ -79,6 +87,16 @@ final class EngineSlot {
     long remaining = timeout.toNanos();
     long deadline = System.nanoTime() + remaining;
     while (!isStarted()) {
+      if (!starting && Thread.currentThread() == claimingThread) {
+        throw new IllegalStateException(
+            """
+            Ratchet cannot wait here for the web module that runs the engine, because this thread \
+            must start that module first. Let each web module's listener start Ratchet, or call \
+            RatchetLifecycle.start() only from the web module that starts first. On Payara, \
+            deploying the EAR with fish.payara.ear-combined-cdi-deployment=true or adding an EJB \
+            module gives the application one CDI container.\
+            """);
+      }
       if (remaining <= 0) {
         throw new IllegalStateException("Timed out waiting for Ratchet startup in " + appName);
       }

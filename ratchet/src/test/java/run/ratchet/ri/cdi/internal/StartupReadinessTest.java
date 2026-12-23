@@ -35,6 +35,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.context.spi.CreationalContext;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
+import jakarta.enterprise.inject.Any;
+import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
@@ -96,13 +98,72 @@ class StartupReadinessTest {
   }
 
   @ParameterizedTest
-  @ValueSource(classes = {Producer.class, SelfBuilding.class})
-  void skipsProducersAndProvidersThatBuildTheirOwnFactory(Class<?> type) {
+  @ValueSource(classes = {Helper.class, SelfBuilding.class})
+  void skipsSyntheticBeansAndProvidersThatBuildTheirOwnFactory(Class<?> type) {
     resolve(type);
     assertTrue(readiness.isReady());
     verify(manager, never()).createCreationalContext(any());
     verify(bean, never()).create(any());
     verifyNoInteractions(provider);
+  }
+
+  @Test
+  void dependentProducerWaitsForItsDeclaringBeansPersistenceContext() {
+    resolve(Producer.class);
+    var declaring = declaringBean(Producer.class);
+    var producer = new Producer();
+    var instance = producer.provider();
+    when(bean.create(context)).thenReturn(instance);
+
+    assertFalse(readiness.isReady());
+    verify(bean).destroy(instance, context);
+    verify(declaring, never()).create(any());
+
+    producer.em = em;
+    assertTrue(readiness.isReady());
+    verify(em).getEntityManagerFactory();
+    verify(bean, times(2)).destroy(instance, context);
+  }
+
+  @Test
+  void skipsAnInstanceProducerThatWouldCreateAnApplicationScopedBean() {
+    resolve(SharedProducer.class);
+    doReturn(Dependent.class).when(bean).getScope();
+    var declaring = declaringBean(SharedProducer.class);
+
+    assertTrue(readiness.isReady());
+    verify(declaring).getScope();
+    verify(declaring, never()).create(any());
+    verify(bean, never()).create(any());
+    verify(manager, never()).createCreationalContext(any());
+  }
+
+  @Test
+  void probesAStaticProducerWithoutResolvingTheDeclaringBean() {
+    resolve(StaticProducer.class);
+    doReturn(Dependent.class).when(bean).getScope();
+
+    assertFalse(readiness.isReady());
+    verify(manager, never()).getBeans(StaticProducer.class, Any.Literal.INSTANCE);
+    verify(bean).destroy(provider, context);
+  }
+
+  @Test
+  void skipsANonDependentProductEvenForAStaticProducer() {
+    resolve(StaticProducer.class);
+    assertTrue(readiness.isReady());
+    verify(bean, never()).create(any());
+  }
+
+  private Bean<?> declaringBean(Class<?> type) {
+    Bean<?> declaring = mock(Bean.class);
+    Set<Bean<?>> candidates = Set.of(declaring);
+    when(manager.getBeans(type, Any.Literal.INSTANCE)).thenReturn(candidates);
+    doReturn(declaring).when(manager).resolve(candidates);
+    doReturn(type.isAnnotationPresent(Dependent.class) ? Dependent.class : ApplicationScoped.class)
+        .when(declaring)
+        .getScope();
+    return declaring;
   }
 
   @Test
@@ -246,6 +307,21 @@ class StartupReadinessTest {
   @Dependent
   static class Producer {
     @PersistenceContext EntityManager em;
+
+    @Produces
+    RatchetEntityManagerProvider provider() {
+      return () -> em;
+    }
+  }
+
+  @ApplicationScoped
+  static class SharedProducer {
+    @Produces RatchetEntityManagerProvider provider;
+  }
+
+  @ApplicationScoped
+  static class StaticProducer {
+    @Produces static RatchetEntityManagerProvider provider;
   }
 
   @ApplicationScoped

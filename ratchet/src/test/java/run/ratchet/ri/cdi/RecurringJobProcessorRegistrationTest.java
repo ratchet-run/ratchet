@@ -69,6 +69,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.Recurring;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
+import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationSubmissionService;
 import run.ratchet.spi.StartupCoordinator;
@@ -363,6 +364,24 @@ class RecurringJobProcessorRegistrationTest {
         retries.removeFirst().run();
       }
     }
+  }
+
+  @Test
+  void cleanupRetriesAlsoIgnoreTheRequestCaller() throws Exception {
+    var f = new CleanupFixture(true);
+    when(f.maintenance.cancelOrphanedRecurringAnnotationJobs(any(), any()))
+        .thenThrow(new IllegalStateException("store unavailable"))
+        .thenAnswer(
+            call -> {
+              assertTrue(
+                  CallerPrincipalResolution.resolve(() -> Optional.of("request-user"), null)
+                      .isEmpty());
+              return 0;
+            });
+    f.start();
+    f.drain();
+    verify(f.maintenance, times(2)).cancelOrphanedRecurringAnnotationJobs(any(), any());
+    assertTrue(f.retries.isEmpty());
   }
 
   @Test

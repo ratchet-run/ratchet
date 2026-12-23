@@ -55,6 +55,7 @@ import run.ratchet.ri.core.internal.NodeLiveness;
 import run.ratchet.ri.core.internal.OrphanRecoveryTimer;
 import run.ratchet.ri.core.internal.Poller;
 import run.ratchet.ri.core.internal.PollerWakeupListener;
+import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.NodeIdentityProvider;
@@ -103,6 +104,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private RuntimeException failure;
   private boolean phaseTwoBegan;
   private volatile boolean runtimeStarted;
+  private volatile boolean draining;
   private Claim claim;
   private PayloadSecuritySettings pendingSettings;
   private Runnable watchdog;
@@ -301,7 +303,9 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
     try {
       if (needsPreparation && !prepare()) return;
       if (claim.owner()) {
-        if (beginRuntime(!automatic || readiness.isReady())) startRuntime();
+        if (beginRuntime(!automatic || readiness.isReady())) {
+          CallerPrincipalResolution.asSystem(this::startRuntime);
+        }
         return;
       }
     } catch (Throwable cause) {
@@ -443,6 +447,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
         return false;
       }
       phaseTwoBegan = true;
+      claim.slot().starting();
       state = State.STARTING;
       return true;
     } finally {
@@ -486,6 +491,7 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   private void startForSubmission(RatchetLifecycle lifecycle) {
     lock.lock();
     try {
+      if (draining) return;
       checkTerminalState();
       if (owner == Thread.currentThread()) {
         if (progress.coreReady || runtimeStarted) return;
@@ -514,9 +520,16 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   }
 
   private boolean submissionReady() {
+    if (draining) return true;
     checkTerminalState();
     if (claim == null || claim.owner()) return runtimeStarted;
-    if (!claim.slot().isStarted()) throw notStarted();
+    if (!claim.slot().isStarted()) {
+      throw new IllegalStateException(
+          """
+          The web module that runs the Ratchet engine has not started it yet. Submit jobs \
+          after that module has started.\
+          """);
+    }
     checkFollowerSettings();
     return true;
   }
@@ -604,16 +617,20 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
       if (claim != null && claim.owner()) claim.slot().stopping();
       if (state == State.STARTING) awaitStartup();
       if (state == State.STOPPED) return;
+      boolean started = state == State.STARTED;
       state = State.STOPPED;
       runtimeStarted = false;
       // If preparation is still in progress, its finally block releases the slot.
       if (owner != null || claim == null || !claim.owner()) return;
+      // Running jobs of a started engine can still submit follow-up work during the drain.
+      draining = started && phaseTwoBegan;
     } finally {
       lock.unlock();
     }
     try {
       if (phaseTwoBegan) runtime.onShutdown();
     } finally {
+      draining = false;
       releaseSlot(null);
     }
   }

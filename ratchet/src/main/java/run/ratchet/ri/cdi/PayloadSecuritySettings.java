@@ -63,9 +63,9 @@ public record PayloadSecuritySettings(
     String message =
         """
         This web module cannot share the Ratchet engine because its payload security settings differ. \
-        %s Put the PayloadEncryption, KeyProvider and PayloadMaskingPolicy beans and the \
-        RatchetOptions producer in the EAR's lib folder so every web module uses the same ones, \
-        or give the application one CDI container: on Payara, deploy the EAR with \
+        %s Make the RatchetOptions producer return the same settings in every web module and \
+        keep the PayloadEncryption, KeyProvider and PayloadMaskingPolicy beans in the EAR's lib \
+        folder, or give the application one CDI container: on Payara, deploy the EAR with \
         fish.payara.ear-combined-cdi-deployment=true or add an EJB module.\
         """
             .formatted(String.join(" ", differences));

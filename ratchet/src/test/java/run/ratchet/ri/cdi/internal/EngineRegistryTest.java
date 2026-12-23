@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -137,6 +138,7 @@ class EngineRegistryTest {
   @Test
   void timeoutAndInterruptionLeaveTheSlotUsable() {
     var slot = new EngineSlot(app);
+    slot.starting();
     var timeout = assertThrows(IllegalStateException.class, () -> slot.awaitStarted(Duration.ZERO));
     assertTrue(timeout.getMessage().contains("Timed out"));
     Thread.currentThread().interrupt();
@@ -215,17 +217,21 @@ class EngineRegistryTest {
     verify(follower.masking, never()).install();
   }
 
-  @Test
-  void followerCannotEnableEncryptionWhenTheOwnerHasItDisabled() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void followerCannotEnableEncryptionWhenTheOwnerHasItDisabled(boolean ownerReady) {
     configure(owner, PayloadSecuritySettings.NONE);
     configure(
         follower,
         new PayloadSecuritySettings(new EncryptionOptions(true, null), Set.of(), null, null));
-    owner.start();
+    when(owner.readiness.isReady()).thenReturn(ownerReady);
+    owner.autoStart();
+    assertEquals(ownerReady ? State.STARTED : State.WAITING, owner.state());
     var mismatch = assertThrows(EncryptionConfigurationException.class, follower::autoStart);
     assertTrue(
         mismatch.getMessage().contains("Encryption enabled (owner: false, this module: true)"));
     assertEquals(State.FAILED, follower.state());
+    if (!ownerReady) verifyNoInteractions(runtime);
   }
 
   @Test
@@ -282,6 +288,69 @@ class EngineRegistryTest {
     owner.startGate(runtime).requireStarted();
   }
 
+  @Test
+  void followerCannotBlockTheDeploymentThreadBeforeTheOwnerStarts() {
+    owner.autoStart();
+    follower.autoStart();
+    var failure =
+        assertTimeout(
+            Duration.ofSeconds(1),
+            () -> assertThrows(IllegalStateException.class, follower::start));
+    assertEquals(
+        """
+        Ratchet cannot wait here for the web module that runs the engine, because this thread \
+        must start that module first. Let each web module's listener start Ratchet, or call \
+        RatchetLifecycle.start() only from the web module that starts first. On Payara, \
+        deploying the EAR with fish.payara.ear-combined-cdi-deployment=true or adding an EJB \
+        module gives the application one CDI container.\
+        """,
+        failure.getMessage());
+    assertEquals(State.PREPARED, follower.state());
+    owner.start();
+    follower.start();
+  }
+
+  @Test
+  void claimingThreadCanWaitWhileAnotherThreadStartsTheOwner() throws Exception {
+    var deployment = Executors.newSingleThreadExecutor();
+    var worker = Executors.newSingleThreadExecutor();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    doAnswer(
+            call -> {
+              entered.countDown();
+              assertTrue(finish.await(10, SECONDS));
+              return null;
+            })
+        .when(runtime)
+        .start();
+    try {
+      var claimingThread =
+          deployment
+              .submit(
+                  () -> {
+                    owner.autoStart();
+                    follower.autoStart();
+                    return Thread.currentThread();
+                  })
+              .get(5, SECONDS);
+      var starting = worker.submit(owner::start);
+      assertTrue(entered.await(5, SECONDS));
+      var waiting = deployment.submit(follower::start);
+      await()
+          .atMost(5, SECONDS)
+          .until(() -> claimingThread.getState() == Thread.State.TIMED_WAITING);
+      assertFalse(waiting.isDone());
+      finish.countDown();
+      starting.get(5, SECONDS);
+      waiting.get(5, SECONDS);
+    } finally {
+      finish.countDown();
+      deployment.shutdownNow();
+      worker.shutdownNow();
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void followerWaitsForTheOwnersOutcomeWithoutBlockingSubmissions(boolean fail) throws Exception {
@@ -305,10 +374,12 @@ class EngineRegistryTest {
               () ->
                   waiting.get() != null && waiting.get().getState() == Thread.State.TIMED_WAITING);
       assertFalse(result.isDone());
-      assertTrue(
-          assertThrows(IllegalStateException.class, gate::requireStarted)
-              .getMessage()
-              .contains("Ratchet has not started yet"));
+      assertEquals(
+          """
+          The web module that runs the Ratchet engine has not started it yet. Submit jobs \
+          after that module has started.\
+          """,
+          assertThrows(IllegalStateException.class, gate::requireStarted).getMessage());
       verifyNoInteractions(runtime);
 
       if (fail) {
@@ -424,6 +495,7 @@ class EngineRegistryTest {
       var shutdown = pool.submit(owner::onShutdown);
       assertTrue(entered.await(5, SECONDS));
       assertEquals(Status.STOPPING, slot.status());
+      owner.startGate(runtime).requireStarted();
       var claim = pool.submit(() -> EngineRegistry.claim(app)).get(5, SECONDS);
       assertFalse(claim.owner());
       assertSame(slot, claim.slot());
@@ -435,6 +507,8 @@ class EngineRegistryTest {
           failure,
           assertThrows(ExecutionException.class, () -> shutdown.get(5, SECONDS)).getCause());
       assertEquals(Status.RELEASED, slot.status());
+      var gate = owner.startGate(runtime);
+      assertThrows(IllegalStateException.class, gate::requireStarted);
       assertReleased();
       verify(runtime).onShutdown();
     } finally {

@@ -18,9 +18,12 @@ package run.ratchet.ri.cdi.internal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
+import jakarta.enterprise.inject.Any;
+import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
+import java.lang.reflect.Modifier;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 import run.ratchet.store.internal.EntityManagerProviderProbe;
@@ -59,7 +62,10 @@ public class StartupReadiness {
     }
     Class<?> type = bean.getBeanClass();
     if (!RatchetEntityManagerProvider.class.isAssignableFrom(type)) {
-      log.debugf("Ready to start. %s produces a provider or is a synthetic bean.", type.getName());
+      if (bean.getScope() == Dependent.class && canProbeProducer(type)) {
+        return checkProvider(bean);
+      }
+      log.debugf("Ready to start. Skipping the producer or synthetic bean %s.", type.getName());
       return true;
     }
     // A dependent provider can get its persistence context through a dependent helper.
@@ -69,6 +75,36 @@ public class StartupReadiness {
       return true;
     }
     return checkProvider(bean);
+  }
+
+  // An instance producer also creates its declaring bean. A wider scope could keep that bean
+  // alive with missing component injections. Static producers need no declaring instance.
+  private boolean canProbeProducer(Class<?> type) {
+    boolean found = false;
+    for (var method : type.getDeclaredMethods()) {
+      if (method.isAnnotationPresent(Produces.class)
+          && RatchetEntityManagerProvider.class.isAssignableFrom(method.getReturnType())) {
+        if (!Modifier.isStatic(method.getModifiers())) return dependentDeclaringBean(type);
+        found = true;
+      }
+    }
+    for (var field : type.getDeclaredFields()) {
+      if (field.isAnnotationPresent(Produces.class)
+          && RatchetEntityManagerProvider.class.isAssignableFrom(field.getType())) {
+        if (!Modifier.isStatic(field.getModifiers())) return dependentDeclaringBean(type);
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  private boolean dependentDeclaringBean(Class<?> type) {
+    try {
+      Bean<?> declaring = beanManager.resolve(beanManager.getBeans(type, Any.Literal.INSTANCE));
+      return declaring != null && declaring.getScope() == Dependent.class;
+    } catch (AmbiguousResolutionException ambiguous) {
+      return false;
+    }
   }
 
   private <T> boolean checkProvider(Bean<T> bean) {

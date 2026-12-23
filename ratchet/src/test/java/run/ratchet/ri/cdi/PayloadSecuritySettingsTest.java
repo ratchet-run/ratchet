@@ -180,10 +180,10 @@ class PayloadSecuritySettingsTest {
         Encryption enabled (owner: false, this module: true). Write algorithm (owner: old, this module: new). \
         PayloadEncryption beans (owner: %s, this module: %s). KeyProvider (owner: %s, this module: none). \
         PayloadMaskingPolicy (owner: none, this module: %s). \
-        Put the PayloadEncryption, KeyProvider and PayloadMaskingPolicy beans and the RatchetOptions \
-        producer in the EAR's lib folder so every web module uses the same ones, or give the application \
-        one CDI container: on Payara, deploy the EAR with fish.payara.ear-combined-cdi-deployment=true \
-        or add an EJB module.\
+        Make the RatchetOptions producer return the same settings in every web module and keep the \
+        PayloadEncryption, KeyProvider and PayloadMaskingPolicy beans in the EAR's lib folder, or give \
+        the application one CDI container: on Payara, deploy the EAR with \
+        fish.payara.ear-combined-cdi-deployment=true or add an EJB module.\
         """
             .formatted(
                 AesGcmPayloadEncryption.class.getName(),

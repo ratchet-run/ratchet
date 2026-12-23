@@ -48,7 +48,7 @@ When Ratchet is in the EAR's `lib/` folder, how it starts depends on the server:
 | Open Liberty | Your code calls `RatchetLifecycle.start()`. Open Liberty does not run servlet initializers from the EAR's `lib/` folder |
 | GlassFish 8, EAR without a web module | Not supported. Add a web module to the EAR |
 
-On Payara 6 and 7, an EAR without an EJB module gets a separate CDI container for each web module. Ratchet then runs in the container of the web module that starts first, and the other web modules use that engine. This has limits: jobs and `@Recurring` methods whose classes exist only in another web module cannot run, job events reach only the first module's observers, and a job submitted from another module can wait for the next poll. Ratchet logs a warning when this happens. It refuses to start a web module whose payload encryption or masking setup differs from the first module's, because that module's beans would be ignored. Keep the `PayloadEncryption`, `KeyProvider` and `PayloadMaskingPolicy` beans, and the producer of `RatchetOptions`, in the EAR's `lib/` folder. To give the application one CDI container, deploy it with the Payara property `fish.payara.ear-combined-cdi-deployment=true`, or add an EJB module to the EAR:
+On Payara 6 and 7, an EAR without an EJB module gets a separate CDI container for each web module. Ratchet then runs in the container of the web module that starts first, and the other web modules use that engine. This has limits: jobs and `@Recurring` methods whose classes exist only in another web module cannot run, job events reach only the first module's observers, and a job submitted from another module can wait for the next poll. Ratchet logs a warning when this happens. Ratchet only sees the `PayloadEncryption`, `KeyProvider`, `PayloadMaskingPolicy` and `RatchetOptions` beans in the EAR's `lib/` folder, so keep them there. If a `RatchetOptions` producer returns different encryption settings in different web modules, Ratchet refuses to start the module whose settings differ from the first module's. To give the application one CDI container, deploy it with the Payara property `fish.payara.ear-combined-cdi-deployment=true`, or add an EJB module to the EAR:
 
 ```bash
 asadmin deploy --properties fish.payara.ear-combined-cdi-deployment=true app.ear
@@ -229,7 +229,7 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 }
 ```
 
-`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context. If the provider gets its `EntityManager` from another bean, make that bean `@Dependent` too.
+`@Alternative` and `@Priority` make CDI choose this provider over the store's default one. Make the provider `@Dependent` and keep it free of state and side effects. During startup, Ratchet may create and discard one instance to check that the server can already inject the persistence context. If the provider gets its `EntityManager` from another bean, make that bean `@Dependent` too. If a producer method creates the provider, leave the produced provider `@Dependent` and declare the method in a `@Dependent` class.
 
 When Ratchet shares a Hibernate persistence unit with your application, Ratchet supplies
 query spaces for its tables. Hibernate uses those spaces to limit cache invalidation and

@@ -52,6 +52,7 @@ import run.ratchet.api.RecurringJobBuilder;
 import run.ratchet.ri.core.internal.RecurringAnnotationMaintenanceService;
 import run.ratchet.ri.core.internal.RecurringRegistrationState;
 import run.ratchet.ri.payload.MethodDescriptors;
+import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationSubmissionService;
 import run.ratchet.spi.JobInvocation;
@@ -468,6 +469,11 @@ public class RecurringJobProcessor {
    *     first failure is the cause and the others are suppressed
    */
   public synchronized boolean registerRecurringJobs() {
+    // A managed executor can carry the submitting request's security context into a retry.
+    return CallerPrincipalResolution.asSystem(this::registerAndCleanUp);
+  }
+
+  private boolean registerAndCleanUp() {
     if (cleanupCutoff == null) {
       // Retries can go on for a long time. Cleanup still spares what was created since the start.
       cleanupCutoff =
