@@ -16,6 +16,7 @@
 package run.ratchet.quarkus.deployment;
 
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.arc.deployment.ExcludedTypeBuildItem;
 import io.quarkus.arc.deployment.UnremovableBeanBuildItem;
 import io.quarkus.arc.processor.BeanInfo;
 import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
@@ -24,8 +25,6 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.ApplicationIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
-import io.quarkus.deployment.builditem.SystemPropertyBuildItem;
-import io.quarkus.deployment.builditem.nativeimage.NativeImageSystemPropertyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveMethodBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
@@ -33,7 +32,6 @@ import run.ratchet.quarkus.runtime.QuarkusPrincipalSource;
 import run.ratchet.quarkus.runtime.QuarkusRatchetExecutorProvider;
 import run.ratchet.quarkus.runtime.RatchetRuntimeProducers;
 import run.ratchet.quarkus.runtime.RatchetStartupTrigger;
-import run.ratchet.ri.cdi.RatchetRuntimeStart;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.util.JobPlaceholders;
 
@@ -95,19 +93,10 @@ class RatchetProcessor {
     index.produce(new IndexDependencyBuildItem("run.ratchet", "ratchet-encryption"));
   }
 
-  /**
-   * Defer the engine's {@code @Initialized(ApplicationScoped.class)} auto-start, which fires during
-   * STATIC_INIT — too early on Quarkus. {@link RatchetStartupTrigger} drives start from
-   * StartupEvent instead. The runtime property covers JVM and native runtime; the native-image
-   * property covers the build's STATIC_INIT, which executes inside the image builder JVM.
-   */
+  /** Quarkus starts Ratchet from StartupEvent once the persistence unit is available. */
   @BuildStep
-  void deferAutoStart(
-      BuildProducer<SystemPropertyBuildItem> runtimeProps,
-      BuildProducer<NativeImageSystemPropertyBuildItem> nativeBuildProps) {
-    runtimeProps.produce(new SystemPropertyBuildItem(RatchetRuntimeStart.DEFER_PROPERTY, "true"));
-    nativeBuildProps.produce(
-        new NativeImageSystemPropertyBuildItem(RatchetRuntimeStart.DEFER_PROPERTY, "true"));
+  ExcludedTypeBuildItem excludeAutoStart() {
+    return new ExcludedTypeBuildItem("run.ratchet.ri.cdi.internal.RatchetAutoStart");
   }
 
   /** Reflection + runtime-init metadata the engine needs in a native image. */

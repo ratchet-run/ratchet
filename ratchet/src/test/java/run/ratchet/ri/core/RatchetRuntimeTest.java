@@ -551,6 +551,18 @@ class RatchetRuntimeTest {
   }
 
   @Test
+  void directTeardownStillDrainsClaimsWhenTheRuntimeNeverStarted() {
+    var coordinator = mock(JobExecutionCoordinator.class);
+    var runtime =
+        runtimeWithHooks(List.of(), mock(Poller.class), mock(DrainController.class), coordinator);
+
+    runtime.onShutdown();
+    runtime.onShutdown();
+
+    verify(coordinator).shutdown(Duration.ZERO);
+  }
+
+  @Test
   void shutdownFinishesCleanupBeforeRethrowingFirstError() {
     var hook = mock(SchedulerLifecycleHook.class);
     var durable = mock(DurableTerminalEvents.class);

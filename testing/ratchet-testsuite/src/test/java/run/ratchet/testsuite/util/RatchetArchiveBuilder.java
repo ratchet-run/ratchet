@@ -37,7 +37,6 @@ import run.ratchet.testsuite.app.PerformanceTestHelper;
 import run.ratchet.testsuite.app.SqlDialectTestSupportProvider;
 import run.ratchet.testsuite.app.TestCleanupStrategy;
 import run.ratchet.testsuite.app.TestDataManipulator;
-import run.ratchet.testsuite.app.TestEntityManagerProvider;
 import run.ratchet.testsuite.app.TestMongoProducer;
 import run.ratchet.testsuite.app.TestRatchetOptionsProducer;
 import run.ratchet.testsuite.app.TestRuntimeConfig;
@@ -237,7 +236,6 @@ public class RatchetArchiveBuilder {
             JpaTestDataManipulator.class,
             JpaPerformanceTestHelper.class,
             SqlDialectTestSupportProvider.class,
-            TestEntityManagerProvider.class,
             InstantAttributeConverter.class);
         addSqlDialectTestSupport();
         addPersistenceXml(dbType, strategy.jtaDataSourceName());

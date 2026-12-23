@@ -18,26 +18,14 @@ package run.ratchet.quarkus.runtime;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Event;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import run.ratchet.ri.cdi.RatchetLifecycle;
-import run.ratchet.ri.cdi.RatchetRuntimeStart;
 
-/**
- * Starts the Ratchet engine at RUNTIME_INIT on Quarkus.
- *
- * <p>The engine's own {@code @Observes @Initialized(ApplicationScoped.class)} startup observers
- * fire during STATIC_INIT — before Hibernate's {@code Session} exists (and, for native, at
- * image-build time). The extension's build step sets {@code
- * ratchet.lifecycle.defer-auto-start=true} so those observers no-op, and this bean fires {@link
- * RatchetRuntimeStart} from {@link StartupEvent} — which the engine also observes — to start it
- * once the persistence unit and JTA are ready.
- */
+/** Starts Ratchet when Quarkus has initialized persistence and transactions. */
 @ApplicationScoped
 public class RatchetStartupTrigger {
 
-  @Inject Event<RatchetRuntimeStart> startEvent;
   @Inject RatchetLifecycle lifecycle;
 
   // Quarkus fires this before destroying CDI beans and closing datasource/client resources.
@@ -47,8 +35,6 @@ public class RatchetStartupTrigger {
   }
 
   void onStart(@Observes StartupEvent event) {
-    // This instance is the CDI startup event, despite the class also holding shared constants.
-    //noinspection InstantiationOfUtilityClass
-    startEvent.fire(new RatchetRuntimeStart());
+    lifecycle.start();
   }
 }

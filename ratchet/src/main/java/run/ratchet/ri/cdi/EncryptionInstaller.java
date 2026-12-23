@@ -16,16 +16,15 @@
 package run.ratchet.ri.cdi;
 
 import jakarta.annotation.PreDestroy;
-import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.context.Initialized;
-import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.RatchetOptions.EncryptionOptions;
 import run.ratchet.api.exception.EncryptionConfigurationException;
 import run.ratchet.ri.cdi.ReferenceEncryptionFactory.ReferenceEncryption;
 import run.ratchet.spi.KeyProvider;
@@ -71,6 +70,7 @@ public class EncryptionInstaller {
   private final Instance<MetricsCollector> metricsCollector;
   private final NodeIdentityProvider nodeIdProvider;
   private final RatchetOptions options;
+  private boolean registeredIntegrityListener;
   @Inject CdiRuntimeContextInstallation runtimeInstallation;
 
   /**
@@ -99,30 +99,30 @@ public class EncryptionInstaller {
     this.options = options;
   }
 
-  void onStartup(
-      @Observes
-          @Priority(RatchetRuntimeStart.PRIORITY_ENCRYPTION_INSTALL)
-          @Initialized(ApplicationScoped.class) Object event) {
-    // Deferred on build-time-CDI runtimes (e.g. Quarkus): resolving node entropy here reaches the
-    // node identity provider (DB + executor) at STATIC_INIT, before the persistence unit exists.
-    // RatchetRuntimeStart drives it at runtime instead, which also yields a real node id for nonce
-    // entropy rather than the degraded fallback.
-    if (RatchetRuntimeStart.logIfDeferred(
-        log,
-        "Encryption install deferred pending RatchetRuntimeStart event; if this runtime never"
-            + " fires that event, encryption will never install")) {
-      return;
+  /** Reading CDI metadata leaves the engines and any external key service untouched. */
+  public PayloadSecuritySettings settings(Class<?> maskingPolicy) {
+    var classes = new HashSet<Class<?>>();
+    for (var handle : engines.handles()) {
+      classes.add(handle.getBean().getBeanClass());
     }
-    install();
+    Class<?> provider = hasKeyProvider() ? keyProvider.getHandle().getBean().getBeanClass() : null;
+    return new PayloadSecuritySettings(encryptionOptions(), classes, provider, maskingPolicy);
   }
 
-  void onRuntimeStart(
-      @Observes @Priority(RatchetRuntimeStart.PRIORITY_ENCRYPTION_INSTALL)
-          RatchetRuntimeStart event) {
-    install();
+  private EncryptionOptions encryptionOptions() {
+    EncryptionOptions encryption = options == null ? null : options.encryption();
+    return encryption == null ? PayloadSecuritySettings.NONE.encryption() : encryption;
   }
 
-  void install() {
+  private boolean hasKeyProvider() {
+    if (keyProvider.isAmbiguous()) {
+      throw new EncryptionConfigurationException(
+          "Multiple KeyProvider beans are resolvable. Configure exactly one.");
+    }
+    return keyProvider.isResolvable();
+  }
+
+  public void install() {
     if (engines == null || keyProvider == null || options == null) {
       return;
     }
@@ -132,15 +132,12 @@ public class EncryptionInstaller {
       runtimeInstallation.installation();
     }
     registerIntegrityMetricsBridge();
-    boolean globalEnabled = options.encryption() != null && options.encryption().enabled();
+    EncryptionOptions encryption = encryptionOptions();
+    boolean globalEnabled = encryption.enabled();
 
     List<PayloadEncryption> engineList = engines.stream().toList();
     boolean hasEngine = !engineList.isEmpty();
-    if (keyProvider.isAmbiguous()) {
-      throw new EncryptionConfigurationException(
-          "Multiple KeyProvider beans are resolvable. Configure exactly one.");
-    }
-    boolean hasProvider = keyProvider.isResolvable();
+    boolean hasProvider = hasKeyProvider();
 
     if (!hasEngine && !hasProvider) {
       // No application beans. Fall back to the bundled reference stack if the deployment configured
@@ -173,11 +170,7 @@ public class EncryptionInstaller {
           "A PayloadEncryption engine is installed but no KeyProvider is. Install a provider or"
               + " remove the engine.");
     }
-    installEncryption(
-        engineList,
-        options.encryption() == null ? null : options.encryption().writeAlgorithm(),
-        keyProvider.get(),
-        globalEnabled);
+    installEncryption(engineList, encryption.writeAlgorithm(), keyProvider.get(), globalEnabled);
   }
 
   private void installEncryption(
@@ -206,6 +199,7 @@ public class EncryptionInstaller {
     MetricsCollector metrics = metricsCollector.get();
     EncryptionIntegrity.setListener(
         (jobId, surface) -> metrics.encryptionIntegrityViolation(jobId, surface.name()));
+    registeredIntegrityListener = true;
   }
 
   /**
@@ -255,6 +249,7 @@ public class EncryptionInstaller {
   @PreDestroy
   void onShutdown() {
     if (runtimeInstallation == null) EncryptionHolder.disable();
-    EncryptionIntegrity.clearListener();
+    // A follower only reads settings and must leave the owner's listener in place.
+    if (registeredIntegrityListener) EncryptionIntegrity.clearListener();
   }
 }

@@ -18,8 +18,6 @@ package run.ratchet.ri.cdi;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
-import jakarta.enterprise.context.Initialized;
-import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Default;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
@@ -98,6 +96,7 @@ public class RatchetProducer {
   private static final Logger log = Logger.getLogger(RatchetProducer.class);
 
   @Inject CdiRuntimeContextInstallation runtimeInstallation;
+  @Inject Instance<PayloadSerializer> payloadSerializers;
 
   private final ExecutorProvider executorProvider;
   private final MetricsCollector metricsCollector;
@@ -442,12 +441,9 @@ public class RatchetProducer {
    * Wires the framework-resolved {@link PayloadSerializer} into {@link PayloadSerializerHolder} at
    * application startup so JPA {@link jakarta.persistence.AttributeConverter} instances (which are
    * instantiated by the persistence provider, not CDI) can route JSON I/O through the SPI. If a
-   * user has installed an {@code @Alternative PayloadSerializer}, this observer picks it up
-   * automatically via CDI resolution.
+   * user has installed an {@code @Alternative PayloadSerializer}, CDI resolves it here.
    */
-  void registerPayloadSerializer(
-      @Observes @Initialized(ApplicationScoped.class) Object init,
-      Instance<PayloadSerializer> payloadSerializers) {
+  public void registerPayloadSerializer() {
     if (payloadSerializers.isResolvable()) {
       // Borrow the installation; CdiRuntimeContextInstallation owns its shutdown.
       //noinspection resource

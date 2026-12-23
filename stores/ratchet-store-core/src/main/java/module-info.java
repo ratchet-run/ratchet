@@ -38,6 +38,7 @@ module run.ratchet.store.core {
   exports run.ratchet.store.schema;
   exports run.ratchet.store.util;
   exports run.ratchet.store.internal to
+      run.ratchet.ri,
       run.ratchet.store.sql,
       run.ratchet.store.mysql,
       run.ratchet.store.postgresql,

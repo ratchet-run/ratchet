@@ -16,10 +16,12 @@
 package run.ratchet.ri.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.Map;
@@ -28,12 +30,36 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobContext;
+import run.ratchet.spi.CallerPrincipalResolver;
 
 class CallerPrincipalResolutionTest {
 
   @AfterEach
   void clearJobContext() {
     JobContext.clear();
+  }
+
+  @Test
+  void nestedSystemWorkIgnoresAllSourcesAndRestoresTheCallerEvenOnFailure() {
+    var resolver = mock(CallerPrincipalResolver.class);
+    var provider = mock(CallerPrincipalProvider.class);
+    JobContext.bind(UUID.randomUUID(), null, Map.of(), "job-owner", null);
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            CallerPrincipalResolution.asSystem(
+                () -> {
+                  var nested =
+                      CallerPrincipalResolution.asSystem(
+                          () -> CallerPrincipalResolution.resolve(resolver, provider));
+                  assertTrue(nested.isEmpty());
+                  assertTrue(CallerPrincipalResolution.resolve(resolver, provider).isEmpty());
+                  throw new IllegalStateException("startup failed");
+                }));
+
+    verifyNoInteractions(resolver, provider);
+    assertEquals(Optional.of("job-owner"), CallerPrincipalResolution.resolve(null, provider));
   }
 
   @Test

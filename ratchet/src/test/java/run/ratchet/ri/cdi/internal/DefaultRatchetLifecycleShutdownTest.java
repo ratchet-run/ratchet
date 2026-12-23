@@ -69,10 +69,10 @@ import run.ratchet.spi.SchedulerLifecycleHook;
 class DefaultRatchetLifecycleShutdownTest {
 
   @Test
-  void onStartupStartsRetryBufferDrainer() {
+  void startupStartsRetryBufferDrainer() {
     LifecycleFixture fixture = new LifecycleFixture(quietOptions());
 
-    fixture.lifecycle.onStartup(new Object());
+    fixture.lifecycle.start();
 
     verify(fixture.jobExecutionCoordinator).initRetryBufferDrainer(any());
     verify(fixture.jobStateFlusher).start(any(ScheduledExecutorService.class), any());
@@ -84,6 +84,7 @@ class DefaultRatchetLifecycleShutdownTest {
   void onShutdownEngagesDrainBeforeStoppingPoller() {
     LifecycleFixture fixture = new LifecycleFixture(RatchetOptions.defaults());
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
 
     Duration timeout = Duration.ofSeconds(30);
@@ -117,6 +118,7 @@ class DefaultRatchetLifecycleShutdownTest {
             (name, environmentVariable) -> Optional.ofNullable(properties.get(name)));
     LifecycleFixture fixture = new LifecycleFixture(options);
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
     fixture.lifecycle.onShutdown();
 
@@ -132,6 +134,7 @@ class DefaultRatchetLifecycleShutdownTest {
     LifecycleFixture fixture =
         new LifecycleFixture(RatchetOptions.builder().shutdownTimeout(Duration.ZERO).build());
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
 
     verify(fixture.poller, never()).awaitCurrentCycle(any());
@@ -143,6 +146,7 @@ class DefaultRatchetLifecycleShutdownTest {
     LifecycleFixture fixture = new LifecycleFixture(RatchetOptions.defaults());
     doThrow(new IllegalStateException("poller failed")).when(fixture.poller).stop();
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
 
     verify(fixture.recurringScheduler).stop();
@@ -166,6 +170,7 @@ class DefaultRatchetLifecycleShutdownTest {
   void onShutdownClosesClusterCoordinatorAfterJobExecutionCoordinator() {
     LifecycleFixture fixture = new LifecycleFixture(RatchetOptions.defaults());
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
 
     Duration timeout = Duration.ofSeconds(30);
@@ -203,7 +208,7 @@ class DefaultRatchetLifecycleShutdownTest {
             coordinator,
             hookInstance);
 
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
     lifecycle.onShutdown();
 
     assertEquals(
@@ -236,6 +241,7 @@ class DefaultRatchetLifecycleShutdownTest {
             mock(JobExecutionCoordinator.class),
             coordinator);
 
+    lifecycle.start();
     lifecycle.onShutdown();
 
     assertEquals(
@@ -250,6 +256,7 @@ class DefaultRatchetLifecycleShutdownTest {
     // via the direct stopService call.
     LifecycleFixture fixture = new LifecycleFixture(RatchetOptions.defaults());
 
+    fixture.lifecycle.start();
     fixture.lifecycle.onShutdown();
 
     verify(fixture.clusterCoordinator, Mockito.times(1)).close();

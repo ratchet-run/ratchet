@@ -58,6 +58,7 @@ import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.RatchetOptimisticLockException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
+import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -81,6 +82,8 @@ import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.StoredJob;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.PayloadEncryptor;
 import run.ratchet.store.util.StoredDataFailure;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.FailingKeys;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RankingKeys;
@@ -792,34 +795,39 @@ public abstract class AbstractJobCrudStoreContract implements JobStoreContractFi
   }
 
   @Test
-  void archivingNeverStoresPartOfAnUnreadableJob() {
+  void archivingMovesAnUnreadableJobAsStored() {
     try {
       installKeys(new SingleKeyProvider());
       UUID id = persist(encryptedJob(this)).getId();
+      var resultTarget = EncryptionTarget.rowBound(ProtectedSurface.RESULT, id);
       store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
       store()
-          .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 1000L, 0L);
+          .markJobSucceeded(
+              id,
+              PayloadEncryptor.encryptJsonColumn("42", true, resultTarget),
+              "java.lang.Long",
+              Instant.EPOCH,
+              Instant.EPOCH.plusSeconds(1),
+              1000L,
+              0L);
       installKeys(new RemovedKey());
+      assertInstanceOf(StoredJob.Undecodable.class, store().findStoredJob(id).orElseThrow());
       var archive = archiveStore();
-      RuntimeException refused = null;
-      try {
-        archive.archiveAndDeleteJobsBatch(List.of(id), "tck", "tck");
-      } catch (RuntimeException failure) {
-        refused = failure;
-      }
-      if (refused != null) {
-        // A store that decodes while archiving refuses the job and leaves it as it was.
-        assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(refused));
-        assertEquals(JobStatus.SUCCEEDED, store().findMetadataById(id).orElseThrow().getStatus());
-        assertTrue(archive.findArchivedJob(id).isEmpty());
-      } else {
-        // A store that archives without decoding takes the summary from the stored row.
-        var archived = archive.findArchivedJob(id).orElseThrow();
-        assertEquals(JobStatus.SUCCEEDED, archived.getFinalStatus());
-        assertEquals("com.example.Svc", archived.getTargetClass());
-        assertEquals("charge", archived.getMethodName());
-        assertTrue(store().findMetadataById(id).isEmpty());
-      }
+      assertEquals(1, archive.archiveAndDeleteJobsBatch(List.of(id), "tck", "tck"));
+      assertTrue(store().findMetadataById(id).isEmpty());
+      var archived = archive.findArchivedJob(id).orElseThrow();
+      assertEquals(JobStatus.SUCCEEDED, archived.getFinalStatus());
+      assertEquals("com.example.Svc", archived.getTargetClass());
+      assertEquals("charge", archived.getMethodName());
+      assertEquals("java.lang.Long", archived.getResultType());
+      // The archive keeps the result as it was stored, still encrypted.
+      var failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> PayloadEncryptor.decryptJsonColumn(archived.getJobResult(), resultTarget));
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      installKeys(new SingleKeyProvider());
+      assertEquals("42", PayloadEncryptor.decryptJsonColumn(archived.getJobResult(), resultTarget));
     } finally {
       EncryptionHolder.disable();
     }

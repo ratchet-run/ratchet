@@ -78,7 +78,27 @@ public class AppClassPolicy implements ClassPolicy {
 
 If you explicitly set `RatchetOptions.security().allowEmptyClassPolicy(true)`, the application will start but the default policy still rejects every job target. In that opt-out mode, "jobs never run" is expected until you install a real `ClassPolicy`.
 
-### Check 4: Is the database accessible?
+### Check 4: Has Ratchet started?
+
+On GlassFish and Payara, Ratchet may log this line during CDI startup:
+
+```
+Ratchet will start when the web module starts or when the application calls RatchetLifecycle.start().
+```
+
+This is normal in a WAR: the engine starts a moment later, when the web module starts. If this error follows about 30 seconds later, nothing started it:
+
+```
+Ratchet has not started because the persistence context was not available during CDI startup and no web module started it.
+```
+
+This happens in an EAR on Open Liberty and in an EAR without a web module. Call `RatchetLifecycle.start()` as [Starting Ratchet in an EAR](/getting-started/configuration#starting-ratchet-in-an-ear) shows.
+
+A submit or signal delivery before the engine has started fails with `Ratchet has not started yet` when the server cannot inject the persistence context at that point. Make the call from code in a web module, or call `RatchetLifecycle.start()` first.
+
+If startup fails with `The provider ... returned no EntityManager`, the entity-manager provider was created outside a Jakarta EE component. On GlassFish 8 this happens in an EAR without a web module.
+
+### Check 5: Is the database accessible?
 
 Verify the datasource is working by checking for connection errors in your server logs. A misconfigured JTA datasource will cause the poller's `claimNextBatchOptimized` call to fail silently.
 

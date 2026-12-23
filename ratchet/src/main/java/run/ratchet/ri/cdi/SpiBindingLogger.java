@@ -16,8 +16,6 @@
 package run.ratchet.ri.cdi;
 
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.context.Initialized;
-import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.AmbiguousResolutionException;
 import jakarta.enterprise.inject.Default;
 import jakarta.enterprise.inject.spi.Bean;
@@ -101,7 +99,7 @@ public class SpiBindingLogger {
     this.beanManager = beanManager;
   }
 
-  void logBindings(@Observes @Initialized(ApplicationScoped.class) Object event) {
+  public void logBindings() {
     if (beanManager == null) {
       return;
     }
