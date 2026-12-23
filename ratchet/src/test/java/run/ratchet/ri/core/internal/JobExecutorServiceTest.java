@@ -746,6 +746,98 @@ class JobExecutorServiceTest {
     verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
   }
 
+  @Test
+  void liveRefusalKeepsAnAcceptedUnstartedReleaseForTheRetryBufferTick() {
+    var check = new StartCheck();
+    var releases = mock(ScheduledExecutorService.class);
+    when(executorProvider.getReleaseExecutor()).thenReturn(releases);
+    service.startGuardedOutcomeRecovery();
+    try {
+      check.submit(1800);
+      check.clock.advance(Duration.ofSeconds(30));
+      var release = ArgumentCaptor.forClass(Runnable.class);
+      verify(releases).execute(release.capture());
+      when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+          .thenThrow(new IllegalStateException("offline"))
+          .thenThrow(new IllegalStateException("still offline"))
+          .thenReturn(true);
+
+      release.getValue().run();
+
+      assertEquals(FIXED_NOW.plusSeconds(30), check.clock.clock().instant());
+      verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+      var ticket = ArgumentCaptor.forClass(Runnable.class);
+      verify(releases)
+          .schedule(ticket.capture(), eq(TimeUnit.SECONDS.toNanos(1)), eq(TimeUnit.NANOSECONDS));
+      when(executorProvider.getScheduledExecutor()).thenReturn(scheduledExecutor);
+      doThrow(new RejectedExecutionException("busy"))
+          .when(releases)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      doThrow(new RejectedExecutionException("busy"))
+          .when(scheduledExecutor)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      Mockito.clearInvocations(check.poller);
+
+      check.clock.advance(Duration.ofSeconds(1));
+      ticket.getValue().run();
+      verify(check.store, Mockito.times(2)).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+
+      // The second retry is due five seconds after hand-off.
+      check.clock.advance(Duration.ofSeconds(4).minusNanos(1));
+      service.recoverGuardedOutcome();
+      verify(check.store, Mockito.times(2)).releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L));
+      verify(check.poller, never()).wakeup();
+
+      check.clock.advance(Duration.ofNanos(1));
+      service.recoverGuardedOutcome();
+      verify(check.store, Mockito.times(3))
+          .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+      verify(check.poller).wakeup();
+
+      service.recoverGuardedOutcome();
+      verify(check.store, Mockito.times(3))
+          .releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+      verify(check.poller).wakeup();
+      verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+    } finally {
+      service.stopGuardedOutcomeRecovery();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void liveRefusalHandsTheUnstartedReleaseToTheRetryBufferTick(boolean close) {
+    var check = new StartCheck();
+    var release = check.unstartedReleaseWithRefusedHandOff();
+    when(check.store.releaseClaim(eq(JOB_ID), any(), any(), eq(3), eq(7L)))
+        .thenThrow(new IllegalStateException("offline"))
+        .thenReturn(true);
+
+    service.startGuardedOutcomeRecovery();
+    try {
+      release.run();
+
+      assertEquals(FIXED_NOW.plusSeconds(30), check.clock.clock().instant());
+      verify(check.store).releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+      verify(check.poller, never()).wakeup();
+      if (close) service.closeFinalizationAdmission();
+
+      check.clock.advance(Duration.ofSeconds(1));
+      service.recoverGuardedOutcome();
+      verify(check.store, Mockito.times(close ? 1 : 2))
+          .releaseClaim(eq(JOB_ID), any(), eq(FIXED_NOW.plusSeconds(30)), eq(3), eq(7L));
+      verify(check.poller, Mockito.times(close ? 0 : 1)).wakeup();
+
+      service.recoverGuardedOutcome();
+      verify(check.store, Mockito.times(close ? 1 : 2))
+          .releaseClaim(any(), any(), any(), Mockito.anyInt(), anyLong());
+      verify(check.poller, Mockito.times(close ? 0 : 1)).wakeup();
+      verify(check.store, never()).releaseBusinessKeyHold(any(), anyLong());
+    } finally {
+      service.stopGuardedOutcomeRecovery();
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void backgroundReleaseRechecksShutdownAdmissionOnEveryTry(boolean close) {

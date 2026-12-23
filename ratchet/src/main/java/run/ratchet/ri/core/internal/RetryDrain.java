@@ -75,10 +75,6 @@ final class RetryDrain {
     boolean refusedDuringShutdown;
     boolean retained;
 
-    Entry(Object key, Runnable dropped) {
-      this(key, dropped, () -> false);
-    }
-
     Entry(Object key, Runnable dropped, BooleanSupplier retainWhenRefused) {
       this.key = key;
       this.dropped = dropped;
@@ -151,7 +147,12 @@ final class RetryDrain {
   }
 
   /** Reserves, queues and arms a hand-off before another caller can observe its key. */
-  Submission submit(Object key, long due, Function<Entry, Attempt> attempt, Runnable onDropped) {
+  Submission submit(
+      Object key,
+      long due,
+      Function<Entry, Attempt> attempt,
+      Runnable onDropped,
+      BooleanSupplier retainWhenRefused) {
     List<Entry> dropped = new ArrayList<>();
     Submission result;
     synchronized (lock) {
@@ -159,12 +160,12 @@ final class RetryDrain {
       arm(dropped);
       if (pending.containsKey(key)) result = Submission.DUPLICATE;
       else {
-        Entry entry = new Entry(key, onDropped);
+        Entry entry = new Entry(key, onDropped, retainWhenRefused);
         entry.attempt = attempt.apply(entry);
         pending.put(key, entry);
         enqueue(entry, due);
         if (pending.size() > 1000) warnBacklog(clock.getAsLong());
-        if (arm(dropped, entry)) result = Submission.ACCEPTED;
+        if (arm(dropped, entry) || entry.retained) result = Submission.ACCEPTED;
         else {
           pending.remove(key, entry);
           dropped.remove(entry);
@@ -316,8 +317,8 @@ final class RetryDrain {
     int retainedCount = 0;
     while (!queue.isEmpty()) {
       Entry entry = queue.remove();
-      // A live refusal can transfer the initial guarded write to the periodic recovery owner.
-      // A stopping executor can still strand earlier accepted writes while the runtime is live.
+      // While recovery runs, each refused entry that requests retention moves to the retained
+      // queue. If the executor is stopping, the caller keeps the entry it is submitting.
       if (recovery == Recovery.RUNNING
           && (entry != initial || !stopping)
           && entry.retainWhenRefused.getAsBoolean()) {

@@ -157,7 +157,8 @@ class RetryDrainTest {
 
   private static void submit(RetryDrain drain, Object key, long due, RetryDrain.Attempt attempt) {
     assertEquals(
-        RetryDrain.Submission.ACCEPTED, drain.submit(key, due, entry -> attempt, () -> {}));
+        RetryDrain.Submission.ACCEPTED,
+        drain.submit(key, due, entry -> attempt, () -> {}, () -> false));
   }
 
   private static void assertReusable(RetryDrain drain, Object key) throws InterruptedException {
@@ -395,7 +396,8 @@ class RetryDrainTest {
               () -> {
                 drops.incrementAndGet();
                 dropped.countDown();
-              }));
+              },
+              () -> false));
       await(entered);
       assertEquals(
           RetryDrain.Submission.ACCEPTED,
@@ -403,7 +405,8 @@ class RetryDrainTest {
               "queued",
               System.nanoTime() + TimeUnit.HOURS.toNanos(1),
               entry -> () -> null,
-              queuedDropped));
+              queuedDropped,
+              () -> false));
       pool.shutdown();
       release.countDown();
       await(dropped);
@@ -443,7 +446,8 @@ class RetryDrainTest {
               () -> {
                 drops.incrementAndGet();
                 errorDropped.countDown();
-              }));
+              },
+              () -> false));
       submit(
           retries,
           "peer",
@@ -1065,6 +1069,41 @@ class RetryDrainTest {
     add("next", clock.get(), () -> null);
     assertEquals(TimeUnit.SECONDS.toNanos(1), timers.peek().delay());
     verify(refusal).retrying(eq(TimeUnit.SECONDS.toNanos(1)), any());
+  }
+
+  @Test
+  void submitRetainsALiveInitialRefusalOnlyWhileRecoveryRuns() {
+    for (ScheduledExecutorService refusing : List.of(executor, timer)) {
+      doThrow(new RejectedExecutionException("busy"))
+          .when(refusing)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+    }
+    Runnable dropped = mock(Runnable.class);
+    RetryDrain.Attempt attempt = mock(RetryDrain.Attempt.class);
+    when(attempt.run()).thenReturn(null);
+    assertEquals(
+        RetryDrain.Submission.REFUSED,
+        drain.submit("standalone", 0, e -> attempt, dropped, () -> true));
+
+    drain.startRecovery(this);
+    try {
+      assertEquals(
+          RetryDrain.Submission.ACCEPTED,
+          drain.submit("retained", 0, e -> attempt, dropped, () -> true));
+      assertNull(drain.reserve("retained", dropped));
+      assertEquals(
+          RetryDrain.Submission.REFUSED,
+          drain.submit("ordinary", 0, e -> attempt, dropped, () -> false));
+      verifyNoInteractions(attempt, dropped);
+
+      drain.recoverOne();
+      verify(attempt).run();
+      drain.recoverOne();
+      verifyNoMoreInteractions(attempt);
+      verifyNoInteractions(dropped);
+    } finally {
+      drain.stopRecovery(this);
+    }
   }
 
   @ParameterizedTest
