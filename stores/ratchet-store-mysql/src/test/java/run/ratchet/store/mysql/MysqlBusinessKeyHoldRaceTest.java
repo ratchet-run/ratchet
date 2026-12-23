@@ -187,13 +187,14 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         assertEquals(0, countReservations(key));
       } finally {
         fixture.observeNativeQueries((sql, event) -> {});
-        executor.shutdownNow();
+        // Release the row lock first, so a blocked release can finish.
         try {
-          assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
-        } finally {
           if (!locker.isClosed()) {
             locker.rollback();
           }
+        } finally {
+          executor.shutdownNow();
+          assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
         }
       }
     }
