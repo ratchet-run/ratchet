@@ -101,6 +101,15 @@ public abstract class SqlBusinessKeyReservations {
     return deleteHoldSql("held_until IS NOT NULL");
   }
 
+  /**
+   * Locking reads that {@link #releaseBusinessKeyHold} tries in order on the hold it found, bound
+   * like {@link #deleteSingleHoldSql}. The first read that returns the row lets the delete go
+   * ahead. If none returns it, the release deletes nothing. With no reads, the delete runs at once.
+   */
+  protected List<String> releaseLockSql() {
+    return List.of();
+  }
+
   protected record HoldExpiry(Instant instant, String comparison) {
     public static HoldExpiry strictlyBefore(Instant instant) {
       return new HoldExpiry(instant, "held_until < ?");
@@ -195,7 +204,7 @@ public abstract class SqlBusinessKeyReservations {
         "release_business_key_hold",
         () -> {
           try {
-            // Read without locking the owner index; delete through the primary key.
+            // Read without locking the owner index. Lock and delete through the primary key.
             String selectSql =
                 """
                 SELECT business_key FROM scheduler_business_key_reservation
@@ -206,7 +215,7 @@ public abstract class SqlBusinessKeyReservations {
                     .setParameter(1, codec.uuid(jobId))
                     .setParameter(2, claimSeq)
                     .getResultList();
-            if (keys.isEmpty()) {
+            if (keys.isEmpty() || !lockHoldForRelease(keys.get(0), jobId, claimSeq)) {
               return false;
             }
             String deleteSql = deleteSingleHoldSql();
@@ -221,6 +230,25 @@ public abstract class SqlBusinessKeyReservations {
           }
         },
         released -> released ? "deleted" : "miss");
+  }
+
+  private boolean lockHoldForRelease(Object businessKey, UUID jobId, long claimSeq) {
+    List<String> reads = releaseLockSql();
+    if (reads.isEmpty()) {
+      return true;
+    }
+    for (String sql : reads) {
+      List<?> rows =
+          NativeQueries.create(ctx.em(), sql)
+              .setParameter(1, businessKey)
+              .setParameter(2, codec.uuid(jobId))
+              .setParameter(3, claimSeq)
+              .getResultList();
+      if (!rows.isEmpty()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public final int releaseBusinessKeyHolds(List<String> nodeIds) {
