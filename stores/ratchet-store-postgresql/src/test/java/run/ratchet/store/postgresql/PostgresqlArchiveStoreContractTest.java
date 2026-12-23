@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import java.sql.SQLException;
+import java.util.UUID;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractArchiveStoreContract;
@@ -41,5 +43,36 @@ class PostgresqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected void allowAnyBackoffPolicyName(boolean allowed) {
+    try (var connection = fixture.openConnection();
+        var statement = connection.createStatement()) {
+      statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_backoff_policy");
+      if (!allowed) {
+        statement.execute(
+            """
+            ALTER TABLE scheduler_job ADD CONSTRAINT chk_backoff_policy
+            CHECK (backoff_policy IN ('NONE', 'FIXED', 'EXPONENTIAL'))
+            """);
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Override
+  protected void overwriteBackoffPolicy(UUID id, String name) {
+    try (var connection = fixture.openConnection();
+        var update =
+            connection.prepareStatement(
+                "UPDATE scheduler_job SET backoff_policy = ? WHERE job_id = ?")) {
+      update.setString(1, name);
+      update.setObject(2, id);
+      if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 }

@@ -780,6 +780,7 @@ A store advertises each of these by implementing the interface; the engine probe
 `ArchiveStore` moves finished jobs in two steps. `findJobIdsForArchiving` selects ids, then `archiveAndDeleteJobsBatch` moves them in one transaction.
 
 - Neither step may decode the payload, the callbacks or the params. They can hold a value that this node cannot decrypt, and the archive does not keep them. Build the payload summary from the target class and method name.
+- A newer version can add a backoff policy during a rolling upgrade. Use `ArchiveHelper.archivedBackoffPolicy` to archive the job with `NONE` if this version does not know the policy name.
 - Throw `RatchetTransientStoreException` only for an error that a later try can get past. The engine stops the pass on it. After any other error it moves the jobs of the batch one at a time and leaves the rejected ones in place.
 - `jobArchiveBatchSize` has no upper limit. If the database limits the parameters in a statement, split the statement and keep the parts in the one transaction.
 
@@ -979,6 +980,12 @@ costs at most one more decrypt per protected value, and only on this path. Durin
 those decrypts ask the key service again. A read that decodes, or that fails first on a removed key or
 damaged ciphertext, makes no extra key calls.
 
+Rank the same way in `findById` and every other read that returns a full `JobEntity`, and throw the worst
+failure. Ratchet decides from that failure what to do with a job it cannot load: a removed key or damaged
+ciphertext sends it to the dead letter queue at once, a key service outage or a newer envelope gives the
+claim back, and a signal wait whose job has a removed key times out. The TCK checks that the value read
+first does not change the failure that `findById` throws.
+
 `JobQueryStore.searchStoredJobs(filter, limit, offset)` is the same rule for searches. It returns the rows
 that `searchJobs` returns, with the same filters, order, paging, limits and tags, including archived rows.
 A row whose stored data cannot be decoded becomes `StoredJob.Undecodable`, with the metadata that
@@ -989,11 +996,15 @@ and `getBatchChildren`, and marks such rows with `JobSummary.dataUnreadable`.
 `RecurringJobStore.searchStoredRecurring(filter, limit, offset)` does the same for recurring schedules. It
 returns the page of `searchRecurring`, and a schedule whose payload or callbacks cannot be decoded becomes
 `StoredRecurringJob.Undecodable` with a `RecurringJobMetadata` read from the plain columns.
-`StoredRecurringJob.read` applies the classification for you. Pass it a function that checks the payload
-and both callbacks as described above. A schedule has no parameter values. `RecurringJobRows.rankSurfaces`
-does this for the column order of the SQL stores. `claimRecurringExecutions` must give a schedule the
-same verdict when it fails on a removed key, an outage, a newer envelope or damaged data, so pass the same
-function to `RecurringScan.examine`. Pass both the same decode function too.
+`StoredRecurringJob.read` applies the rule for you. Pass it a function that checks the payload and both
+callbacks as described above. A schedule has no parameter values. `RecurringJobRows.rankSurfaces` does this
+for the column order of the SQL stores. Recurring schedules follow a more tolerant rule than jobs: any
+failure that is not an outage makes the schedule unreadable, even one that `classify` returns as `OTHER`,
+such as a `KeyProvider` that throws an `IllegalStateException`. Such a first failure is ranked like the
+others. Only an outage fails the read, and only when no value of the schedule has a removed key or damaged
+ciphertext. `StoredRecurringJob.unreadableCause` holds this rule. `claimRecurringExecutions` must give every
+schedule the same verdict, so pass the same function to `RecurringScan.examine`, which uses the same rule.
+Pass both the same decode function too.
 If the claim reads another stored value before it fires a schedule, such as tags that it copies to the
 fired jobs, decode that value in this function, so that the list marks the schedule as the claim sets it
 aside. A schedule without a payload is unreadable as well: `StoredRecurringJob.Decoded` refuses it with an
@@ -1217,12 +1228,15 @@ claims due recurring masters for one poll. Custom stores must follow these rules
   `resumeAfter` when it is not null.
 - Limit the work of one claim. When you stop before the last due master and have found fewer than
   `limit`, return the last master you looked at as `resumeAfter`. Otherwise, return null.
-- Let a failure that is not about one master fail the whole claim, for example
-  `KeyProviderUnavailableException` or a database error. Leave no lease behind.
+- Treat any other decode failure of a master as a failure of that master alone, as `searchStoredRecurring`
+  does. Only an outage, which `StoredDataFailure.classify` returns as `OUTAGE`, is not about one master:
+  for example `KeyProviderUnavailableException` or a database error. Let it fail the whole claim and leave
+  no lease behind.
 - Do not let the field that fails first decide. Rank the other protected values of the master as
-  `searchStoredRecurring` does. A master with a removed key or damaged ciphertext in any of them is
-  unreadable, even when the key service is down. An outage in a later value fails the claim, even when an
-  earlier value is unknown or comes from a newer Ratchet version.
+  `searchStoredRecurring` does, unless the first failure is a removed key or damaged ciphertext. A master
+  with a removed key or damaged ciphertext in any of them is unreadable, even when the key service is down.
+  An outage in a later value fails the claim, even when an earlier value is unknown, comes from a newer
+  Ratchet version or fails for another reason.
 
 The SQL stores and the MongoDB store share `run.ratchet.store.util.RecurringScan` for these rules, and a
 custom store can use it too. `AbstractUnreadableRecurringScheduleContract` and

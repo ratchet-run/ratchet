@@ -47,6 +47,7 @@ import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.spi.EncryptionKey;
 import run.ratchet.spi.KeyProvider;
 import run.ratchet.store.converter.EncryptionHolder;
@@ -274,6 +275,85 @@ public abstract class AbstractUnreadableRecurringScheduleContract
         overwrite(id, "on_failure_payload", payload(frame(OfflineKey.OFFLINE)));
       }
       install(new OfflineKey());
+
+      var claimed = assertThrows(RuntimeException.class, () -> claim(20, null), first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(claimed), first);
+      var listed =
+          assertThrows(
+              RuntimeException.class,
+              () -> recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0),
+              first);
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed), first);
+    }
+  }
+
+  @Test
+  void unexpectedKeyFailuresDoNotHideAReadableSchedule() {
+    UUID good = create(null, 2);
+    Set<UUID> broken = new HashSet<>();
+    for (String key : List.of("broken-state", "broken-null", "broken-plain", "broken-wrapped")) {
+      UUID id = create(null, 3);
+      overwrite(id, "payload", payload(frame(key)));
+      broken.add(id);
+    }
+    install(new OfflineKey());
+
+    var scan = claim(20, null);
+    assertEquals(Set.of(good), ids(scan));
+    assertEquals(
+        broken,
+        scan.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+
+    var rows = recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0);
+    assertEquals(broken.size() + 1, rows.size());
+    for (var row : rows) {
+      if (good.equals(row.metadata().id())) {
+        assertInstanceOf(StoredRecurringJob.Decoded.class, row);
+      } else {
+        assertTrue(broken.remove(row.metadata().id()));
+        assertInstanceOf(StoredRecurringJob.Undecodable.class, row);
+      }
+    }
+    assertTrue(broken.isEmpty());
+  }
+
+  @Test
+  void aRemovedKeyOutranksAnUnexpectedFailureInEitherOrder() {
+    UUID brokenFirst = create(null, 3);
+    overwrite(brokenFirst, "payload", payload(frame("broken-state")));
+    overwrite(brokenFirst, "on_success_payload", payload(frame("removed")));
+    UUID removedFirst = create(null, 4);
+    overwrite(removedFirst, "payload", payload(frame("removed")));
+    overwrite(removedFirst, "on_success_payload", payload(frame("broken-state")));
+    install(new OfflineKey());
+
+    var scan = claim(20, null);
+    assertTrue(scan.claims().isEmpty());
+    assertEquals(
+        Set.of(brokenFirst, removedFirst),
+        scan.unreadable().stream().map(UnreadableRecurringJob::id).collect(Collectors.toSet()));
+    for (var report : scan.unreadable()) {
+      assertInstanceOf(KeyNotFoundException.class, report.cause(), report.id().toString());
+    }
+
+    var rows = recurringStore().searchStoredRecurring(JobFilter.builder().build(), 10, 0);
+    assertEquals(
+        Set.of(brokenFirst, removedFirst),
+        rows.stream().map(row -> row.metadata().id()).collect(Collectors.toSet()));
+    for (var row : rows) {
+      var broken = assertInstanceOf(StoredRecurringJob.Undecodable.class, row);
+      assertInstanceOf(KeyNotFoundException.class, broken.cause(), row.metadata().id().toString());
+    }
+  }
+
+  @Test
+  void anOutageOutranksAnUnexpectedFailureInEitherOrder() {
+    UUID id = create(null, 3);
+    install(new OfflineKey());
+    for (String first : List.of("broken-state", OfflineKey.OFFLINE)) {
+      String second = first.equals("broken-state") ? OfflineKey.OFFLINE : "broken-state";
+      overwrite(id, "payload", payload(frame(first)));
+      overwrite(id, "on_success_payload", payload(frame(second)));
 
       var claimed = assertThrows(RuntimeException.class, () -> claim(20, null), first);
       assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(claimed), first);
@@ -632,7 +712,7 @@ public abstract class AbstractUnreadableRecurringScheduleContract
         + "\"";
   }
 
-  /** The key service is down for one key, and every other key is gone. */
+  /** The key id selects the failure for each protected value. */
   private static final class OfflineKey implements KeyProvider {
     static final String OFFLINE = "offline";
 
@@ -643,10 +723,14 @@ public abstract class AbstractUnreadableRecurringScheduleContract
 
     @Override
     public EncryptionKey keyById(String keyId) {
-      if (OFFLINE.equals(keyId)) {
-        throw new KeyProviderUnavailableException("The key service is down");
+      switch (keyId) {
+        case OFFLINE -> throw new KeyProviderUnavailableException("The key service is down");
+        case "broken-state" -> throw new IllegalStateException(keyId);
+        case "broken-null" -> throw new NullPointerException(keyId);
+        case "broken-plain" -> throw new PayloadEncryptionException(keyId);
+        case "broken-wrapped" -> throw new IllegalStateException(new KeyNotFoundException(keyId));
+        default -> throw new KeyNotFoundException(keyId);
       }
-      throw new KeyNotFoundException(keyId);
     }
   }
 

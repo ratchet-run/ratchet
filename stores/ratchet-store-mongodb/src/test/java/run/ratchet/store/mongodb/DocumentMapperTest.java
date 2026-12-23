@@ -262,6 +262,78 @@ class DocumentMapperTest {
   }
 
   @Test
+  void strictReadLetsARemovedCallbackKeyOutrankAPayloadOutage() {
+    TestKeys keys = installKeys();
+    Document doc = encryptedDocument();
+    put(doc, "payload", testFrame(TestKeys.OFFLINE));
+    put(doc, "on_success_payload", testFrame(TestKeys.REMOVED));
+
+    var failure = strictFailure(doc);
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    assertTrue(hasCause(failure, KeyNotFoundException.class));
+    assertTrue(Arrays.asList(failure.getSuppressed()).contains(keys.outages.get(0)));
+  }
+
+  @Test
+  void strictReadChecksCallbacksAfterANewerEnvelopeOrAnUnknownBackoffPolicy() {
+    installKeys();
+    Document newer = encryptedDocument();
+    put(newer, "payload", NEWER_FRAME);
+    Document damaged = encryptedDocument();
+    damaged.put("backoff_policy", "FUTURE");
+    for (Document doc : List.of(newer, damaged)) {
+      put(doc, "on_success_payload", testFrame(TestKeys.OFFLINE));
+      assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(strictFailure(doc)));
+
+      put(doc, "on_success_payload", testFrame(TestKeys.REMOVED));
+      var failure = strictFailure(doc);
+      assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+      assertTrue(hasCause(failure, KeyNotFoundException.class));
+    }
+  }
+
+  @Test
+  void strictReadStopsAtARemovedKeyInThePayload() {
+    TestKeys keys = installKeys();
+    var failure = strictFailure(everySurface(testFrame(TestKeys.REMOVED)));
+    assertEquals(StoredDataFailure.UNREADABLE, StoredDataFailure.classify(failure));
+    assertTrue(hasCause(failure, KeyNotFoundException.class));
+    assertEquals(List.of(TestKeys.REMOVED), keys.requested);
+  }
+
+  @Test
+  void anUnexpectedKeyFailureMarksOnlyTheRecurringSchedule() {
+    Document doc = recurringDocument();
+    put(doc, "payload", testFrame(TestKeys.BROKEN));
+    installKeys();
+    assertInstanceOf(IllegalStateException.class, recurringUndecodable(doc).cause());
+    assertInstanceOf(IllegalStateException.class, scannedAside(doc));
+  }
+
+  @Test
+  void anUnexpectedRecurringFailureDoesNotHideARemovedKey() {
+    Document doc = recurringDocument();
+    put(doc, "payload", testFrame(TestKeys.BROKEN));
+    put(doc, "on_success_payload", testFrame(TestKeys.REMOVED));
+    installKeys();
+    assertInstanceOf(KeyNotFoundException.class, recurringUndecodable(doc).cause());
+    assertInstanceOf(KeyNotFoundException.class, scannedAside(doc));
+  }
+
+  @Test
+  void anUnexpectedRecurringFailureDoesNotHideAnOutage() {
+    Document doc = recurringDocument();
+    put(doc, "payload", testFrame(TestKeys.BROKEN));
+    put(doc, "on_success_payload", testFrame(TestKeys.OFFLINE));
+    installKeys();
+    var listed =
+        assertThrows(RuntimeException.class, () -> DocumentMapper.toStoredRecurringJob(doc));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(listed));
+    var scanned = assertThrows(RuntimeException.class, () -> scan(doc));
+    assertEquals(StoredDataFailure.OUTAGE, StoredDataFailure.classify(scanned));
+  }
+
+  @Test
   void aRecurringOutageReadFirstDoesNotHideARemovedKey() {
     Document outageFirst = recurringDocument();
     put(outageFirst, "payload", testFrame(TestKeys.OFFLINE));
@@ -563,6 +635,10 @@ class DocumentMapperTest {
     }
   }
 
+  private static RuntimeException strictFailure(Document doc) {
+    return assertThrows(RuntimeException.class, () -> DocumentMapper.toJobEntity(doc));
+  }
+
   private static StoredDataFailure failureOf(Document doc) {
     return StoredDataFailure.classify(undecodable(doc).cause());
   }
@@ -602,6 +678,7 @@ class DocumentMapperTest {
     static final String GOOD = "good";
     static final String REMOVED = "removed";
     static final String OFFLINE = "offline";
+    static final String BROKEN = "broken-state";
     int lookups;
     final List<String> requested = new ArrayList<>();
     final List<KeyProviderUnavailableException> outages = new ArrayList<>();
@@ -616,6 +693,7 @@ class DocumentMapperTest {
       lookups++;
       requested.add(keyId);
       if (GOOD.equals(keyId)) return () -> GOOD;
+      if (BROKEN.equals(keyId)) throw new IllegalStateException(keyId);
       if (OFFLINE.equals(keyId)) {
         var outage = new KeyProviderUnavailableException("key service down");
         outages.add(outage);

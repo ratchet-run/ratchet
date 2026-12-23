@@ -15,7 +15,6 @@
  */
 package run.ratchet.store.util;
 
-import jakarta.json.JsonException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -26,7 +25,6 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
-import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringClaimScan;
 import run.ratchet.store.spi.RecurringJobDefinition;
@@ -69,11 +67,9 @@ public final class RecurringScan {
   /**
    * Looks at one due master. Returns whether the scan may look at another one.
    *
-   * <p>When the decode failure is an outage, a newer envelope or damaged data ({@link
-   * StoredDataFailure#needsOtherFields}), {@code rankSurfaces} reads the other protected values of
-   * the master and returns the worst failure ({@link StoredDataFailure#worse}). The verdict then
-   * does not depend on which value was read first, and it matches the verdict of {@link
-   * StoredRecurringJob#read} for the same master.
+   * <p>The scan checks that this node can encrypt the child as well as decode the master. On
+   * failure, {@link StoredRecurringJob#unreadableCause} ranks the protected values as it does for
+   * the list. An outage fails the scan. Any other failure sets this master aside.
    */
   public boolean examine(
       RecurringScanPosition position,
@@ -93,32 +89,15 @@ public final class RecurringScan {
       // The child may need encryption even when there was nothing to decrypt.
       JobEncryption.activeFor(definition.encryptedPayload());
     } catch (RuntimeException e) {
-      RuntimeException failure = StoredDataFailure.needsOtherFields(e) ? rankSurfaces.apply(e) : e;
-      if (!setsAside(failure)) {
-        throw failure;
-      }
-      unreadable.add(new UnreadableRecurringJob(position.id(), businessKey, failure));
+      unreadable.add(
+          new UnreadableRecurringJob(
+              position.id(), businessKey, StoredRecurringJob.unreadableCause(e, rankSurfaces)));
       return mayContinue();
     }
     if (accept.test(definition)) {
       accepted.add(definition);
     }
     return mayContinue();
-  }
-
-  /**
-   * Whether the failure comes from the stored values of this one master, so that the scan sets the
-   * master aside and goes on. A key service outage affects the whole poll, and one failed call is
-   * enough. The scan looks for it in the whole cause chain, as {@link StoredRecurringJob#read}
-   * does. Any other failure also fails the poll.
-   */
-  private static boolean setsAside(RuntimeException failure) {
-    return StoredDataFailure.classify(failure) != StoredDataFailure.OUTAGE
-        && (failure instanceof PayloadEncryptionException
-            || failure instanceof IllegalArgumentException
-            || failure instanceof NullPointerException
-            || failure instanceof ClassCastException
-            || failure instanceof JsonException);
   }
 
   /** Whether the limits of this scan allow another page or another master. */

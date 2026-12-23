@@ -92,8 +92,10 @@ class JobExecutionCoordinatorTest {
 
     InOrder order = inOrder(drainer, executor, state, flusher);
     order.verify(drainer).shutdown();
+    order.verify(executor).stopStartCheck();
     order.verify(executor).awaitIdle(Duration.ofSeconds(1));
     order.verify(executor).closeFinalizationAdmission();
+    order.verify(executor).cancelUnstarted();
     order.verify(flusher).flushAll();
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
@@ -124,6 +126,7 @@ class JobExecutionCoordinatorTest {
     assertSame(resetFailure, assertThrows(IllegalStateException.class, coordinator::shutdown));
     InOrder order = inOrder(state, executor);
     order.verify(executor).closeFinalizationAdmission();
+    order.verify(executor).cancelUnstarted();
     order.verify(state).resetRunningJobsForNode();
     order.verify(executor).shutdownActiveExecutions();
     assertEquals(List.of(false), shutdownInterruptFlags);

@@ -15,14 +15,17 @@
  */
 package run.ratchet.store.sqlserver;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.tck.store.AbstractArchiveStoreContract;
 
 class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
@@ -47,6 +50,37 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected void allowAnyBackoffPolicyName(boolean allowed) {
+    try (var connection = fixture.openConnection();
+        var statement = connection.createStatement()) {
+      statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_backoff_policy");
+      if (!allowed) {
+        statement.execute(
+            """
+            ALTER TABLE scheduler_job ADD CONSTRAINT chk_backoff_policy
+            CHECK (backoff_policy IN ('NONE', 'FIXED', 'EXPONENTIAL'))
+            """);
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Override
+  protected void overwriteBackoffPolicy(UUID id, String name) {
+    try (var connection = fixture.openConnection();
+        var update =
+            connection.prepareStatement(
+                "UPDATE scheduler_job SET backoff_policy = ? WHERE job_id = ?")) {
+      update.setString(1, name);
+      update.setBytes(2, UuidByteArrayConverter.toBytes(id));
+      if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test

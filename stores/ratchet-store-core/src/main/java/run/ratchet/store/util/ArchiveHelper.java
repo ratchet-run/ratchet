@@ -25,12 +25,34 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import org.jboss.logging.Logger;
+import run.ratchet.api.BackoffPolicy;
+import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
 
 /** Shared utilities for archiving jobs across JPA-based store implementations. */
 public final class ArchiveHelper {
+
+  private static final Logger log = Logger.getLogger(ArchiveHelper.class);
+
+  /**
+   * Returns the stored backoff policy name if this version knows it, otherwise {@code NONE}. A
+   * finished job no longer needs its policy, so a new name must not block archiving.
+   */
+  public static String archivedBackoffPolicy(UUID jobId, @Nullable Object stored) {
+    String name = RowValues.stringOrNull(stored);
+    for (BackoffPolicy policy : BackoffPolicy.values()) {
+      if (policy.name().equals(name)) {
+        return name;
+      }
+    }
+    log.warnf(
+        "Archiving job %s with backoff policy NONE in place of unknown stored policy %s",
+        jobId, name);
+    return BackoffPolicy.NONE.name();
+  }
 
   /**
    * Rejects an archive of jobs whose business key is still held after a running cancel.
