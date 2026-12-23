@@ -39,7 +39,9 @@ import run.ratchet.testsuite.infra.JdbcContainerExtension;
 final class StartupChecks {
   // The SQL provider is package-private and only present under SQL profiles.
   static final String DEFAULT_PROVIDER = "run.ratchet.store.sql.api.SqlEntityManagerProvider";
-  private static final Duration TIMEOUT = Duration.ofSeconds(30);
+  // GlassFish 8.0.1 can drop a job task while an application deploys. Ratchet returns its claim
+  // after 30 seconds, and the job then runs again on the next poll.
+  private static final Duration TIMEOUT = Duration.ofSeconds(90);
 
   private StartupChecks() {}
 
