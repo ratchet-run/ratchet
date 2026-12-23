@@ -23,7 +23,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 
-/** Connects the CDI and web startup events to the same application lifecycle. */
+/** Connects the CDI and web lifecycle events to the same application lifecycle. */
 @Dependent
 public class RatchetAutoStart {
   private final DefaultRatchetLifecycle lifecycle;
@@ -42,5 +42,9 @@ public class RatchetAutoStart {
 
   public void start() {
     lifecycle.start();
+  }
+
+  public void stop() {
+    lifecycle.onShutdown();
   }
 }

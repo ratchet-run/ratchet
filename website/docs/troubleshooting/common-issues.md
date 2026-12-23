@@ -623,6 +623,16 @@ SEVERE: Job 12345 exceeded timeout of 1800s. Cancelling execution. Elapsed: 30m 
 
 **A job that finished runs again:** A job body can return successfully just after the watchdog has counted the timeout against the attempt. Ratchet then discards the result, even if the job still shows RUNNING, and the job runs again under the watchdog's retry, or moves to the DLQ when no retries are left. See [Timeout Handling](../concepts/execution-model.md#timeout-handling).
 
+## Jobs stay RUNNING after the application stops
+
+When the application stops, Ratchet hands back the claims of jobs that are still running, so another node can run them at once. If the jobs stay `RUNNING` until orphan recovery takes them back, look for this warning in the server log:
+
+```
+Failed to stop job execution coordinator: ... No Pool Meta Data object associated with the pool
+```
+
+On GlassFish and Payara, it means that the server removed the application's own connection pool before Ratchet stopped. This happens with a pool in an EAR's `META-INF/glassfish-resources.xml`. The server log can also show `RAR8067` lines, which mean that a poll made the server build the pool again. Define the EAR's data source as [Connection pools on GlassFish and Payara](/getting-started/configuration#connection-pools-on-glassfish-and-payara) describes.
+
 ## Thread pool exhaustion
 
 **Symptom:** Jobs stay in PENDING even though the poller is running and claiming jobs.

@@ -137,6 +137,9 @@ create-jdbc-resource --connectionpoolid=RatchetPool java:/RatchetDS
 Open Liberty, Payara and GlassFish use EclipseLink, which needs `stringtype=unspecified` on
 PostgreSQL. See the [PostgreSQL guide](/deployment/postgresql#connection-string).
 
+A pool that an EAR defines in its own `META-INF/glassfish-resources.xml` is removed before
+Ratchet stops. See [Connection pools on GlassFish and Payara](/getting-started/configuration#connection-pools-on-glassfish-and-payara).
+
 ### PostgreSQL-Specific Notes
 
 - Ratchet uses `SKIP LOCKED` for lock-free job claiming across multiple nodes
