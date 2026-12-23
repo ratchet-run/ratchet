@@ -27,6 +27,7 @@ import run.ratchet.api.Incubating;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringOverlapPolicy;
+import run.ratchet.store.util.RecurringScan;
 
 /**
  * Dedicated SPI for recurring-master persistence. Recurring masters live in their own table /
@@ -73,18 +74,17 @@ public interface RecurringJobStore {
    * no node declares it, so it must not take the place of another one. {@code annotationKeys} can
    * have more entries than one statement takes parameters.
    *
-   * <p>The store decodes one master at a time. It lists failures in {@code unreadable}. It leaves
-   * unreadable and rejected masters unchanged and unclaimed. Neither counts toward the limit.
-   * Rejected masters are omitted from the result. A failure beyond one row, such as a key provider
-   * outage, fails the whole claim and must leave no lease behind.
+   * <p>The store decodes one master at a time. A failure beyond one row is an outage of the store
+   * or key service. It fails the whole claim and must leave no lease behind. The store lists every
+   * other decode failure in {@code unreadable} and goes on. It leaves unreadable and rejected
+   * masters unchanged and unclaimed. Neither counts toward the limit. The result omits rejected
+   * masters.
    *
-   * <p>Do not let the value that fails first decide. When a master first fails on an outage, a
-   * newer envelope or damaged data, check its other protected values as {@link
-   * StoredRecurringJob#read} does, so that this claim and {@link #searchStoredRecurring} give the
-   * master the same verdict. A removed key or damaged ciphertext in any of them makes the master
-   * unreadable. Otherwise an outage fails the claim. A master without a payload has nothing to
-   * fire, so it is unreadable here and in {@link #searchStoredRecurring} ({@link
-   * StoredRecurringJob.Decoded} refuses it).
+   * <p>{@link RecurringScan#examine} uses the same rule as {@link #searchStoredRecurring}. Unless a
+   * removed key or damaged ciphertext already decides the read, {@link
+   * StoredRecurringJob#unreadableCause} checks the other protected values. The worst failure
+   * decides, regardless of read order. A master without a payload is unreadable in both reads. The
+   * claim also sets aside a master whose child this node cannot encrypt.
    *
    * <p>The store may bound its work and stop early. It then returns a non-null {@code resumeAfter}.
    * SQL stores hold locks equivalent to {@code FOR UPDATE SKIP LOCKED} in the caller's transaction.
@@ -361,9 +361,10 @@ public interface RecurringJobStore {
   List<RecurringJobDefinition> searchRecurring(JobFilter filter, int limit, int offset);
 
   /**
-   * Same page as {@link #searchRecurring}, with unreadable schedules returned as metadata. Decide
-   * each schedule with {@link StoredRecurringJob#read}, so that the value read first does not
-   * decide alone.
+   * Same page as {@link #searchRecurring}, with unreadable schedules returned as metadata. {@link
+   * StoredRecurringJob#read} ranks decode failures with {@link StoredRecurringJob#unreadableCause}
+   * just as {@link RecurringScan#examine} does. An outage fails the read. Every other decode
+   * failure marks only that schedule as {@link StoredRecurringJob.Undecodable}.
    */
   List<StoredRecurringJob> searchStoredRecurring(JobFilter filter, int limit, int offset);
 

@@ -30,7 +30,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.bson.Document;
 import run.ratchet.api.BackoffPolicy;
@@ -180,6 +179,14 @@ public final class DocumentMapper {
   }
 
   public static JobEntity toJobEntity(Document doc) {
+    try {
+      return decodeJobEntity(doc);
+    } catch (RuntimeException failure) {
+      throw StoredDataFailure.needsOtherFields(failure) ? rankSurfaces(doc, failure) : failure;
+    }
+  }
+
+  private static JobEntity decodeJobEntity(Document doc) {
     JobEntity job = new JobEntity();
     job.setId(doc.get("_id", UUID.class));
     job.setStatus(requiredEnumValue(doc, "status", JobStatus.class));
@@ -263,11 +270,7 @@ public final class DocumentMapper {
 
   static StoredJob toStoredJob(Document doc) {
     return readStoredJob(
-        doc,
-        DocumentMapper::toJobEntity,
-        DocumentMapper::toJobMetadata,
-        DocumentMapper::readTags,
-        DocumentMapper::rankSurfaces);
+        doc, DocumentMapper::toJobEntity, DocumentMapper::toJobMetadata, DocumentMapper::readTags);
   }
 
   static StoredRecurringJob toStoredRecurringJob(Document doc) {
@@ -297,8 +300,7 @@ public final class DocumentMapper {
         doc,
         DocumentMapper::archivedDocToJobEntity,
         DocumentMapper::archivedDocToMetadata,
-        ignored -> List.of(),
-        (ignored, failure) -> failure);
+        ignored -> List.of());
   }
 
   private static JobMetadata archivedDocToMetadata(Document doc) {
@@ -312,14 +314,11 @@ public final class DocumentMapper {
       Document doc,
       Function<Document, JobEntity> decode,
       Function<Document, JobMetadata> fallback,
-      Function<Document, List<String>> tags,
-      BiFunction<Document, RuntimeException, RuntimeException> rankSurfaces) {
+      Function<Document, List<String>> tags) {
     try {
       return new StoredJob.Decoded(decode.apply(doc));
     } catch (RuntimeException failure) {
-      if (StoredDataFailure.needsOtherFields(failure)) {
-        failure = rankSurfaces.apply(doc, failure);
-      }
+      // The live decoder ranks the protected values. The archive has none.
       StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
         throw failure;

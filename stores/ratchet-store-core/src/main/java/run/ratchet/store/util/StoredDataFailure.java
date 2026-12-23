@@ -26,6 +26,7 @@ import run.ratchet.api.exception.KeyProviderUnavailableException;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
+import run.ratchet.store.spi.StoredRecurringJob;
 
 /** Classifies failures while reading stored job data. */
 public enum StoredDataFailure {
@@ -35,7 +36,10 @@ public enum StoredDataFailure {
   NEWER_ENVELOPE,
   /** The store or key service is unavailable. The same read can work later. */
   OUTAGE,
-  /** Callers rethrow all other failures. */
+  /**
+   * Job reads rethrow other failures. Recurring reads mark the schedule as unreadable (see {@link
+   * StoredRecurringJob#unreadableCause}).
+   */
   OTHER;
 
   public static StoredDataFailure classify(Throwable failure) {

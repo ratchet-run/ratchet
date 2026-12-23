@@ -138,7 +138,7 @@ public abstract class AbstractJobRowMapper {
     return copy;
   }
 
-  static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
+  private static RuntimeException rankSurfaces(Object[] row, RuntimeException failure) {
     UUID jobId;
     try {
       jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
@@ -197,6 +197,10 @@ public abstract class AbstractJobRowMapper {
   /**
    * Reconstructs a {@link JobEntity} from one row of the shared hydration projection.
    *
+   * <p>When {@link StoredDataFailure#needsOtherFields} calls for more checks, this method ranks the
+   * payload, both callbacks and every parameter value before throwing. The worst failure decides
+   * regardless of which value the store reads first.
+   *
    * <p>Throws {@link IllegalStateException} when a row carries neither a live {@code q.status} nor
    * a terminal status: the terminal transition writes {@code terminal_status} before deleting the
    * queue row in a single transaction, so a committed row always has one or the other. Neither is a
@@ -213,6 +217,14 @@ public abstract class AbstractJobRowMapper {
               + " columns, got "
               + row.length);
     }
+    try {
+      return decodeRow(row);
+    } catch (RuntimeException failure) {
+      throw StoredDataFailure.needsOtherFields(failure) ? rankSurfaces(row, failure) : failure;
+    }
+  }
+
+  private JobEntity decodeRow(Object[] row) {
     JobEntity j = new JobEntity();
     UUID jobId = RowValues.uuidOrNull(row[IDX_JOB_ID]);
     j.setId(jobId);

@@ -22,11 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.json.JsonException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.BackoffPolicy;
@@ -34,6 +38,7 @@ import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.KeyProviderUnavailableException;
+import run.ratchet.api.exception.PayloadEncryptionException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.spi.RecurringJobDefinition;
@@ -208,8 +213,93 @@ class RecurringScanTest {
   }
 
   @Test
-  void unexpectedDecodeFailureFailsTheScan() {
-    assertDecodeFailurePropagates(new IllegalStateException("unexpected"));
+  void unexpectedDecodeFailuresSetAsideOnlyTheFailedMaster() {
+    for (RuntimeException failure : unexpectedFailures()) {
+      RecurringScan scan = new RecurringScan(1, master -> true);
+      assertTrue(scan.examine(first, "bad", failingDecode(failure), NOTHING_WORSE));
+      assertFalse(scan.examine(second, null, () -> definition(second), NOTHING_WORSE));
+
+      var unreadable = scan.result(List.of(), true).unreadable();
+      assertEquals(1, unreadable.size());
+      assertEquals(first.id(), unreadable.get(0).id());
+      assertSame(failure, unreadable.get(0).cause());
+      assertEquals(
+          List.of(second.id()), scan.accepted().stream().map(RecurringJobDefinition::id).toList());
+    }
+  }
+
+  @Test
+  void anUnexpectedFailureDoesNotHideAnOutageOrARemovedKey() {
+    var decode = failingDecode(new IllegalStateException("unexpected"));
+    var outage = new KeyProviderUnavailableException("offline");
+    var removed = new KeyNotFoundException("gone");
+    RecurringScan scan = new RecurringScan(1, master -> true);
+    var thrown =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                scan.examine(
+                    first, null, decode, failure -> StoredDataFailure.worse(failure, outage)));
+    assertSame(outage, thrown);
+    assertTrue(scan.result(List.of(), true).unreadable().isEmpty());
+
+    RecurringScan next = new RecurringScan(1, master -> true);
+    assertTrue(
+        next.examine(first, null, decode, failure -> StoredDataFailure.worse(failure, removed)));
+    assertSame(removed, next.result(List.of(), true).unreadable().get(0).cause());
+  }
+
+  @Test
+  void theListAndTheClaimAgreeOnEveryDecodeFailure() {
+    var outages =
+        List.of(
+            new KeyProviderUnavailableException("offline"),
+            new IllegalArgumentException(new KeyProviderUnavailableException("offline")),
+            new RuntimeException(new SQLTransientConnectionException("offline")));
+    var failures = new ArrayList<>(unexpectedFailures());
+    failures.add(new KeyNotFoundException("gone"));
+    failures.add(new UnsupportedEnvelopeVersionException(2, 1));
+    failures.add(new IllegalArgumentException("damaged"));
+    failures.addAll(outages);
+
+    for (RuntimeException failure : failures) {
+      RecurringScan scan = new RecurringScan(1, master -> true);
+      var decode = failingDecode(failure);
+      Supplier<StoredRecurringJob> list =
+          () ->
+              StoredRecurringJob.read(
+                  decode, () -> RecurringJobMetadata.of(definition(first)), NOTHING_WORSE);
+      if (outages.contains(failure)) {
+        assertSame(failure, assertThrows(RuntimeException.class, list::get));
+        assertSame(
+            failure,
+            assertThrows(
+                RuntimeException.class, () -> scan.examine(first, null, decode, NOTHING_WORSE)));
+        assertTrue(scan.result(List.of(), true).unreadable().isEmpty());
+      } else {
+        var listed = assertInstanceOf(StoredRecurringJob.Undecodable.class, list.get());
+        assertSame(failure, listed.cause());
+        assertTrue(scan.examine(first, null, decode, NOTHING_WORSE));
+        var unreadable = scan.result(List.of(), true).unreadable();
+        assertEquals(1, unreadable.size());
+        assertSame(listed.cause(), unreadable.get(0).cause());
+      }
+    }
+  }
+
+  private static List<RuntimeException> unexpectedFailures() {
+    return List.of(
+        new IllegalStateException("unexpected"),
+        new NullPointerException("missing"),
+        new JsonException("invalid"),
+        new PayloadEncryptionException("failed"),
+        new IllegalStateException(new KeyNotFoundException("gone")));
+  }
+
+  private static Supplier<RecurringJobDefinition> failingDecode(RuntimeException failure) {
+    return () -> {
+      throw failure;
+    };
   }
 
   private void assertDecodeFailurePropagates(RuntimeException failure) {
@@ -218,14 +308,7 @@ class RecurringScanTest {
         failure,
         assertThrows(
             RuntimeException.class,
-            () ->
-                scan.examine(
-                    first,
-                    null,
-                    () -> {
-                      throw failure;
-                    },
-                    NOTHING_WORSE)));
+            () -> scan.examine(first, null, failingDecode(failure), NOTHING_WORSE)));
   }
 
   @Test

@@ -28,9 +28,12 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -336,6 +339,36 @@ public abstract class AbstractPayloadEncryptionStoreContract implements JobStore
 
     private static SecretKey key(EncryptionContext ctx) {
       return ((LocalEncryptionKey) ctx.key()).material();
+    }
+  }
+
+  /** Gives each protected value its own key id so a read can fail each lookup independently. */
+  static final class RankingKeys implements KeyProvider {
+    private record Key(String keyId, SecretKey material) implements LocalEncryptionKey {}
+
+    private final SecretKey material = SingleKeyProvider.deterministicKey();
+    private final AtomicInteger next = new AtomicInteger();
+    final Set<String> requested = ConcurrentHashMap.newKeySet();
+    private volatile Function<String, RuntimeException> failure = keyId -> null;
+
+    @Override
+    public EncryptionKey currentKey() {
+      return new Key("rank-" + next.getAndIncrement(), material);
+    }
+
+    @Override
+    public EncryptionKey keyById(String keyId) {
+      requested.add(keyId);
+      RuntimeException problem = failure.apply(keyId);
+      if (problem != null) throw problem;
+      return new Key(keyId, material);
+    }
+
+    void fail(
+        String selected,
+        Function<String, RuntimeException> selectedFailure,
+        Function<String, RuntimeException> otherFailure) {
+      failure = keyId -> (selected.equals(keyId) ? selectedFailure : otherFailure).apply(keyId);
     }
   }
 

@@ -148,9 +148,7 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
     try {
       job = mapRow.apply(row);
     } catch (RuntimeException failure) {
-      if (StoredDataFailure.needsOtherFields(failure)) {
-        failure = AbstractJobRowMapper.rankSurfaces(row, failure);
-      }
+      // The dialect's mapRow calls hydrateRow, which ranks the protected values.
       StoredDataFailure kind = StoredDataFailure.classify(failure);
       if (kind != StoredDataFailure.UNREADABLE && kind != StoredDataFailure.NEWER_ENVELOPE)
         throw failure;

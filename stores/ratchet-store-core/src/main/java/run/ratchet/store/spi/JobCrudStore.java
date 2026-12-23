@@ -107,7 +107,14 @@ public interface JobCrudStore {
    */
   JobEntity save(JobEntity job);
 
-  /** Finds a job by primary key. Transaction attribute: {@code SUPPORTS}. */
+  /**
+   * Finds a job by primary key. Transaction attribute: {@code SUPPORTS}.
+   *
+   * <p>When a decode failure needs further checks ({@link StoredDataFailure#needsOtherFields}), the
+   * store decrypts the payload, both callbacks and each parameter value independently. It throws
+   * the worst failure ({@link StoredDataFailure#worse}) so the value read first cannot hide a
+   * removed key or an outage.
+   */
   Optional<JobEntity> findById(UUID id);
 
   /**
@@ -155,16 +162,12 @@ public interface JobCrudStore {
   List<JobMetadata> findDependantMetadata(UUID parentJobId, int limit, int offset);
 
   /**
-   * Reads a job with tags like {@link #findById}. The store catches decode failures itself so the
-   * caller's transaction is not marked for rollback. When {@link StoredDataFailure#classify}
-   * returns UNREADABLE or NEWER_ENVELOPE, {@link StoredJob.Undecodable} carries the same metadata
-   * as {@link #findMetadataById}, the tags and the failure. When the failure is an outage, a newer
-   * envelope or damaged data ({@link StoredDataFailure#needsOtherFields}), the store first decrypts
-   * the payload, callbacks and each parameter value on their own and keeps the worst failure
-   * ({@link StoredDataFailure#worse}), so a field read first does not hide a removed key or an
-   * outage in a later one. All other failures propagate, including store and key service outages
-   * that no removed key or damaged ciphertext outranks, and unknown job types or statuses. A trace
-   * context entry whose value is null is dropped, not treated as damage.
+   * Reads a job with tags and ranks decode failures as {@link #findById} does. The store catches
+   * the ranked failure so the caller's transaction is not marked for rollback. When {@link
+   * StoredDataFailure#classify} returns UNREADABLE or NEWER_ENVELOPE, {@link StoredJob.Undecodable}
+   * carries the same metadata as {@link #findMetadataById}, the tags and the failure. All other
+   * failures propagate, including store and key service outages and unknown job types or statuses.
+   * The store drops trace context entries with null values.
    */
   Optional<StoredJob> findStoredJob(UUID id);
 
