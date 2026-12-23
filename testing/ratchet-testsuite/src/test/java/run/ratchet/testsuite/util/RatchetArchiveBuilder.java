@@ -153,6 +153,17 @@ public class RatchetArchiveBuilder {
           """
                   <property name="hibernate.type.preferred_uuid_jdbc_type" value="BINARY"/>
             """;
+    } else if (dbType.equals("mysql")
+        && hibernate
+        && System.getProperty(JdbcContainerExtension.MYSQL_IMAGE, "").startsWith("mariadb:")) {
+      // MySQL Connector/J reads reserved words from INFORMATION_SCHEMA.KEYWORDS.RESERVED, a column
+      // MariaDB lacks. Hibernate then has no JDBC metadata to detect the dialect from, so name it.
+      // Without orm-mysql.xml (Hibernate 7), MariaDBDialect needs BINARY UUIDs for BINARY(16).
+      dialectProps =
+          """
+                  <property name="hibernate.dialect" value="org.hibernate.dialect.MariaDBDialect"/>
+                  <property name="hibernate.type.preferred_uuid_jdbc_type" value="BINARY"/>
+            """;
     } else {
       dialectProps = "";
     }

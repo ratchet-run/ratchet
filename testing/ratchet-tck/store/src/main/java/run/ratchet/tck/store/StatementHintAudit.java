@@ -13,14 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.store.mysql;
+package run.ratchet.tck.store;
 
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-final class StatementHintAudit {
-  enum Kind {
+/** Audits SQL in the MariaDB general log for the snapshot isolation hint. */
+public final class StatementHintAudit {
+  /** How a statement contributes to the hint audit. */
+  public enum Kind {
     HINTED,
     PLAIN_READ,
     IGNORED,
@@ -45,7 +47,8 @@ final class StatementHintAudit {
 
   private StatementHintAudit() {}
 
-  static Kind classify(String sql) {
+  /** Classifies a statement, treating locking reads as writes. */
+  public static Kind classify(String sql) {
     String statement = stripComments(sql);
     if (HINT.matcher(statement).find()) {
       return Kind.HINTED;
@@ -62,7 +65,8 @@ final class StatementHintAudit {
         : Kind.PLAIN_READ;
   }
 
-  static Optional<String> hintedWriteTable(String sql) {
+  /** Returns the target table of a hinted write, if present. */
+  public static Optional<String> hintedWriteTable(String sql) {
     var hint = HINT.matcher(stripComments(sql));
     if (!hint.find()) {
       return Optional.empty();

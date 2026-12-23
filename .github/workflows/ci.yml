@@ -675,6 +675,83 @@ jobs:
             **/target/failsafe-reports/
             **/target/*.log
 
+  # One managed-server cell uses the newest mariadb-store version with server defaults.
+  # innodb_snapshot_isolation is on, so the store sends its statement hint and
+  # MariadbStatementHintIT checks for it in the general log. Like integration-test,
+  # this job skips the merge queue.
+  mariadb-integration:
+    name: integration-test (wildfly-managed, MariaDB 12.3.4)
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'mariadb-integration') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-shared-${{ hashFiles('**/pom.xml', 'infra/ci/affected_lanes.py', 'infra/ci/warm_jakarta_profiles.py', 'infra/ci/warm_spring_models.py', 'infra/ci/warm_micronaut_models.py', 'infra/ci/verify-micronaut-javadocs.sh', 'infra/ci/warm_quarkus_jvm.py', 'infra/ci/owasp-effective-pom.sh', 'infra/ci/warm_snapshot_publishing.py') }}
+          restore-keys: m2-shared-
+      - name: Select the WildFly distribution cache
+        id: dist
+        run: |
+          dir=org/wildfly/wildfly-dist
+          version=$(sed -n 's:.*<wildfly.version>\(.*\)</wildfly.version>.*:\1:p' pom.xml)
+          if [ -z "$version" ] || [[ $version == *$'\n'* ]]; then
+            echo "::error::Expected one distribution version for wildfly-managed, got: '$version'"
+            exit 1
+          fi
+          echo "path=~/.m2/repository/$dir/$version" >> "$GITHUB_OUTPUT"
+          echo "key=srv-dist-${dir##*/}-$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: dist-cache
+        with:
+          path: ${{ steps.dist.outputs.path }}
+          key: ${{ steps.dist.outputs.key }}
+      - name: Integration tests (wildfly-managed / MariaDB)
+        run: >-
+          timeout --kill-after=60 45m mvn verify -P wildfly-managed,mysql
+          -B -Dspotbugs.skip=true -Dcyclonedx.skip=true
+          -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false
+          '-Dfailsafe.excludes=**/*$*,run/ratchet/store/**'
+          -Dratchet.mysql.test.image=mariadb:12.3.4
+          -pl :ratchet-testsuite -am
+      - name: Check MariaDB managed test reports
+        run: |
+          compgen -G 'testing/ratchet-testsuite/target/failsafe-reports/TEST-*.xml' >/dev/null
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("testing/ratchet-testsuite/target/failsafe-reports")
+          report = reports / "TEST-run.ratchet.testsuite.mariadb.MariadbStatementHintIT.xml"
+          suite = ET.parse(report).getroot()
+          if int(suite.attrib["tests"]) < 1 or int(suite.attrib["skipped"]) or not suite.findall("testcase"):
+              raise SystemExit("::error::MariadbStatementHintIT must run without skips")
+          PY
+      - name: Thread-dump surviving JVMs
+        if: failure()
+        run: |
+          for pid in $(jcmd -l | awk '$2 !~ /jcmd/ {print $1}'); do
+            echo "::group::jcmd ${pid} Thread.print"
+            jcmd "${pid}" VM.command_line || true
+            jcmd "${pid}" Thread.print || true
+            echo "::endgroup::"
+          done
+      - name: Retain MariaDB managed test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jakarta-managed-wildfly-managed-mariadb-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+            **/target/*.log
+
   managed-coverage:
     needs: [changes, integration-test, store-integration]
     if: ${{ contains(fromJSON(needs.changes.outputs.required_jobs), 'managed-coverage') }}
@@ -1757,7 +1834,7 @@ jobs:
   ci-required:
     name: ${{ inputs.managed-only && 'Managed integration required' || 'CI required' }}
     if: ${{ always() }}
-    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, mariadb-store, spotbugs, ee11-verify, store-integration, integration-test, managed-coverage, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
+    needs: [workflow-lint, changes, build, unit-tests, mysql-read-committed, mariadb-store, spotbugs, ee11-verify, store-integration, integration-test, mariadb-integration, managed-coverage, showcase-smoke, license-gate, quarkus-extension-verify, quarkus4-extension-verify, quarkus-extension-native, spring-boot-consumer, spring-boot-runtime, spring-boot-native, spring-boot-micrometer, micronaut-consumer, micronaut-native, a11y]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed

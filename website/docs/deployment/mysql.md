@@ -202,6 +202,14 @@ MariaDB uses the MySQL store. Ratchet's tests run the whole MySQL store suite on
 and 12.3, with the default server settings and MariaDB Connector/J. With Hibernate, set
 `hibernate.type.preferred_uuid_jdbc_type=BINARY` so that UUIDs match Ratchet's binary columns.
 
+The application server tests also run on WildFly with MariaDB 12.3 and its default settings. That
+run uses MySQL Connector/J and a connection pool at READ COMMITTED. It reads the server's general
+log and checks that every statement in which Ratchet changes or locks rows carries the hint
+described in [Snapshot isolation](#snapshot-isolation). MySQL Connector/J cannot read the reserved
+words of MariaDB 11 and later, so Hibernate cannot detect the dialect. That run sets
+`hibernate.dialect=org.hibernate.dialect.MariaDBDialect`, and you need the same setting if you use
+MySQL Connector/J with Hibernate on MariaDB 11 or later.
+
 MariaDB 11.6.2 and later, including 11.8 and 12.3, need Ratchet 0.7.0 or later. Earlier Ratchet
 versions do not turn off the snapshot isolation check described below, so their statements can
 fail with error 1020 under the server's default settings.
